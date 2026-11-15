@@ -1,107 +1,55 @@
-# Implementation Plan
+# Implementation Plan — DR registry v2 sensed integration
 
 [Overview]
 
-Extend the blocked-route recovery study so the simulated robot discovers and routes around the injected blocker from its **own sensors** instead of being told the vehicle positions, and seal the results as a new package `derived/recovery-sensed-v1/`.
+Integrate the sealed sensed-recovery rows into the computer-only DR lookup as `derived/dr-registry-v2/`. Preserve every `derived/dr-registry-v1/registry.json` oracle entry unchanged, transform every `derived/recovery-sensed-v1/rows.json` row deterministically, and keep the two detection streams separate in every aggregate. This is agent-run synthetic software work only: no vendor CAD, firmware access, hardware trial, physical observation, or owner-reviewed result is created or implied.
 
-The current recovery-v1 study (sealed) plans every recovery behavior from truth vehicle positions — `recovery.make_entry` even records `"detection": "truth"`. The project's stated follow-up ("sensed blocker detection") is to measure recovery when the planner only sees what the forward range ring (`sensors_vehicle.VehicleMap`) has confirmed: an assumed-size near face, unknown on lap 1. Scope is computer-only and synthetic: no pinned/sealed source file is edited — the entire seam lives in **new files** that subclass the sealed layers (`RecoveryMissionSim`, `AvoidingMissionSim`), exactly as `recovery_sim.py` layered on `mission_avoid.py`. Measurement instrumentation (who the blocker is, whether it contacted, whether it was passed) keeps using ground truth; only the *planning input* is deprived. Results are recorded as measured — never tuned to a preferred direction — matching the repo's negative-result discipline. Dr-registry integration with a `detection:"sensed"` schema is deferred to the DR-lookup follow-up; this package seals its own `rows.json`.
+The completed sensed-recovery plan is archived at `docs/plans/implementation-plan-2026-11-07-recovery-sensed-history.md`. Sealed simulator sources, evaluators, and earlier derived packages remain read-only.
 
-[Types]
+[Data contract]
 
-No new language-level types; define the following data shapes in `software/stockcar/recovery_sensed.py` (and validate them in the verifier):
-
-- **`SensedVehicle`** — unchanged input shape from `sensors_vehicle.VehicleMap.vehicles()`: `{cx, cy, yaw: 0.0, side: "low"|"high", hits, seen_extent_in, assumed_depth_in}`. Only the near face is measured; `yaw` and the hidden depth are labeled priors (QA03/QA08 open). Reused, not redefined.
-
-- **Row** (`rows.json`, one per run, 1,280 total): `{schema: "recovery-sensed-v1", entry_id: "RS-sim-<scenario>-<behavior>-<pose_mode>-<seed>", world: "world-ccw-line-sq-adv-align", detection: "sensed", scenario, behavior, pose_mode, seed, outcome, completion: bool, contact_free: bool, blocker_passed: bool, blocker_pass_time_s: float|null, blocker_contact_frames: int, time_s: float, replan_count: int, confirm_status: "never"|"before_contact"|"after_contact", source: "sim:evaluate-recovery-sensed-v1"}`.
-
-- **Cell** (`report.json`, 64 total): `{scenario, behavior, pose_mode, runs: 20, completed, passed_blocker, recovered, recovered_contact, blocked, stopped, incomplete, passed_wilson95: [lo, hi], mean_time_s, confirmed_rate, mean_replans, contact_before_confirm}` (integer counts 0–20; `recovered + recovered_contact + blocked + stopped + incomplete === 20`; `passed_blocker === recovered + recovered_contact`).
-
-- **Baseline** (`report.json`): unblocked sensed `stall_stop` runs, 2 pose modes × 20 seeds = 40 rows `{pose_mode, seed, completed, planned_contact_vehicles, lane_modes}`.
-
-- **Comparison** (`report.json`): per-scenario `{oracle_recovered_rate, sensed_recovered_rate}` read from the sealed `derived/recovery-v1/report.json` (read-only) and the sensed cells — no significance test, just the honest side-by-side.
+- v2 contains 2,560 unique `schema: "dr-registry-v1"` simulation entries: 1,280 `DR-sim-*` rows with `detection: "truth"` and 1,280 `RS-sim-*` rows with `detection: "sensed"`.
+- Each sensed row pairs on `(scenario, behavior, pose_mode, seed)` with its canonical v1 row. It inherits `route_segment` and `blocking`, maps `behavior` to `recovery_behavior`, sets `stop_reason: null`, and preserves measured outcomes, timing, contact, `replan_count`, `sensed_vehicles`, and `confirm_status`.
+- Coverage per stream is 8 scenarios x 4 behaviors x 2 pose modes x 20 seeds (100–119).
+- Owner observations remain only in the append-only `derived/dr-registry-v1/physical-observations.json`; none are copied into v2.
+- The manifest seals all builder/input and registry/summary output SHA-256 values, records `access: "computer-only"` and counts by detection, and explicitly denies any robot/firmware read or write path.
 
 [Files]
 
 New files:
 
-- `software/stockcar/recovery_sensed.py` — `SensedRecoveryMissionSim`, `make_entry_sensed`, `run_recovery_sensed`, and the `confirm_status` helper. The only new simulator code.
-- `software/stockcar/tests/test_recovery_sensed.py` — six fast synthetic unit tests (see Testing).
-- `tools/evaluate-recovery-sensed-v1.py` — the evaluator; writes `derived/recovery-sensed-v1/{manifest.json, report.json, summary.md, rows.json}`, mirroring `tools/evaluate-recovery-v1.py` (stdlib only, `sys.path.insert(0, ROOT/"software")`).
-- `tools/verify-recovery-sensed-v1.js` — the 44th verifier; auto-discovered by `check-all` (`fs.readdirSync` over `tools/verify-*.js`).
-- `tests/recovery-sensed-v1.test.js` — Node wrapper goal test (mirrors `tests/recovery-v1.test.js`): asserts the sealed package exists and spawning the verifier exits 0.
-- `derived/recovery-sensed-v1/manifest.json` — input/output sha-256 seals (generated by the evaluator).
-- `derived/recovery-sensed-v1/report.json`, `summary.md`, `rows.json` — generated outputs (generated by the evaluator).
+- `tools/build-dr-registry-v2.js` — built-in-Node-only seal checking, deterministic transformation, summary generation, and manifest generation. Exports `buildRows`, `renderSummary`, `buildPackage`, and `verifyUpstreamSeals` for read-only in-memory verification.
+- `tools/verify-dr-registry-v2.js` — auto-discovered artifact, lineage, coverage, CLI/API, non-pooling, backward-compatibility, and temporary-observation verifier.
+- `tests/dr-registry-v2.test.js` — focused Node tests for the verifier, filters, invalid values, non-pooling, and explicit v1 compatibility.
+- `derived/dr-registry-v2/{registry.json,summary.md,manifest.json}` — generated sealed package.
 
-Existing files to modify (documentation only — no sealed/pinned inputs touched):
+Modified files:
 
-- `docs/folder-breakdown.md` — add two rows (`tools/evaluate-recovery-sensed-v1.py` → `software/stockcar/tests/test_recovery_sensed.py`; `tools/verify-recovery-sensed-v1.js` → `tools/verify-recovery-sensed-v1.js`), and update both "149" counts to "151" (the intro note and the "23 of 149 tools currently have an explicit GAP" line become "23 of 151").
-- `SESSION-STATE-2026-11-07.md` — append a dated section for this study (runtime, outcomes as measured, limitations, 48-step check-all record).
-- `PROJECT-STATUS.md` — extend the continuation paragraph with the sensed-recovery result and the new sealed package.
-- (No changes to `software/stockcar/recovery.py`, `recovery_sim.py`, `mission_avoid.py`, `mission_sensed.py`, `avoidance.py`, `lane_profile.py`, `sensors_vehicle.py`, `study_stats.py`, or any other file hashed by `derived/recovery-v1/manifest.json` — that seal must keep passing byte-identical.)
+- `tools/dr-registry.js` — default sim path becomes v2; physical path stays v1. Validation accepts the exact truth and sensed source contracts. `query` and CLI accept `--detection truth|sensed`; groups are keyed by `(detection, recovery_behavior)`, and stats includes `sim_entries_by_detection`.
+- `docs/folder-breakdown.md` — inventory both new tools and their real tests; 153 tools with 23 explicit gaps.
+- `PROJECT-STATUS.md` and `SESSION-STATE-2026-11-07.md` — record the package, measured outcomes, and full verification result.
 
-Files to delete or move: none. (`implementation_plan.md` was archived to `docs/plans/implementation-plan-2026-11-07-history.md` at plan-writing time; git retains the prior plan.)
+No pinned simulator or evaluator file is modified. In particular, `derived/dr-registry-v1/`, `derived/recovery-v1/`, `derived/recovery-sensed-v1/`, `tools/evaluate-recovery-v1.py`, and `tools/evaluate-recovery-sensed-v1.py` remain byte-identical.
 
-[Functions]
+[Query semantics]
 
-New functions in `software/stockcar/recovery_sensed.py`:
+- `groups(rows)` iterates detections in `truth`, `sensed` order and then the existing behavior order. Every group carries `detection`, `recovery_behavior`, run/success counts, Wilson interval, and sorted precedent IDs.
+- An unfiltered v2 auto query returns two 160-run groups for a side/x/geometry match, never one pooled 320-run group.
+- A detection-filtered query returns one stream. An explicit `--sim derived/dr-registry-v1/registry.json` query remains backward-compatible: one `truth` auto group with 160 runs.
+- Physical observations remain a separate return field and are excluded by a sim detection filter. `add-physical` writes only the caller-selected physical file.
 
-- `confirm_status_of(info) -> "never"|"before_contact"|"after_contact"` — from `info["first_confirm_time_s"]` and the first blocker-contact time; `"never"` when no vehicle cluster ever reached `min_hits`.
-- `make_entry_sensed(scenario, behavior, pose_mode, seed, info) -> dict` — the `Row` above (`detection:"sensed"`), keyed to the blocker using the same truth instrumentation fields `recovery.make_entry` uses.
-- `run_recovery_sensed(seed, scenario=None, behavior="stall_stop", pose_mode="true_pose", max_steps=4000, replan_lookahead_in=30.0, sense_every=1) -> dict` — mirrors `recovery_sim.run_recovery`; builds a `SensedRecoveryMissionSim`, injects the blocker via `recovery_sim.inject_blocker` (truth), drives to completion, returns the info dict.
+[Measured result discipline]
 
-New functions in `tools/evaluate-recovery-sensed-v1.py`:
-
-- `main()` — replicates `evaluate-recovery-v1.main()` structure with sensed semantics: `POSE_MODES = {"true_pose": False, "ekf_pose": True}` mapped to the sim's `pose_mode`; loops `SCENARIOS × BEHAVIORS × pose × SEEDS (100–119)`; also runs the 40 unblocked sensed baselines; builds `cells`, `rows`, `baseline`, `comparison`, `summary.md`; writes the manifest with input hashes (the new files plus the same pinned `software/stockcar/*.py` set and `derived/organizer-cad-v10/field-v10.json`) and output hashes.
-- `--smoke` flag: restrict to 2 seeds per cell for a fast pre-seal smoke run; the sealed run always uses all 20.
-
-New functions in `tools/verify-recovery-sensed-v1.js`:
-
-- Procedural verifier mirroring `tools/verify-recovery-v1.js`: assert every `manifest.input_hashes` and `manifest.output_hashes` value matches `sha256(readFileSync(...))`; assert `report.seeds` is `[100..119]`; assert exactly 64 cells with valid counts, valid Wilson intervals, and `confirmed_rate`/`mean_replans`/`contact_before_confirm` finite and in `[0, 20]`; assert `rows.json` has exactly 1,280 entries, each `detection === "sensed"`, entry-id pattern, `confirm_status` in the enum, `replan_count >= 0`; assert the baseline has 40 rows; assert the comparison table has one row per scenario. No assertion on favorable values.
-
-Modified functions: none (sealed layers reused by import and subclassing). Removed functions: none.
-
-[Classes]
-
-New class `SensedRecoveryMissionSim(RecoveryMissionSim)` in `software/stockcar/recovery_sensed.py`:
-
-- `__init__(self, behavior="stall_stop", pose_mode="true_pose", replan_lookahead_in=30.0, sense_every=1, **kwargs)` — validates `behavior` against `recovery.BEHAVIORS + (recovery.AUTO,)`; calls `super().__init__(behavior, sensing=(pose_mode == "ekf_pose"), **kwargs)` (the parent `sensing` flag selects EKF pose estimation; vehicle sensing is *always* on in this class); stores the parameters; initializes `self.vmap = VehicleMap()`, `self.scan_rng = random.Random(0)`, `self.replanned_vehicle_count = 0`, `self.replan_count = 0`, `self.first_confirm_time_s = None`.
-- `build_routes(self, layout)` — **override**: always build the discovery lap on plain lanes (`self._set_lap_route([], [])` plus `self._build_pit_routes(layout)`), regardless of behavior. The parent's truth and `v10_blend` paths are bypassed so no vehicle position leaks into the first plan.
-- `_sense(self)` — call `self.vmap.add(scan(self.pose, self.barriers, self.layout.polys, self.scan_rng), self.pose)` every `sense_every` steps; record the first time any cluster reaches `VehicleMap.min_hits` into `first_confirm_time_s`.
-- `_replan_from_sensed(self)` — gather `vehs = self.vmap.vehicles()`; for each straightaway side build the behavior's plan from **sensed** vehicles only:
-    - `lateral_shift` / `auto`: `y = recovery.widest_open_band(self.field, side, vehs)`; if `y is not None` use the fixed span `[(x0, x1, y)]`; else `auto` falls back to threading via `self._spans(side, polys)` and `lateral_shift` fails honestly to the naive lane (replicating `recovery.decide_recovery`).
-    - `replan_lanes`: `self._spans(side, [obstacle_footprint(GUIDE_PLUSH, v["cx"], v["cy"], v["yaw"]) for v in side vehicles])` — the same assumed-size near-face prior `mission_avoid._replan` uses.
-    - `stall_stop`: never replans (stay on plain lanes → drive in → stall watchdog; the no-recovery baseline).
-  Then `self._set_lap_route(low_spans, high_spans)`.
-- `step(self, action=None)` — **override**: run `_sense()` every `sense_every` steps; after `super().step(action)`, if the sensed vehicle count grew **and** any newly sensed vehicle on the current route side sits within `replan_lookahead_in` ahead in travel direction (low: `x - self.state["x"]` in `(0, 30]`; high: `self.state["x"] - x` in `(0, 30]`), call `_replan_from_sensed()` and increment `replan_count`. Mid-lap rebuilds use the same fixed anchors as `RecoveryMissionSim.build_routes`, so the tracker stays consistent.
-- `info(self)` — extend the parent info with `{replan_count, sensed_vehicles: len(self.vmap.vehicles()), first_confirm_time_s}`.
-
-Inherited unchanged (truth instrumentation only): `_blocker_contact`, `_update_blocker`, `classical_action`, `reset` (re-initializes `vmap`/`scan_rng`/counters after clearing parent state), `blocker_poly`, and the outcome fields `recovery.outcome_of` reads.
-
-[Dependencies]
-
-None added. Python stays stdlib-only (runs through `uv run --no-project --python 3.12 python -B -I`, like the sibling evaluator); Node uses only built-ins. No version changes, no new packages.
+The summary reports side-by-side behavior and scenario counts without favorable-direction assertions. Both streams retain 0/640 passed and 640/640 blocked on corridor-spanning scenarios. Band outcomes remain distinct: truth passes 604/640 and sensed passes 598/640. The sensed blind `stall_stop` semantics are not silently equated with oracle `stall_stop`.
 
 [Testing]
 
-- `software/stockcar/tests/test_recovery_sensed.py` (unittest, stdlib, fast) — six tests:
-    1. `test_first_plan_has_no_vehicle_knowledge` — reset a sim with an injected blocker; assert `lane_modes` are `"clear"`, `infeasible_vehicles == 0`, and no truth vehicle influenced the route (guards the deprivation).
-    2. `test_scan_confirms_a_blocker_ahead` — pose the robot on the low side at x=52 (before the low_mid blocker at cx=60), step several times; assert `vmap.vehicles()` gains a low-side cluster and `first_confirm_time_s` is set.
-    3. `test_replan_fires_on_lookahead` — continue stepping; assert `replan_count >= 1` and `lane_modes` leaves `"clear"` for an `auto`/`replan_lanes` run once the blocker is confirmed within lookahead.
-    4. `test_sensed_lane_matches_near_face_prior` — with `behavior="replan_lanes"`, after the trigger, assert the rebuilt LAP lane equals the `_spans` computed manually from `vmap.vehicles()` (assumed-size, yaw=0), not from `layout.vehicles` truth.
-    5. `test_stall_stop_never_replans` — `stall_stop` keeps `"clear"` lanes to contact/stall; `replan_count == 0`.
-    6. `test_entry_and_confirm_status` — feed synthetic info dicts and assert `make_entry_sensed` shape (`detection:"sensed"`, entry-id) and `confirm_status_of` returns `before_contact`/`after_contact`/`never` correctly.
-- `tests/recovery-sensed-v1.test.js` — Node wrapper: `spawnSync(node, [tools/verify-recovery-sensed-v1.js])` exits 0; parse `report.json` for 64 cells and `rows.json` for 1,280 rows.
-- `tools/verify-recovery-sensed-v1.js` — structural + hash verifier (see Functions); added to `check-all` (44 verifiers, 48 steps).
-- Existing suites must keep passing byte-identically: `tests/recovery-v1.test.js`, `tools/verify-recovery-v1.js` (the v1 seal proves no pinned file was touched), `tests/ai-orchestration-tasks.test.js`, `tests/inspect-tire-stl.test.js`, `tests/folder-breakdown.test.js`, `software/stockcar/tests/test_build_field_tables.py`.
-- Validation strategy: focused suites first (new Python tests + wrapper + v1 verifier), then a `--smoke` evaluator run, inspect outcomes, then the full sealed evaluator run (~30–60 min given per-step ray-casts; run in background with a captured log, verify exit status), regenerate manifest/output hashes by re-running the evaluator (deterministic), then full `node tools/check-all.js` (48 steps) and secrets-guard `--worktree` + `--staged`.
+1. `node tools/build-dr-registry-v2.js`; inspect counts and sample transformed entries.
+2. `node tools/verify-dr-registry-v2.js` and `node tools/verify-dr-registry-v1.js`.
+3. `node --test tests/dr-registry-v2.test.js tests/dr-registry-v1.test.js tests/folder-breakdown.test.js`.
+4. Full `node tools/check-all.js`: expected 49 steps (one Node stage, 45 verifiers, two Python stages, and tree immutability), with no new untracked/temp artifacts.
+5. Run secrets-guard on the worktree and staged diff. Create one local commit on `ai-orchestration`; do not push or alter `main` or world refs.
 
-[Implementation Order]
+[Remaining follow-ups]
 
-1. Write `software/stockcar/recovery_sensed.py` and `software/stockcar/tests/test_recovery_sensed.py`; run the new tests with `uv run --no-project --python 3.12 python -B -I -m unittest discover -s software -t software -p 'test_recovery_sensed.py'` and `tests/recovery-v1.test.js` to prove the v1 seal still passes (no pinned file changed).
-2. Write `tools/evaluate-recovery-sensed-v1.py`; run `--smoke` (2 seeds/cell), inspect exits and output JSON shape; fix until deterministic and parseable.
-3. Run the full evaluator in the background (`nohup ... > /tmp/rsense.log`), capture the exit status; read `summary.md` and `report.json` and record outcomes **as measured** (including any all-`blocked` or zero-`recovered` cells — do not tune scenario/lookahead/noise to manufacture a favorable result).
-4. Write `tools/verify-recovery-sensed-v1.js` and `tests/recovery-sensed-v1.test.js`; iterate against the regenerated artifacts until the verifier passes.
-5. Update `docs/folder-breakdown.md` (two new rows; 149→151 in both count lines), `SESSION-STATE-2026-11-07.md` (new dated section), `PROJECT-STATUS.md` (continuation paragraph).
-6. Run focused suites, then full `node tools/check-all.js` (expect 48/48 — one Node stage, 44 verifiers, two Python stages, tree-cleanliness), then `python3 .claude/skills/secrets-guard/scripts/scan_secrets.py --worktree` and `--staged`.
-7. Confirm only `ai-orchestration` advances (record `main`, world-branch and `next-phase-v10` tips before/after), commit, and push `git push origin ai-orchestration` — the "update the GitHub again" step.
-8. Report artifact paths, measured outcomes, limitations (near-face prior, yaw=0, placeholder ray/noise/gates, EKF pose mode), and remaining follow-ups (dr-registry `detection:"sensed"` integration, sensed blocker detection on hardware after G2 sensor selection, nonlinear policy work).
+Real sensed recovery still awaits owner-selected/measured sensing and physical gates. This integration does not add firmware DR access, calibrate the near-face/ray/noise assumptions, establish hardware robustness, or replace owner review.

@@ -1,6 +1,6 @@
 # Per-tool folder breakdown
 
-2026-11-07. Agent-audited inventory of the live `tools/` tree for the owner's hobby/learning project. Each row names the tool's purpose and its direct goal test. `GAP` means no direct test or same-study verifier was found; generic inclusion in `check-all` is not claimed as tool-specific coverage.
+2026-11-07; updated 2026-11-15. Agent-audited inventory of the live `tools/` tree for the owner's hobby/learning project. Each row names the tool's purpose and its direct goal test. `GAP` means no direct test or same-study verifier was found; generic inclusion in `check-all` is not claimed as tool-specific coverage.
 
 | folder | tool | purpose | goal test | gap note |
 |---|---|---|---|---|
@@ -14,6 +14,7 @@
 | `tools/bench/` | `log_to_e03.py` | Turn one floor_e03 log (telemetry v1 JSON Lines) into one E03-floor-trial CSV row. | `firmware/host_tests/test_floor_e03.py` | — |
 | `tools/` | `build-cad-v11.py` | Build additive editable exterior/structure studies. Never edits old artifacts. | GAP | No direct test or same-study verifier found in the audited test suites. |
 | `tools/` | `build-cad-v13.py` | Build source-evidenced v13 parts and datum-driven assembly studies. | `tools/verify-cad-v13.js` | — |
+| `tools/` | `build-dr-registry-v2.js` | Build the sealed 2,560-entry DR registry v2 from unchanged oracle rows and deterministically transformed sensed rows, with upstream seal checks. | `tools/verify-dr-registry-v2.js`<br>`tests/dr-registry-v2.test.js` | — |
 | `tools/` | `build-integration-studio-v6.js` | Project utility: build integration studio v6. | `tools/verify-integration-studio-v6.js`<br>`tests/integration-studio-v6.test.js` | — |
 | `tools/` | `build-mule-dynamics-studio-v5.js` | Project utility: build mule dynamics studio v5. | `tests/mule-dynamics-v5.test.js` | — |
 | `tools/` | `build-mule-studio-v4.js` | Project utility: build mule studio v4. | `tools/verify-mule-studio-v4.js`<br>`tests/mule-dynamics-v5.test.js`<br>`tests/mule-studio-v4.test.js`<br>`tests/stopping-dynamics-v6.test.js` | — |
@@ -42,7 +43,7 @@
 | `tools/` | `contract-navigation-v3.js` | Center translation is affine, so endpoint containment in this convex rectangle covers every interpolated center, including spins. Not footprint containment. | `tests/contract-navigation-v3.test.js`<br>`tests/planner-diagnostics-v3.test.js` | — |
 | `tools/` | `demo-mission-v10.py` | Runs one simulated whole mission and writes a self-contained, offline replay page. | GAP | No direct test or same-study verifier found in the audited test suites. |
 | `tools/` | `differential-drive-v3.js` | Reject lateral translation and simultaneous translate/rotate. This restricted primitive set is realizable by ideal differential drive but is not a planner. | `tests/avoidance-v3.test.js`<br>`tests/connected-navigation-v3.test.js`<br>`tests/contract-navigation-v3.test.js`<br>`tests/differential-drive-v3.test.js`<br>`tests/navigation-stress-v3.test.js` | — |
-| `tools/` | `dr-registry.js` | Computer-only DR registry: sim precedents are sealed; owner observations are append-only. | `tests/dr-registry-v1.test.js` | — |
+| `tools/` | `dr-registry.js` | Computer-only DR registry: query separate truth/sensed sim evidence streams and append owner observations only to the physical store. | `tests/dr-registry-v1.test.js`<br>`tests/dr-registry-v2.test.js` | — |
 | `tools/` | `drivetrain-mule-v10.js` | Shaft-down mule deck revision (v10): resolves the deck, hole pattern and caster risers from the vendor-CAD measurements (or from caliper measurements with --from-measurements), writes a fit | `tests/drivetrain-mule-v10.test.js`<br>`tests/studio-dimensions-v11.test.js`<br>`firmware/host_tests/test_bench_tools.py`<br>`firmware/host_tests/test_floor_e03.py` | — |
 | `tools/` | `drivetrain-mule-v4.js` | Project utility: drivetrain mule v4. | `tests/drivetrain-mule-v4.test.js`<br>`tests/mule-readiness-v4.test.js` | — |
 | `tools/` | `dynamics-golden-v10.js` | Writes software/stockcar/tests/fixtures/dynamics-golden-v10.json: the exact inputs and JavaScript results of the dynamics-v9 model (tools/mule-dynamics-v5.js with the v9 config) for its six | `tests/dynamics-golden-v10.test.js`<br>`software/stockcar/tests/test_dynamics.py`<br>`software/stockcar/tests/test_envelope.py` | — |
@@ -118,6 +119,7 @@
 | `tools/` | `verify-confirmation-packet-v3.js` | Project utility: verify confirmation packet v3. | `tools/verify-confirmation-packet-v3.js` | — |
 | `tools/` | `verify-connected-navigation-v3.js` | Some sealed v3 records contain an accidentally duplicated absolute repository root, and the repo was renamed ieee -> roboticThingAvoidance, so historical /workspace/ieee prefixes are remapped to | `tools/verify-connected-navigation-v3.js` | — |
 | `tools/` | `verify-dr-registry-v1.js` | Project utility: verify dr registry v1. | `tools/verify-dr-registry-v1.js` | — |
+| `tools/` | `verify-dr-registry-v2.js` | Verify v2 input/output seals, byte-identical rebuild, complete truth/sensed coverage, source fidelity, non-pooling filters, v1 compatibility and temporary physical round-trip. | `tools/verify-dr-registry-v2.js`<br>`tests/dr-registry-v2.test.js` | — |
 | `tools/` | `verify-drivetrain-mule-v10.js` | Verifies derived/drivetrain-mule-v10 without CadQuery: text outputs are rebuilt and compared, the manifest is recomputed, and the STL files are parsed and checked for closure, size and volume. | `tools/verify-drivetrain-mule-v10.js` | — |
 | `tools/` | `verify-drivetrain-mule-v4.js` | Project utility: verify drivetrain mule v4. | `tools/verify-drivetrain-mule-v4.js` | — |
 | `tools/` | `verify-electrical-selection-v6.js` | Project utility: verify electrical selection v6. | `tools/verify-electrical-selection-v6.js` | — |
@@ -158,7 +160,7 @@
 
 ## Explicit coverage gaps
 
-23 of 151 tools currently have an explicit GAP. These are follow-up test gaps, not claims that the tools failed.
+23 of 153 tools currently have an explicit GAP. These are follow-up test gaps, not claims that the tools failed.
 
 - `tools/build-cad-v11.py`
 - `tools/build-team-brief-page-v7.py`

@@ -4,9 +4,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const ROOT = path.resolve(__dirname, '..');
-const DEFAULT_SIM = path.join(ROOT, 'derived/dr-registry-v1/registry.json');
+const DEFAULT_SIM = path.join(ROOT, 'derived/dr-registry-v2/registry.json');
 const DEFAULT_PHYSICAL = path.join(ROOT, 'derived/dr-registry-v1/physical-observations.json');
 const BEHAVIORS = ['lateral_shift', 'replan_lanes', 'stall_stop', 'auto'];
+const DETECTIONS = ['truth', 'sensed'];
+const CONFIRM_STATUSES = ['never', 'before_contact', 'after_contact'];
 const OUTCOMES = ['recovered', 'recovered_contact', 'blocked', 'stopped', 'incomplete'];
 const CREDENTIAL = /sk-or-v1-|tgp_v1_|nvapi-|jina_[0-9a-z]|nck_live_|omtx_[0-9a-z]|s2k-|ghp_[A-Za-z0-9]|github_pat_/i;
 const finite = v => typeof v === 'number' && Number.isFinite(v);
@@ -42,8 +44,13 @@ function validateEntry(entry, {physical = false} = {}) {
     if (typeof entry.observed_at !== 'string' || !Number.isFinite(Date.parse(entry.observed_at))) throw new Error('valid observed_at required');
     if (typeof entry.observed !== 'string' || !entry.observed.trim()) throw new Error('observed note required');
   } else {
-    if (entry.detection !== 'truth' || !['true_pose', 'ekf_pose'].includes(entry.pose_mode)
-        || !BEHAVIORS.includes(entry.recovery_behavior) || !Number.isInteger(entry.seed) || entry.source !== 'sim:evaluate-recovery-v1') throw new Error('invalid sim fixed fields');
+    const truth = entry.detection === 'truth' && entry.source === 'sim:evaluate-recovery-v1';
+    const sensed = entry.detection === 'sensed' && entry.source === 'sim:evaluate-recovery-sensed-v1';
+    if ((!truth && !sensed) || !['true_pose', 'ekf_pose'].includes(entry.pose_mode)
+        || !BEHAVIORS.includes(entry.recovery_behavior) || !Number.isInteger(entry.seed)) throw new Error('invalid sim fixed fields');
+    if (sensed && (!Number.isInteger(entry.replan_count) || entry.replan_count < 0
+        || !CONFIRM_STATUSES.includes(entry.confirm_status)
+        || !Number.isInteger(entry.sensed_vehicles) || entry.sensed_vehicles < 0)) throw new Error('invalid sensed sim measurements');
     if (typeof entry.blocker_passed !== 'boolean' || !Number.isInteger(entry.blocker_contact_frames) || entry.blocker_contact_frames < 0
         || !finite(entry.time_s) || entry.time_s < 0 || !(entry.stop_reason === null || typeof entry.stop_reason === 'string')) throw new Error('invalid sim measurements');
     if (!(entry.blocker_pass_time_s === null || (finite(entry.blocker_pass_time_s) && entry.blocker_pass_time_s >= 0))) throw new Error('invalid blocker_pass_time_s');
@@ -72,7 +79,9 @@ function wilson(successes, n, z = 1.96) {
   return [Number(Math.max(0, c - h).toFixed(4)), Number(Math.min(1, c + h).toFixed(4))];
 }
 function matches(entry, filters) {
+  if (filters.detection !== undefined && !DETECTIONS.includes(filters.detection)) throw new Error('detection must be truth or sensed');
   const r = entry.route_segment, b = entry.blocking;
+  if (filters.detection && entry.detection !== filters.detection) return false;
   if (filters.side && r.side !== filters.side) return false;
   if (filters.kind && b.kind !== filters.kind) return false;
   if (filters.behavior && entry.recovery_behavior !== filters.behavior) return false;
@@ -80,15 +89,17 @@ function matches(entry, filters) {
   return !filters.footprint || b.footprint_in.every((v, i) => Math.abs(v - filters.footprint[i]) <= 0.5);
 }
 function groups(rows) {
-  return BEHAVIORS.filter(b => rows.some(r => r.recovery_behavior === b)).map(behavior => {
-    const selected = rows.filter(r => r.recovery_behavior === behavior);
+  const detections = DETECTIONS.filter(d => rows.some(r => r.detection === d));
+  return detections.flatMap(detection => BEHAVIORS.filter(b => rows.some(r => r.detection === detection && r.recovery_behavior === b)).map(behavior => {
+    const selected = rows.filter(r => r.detection === detection && r.recovery_behavior === behavior);
     const successes = selected.filter(r => ['recovered', 'recovered_contact'].includes(r.outcome)).length;
-    return {recovery_behavior: behavior, matching_runs: selected.length, successes,
+    return {detection, recovery_behavior: behavior, matching_runs: selected.length, successes,
       success_rate: Number((successes / selected.length).toFixed(4)), wilson95: wilson(successes, selected.length),
       precedent_ids: selected.map(r => r.entry_id).sort()};
-  });
+  }));
 }
 function query(filters = {}, simPath = DEFAULT_SIM, physicalPath = DEFAULT_PHYSICAL) {
+  if (filters.detection !== undefined && !DETECTIONS.includes(filters.detection)) throw new Error('detection must be truth or sensed');
   if (filters.x !== undefined && !finite(filters.x)) throw new Error('x must be finite');
   if (filters.footprint && (!Array.isArray(filters.footprint) || filters.footprint.length !== 2 || !filters.footprint.every(finite))) throw new Error('footprint must be two numbers');
   const sim = loadEntries(simPath).filter(e => matches(e, filters));
@@ -99,7 +110,8 @@ function stats(simPath = DEFAULT_SIM, physicalPath = DEFAULT_PHYSICAL) {
   const sim = loadEntries(simPath), physical = loadEntries(physicalPath, {physical: true});
   const outcomes = {};
   for (const e of [...sim, ...physical]) outcomes[e.outcome] = (outcomes[e.outcome] || 0) + 1;
-  return {sim_entries: sim.length, physical_observations: physical.length, outcomes, behaviors: groups(sim)};
+  const sim_entries_by_detection = Object.fromEntries(DETECTIONS.map(d => [d, sim.filter(e => e.detection === d).length]));
+  return {sim_entries: sim.length, sim_entries_by_detection, physical_observations: physical.length, outcomes, behaviors: groups(sim)};
 }
 function addPhysical(input, physicalPath = DEFAULT_PHYSICAL) {
   const rows = loadEntries(physicalPath, {physical: true});
@@ -128,6 +140,7 @@ function cli(argv) {
     if (!rest[i].startsWith('--') || rest[i + 1] === undefined) throw new Error('flags require values');
     flags[rest[i].slice(2)] = rest[i + 1];
   }
+  if (flags.detection !== undefined && !DETECTIONS.includes(flags.detection)) throw new Error('detection must be truth or sensed');
   const sim = flags.sim ? path.resolve(flags.sim) : DEFAULT_SIM;
   const physical = flags.physical ? path.resolve(flags.physical) : DEFAULT_PHYSICAL;
   if (command === 'query') {
@@ -135,6 +148,7 @@ function cli(argv) {
     const filters = {side: flags.side, x: Number(flags.x)};
     if (flags.kind) filters.kind = flags.kind;
     if (flags.behavior) filters.behavior = flags.behavior;
+    if (flags.detection) filters.detection = flags.detection;
     if (flags.footprint) filters.footprint = flags.footprint.split(',').map(Number);
     return query(filters, sim, physical);
   }
