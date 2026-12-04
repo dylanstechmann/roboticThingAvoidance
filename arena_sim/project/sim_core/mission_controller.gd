@@ -379,10 +379,16 @@ func load_custom_policy_json(json_text: String) -> Dictionary:
 			return {"ok": false, "error": "Policy weight at index %d must be finite" % i}
 		parsed_weights.append(wf)
 
+	var raw_twid := str(root.get("training_world_id", "")).strip_edges()
+	var raw_wid := str(root.get("world_id", "")).strip_edges()
+	var resolved_twid := raw_twid if not raw_twid.is_empty() else raw_wid
+	var resolved_wid := raw_wid if not raw_wid.is_empty() else raw_twid
+
 	_custom_policy_weights = parsed_weights
 	_custom_policy_meta = {
 		"policy_id": str(root.get("policy_id", "custom_rl")),
-		"training_world_id": str(root.get("training_world_id", "")),
+		"training_world_id": resolved_twid,
+		"world_id": resolved_wid,
 		"robot_config_sha256": str(root.get("robot_config_sha256", "")),
 		"label": str(root.get("label", "Custom RL policy")),
 	}
@@ -390,6 +396,7 @@ func load_custom_policy_json(json_text: String) -> Dictionary:
 		"ok": true,
 		"error": "",
 		"policy_id": _custom_policy_meta["policy_id"],
+		"world_id": _custom_policy_meta["world_id"],
 		"robot_config_sha256": _custom_policy_meta["robot_config_sha256"],
 	}
 
