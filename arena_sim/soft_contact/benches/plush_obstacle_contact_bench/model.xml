@@ -1,0 +1,148 @@
+<mujoco model="plush_obstacle_contact_bench">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast" cone="elliptic" impratio="10"/>
+
+  <default>
+    <default class="plush_obstacle_contact_bench">
+      <joint damping="4.0" armature="0.08" frictionloss="0.02" solreflimit="0.005 1"/>
+      <default class="visual">
+        <geom group="2" contype="0" conaffinity="0" density="0" mass="0"/>
+      </default>
+      <default class="collision">
+        <geom group="3" contype="1" conaffinity="1" condim="4" margin="0" gap="0"
+              friction="0.55 0.02 0.005" solref="0.022 1" solimp="0.84 0.94 0.002"
+              rgba="0.20 0.70 0.90 0.45"/>
+      </default>
+      <default class="site_anchor">
+        <site group="4"/>
+      </default>
+    </default>
+  </default>
+
+  <asset>
+    <material name="mat_corridor_plywood" rgba="0.32 0.28 0.23 1.0" metallic="0.0" roughness="0.80"/>
+    <material name="mat_corridor_lumber" rgba="0.76 0.62 0.42 1.0" metallic="0.0" roughness="0.68"/>
+    <material name="mat_bumper_chassis" rgba="0.22 0.28 0.36 1.0" metallic="0.35" roughness="0.48"/>
+    <material name="mat_bumper_rubber" rgba="0.14 0.78 0.56 1.0" metallic="0.0" roughness="0.65"/>
+    <material name="mat_plush_body" rgba="0.90 0.46 0.28 1.0" metallic="0.0" roughness="0.86"/>
+    <material name="mat_plush_cushion" rgba="0.96 0.68 0.36 1.0" metallic="0.0" roughness="0.88"/>
+  </asset>
+
+  <worldbody>
+    <!-- Semantic root body at exact zero transform, 22.5 in (0.5715 m) arena corridor (no freejoint) -->
+    <body name="plush_obstacle_contact_bench_root" pos="0 0 0" quat="1 0 0 0"
+          childclass="plush_obstacle_contact_bench">
+      <!-- Corridor deck (bottom flush z=0.000, top z=0.020) -->
+      <geom name="corridor_deck_vis" class="visual" type="box"
+            pos="0.150 0 0.010" size="0.480 0.340 0.010" material="mat_corridor_plywood"/>
+      <geom name="corridor_deck_col" class="collision" type="box"
+            pos="0.150 0 0.010" size="0.480 0.340 0.010" mass="8.50"
+            friction="0.50 0.01 0.002" rgba="0.20 0.75 0.35 0.50"/>
+
+      <!-- Outer side wall (-Y face at y = -0.28575 m, 4 in tall) -->
+      <geom name="corridor_outer_wall_vis" class="visual" type="box"
+            pos="0.150 -0.29845 0.0708" size="0.480 0.0127 0.0508" material="mat_corridor_lumber"/>
+      <geom name="corridor_outer_wall_col" class="collision" type="box"
+            pos="0.150 -0.29845 0.0708" size="0.480 0.0127 0.0508" mass="3.20"
+            friction="0.45 0.01 0.002" rgba="0.25 0.55 0.90 0.45"/>
+
+      <!-- Center divider (+Y face at y = +0.28575 m, 1 in tall) -->
+      <geom name="corridor_center_divider_vis" class="visual" type="box"
+            pos="0.150 0.29845 0.0327" size="0.480 0.0127 0.0127" material="mat_corridor_lumber"/>
+      <geom name="corridor_center_divider_col" class="collision" type="box"
+            pos="0.150 0.29845 0.0327" size="0.480 0.0127 0.0127" mass="1.10"
+            friction="0.45 0.01 0.002" rgba="0.25 0.55 0.90 0.45"/>
+
+      <site name="corridor_lane_site" class="site_anchor" type="box"
+            pos="0.120 0 0.065" size="0.260 0.270 0.040" rgba="0.15 0.80 0.85 0.30"/>
+
+      <!-- 10 in (0.254 x 0.254 m) Robot Bumper Chassis approaching along +X -->
+      <body name="robot_bumper_chassis" pos="-0.146 0 0.062">
+        <joint name="chassis_x_slide" type="slide" axis="1 0 0" range="-0.120 0.520"
+               damping="2.0" armature="0.08" frictionloss="0.02" solreflimit="0.005 1"/>
+        <joint name="chassis_y_slide" type="slide" axis="0 1 0" range="-0.150 0.150"
+               damping="6.0" armature="0.08" frictionloss="0.02" solreflimit="0.005 1"/>
+        <joint name="chassis_yaw_hinge" type="hinge" axis="0 0 1" range="-1.57 1.57"
+               damping="0.45" armature="0.015" frictionloss="0.01" solreflimit="0.005 1"/>
+        <geom name="robot_deck_vis" class="visual" type="box"
+              pos="0 0 0" size="0.124 0.127 0.036" material="mat_bumper_chassis"/>
+        <geom name="robot_deck_col" class="collision" type="box"
+              pos="0 0 0" size="0.124 0.127 0.036" mass="1.25"
+              solref="0.012 1" solimp="0.90 0.97 0.001" rgba="0.95 0.55 0.15 0.50"/>
+        <geom name="robot_front_bumper_vis" class="visual" type="box"
+              pos="0.127 0 0" size="0.003 0.127 0.034" material="mat_bumper_rubber"/>
+        <geom name="robot_front_bumper_col" class="collision" type="box"
+              pos="0.127 0 0" size="0.003 0.127 0.034" mass="0.08"
+              solref="0.016 1" solimp="0.88 0.96 0.002" friction="0.65 0.02 0.005"
+              rgba="0.90 0.80 0.15 0.55"/>
+        <site name="bumper_front_touch_site" class="site_anchor" type="box"
+              pos="0.127 0 0" size="0.005 0.128 0.036" rgba="0.95 0.25 0.25 0.35"/>
+      </body>
+
+      <!-- Deformable Multi-Body Guide Plush (8.55 x 8.20 x 5.50 in, total 0.20 kg, 5 mm initial gap) -->
+      <body name="plush_core" pos="0.103 0.065 0.090">
+        <joint name="plush_x_slide" type="slide" axis="1 0 0" range="-0.080 0.450"
+               damping="2.2" armature="0.04" frictionloss="0.38" solreflimit="0.005 1"/>
+        <joint name="plush_y_slide" type="slide" axis="0 1 0" range="-0.220 0.220"
+               damping="2.2" armature="0.04" frictionloss="0.38" solreflimit="0.005 1"/>
+        <joint name="plush_yaw_hinge" type="hinge" axis="0 0 1" range="-3.14 3.14"
+               damping="0.08" armature="0.004" frictionloss="0.02" solreflimit="0.005 1"/>
+        <geom name="plush_core_vis" class="visual" type="box"
+              pos="0 0 0" size="0.098 0.096 0.068" material="mat_plush_body"/>
+        <geom name="plush_core_col" class="collision" type="box"
+              pos="0 0 0" size="0.098 0.096 0.068" mass="0.12"
+              solref="0.025 1" solimp="0.82 0.94 0.002" friction="0.55 0.02 0.005"
+              rgba="0.20 0.75 0.35 0.50"/>
+        <site name="plush_core_site" class="site_anchor" type="box"
+              pos="0 0 0" size="0.100 0.098 0.070" rgba="0.15 0.80 0.85 0.30"/>
+
+        <!-- Compliant rear/impact plush bumper lobe (-X face, compresses into core) -->
+        <body name="plush_front_cushion" pos="-0.106 0 0">
+          <joint name="plush_front_compress" type="slide" axis="1 0 0" range="-0.002 0.032"
+                 stiffness="320.0" springref="0.0" damping="16.0" armature="0.02"
+                 frictionloss="0.01" solreflimit="0.005 1"/>
+          <geom name="plush_front_cushion_vis" class="visual" type="box"
+                pos="0 0 0" size="0.008 0.090 0.062" material="mat_plush_cushion"/>
+          <geom name="plush_front_cushion_col" class="collision" type="box"
+                pos="0 0 0" size="0.008 0.090 0.062" mass="0.04"
+                solref="0.030 1" solimp="0.80 0.92 0.003" friction="0.60 0.02 0.005"
+                rgba="0.90 0.80 0.15 0.55"/>
+          <site name="plush_cushion_touch_site" class="site_anchor" type="box"
+                pos="0 0 0" size="0.010 0.092 0.064" rgba="0.95 0.25 0.25 0.35"/>
+        </body>
+
+        <!-- Compliant side cushion lobe (+Y divider side, compresses against divider wall) -->
+        <body name="plush_side_cushion" pos="0 0.103 0">
+          <joint name="plush_side_compress" type="slide" axis="0 -1 0" range="-0.002 0.032"
+                 stiffness="320.0" springref="0.0" damping="16.0" armature="0.02"
+                 frictionloss="0.01" solreflimit="0.005 1"/>
+          <geom name="plush_side_cushion_vis" class="visual" type="box"
+                pos="0 0 0" size="0.090 0.007 0.062" material="mat_plush_cushion"/>
+          <geom name="plush_side_cushion_col" class="collision" type="box"
+                pos="0 0 0" size="0.090 0.007 0.062" mass="0.04"
+                solref="0.030 1" solimp="0.80 0.92 0.003" friction="0.55 0.02 0.005"
+                rgba="0.90 0.80 0.15 0.55"/>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <contact>
+    <exclude name="root_robot_exclude" body1="plush_obstacle_contact_bench_root" body2="robot_bumper_chassis"/>
+    <exclude name="root_plush_core_exclude" body1="plush_obstacle_contact_bench_root" body2="plush_core"/>
+    <exclude name="front_side_cushion_exclude" body1="plush_front_cushion" body2="plush_side_cushion"/>
+  </contact>
+
+  <actuator>
+    <velocity name="chassis_drive_vel" joint="chassis_x_slide" kv="45.0"
+              ctrllimited="true" ctrlrange="-3.0 3.0" forcelimited="true" forcerange="-70 70"/>
+    <position name="chassis_lateral_servo" joint="chassis_y_slide" kp="280.0" kv="30.0"
+              ctrllimited="true" ctrlrange="-0.150 0.150" forcelimited="true" forcerange="-60 60"/>
+  </actuator>
+
+  <sensor>
+    <touch name="bumper_front_touch" site="bumper_front_touch_site"/>
+    <touch name="plush_cushion_touch" site="plush_cushion_touch_site"/>
+    <force name="plush_core_force" site="plush_core_site"/>
+  </sensor>
+</mujoco>

@@ -1,0 +1,357 @@
+extends RefCounted
+
+
+func run(t: TestHarness) -> void:
+	_test_catalog_loading_and_mjcf_hashes(t)
+	_test_tire_acquisition_nominal_and_hazards(t)
+	_test_plush_obstacle_nominal_and_wedge_stall(t)
+	_test_drivetrain_nominal_slip_and_tip_hazards(t)
+	_test_loopback_sidecar_url_guard(t)
+	_test_mujoco_bridge_robot_config_propagation_and_snapshots(t)
+	await _test_main_and_hud_soft_contact_integration(t)
+
+
+func _test_catalog_loading_and_mjcf_hashes(t: TestHarness) -> void:
+	var adapter := SoftContactSolverAdapter.new()
+	var ids := adapter.get_bench_ids()
+	t.assert_eq(ids.size(), 3, "soft-contact-benches.json provides 3 verified benches")
+	t.assert_contains(ids, "tire_acquisition_bench", "tire_acquisition_bench present")
+	t.assert_contains(ids, "plush_obstacle_contact_bench", "plush_obstacle_contact_bench present")
+	t.assert_contains(ids, "drivetrain_traction_curb_bench", "drivetrain_traction_curb_bench present")
+	t.assert_eq(adapter.get_mujoco_version(), "4.1.0", "MuJoCo version == 4.1.0")
+
+	for bid in ids:
+		var spec := adapter.get_bench_spec(bid)
+		t.assert_eq(str(spec.get("id", "")), bid, "%s spec id matches" % bid)
+		t.assert_gt(float(spec.get("effective_stiffness_n_per_m", 0.0)), 100.0, "%s positive stiffness" % bid)
+		t.assert_gt(float(spec.get("effective_damping_ns_per_m", 0.0)), 1.0, "%s positive damping" % bid)
+		t.assert_false(str(spec.get("xml_sha256", "")).is_empty(), "%s has xml_sha256" % bid)
+		var xml := adapter.get_bench_mjcf_xml(bid)
+		t.assert_true(xml.begins_with("<mujoco "), "%s MJCF XML starts cleanly" % bid)
+		t.assert_contains(xml, "<worldbody>", "%s MJCF XML contains <worldbody>" % bid)
+		t.assert_contains(xml, "<actuator>", "%s MJCF XML contains <actuator>" % bid)
+		t.assert_contains(xml, "<sensor>", "%s MJCF XML contains <sensor>" % bid)
+		var load_res := adapter.load_bench(bid, {})
+		t.assert_true(bool(load_res.get("ok", false)), "load_bench('%s') succeeds" % bid)
+
+	var bad_load := adapter.load_bench("nonexistent_bench", {})
+	t.assert_false(bool(bad_load.get("ok", true)), "load_bench rejects unknown bench id")
+
+
+func _test_tire_acquisition_nominal_and_hazards(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	var cfg := RobotConfig.default_config(catalog)
+	var adapter := SoftContactSolverAdapter.new()
+	adapter.load_bench("tire_acquisition_bench", cfg.to_mujoco_params())
+
+	# 1. Nominal lift (8 N, centered, 54 mm gate) -> acquires & lifts cleanly with zero hazards
+	var nom := adapter.step_analytical({
+		"lift_force_n": 8.0,
+		"gate_force_n": 4.0,
+		"gate_stroke_mm": 54.0,
+		"lateral_offset_mm": 0.0,
+	}, 450)
+	t.assert_true(bool(nom.get("all_finite", false)), "tire nominal all_finite == true")
+	t.assert_gt(float(nom.get("displacement_mm", 0.0)), 12.0, "tire nominal lifts > 12 mm")
+	t.assert_gt(float(nom.get("contact_force_n", 0.0)), 0.5, "tire nominal produces positive contact force")
+	t.assert_gt(float(nom.get("compression_mm", 0.0)), 0.0, "tire nominal produces elastomer compression")
+	t.assert_eq((nom.get("active_hazards", []) as Array).size(), 0, "tire nominal raises zero hazards")
+
+	# 2. Underpowered lift (0.4 N) -> mujoco_lift_stall
+	adapter.reset_bench()
+	var stall := adapter.step_analytical({
+		"lift_force_n": 0.4,
+		"gate_force_n": 4.0,
+		"gate_stroke_mm": 54.0,
+		"lateral_offset_mm": 0.0,
+	}, 450)
+	t.assert_true(bool(stall.get("all_finite", false)), "tire stall all_finite == true")
+	t.assert_contains(stall.get("active_hazards", []), "mujoco_lift_stall", "0.4 N lift triggers mujoco_lift_stall")
+	t.assert_lt(float(stall.get("displacement_mm", 99.0)), 5.0, "0.4 N stall fails to lift tire")
+
+	# 3. Excessive gate pinch (28 N) -> mujoco_gate_pinch_jam
+	adapter.reset_bench()
+	var pinch := adapter.step_analytical({
+		"lift_force_n": 8.0,
+		"gate_force_n": 28.0,
+		"gate_stroke_mm": 54.0,
+		"lateral_offset_mm": 0.0,
+	}, 450)
+	t.assert_true(bool(pinch.get("all_finite", false)), "tire pinch all_finite == true")
+	t.assert_contains(pinch.get("active_hazards", []), "mujoco_gate_pinch_jam", "28 N gate pinch triggers mujoco_gate_pinch_jam")
+	t.assert_gt(float(pinch.get("peak_force_n", 0.0)), 15.0, "28 N pinch peak_force_n exceeds 15 N")
+
+	# 4. Extreme lateral offset (35 mm) -> mujoco_tire_drop
+	adapter.reset_bench()
+	var drop := adapter.step_analytical({
+		"lift_force_n": 8.0,
+		"gate_force_n": 4.0,
+		"gate_stroke_mm": 54.0,
+		"lateral_offset_mm": 35.0,
+	}, 450)
+	t.assert_true(bool(drop.get("all_finite", false)), "tire drop all_finite == true")
+	t.assert_contains(drop.get("active_hazards", []), "mujoco_tire_drop", "35 mm offset triggers mujoco_tire_drop")
+
+	# Reset clears hazards cleanly
+	var rst := adapter.reset_bench()
+	t.assert_eq((rst.get("active_hazards", ["x"]) as Array).size(), 0, "reset_bench clears tire hazards")
+	t.assert_near(float(rst.get("peak_force_n", 1.0)), 0.0, 1e-6, "reset_bench clears peak_force_n")
+
+	# Non-finite command rejected cleanly
+	var nan_res := adapter.step_analytical({"lift_force_n": NAN}, 25)
+	t.assert_false(bool(nan_res.get("ok", true)), "NaN lift_force_n rejected cleanly")
+
+
+func _test_plush_obstacle_nominal_and_wedge_stall(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	var cfg := RobotConfig.default_config(catalog)
+	var adapter := SoftContactSolverAdapter.new()
+	adapter.load_bench("plush_obstacle_contact_bench", cfg.to_mujoco_params())
+
+	# Nominal gentle nudge (0.25 m/s) -> deflects cleanly with zero stall
+	var nom := adapter.step_analytical({
+		"approach_speed_m_s": 0.25,
+		"lateral_offset_mm": 15.0,
+	}, 350)
+	t.assert_true(bool(nom.get("all_finite", false)), "plush nominal all_finite == true")
+	t.assert_gt(float(nom.get("displacement_mm", 0.0)), 5.0, "plush nominal deflects > 5 mm")
+	t.assert_gt(float(nom.get("compression_mm", 0.0)), 0.1, "plush nominal compresses cushion")
+	t.assert_lt(float(nom.get("peak_force_n", 99.0)), 18.0, "plush nominal peak force < 18 N")
+	t.assert_eq((nom.get("active_hazards", []) as Array).size(), 0, "plush nominal raises zero hazards")
+
+	# High-speed off-center slam (1.0 m/s, 45 mm) -> mujoco_plush_wedge_stall
+	adapter.reset_bench()
+	var slam := adapter.step_analytical({
+		"approach_speed_m_s": 1.0,
+		"lateral_offset_mm": 45.0,
+	}, 350)
+	t.assert_true(bool(slam.get("all_finite", false)), "plush slam all_finite == true")
+	t.assert_contains(slam.get("active_hazards", []), "mujoco_plush_wedge_stall", "1.0 m/s slam triggers mujoco_plush_wedge_stall")
+	t.assert_gt(float(slam.get("peak_force_n", 0.0)), 18.0, "plush slam peak_force_n > 18 N")
+	t.assert_gt(float(slam.get("yaw_kick_deg", 0.0)), 5.0, "plush slam generates significant yaw_kick_deg")
+
+	var rst := adapter.reset_bench()
+	t.assert_eq((rst.get("active_hazards", ["x"]) as Array).size(), 0, "reset_bench clears plush hazards")
+
+
+func _test_drivetrain_nominal_slip_and_tip_hazards(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	var cfg := RobotConfig.default_config(catalog)
+	var adapter := SoftContactSolverAdapter.new()
+	adapter.load_bench("drivetrain_traction_curb_bench", cfg.to_mujoco_params())
+
+	# Nominal acceleration (0.30 m/s, mu=0.35, curb=0)
+	var nom := adapter.step_analytical({
+		"approach_speed_m_s": 0.30,
+		"surface_mu": 0.35,
+		"curb_height_mm": 0.0,
+	}, 450)
+	t.assert_true(bool(nom.get("all_finite", false)), "drivetrain nominal all_finite == true")
+	t.assert_gt(float(nom.get("displacement_mm", 0.0)), 40.0, "drivetrain nominal drives forward > 40 mm")
+	t.assert_lt(float(nom.get("slip_ratio", 1.0)), 0.35, "drivetrain nominal slip_ratio < 0.35")
+	t.assert_lt(float(nom.get("tip_deg", 90.0)), 5.0, "drivetrain nominal tip_deg < 5 deg")
+	t.assert_eq((nom.get("active_hazards", []) as Array).size(), 0, "drivetrain nominal raises zero hazards")
+
+	# Max torque on low traction (mu=0.25) -> mujoco_wheel_slip_limit
+	adapter.reset_bench()
+	var slip := adapter.step_analytical({
+		"approach_speed_m_s": 1.20,
+		"surface_mu": 0.25,
+		"curb_height_mm": 0.0,
+		"max_torque_mode": true,
+	}, 450)
+	t.assert_true(bool(slip.get("all_finite", false)), "drivetrain slip all_finite == true")
+	t.assert_contains(slip.get("active_hazards", []), "mujoco_wheel_slip_limit", "mu=0.25 max torque triggers mujoco_wheel_slip_limit")
+	t.assert_gt(float(slip.get("slip_ratio", 0.0)), 0.35, "slip_ratio > 0.35 on low traction max torque")
+
+	# Hard curb impact (25.4 mm divider edge at 0.95 m/s) -> mujoco_chassis_tip_risk
+	adapter.reset_bench()
+	var tip := adapter.step_analytical({
+		"approach_speed_m_s": 0.95,
+		"surface_mu": 0.55,
+		"curb_height_mm": 25.4,
+	}, 450)
+	t.assert_true(bool(tip.get("all_finite", false)), "drivetrain tip all_finite == true")
+	t.assert_contains(tip.get("active_hazards", []), "mujoco_chassis_tip_risk", "hard curb impact triggers mujoco_chassis_tip_risk")
+	t.assert_gt(float(tip.get("tip_deg", 0.0)), 4.0, "hard curb impact tilts chassis")
+
+
+func _test_loopback_sidecar_url_guard(t: TestHarness) -> void:
+	var bridge := MuJoCoBridge.new()
+	t.assert_eq(bridge.get_sidecar_url(), "http://127.0.0.1:8765", "default sidecar URL is loopback")
+
+	for bad_url in [
+		"",
+		"http://example.com:8765",
+		"https://evil.example.com/step",
+		"http://127.0.0.1@evil.com:8765",
+		"http://localhost.evil.com:8765",
+		"http://127.0.0.1\\@evil.com:8765",
+		"http://0.0.0.0:8765",
+		"http://192.168.1.25:8765",
+		"ftp://127.0.0.1:8765",
+		"http://127.0.0.1:99999",
+		"http://[::1]evil.com:8765",
+		"http://127.0.0.1:8765?q=1",
+		"http://127.0.0.1:8765#frag",
+	]:
+		var res := bridge.set_sidecar_url(bad_url)
+		t.assert_false(bool(res.get("ok", true)), "rejects non-loopback URL: %s" % bad_url)
+		t.assert_eq(bridge.get_sidecar_url(), "http://127.0.0.1:8765", "preserves loopback default after rejecting %s" % bad_url)
+
+	for good_url in [
+		"http://127.0.0.1:8765",
+		"http://localhost:8765",
+		"http://[::1]:8765",
+	]:
+		var res := bridge.set_sidecar_url(good_url)
+		t.assert_true(bool(res.get("ok", false)), "accepts valid loopback URL: %s" % good_url)
+		t.assert_eq(bridge.get_sidecar_url(), good_url, "updates sidecar URL to %s" % good_url)
+
+	bridge.free()
+
+
+func _test_mujoco_bridge_robot_config_propagation_and_snapshots(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	var cfg := RobotConfig.default_config(catalog)
+	var bridge := MuJoCoBridge.new()
+	if t.tree != null:
+		t.tree.root.add_child(bridge)
+
+	# Boot state: worker strictly lazy (unstarted)
+	var st0 := bridge.get_state()
+	t.assert_false(bool(st0.get("worker_started", true)), "MuJoCoBridge worker_started == false at boot")
+	t.assert_eq(str(st0.get("backend", "")), "analytical_fallback", "default backend in headless is analytical_fallback")
+
+	# Backend validation
+	t.assert_true(bool(bridge.set_backend("wasm_worker").get("ok", false)), "set_backend('wasm_worker') accepted")
+	t.assert_true(bool(bridge.set_backend("local_sidecar").get("ok", false)), "set_backend('local_sidecar') accepted")
+	t.assert_true(bool(bridge.set_backend("analytical_fallback").get("ok", false)), "set_backend('analytical_fallback') accepted")
+	t.assert_false(bool(bridge.set_backend("remote_cloud_gpu").get("ok", true)), "invalid backend rejected")
+
+	# Open drivetrain bench with default Pololu #4754 config
+	bridge.open_bench("drivetrain_traction_curb_bench", cfg)
+	var p0: Dictionary = bridge.get_state().get("robot_params", {})
+	t.assert_near(float(p0.get("motor_stall_torque_nm", 0.0)), 27.0 * 0.0980665, 1e-3, "default stall torque propagated")
+	t.assert_near(float(p0.get("total_mass_kg", 0.0)), cfg.get_total_mass_kg(), 1e-3, "default mass propagated")
+
+	# Swap motor/wheel/mass -> updated bench parameters reflected & change dynamics
+	cfg.apply_patch({
+		"motor_id": "high_torque_100to1",
+		"wheel_id": "60mm_high_grip",
+		"chassis_mass_kg": 0.65,
+	})
+	bridge.open_bench("drivetrain_traction_curb_bench", cfg)
+	var p1: Dictionary = bridge.get_state().get("robot_params", {})
+	t.assert_eq(str(p1.get("motor_id", "")), "high_torque_100to1", "swapped motor_id propagated to MuJoCoBridge")
+	t.assert_near(float(p1.get("motor_stall_torque_nm", 0.0)), 38.0 * 0.0980665, 1e-3, "100:1 torque propagated")
+	t.assert_near(float(p1.get("surface_mu", 0.0)), 0.55, 1e-3, "60mm_high_grip mu=0.55 propagated")
+	t.assert_gt(float(p1.get("total_mass_kg", 0.0)), 1.60, "increased chassis mass propagated")
+
+	# External WASM snapshot ingestion & non-finite guard
+	bridge.open_bench("tire_acquisition_bench", cfg)
+	var snap_ok := bridge.ingest_external_snapshot({
+		"backend": "wasm_worker",
+		"mujoco_version": "4.1.0",
+		"bench_id": "tire_acquisition_bench",
+		"contact_force_n": 6.4,
+		"peak_force_n": 29.1,
+		"compression_mm": 5.8,
+		"displacement_mm": 54.1,
+		"active_hazards": ["mujoco_gate_pinch_jam"],
+		"all_finite": true,
+	})
+	t.assert_true(bool(snap_ok.get("ok", false)), "valid external WASM snapshot ingested")
+	t.assert_true(bridge.worker_started, "worker_started becomes true after WASM snapshot")
+	t.assert_contains(bridge.get_state().get("active_hazards", []), "mujoco_gate_pinch_jam", "external hazard ingested")
+
+	var snap_bad := bridge.ingest_external_snapshot({
+		"backend": "wasm_worker",
+		"bench_id": "tire_acquisition_bench",
+		"peak_force_n": NAN,
+		"all_finite": false,
+	})
+	t.assert_false(bool(snap_bad.get("ok", true)), "non-finite external snapshot rejected")
+	t.assert_near(float(bridge.get_state().get("peak_force_n", 0.0)), 29.1, 1e-3, "rejected snapshot preserves previous peak_force_n")
+
+	bridge.reset_bench()
+	t.assert_eq((bridge.get_state().get("active_hazards", ["x"]) as Array).size(), 0, "reset_bench clears ingested hazard")
+
+	if bridge.get_parent() != null:
+		bridge.get_parent().remove_child(bridge)
+	bridge.free()
+
+
+func _test_main_and_hud_soft_contact_integration(t: TestHarness) -> void:
+	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	t.assert_not_null(packed, "scenes/main.tscn loads")
+	if packed == null:
+		return
+
+	var main := packed.instantiate()
+	t.tree.root.add_child(main)
+	await t.tree.physics_frame
+
+	var d0: Dictionary = main.get_diagnostics()
+	t.assert_true(bool(d0.get("soft_contact_slot_ready", false)), "soft_contact_slot_ready == true")
+	var sc0: Dictionary = d0.get("soft_contact_state", {})
+	t.assert_false(bool(sc0.get("worker_started", true)), "boot worker_started == false")
+
+	# Swap parts on Main -> propagates to MuJoCoBridge
+	main.apply_robot_patch({"motor_id": "high_torque_100to1", "wheel_id": "60mm_high_grip"})
+	var d_swapped: Dictionary = main.get_diagnostics()
+	var sc_params: Dictionary = (d_swapped.get("soft_contact_state", {}) as Dictionary).get("robot_params", {})
+	t.assert_eq(str(sc_params.get("motor_id", "")), "high_torque_100to1", "Main.apply_robot_patch propagates motor_id to MuJoCoBridge")
+
+	# Open & step via Main / JS bridge dispatcher
+	var open_r: Variant = main.invoke_bridge_method("openSoftContactBench", ["plush_obstacle_contact_bench"])
+	t.assert_true(bool((open_r as Dictionary).get("ok", false)), "bridge openSoftContactBench succeeds")
+	var step_r: Variant = main.invoke_bridge_method("stepSoftContactBench", [{"approach_speed_m_s": 1.0, "lateral_offset_mm": 45.0}, 350])
+	t.assert_true(bool((step_r as Dictionary).get("ok", false)), "bridge stepSoftContactBench succeeds")
+	t.assert_contains((step_r as Dictionary).get("active_hazards", []), "mujoco_plush_wedge_stall", "bridge step triggers plush wedge stall")
+
+	var rst_r: Variant = main.invoke_bridge_method("resetSoftContactBench", [])
+	t.assert_true(bool((rst_r as Dictionary).get("ok", false)), "bridge resetSoftContactBench succeeds")
+	t.assert_eq(((rst_r as Dictionary).get("active_hazards", ["x"]) as Array).size(), 0, "bridge reset clears active hazards")
+
+	var url_bad: Variant = main.invoke_bridge_method("setSoftContactSidecarUrl", ["http://example.com:8765"])
+	t.assert_false(bool((url_bad as Dictionary).get("ok", true)), "bridge rejects non-loopback sidecar URL")
+
+	# HUD Soft-Contact controls wired inside SoftContactBenchSlot
+	var hud := main.get_node_or_null("HudLayer") as HudController
+	t.assert_not_null(hud, "HudLayer present")
+	if hud != null:
+		main.apply_preset("soft_contact_bench")
+		var bench_opt := hud.find_child("SoftBenchSelectOption", true, false) as OptionButton
+		var backend_opt := hud.find_child("SoftBenchBackendOption", true, false) as OptionButton
+		var step_btn := hud.find_child("SoftBenchStepBtn", true, false) as Button
+		var overload_btn := hud.find_child("SoftBenchOverloadBtn", true, false) as Button
+		var reset_btn := hud.find_child("SoftBenchResetBtn", true, false) as Button
+		var hazard_banner := hud.find_child("SoftBenchHazardBanner", true, false) as PanelContainer
+		t.assert_not_null(bench_opt, "SoftBenchSelectOption present in HUD")
+		t.assert_not_null(backend_opt, "SoftBenchBackendOption present in HUD")
+		t.assert_not_null(step_btn, "SoftBenchStepBtn present in HUD")
+		t.assert_not_null(overload_btn, "SoftBenchOverloadBtn present in HUD")
+		t.assert_not_null(reset_btn, "SoftBenchResetBtn present in HUD")
+		t.assert_not_null(hazard_banner, "SoftBenchHazardBanner present in HUD")
+		if overload_btn != null and hazard_banner != null and reset_btn != null:
+			overload_btn.pressed.emit()
+			t.assert_true(hazard_banner.visible, "SoftBenchOverloadBtn triggers visible red hazard banner")
+			reset_btn.pressed.emit()
+			t.assert_false(hazard_banner.visible, "SoftBenchResetBtn clears hazard banner")
+
+		# Verify mobile portrait touch panels do not overlap horizontally at 430x932
+		hud.set_touch_controls_forced(true)
+		hud.apply_responsive_mobile_layout(Vector2(430.0, 932.0))
+		await t.tree.process_frame
+		var dpad := hud.find_child("MobileDpadPanel", true, false) as PanelContainer
+		var act := hud.find_child("MobileActionPanel", true, false) as PanelContainer
+		if dpad != null and act != null:
+			t.assert_lt(dpad.offset_right, 430.0 + act.offset_left, "MobileDpadPanel & MobileActionPanel do not overlap at 430x932")
+		hud.set_touch_controls_forced(false)
+
+	t.tree.root.remove_child(main)
+	main.free()
+	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	t.assert_eq(int(end_orphans), int(base_orphans), "Main + MuJoCoBridge + SoftBench HUD leaks zero orphan nodes")

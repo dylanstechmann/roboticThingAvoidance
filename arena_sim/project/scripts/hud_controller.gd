@@ -82,6 +82,28 @@ const CALIPER_CHECKLIST_ITEMS: Array[String] = [
 	"Re-weigh completed robot and measure plywood tire friction mu before physical RL deployment.",
 ]
 
+const SOFT_BENCH_DEFS: Array[Dictionary] = [
+	{"id": "tire_acquisition_bench", "label": "Tire Acquisition (Forks + 54mm Gate)"},
+	{"id": "plush_obstacle_contact_bench", "label": "Plush Obstacle Corridor Contact"},
+	{"id": "drivetrain_traction_curb_bench", "label": "Pololu #4754 Drivetrain & Curb"},
+]
+
+const SOFT_BACKEND_DEFS: Array[Dictionary] = [
+	{"id": "analytical_fallback", "label": "Analytical Kelvin-Voigt (Fallback)"},
+	{"id": "wasm_worker", "label": "MuJoCo 4.1.0 WASM Worker (Web Lazy)"},
+	{"id": "local_sidecar", "label": "Local Python Sidecar (Loopback)"},
+]
+
+const SOFT_CMD_DEFS: Array[Dictionary] = [
+	{"key": "lift_force_n", "label": "Lift Force (N)", "min": 0.0, "max": 40.0, "step": 0.1, "def": 8.0},
+	{"key": "gate_force_n", "label": "Gate Force (N)", "min": 0.0, "max": 40.0, "step": 0.2, "def": 4.0},
+	{"key": "gate_stroke_mm", "label": "Gate Stroke (mm)", "min": 0.0, "max": 80.0, "step": 0.5, "def": 54.0},
+	{"key": "lateral_offset_mm", "label": "Lateral Offset (mm)", "min": -50.0, "max": 50.0, "step": 0.5, "def": 0.0},
+	{"key": "approach_speed_m_s", "label": "Approach Speed (m/s)", "min": 0.0, "max": 2.5, "step": 0.05, "def": 0.30},
+	{"key": "surface_mu", "label": "Surface Traction (mu)", "min": 0.05, "max": 1.20, "step": 0.05, "def": 0.35},
+	{"key": "curb_height_mm", "label": "Curb Height (mm)", "min": 0.0, "max": 40.0, "step": 0.5, "def": 0.0},
+]
+
 # High-contrast Pit-Wall Aerospace Engineering Palette
 const COL_BG_DARK := Color(0.05, 0.08, 0.12, 0.92)
 const COL_BG_CARD := Color(0.09, 0.13, 0.19, 0.94)
@@ -214,9 +236,23 @@ var _build_size_l_spin: SpinBox = null
 var _build_size_w_spin: SpinBox = null
 var _lbl_build_warnings: RichTextLabel = null
 
-# Soft-Contact Bench slot (Task 8 integration point)
+# Soft-Contact Bench slot (Task 8 MuJoCoBridge & interactive drawer)
 var _soft_contact_slot: VBoxContainer = null
 var _soft_contact_placeholder_lbl: RichTextLabel = null
+var _soft_bench_opt: OptionButton = null
+var _soft_backend_opt: OptionButton = null
+var _soft_sidecar_edit: LineEdit = null
+var _soft_sidecar_btn: Button = null
+var _soft_cmd_sliders: Dictionary = {}
+var _soft_cmd_spins: Dictionary = {}
+var _soft_chk_max_torque: CheckBox = null
+var _soft_step_btn: Button = null
+var _soft_overload_btn: Button = null
+var _soft_reset_btn: Button = null
+var _soft_hazard_banner: PanelContainer = null
+var _soft_hazard_lbl: Label = null
+var _soft_readout_lbl: RichTextLabel = null
+var _last_synced_soft_bench_id: String = ""
 
 # Save / RL / Telemetry controls
 var _json_text_edit: TextEdit = null
@@ -375,6 +411,19 @@ func set_soft_contact_slot_content(custom_panel: Control) -> void:
 		_soft_contact_slot.remove_child(ch)
 		ch.free()
 	_soft_contact_placeholder_lbl = null
+	_soft_bench_opt = null
+	_soft_backend_opt = null
+	_soft_sidecar_edit = null
+	_soft_sidecar_btn = null
+	_soft_cmd_sliders.clear()
+	_soft_cmd_spins.clear()
+	_soft_chk_max_torque = null
+	_soft_step_btn = null
+	_soft_overload_btn = null
+	_soft_reset_btn = null
+	_soft_hazard_banner = null
+	_soft_hazard_lbl = null
+	_soft_readout_lbl = null
 	if custom_panel != null:
 		_soft_contact_slot.add_child(custom_panel)
 
@@ -457,32 +506,32 @@ func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bo
 
 	if use_portrait:
 		if _mobile_dpad_panel != null:
-			_mobile_dpad_panel.offset_left = 18.0
-			_mobile_dpad_panel.offset_right = 318.0
-			_mobile_dpad_panel.offset_top = -352.0
+			_mobile_dpad_panel.offset_left = 12.0
+			_mobile_dpad_panel.offset_right = 192.0
+			_mobile_dpad_panel.offset_top = -236.0
 			_mobile_dpad_panel.offset_bottom = -52.0
 		if _mobile_dpad_grid != null:
-			_mobile_dpad_grid.add_theme_constant_override("h_separation", 8)
-			_mobile_dpad_grid.add_theme_constant_override("v_separation", 8)
+			_mobile_dpad_grid.add_theme_constant_override("h_separation", 4)
+			_mobile_dpad_grid.add_theme_constant_override("v_separation", 4)
 		for cell in _mobile_dpad_cells:
 			if cell != null:
-				cell.custom_minimum_size = Vector2(88.0, 88.0)
+				cell.custom_minimum_size = Vector2(52.0, 52.0)
 		for dbtn in _mobile_dpad_buttons:
 			if dbtn != null:
-				dbtn.add_theme_font_size_override("font_size", 26)
+				dbtn.add_theme_font_size_override("font_size", 18)
 
 		if _mobile_act_panel != null:
-			_mobile_act_panel.offset_left = -312.0
-			_mobile_act_panel.offset_right = -18.0
-			_mobile_act_panel.offset_top = -318.0
+			_mobile_act_panel.offset_left = -204.0
+			_mobile_act_panel.offset_right = -12.0
+			_mobile_act_panel.offset_top = -236.0
 			_mobile_act_panel.offset_bottom = -52.0
 		if _mobile_act_grid != null:
-			_mobile_act_grid.add_theme_constant_override("h_separation", 8)
-			_mobile_act_grid.add_theme_constant_override("v_separation", 8)
+			_mobile_act_grid.add_theme_constant_override("h_separation", 6)
+			_mobile_act_grid.add_theme_constant_override("v_separation", 6)
 		for abtn in _mobile_act_buttons:
 			if abtn != null:
-				abtn.custom_minimum_size = Vector2(132.0, 74.0)
-				abtn.add_theme_font_size_override("font_size", 20)
+				abtn.custom_minimum_size = Vector2(84.0, 52.0)
+				abtn.add_theme_font_size_override("font_size", 15)
 	else:
 		if _mobile_dpad_panel != null:
 			_mobile_dpad_panel.offset_left = 16.0
@@ -1239,9 +1288,117 @@ func _build_soft_contact_tab(parent: Control) -> void:
 	_soft_contact_slot.add_theme_constant_override("separation", 8)
 	page.add_child(_soft_contact_slot)
 
-	var card := _make_section_card(_soft_contact_slot, "MuJoCo 4.1.0 Soft-Contact Focus Benches")
-	_soft_contact_placeholder_lbl = _make_rich_label("SoftContactSlotStatusLabel", 220.0)
-	card.add_child(_soft_contact_placeholder_lbl)
+	var cfg_card := _make_section_card(_soft_contact_slot, "MuJoCo 4.1.0 Soft-Contact Focus Benches")
+	_soft_bench_opt = _add_labeled_option(cfg_card, "Focus Bench", "SoftBenchSelectOption")
+	for bdef in SOFT_BENCH_DEFS:
+		_soft_bench_opt.add_item(str(bdef["label"]))
+	_soft_bench_opt.item_selected.connect(_on_soft_bench_selected)
+
+	_soft_backend_opt = _add_labeled_option(cfg_card, "Solver Backend", "SoftBenchBackendOption")
+	for bkdef in SOFT_BACKEND_DEFS:
+		_soft_backend_opt.add_item(str(bkdef["label"]))
+	_soft_backend_opt.item_selected.connect(_on_soft_backend_selected)
+
+	var url_row := HBoxContainer.new()
+	url_row.add_theme_constant_override("separation", 6)
+	cfg_card.add_child(url_row)
+	var url_lbl := _make_label("Sidecar:", COL_MUTED, 12)
+	url_lbl.custom_minimum_size = Vector2(62.0, 0.0)
+	url_row.add_child(url_lbl)
+	_soft_sidecar_edit = LineEdit.new()
+	_soft_sidecar_edit.name = "SoftBenchSidecarEdit"
+	_soft_sidecar_edit.text = SoftContactSolverAdapter.DEFAULT_SIDECAR_URL
+	_soft_sidecar_edit.placeholder_text = "http://127.0.0.1:8765"
+	_soft_sidecar_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_soft_sidecar_edit.add_theme_font_size_override("font_size", 11)
+	url_row.add_child(_soft_sidecar_edit)
+	_soft_sidecar_btn = _make_chip_button("Set URL", "SoftBenchSidecarBtn", COL_CYAN, false)
+	_soft_sidecar_btn.pressed.connect(_on_soft_sidecar_apply_pressed)
+	url_row.add_child(_soft_sidecar_btn)
+
+	_soft_hazard_banner = PanelContainer.new()
+	_soft_hazard_banner.name = "SoftBenchHazardBanner"
+	_soft_hazard_banner.visible = false
+	_soft_hazard_banner.add_theme_stylebox_override("panel", _make_panel_style(Color(0.32, 0.05, 0.06, 0.96), COL_RED, 6, 2, 8, 6))
+	_soft_contact_slot.add_child(_soft_hazard_banner)
+	_soft_hazard_lbl = _make_label("HAZARD DETECTED", Color(1.0, 0.85, 0.85), 12)
+	_soft_hazard_lbl.name = "SoftBenchHazardLabel"
+	_soft_hazard_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_soft_hazard_banner.add_child(_soft_hazard_lbl)
+
+	var cmd_card := _make_section_card(_soft_contact_slot, "Unclamped Commands & Sweep Controls")
+	_soft_cmd_sliders.clear()
+	_soft_cmd_spins.clear()
+	for pdef in SOFT_CMD_DEFS:
+		var key := str(pdef["key"])
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		cmd_card.add_child(row)
+
+		var plbl := _make_label(str(pdef["label"]), COL_MUTED, 11)
+		plbl.custom_minimum_size = Vector2(126.0, 0.0)
+		row.add_child(plbl)
+
+		var sl := HSlider.new()
+		sl.name = "SoftBenchSlider_%s" % key
+		sl.min_value = float(pdef["min"])
+		sl.max_value = float(pdef["max"])
+		sl.step = float(pdef["step"])
+		sl.value = float(pdef["def"])
+		sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(sl)
+
+		var sb := _make_spinbox(float(pdef["min"]), float(pdef["max"]), float(pdef["step"]), float(pdef["def"]), "SoftBenchSpin_%s" % key)
+		sb.allow_greater = true
+		if key == "lateral_offset_mm":
+			sb.allow_lesser = true
+		sb.custom_minimum_size = Vector2(72.0, 24.0)
+		row.add_child(sb)
+
+		sl.value_changed.connect(func(v: float) -> void:
+			if _syncing_ui:
+				return
+			sb.set_value_no_signal(v)
+		)
+		sb.value_changed.connect(func(v: float) -> void:
+			if _syncing_ui:
+				return
+			sl.set_value_no_signal(clampf(v, sl.min_value, sl.max_value))
+		)
+
+		_soft_cmd_sliders[key] = sl
+		_soft_cmd_spins[key] = sb
+
+	_soft_chk_max_torque = CheckBox.new()
+	_soft_chk_max_torque.name = "SoftBenchMaxTorqueCheck"
+	_soft_chk_max_torque.text = "Max Motor Torque Mode (Low-Traction Wheel Slip Test)"
+	_soft_chk_max_torque.focus_mode = Control.FOCUS_NONE
+	_soft_chk_max_torque.add_theme_font_size_override("font_size", 11)
+	cmd_card.add_child(_soft_chk_max_torque)
+
+	var act_row := HFlowContainer.new()
+	act_row.add_theme_constant_override("h_separation", 6)
+	act_row.add_theme_constant_override("v_separation", 4)
+	cmd_card.add_child(act_row)
+
+	_soft_step_btn = _make_chip_button("Step (200)", "SoftBenchStepBtn", COL_EMERALD, false)
+	_soft_step_btn.pressed.connect(_on_soft_step_pressed)
+	act_row.add_child(_soft_step_btn)
+
+	_soft_overload_btn = _make_chip_button("Overload Test", "SoftBenchOverloadBtn", COL_RED, false)
+	_soft_overload_btn.pressed.connect(_on_soft_overload_pressed)
+	act_row.add_child(_soft_overload_btn)
+
+	_soft_reset_btn = _make_chip_button("Reset", "SoftBenchResetBtn", COL_BORDER, false)
+	_soft_reset_btn.pressed.connect(_on_soft_reset_pressed)
+	act_row.add_child(_soft_reset_btn)
+
+	var out_card := _make_section_card(_soft_contact_slot, "Live Soft-Contact Readouts & RobotConfig Projection")
+	_soft_readout_lbl = _make_rich_label("SoftBenchReadoutLabel", 98.0)
+	out_card.add_child(_soft_readout_lbl)
+
+	_soft_contact_placeholder_lbl = _make_rich_label("SoftContactSlotStatusLabel", 140.0)
+	out_card.add_child(_soft_contact_placeholder_lbl)
 
 
 func _build_save_rl_tab(parent: Control) -> void:
@@ -1782,34 +1939,197 @@ func _refresh_build_tab(diag: Dictionary) -> void:
 
 
 func _refresh_soft_contact_slot(diag: Dictionary) -> void:
-	if _soft_contact_placeholder_lbl == null:
+	var sc: Dictionary = diag.get("soft_contact_state", {})
+	var mp: Dictionary = sc.get("robot_params", diag.get("mujoco_params", {}))
+	var bench_id := str(sc.get("bench_id", "tire_acquisition_bench"))
+	var backend := str(sc.get("backend", "analytical_fallback"))
+	var pref_backend := str(sc.get("preferred_backend", backend))
+
+	if _soft_bench_opt != null:
+		for i in range(SOFT_BENCH_DEFS.size()):
+			if str(SOFT_BENCH_DEFS[i]["id"]) == bench_id:
+				if _soft_bench_opt.selected != i:
+					_soft_bench_opt.select(i)
+				break
+
+	if _soft_backend_opt != null:
+		for i in range(SOFT_BACKEND_DEFS.size()):
+			if str(SOFT_BACKEND_DEFS[i]["id"]) == pref_backend:
+				if _soft_backend_opt.selected != i:
+					_soft_backend_opt.select(i)
+				break
+
+	if _soft_sidecar_edit != null and not _soft_sidecar_edit.has_focus():
+		var surl := str(sc.get("sidecar_url", SoftContactSolverAdapter.DEFAULT_SIDECAR_URL))
+		if _soft_sidecar_edit.text != surl:
+			_soft_sidecar_edit.text = surl
+
+	if bench_id != _last_synced_soft_bench_id:
+		_last_synced_soft_bench_id = bench_id
+		var cmd_init: Dictionary = sc.get("current_cmd", {})
+		_apply_soft_cmd_to_controls(cmd_init)
+
+	var hazards: Array = sc.get("active_hazards", [])
+	if _soft_hazard_banner != null and _soft_hazard_lbl != null:
+		_soft_hazard_banner.visible = not hazards.is_empty()
+		if not hazards.is_empty():
+			var haz_names: PackedStringArray = []
+			for h in hazards:
+				haz_names.append(str(h))
+			_soft_hazard_lbl.text = "HAZARD FIRED: %s (peak=%.2f N, comp=%.2f mm, disp=%.2f mm)" % [
+				", ".join(haz_names),
+				float(sc.get("peak_force_n", 0.0)),
+				float(sc.get("compression_mm", 0.0)),
+				float(sc.get("displacement_mm", 0.0)),
+			]
+
+	if _soft_readout_lbl != null:
+		_soft_readout_lbl.text = (
+			"Bench: %s | t=%.3fs (steps=%d, contacts=%d, all_finite=%s)\n"
+			+ "Contact Force: %.2f N | Peak Force: %.2f N | Compression: %.2f mm\n"
+			+ "Displacement: %.2f mm | Yaw Kick: %.2f deg | Slip Ratio: %.3f | Tip: %.2f deg\n"
+			+ "Status: %s"
+		) % [
+			bench_id,
+			float(sc.get("sim_time_s", 0.0)),
+			int(sc.get("step_count", 0)),
+			int(sc.get("active_contacts", 0)),
+			"true" if bool(sc.get("all_finite", true)) else "FALSE",
+			float(sc.get("contact_force_n", 0.0)),
+			float(sc.get("peak_force_n", 0.0)),
+			float(sc.get("compression_mm", 0.0)),
+			float(sc.get("displacement_mm", 0.0)),
+			float(sc.get("yaw_kick_deg", 0.0)),
+			float(sc.get("slip_ratio", 0.0)),
+			float(sc.get("tip_deg", 0.0)),
+			str(sc.get("status_message", "Ready")),
+		]
+
+	if _soft_contact_placeholder_lbl != null:
+		var xml_sha := str(sc.get("xml_sha256", ""))
+		var sha_short := xml_sha.substr(0, 12) if xml_sha.length() > 12 else xml_sha
+		_soft_contact_placeholder_lbl.text = (
+			"Backend: %s | MuJoCo: %s | Worker Started: %s | SHA: %s\n"
+			+ "Active RobotConfig Projection (to_mujoco_params):\n"
+			+ "• Chassis: %s (%.3f x %.3f m) | Mass: %.3f kg\n"
+			+ "• Motor: %s (Stall: %.2f N*m, No-Load: %.2f rad/s)\n"
+			+ "• Wheel: %s (R=%.3f m, Track=%.3f m, mu=%.2f)\n"
+			+ "• Mechanism: %s (Pickup=%s, Gate=%.3f m)\n"
+			+ "Simulation only — verify on calibrated bench hardware before qualification."
+		) % [
+			backend,
+			str(sc.get("mujoco_version", "4.1.0")),
+			"true" if bool(sc.get("worker_started", false)) else "false (lazy)",
+			sha_short,
+			str(mp.get("chassis_id", "")),
+			float(mp.get("chassis_length_m", 0.254)),
+			float(mp.get("chassis_width_m", 0.254)),
+			float(mp.get("total_mass_kg", 1.33)),
+			str(mp.get("motor_id", "")),
+			float(mp.get("motor_stall_torque_nm", 2.65)),
+			float(mp.get("motor_no_load_omega_rad_s", 15.7)),
+			str(mp.get("wheel_id", "")),
+			float(mp.get("wheel_radius_m", 0.04)),
+			float(mp.get("track_m", 0.19)),
+			float(mp.get("surface_mu", 0.35)),
+			str(mp.get("mechanism_id", "")),
+			"YES" if bool(mp.get("has_pickup", true)) else "NO",
+			float(mp.get("gate_travel_m", 0.054)),
+		]
+
+
+func _collect_soft_cmd_from_controls() -> Dictionary:
+	var cmd := {}
+	for key in _soft_cmd_spins.keys():
+		var sb := _soft_cmd_spins[key] as SpinBox
+		if sb != null:
+			sb.apply()
+			cmd[str(key)] = sb.value
+	if _soft_chk_max_torque != null:
+		cmd["max_torque_mode"] = _soft_chk_max_torque.button_pressed
+	return cmd
+
+
+func _apply_soft_cmd_to_controls(cmd: Dictionary) -> void:
+	var prev := _syncing_ui
+	_syncing_ui = true
+	for key in _soft_cmd_spins.keys():
+		if not cmd.has(key):
+			continue
+		var v := float(cmd[key])
+		var sb := _soft_cmd_spins[key] as SpinBox
+		var sl := _soft_cmd_sliders.get(key, null) as HSlider
+		if sb != null:
+			sb.set_value_no_signal(v)
+		if sl != null:
+			sl.set_value_no_signal(clampf(v, sl.min_value, sl.max_value))
+	if _soft_chk_max_torque != null and cmd.has("max_torque_mode"):
+		_soft_chk_max_torque.set_pressed_no_signal(bool(cmd["max_torque_mode"]))
+	_syncing_ui = prev
+
+
+func _on_soft_bench_selected(idx: int) -> void:
+	if _syncing_ui or idx < 0 or idx >= SOFT_BENCH_DEFS.size():
 		return
-	var mp: Dictionary = diag.get("mujoco_params", {})
-	_soft_contact_placeholder_lbl.text = (
-		"Status: Slot ready for Task 8 (MuJoCoBridge / lazy @mujoco/mujoco@4.1.0 WASM worker).\n"
-		+ "Benches prepared: tire_acquisition_bench, plush_obstacle_contact_bench, drivetrain_traction_curb_bench.\n\n"
-		+ "Active RobotConfig Projection (to_mujoco_params):\n"
-		+ "• Chassis: %s (%.3f x %.3f m) | Mass: %.3f kg\n"
-		+ "• Motor: %s (Stall: %.2f N*m, No-Load: %.2f rad/s)\n"
-		+ "• Wheel: %s (R=%.3f m, Track=%.3f m, mu=%.2f)\n"
-		+ "• Mechanism: %s (Pickup=%s, Gate=%.3f m)\n"
-		+ "• Worker Started: false (lazy-loaded on bench activation)"
-	) % [
-		str(mp.get("chassis_id", "")),
-		float(mp.get("chassis_length_m", 0.254)),
-		float(mp.get("chassis_width_m", 0.254)),
-		float(mp.get("total_mass_kg", 1.33)),
-		str(mp.get("motor_id", "")),
-		float(mp.get("motor_stall_torque_nm", 2.65)),
-		float(mp.get("motor_no_load_omega_rad_s", 15.7)),
-		str(mp.get("wheel_id", "")),
-		float(mp.get("wheel_radius_m", 0.04)),
-		float(mp.get("track_m", 0.19)),
-		float(mp.get("surface_mu", 0.35)),
-		str(mp.get("mechanism_id", "")),
-		"YES" if bool(mp.get("has_pickup", true)) else "NO",
-		float(mp.get("gate_travel_m", 0.054)),
-	]
+	var bid := str(SOFT_BENCH_DEFS[idx]["id"])
+	_last_synced_soft_bench_id = ""
+	if _main != null and _main.has_method("open_soft_contact_bench"):
+		_main.call("open_soft_contact_bench", bid)
+
+
+func _on_soft_backend_selected(idx: int) -> void:
+	if _syncing_ui or idx < 0 or idx >= SOFT_BACKEND_DEFS.size():
+		return
+	var mode := str(SOFT_BACKEND_DEFS[idx]["id"])
+	if _main != null and _main.has_method("set_soft_contact_backend"):
+		_main.call("set_soft_contact_backend", mode)
+
+
+func _on_soft_sidecar_apply_pressed() -> void:
+	if _soft_sidecar_edit == null or _main == null or not _main.has_method("set_soft_contact_sidecar_url"):
+		return
+	var res: Dictionary = _main.call("set_soft_contact_sidecar_url", _soft_sidecar_edit.text)
+	if bool(res.get("ok", false)):
+		show_toast("Loopback sidecar URL updated.", false)
+	else:
+		show_toast("Rejected non-loopback sidecar URL (%s)." % str(res.get("error", "invalid")), true)
+
+
+func _on_soft_step_pressed() -> void:
+	if _main == null or not _main.has_method("step_soft_contact_bench"):
+		return
+	var cmd := _collect_soft_cmd_from_controls()
+	_main.call("step_soft_contact_bench", cmd, 200)
+
+
+func _on_soft_overload_pressed() -> void:
+	if _main == null:
+		return
+	var cur_bench := "tire_acquisition_bench"
+	if _soft_bench_opt != null and _soft_bench_opt.selected >= 0 and _soft_bench_opt.selected < SOFT_BENCH_DEFS.size():
+		cur_bench = str(SOFT_BENCH_DEFS[_soft_bench_opt.selected]["id"])
+	var cmd := {}
+	var substeps := 450
+	match cur_bench:
+		"tire_acquisition_bench":
+			cmd = {"lift_force_n": 8.0, "gate_force_n": 28.0, "gate_stroke_mm": 54.0, "lateral_offset_mm": 0.0}
+		"plush_obstacle_contact_bench":
+			cmd = {"approach_speed_m_s": 1.0, "lateral_offset_mm": 45.0}
+			substeps = 350
+		"drivetrain_traction_curb_bench":
+			cmd = {"approach_speed_m_s": 0.95, "surface_mu": 0.25, "curb_height_mm": 25.4, "max_torque_mode": true}
+	_apply_soft_cmd_to_controls(cmd)
+	if _main.has_method("reset_soft_contact_bench"):
+		_main.call("reset_soft_contact_bench")
+	if _main.has_method("step_soft_contact_bench"):
+		_main.call("step_soft_contact_bench", cmd, substeps)
+
+
+func _on_soft_reset_pressed() -> void:
+	if _main == null or not _main.has_method("reset_soft_contact_bench"):
+		return
+	_last_synced_soft_bench_id = ""
+	_main.call("reset_soft_contact_bench")
 
 
 func _refresh_save_rl_tab(diag: Dictionary) -> void:

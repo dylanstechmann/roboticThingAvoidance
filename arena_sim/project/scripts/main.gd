@@ -64,7 +64,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     activeDrawer: "",
     mobileTouchVisible: false,
     provenanceNotice: "",
-    softContactSlotReady: false,
+    softContactSlotReady: true,
+    softContactState: {},
     _applyState: function(state) {
       if (!state || typeof state !== "object") return;
       for (var k in state) {
@@ -116,7 +117,14 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     exportSaveJson: function() { return this._call("exportSaveJson", []); },
     importSaveJson: function(text) { return this._call("importSaveJson", [text]); },
     exportRunTelemetryJson: function() { return this._call("exportRunTelemetryJson", []); },
-    stepTicks: function(n) { return this._call("stepTicks", [n]); }
+    stepTicks: function(n) { return this._call("stepTicks", [n]); },
+    openSoftContactBench: function(benchId) { return this._call("openSoftContactBench", benchId !== undefined ? [benchId] : []); },
+    stepSoftContactBench: function(cmdObj, substeps) {
+      return arguments.length >= 2 ? this._call("stepSoftContactBench", [cmdObj || {}, substeps]) : this._call("stepSoftContactBench", [cmdObj || {}]);
+    },
+    resetSoftContactBench: function() { return this._call("resetSoftContactBench", []); },
+    setSoftContactBackend: function(mode) { return this._call("setSoftContactBackend", [mode]); },
+    setSoftContactSidecarUrl: function(url) { return this._call("setSoftContactSidecarUrl", [url]); }
   };
 })();
 """
@@ -127,6 +135,7 @@ var robot_rig: RobotRig3D = null
 var camera_rig: CameraRig = null
 var sensor_overlay: SensorOverlay3D = null
 var build_mode: BuildModeController = null
+var mujoco_bridge: MuJoCoBridge = null
 var hud: HudController = null
 
 var _catalog: ArenaCatalog = null
@@ -182,6 +191,7 @@ func _ready() -> void:
 	camera_rig = _ensure_child_node("CameraRig", CameraRig) as CameraRig
 	sensor_overlay = _ensure_child_node("SensorOverlay3D", SensorOverlay3D) as SensorOverlay3D
 	build_mode = _ensure_child_node("BuildModeController", BuildModeController) as BuildModeController
+	mujoco_bridge = _ensure_child_node("MuJoCoBridge", MuJoCoBridge) as MuJoCoBridge
 	hud = _ensure_child_node("HudLayer", HudController) as HudController
 
 	var preview_cam := get_node_or_null("PreviewCamera") as Camera3D
@@ -201,6 +211,9 @@ func _ready() -> void:
 	_layout = ArenaLayoutModel.from_world(_world)
 	_quality_preset = quality_manager.detect_default_preset() if quality_manager != null else "medium"
 	_visual_tier = _asset_library.get_visual_tier()
+
+	if mujoco_bridge != null:
+		mujoco_bridge.setup(_robot_cfg)
 
 	if hud != null:
 		hud.setup(self, _catalog, build_mode)
@@ -378,7 +391,8 @@ func get_diagnostics() -> Dictionary:
 		"mobile_touch_visible": hud.is_touch_controls_visible() if hud != null else false,
 		"start_flag_up": arena_builder.is_start_flag_up() if arena_builder != null else false,
 		"orphan_node_count": int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)),
-		"soft_contact_slot_ready": false,
+		"soft_contact_slot_ready": mujoco_bridge != null,
+		"soft_contact_state": get_soft_contact_state(),
 	}
 
 
@@ -509,6 +523,8 @@ func apply_robot_patch(patch: Dictionary) -> Dictionary:
 	var res := _robot_cfg.apply_patch(patch)
 	if not bool(res.get("ok", false)):
 		return res
+	if mujoco_bridge != null:
+		mujoco_bridge.update_robot_config(_robot_cfg)
 	_rebuild_simulation_state(true, true, true)
 	var out := res.duplicate(true)
 	out["gates"] = _robot_cfg.evaluate_gates()
@@ -688,14 +704,69 @@ func set_start_flag_up(up: bool) -> Dictionary:
 
 
 func set_active_drawer(drawer_id: String) -> Dictionary:
+	var prev_drawer := _active_drawer
 	var clean := drawer_id.strip_edges().to_lower()
 	if hud != null:
 		hud.set_active_drawer(clean)
 		_active_drawer = hud.get_active_drawer()
 	else:
 		_active_drawer = clean
-	_push_js_bridge_state()
+	if _active_drawer == "soft_contact" and prev_drawer != "soft_contact" and mujoco_bridge != null:
+		var st := mujoco_bridge.get_state()
+		if not mujoco_bridge.worker_started and int(st.get("step_count", 0)) == 0:
+			var bid := str(st.get("bench_id", "tire_acquisition_bench"))
+			mujoco_bridge.open_bench(bid, _robot_cfg)
+	_refresh_overlays_and_hud(true)
 	return {"ok": true, "active_drawer": _active_drawer}
+
+
+func open_soft_contact_bench(bench_id: String = "") -> Dictionary:
+	if mujoco_bridge == null:
+		return {"ok": false, "error": "MuJoCoBridge unavailable"}
+	var target := bench_id.strip_edges()
+	if target.is_empty():
+		target = str(mujoco_bridge.get_state().get("bench_id", "tire_acquisition_bench"))
+	var res := mujoco_bridge.open_bench(target, _robot_cfg)
+	_refresh_overlays_and_hud(true)
+	return res
+
+
+func step_soft_contact_bench(cmd: Dictionary = {}, substeps: int = 25) -> Dictionary:
+	if mujoco_bridge == null:
+		return {"ok": false, "error": "MuJoCoBridge unavailable"}
+	var res := mujoco_bridge.step_bench(cmd, substeps)
+	_refresh_overlays_and_hud(true)
+	return res
+
+
+func reset_soft_contact_bench() -> Dictionary:
+	if mujoco_bridge == null:
+		return {"ok": false, "error": "MuJoCoBridge unavailable"}
+	var res := mujoco_bridge.reset_bench()
+	_refresh_overlays_and_hud(true)
+	return res
+
+
+func set_soft_contact_backend(mode: String) -> Dictionary:
+	if mujoco_bridge == null:
+		return {"ok": false, "error": "MuJoCoBridge unavailable"}
+	var res := mujoco_bridge.set_backend(mode)
+	_refresh_overlays_and_hud(true)
+	return res
+
+
+func set_soft_contact_sidecar_url(url: String) -> Dictionary:
+	if mujoco_bridge == null:
+		return {"ok": false, "error": "MuJoCoBridge unavailable"}
+	var res := mujoco_bridge.set_sidecar_url(url)
+	_refresh_overlays_and_hud(true)
+	return res
+
+
+func get_soft_contact_state() -> Dictionary:
+	if mujoco_bridge == null:
+		return {}
+	return mujoco_bridge.get_state()
 
 
 func set_touch_controls_forced(forced: Variant) -> Dictionary:
@@ -762,6 +833,8 @@ func import_save_json(text: String) -> Dictionary:
 	var new_cfg := imp_res.get("robot_config", null) as RobotConfig
 	if new_cfg != null:
 		_robot_cfg = new_cfg
+	if mujoco_bridge != null and _robot_cfg != null:
+		mujoco_bridge.update_robot_config(_robot_cfg)
 	if data.has("physical_exchange") and typeof(data["physical_exchange"]) == TYPE_BOOL:
 		_physical_exchange = bool(data["physical_exchange"])
 	if data.has("movable_plush") and typeof(data["movable_plush"]) == TYPE_BOOL:
@@ -1283,6 +1356,9 @@ func _connect_signals() -> void:
 			hud.preset_requested.connect(apply_preset)
 		if not hud.drawer_changed.is_connected(_on_hud_drawer_changed):
 			hud.drawer_changed.connect(_on_hud_drawer_changed)
+	if mujoco_bridge != null:
+		if not mujoco_bridge.snapshot_updated.is_connected(_on_mujoco_snapshot_updated):
+			mujoco_bridge.snapshot_updated.connect(_on_mujoco_snapshot_updated)
 
 
 func _on_build_layout_changed(_warnings: Array[Dictionary]) -> void:
@@ -1314,6 +1390,14 @@ func _on_build_selection_changed(_item_id: String, _item: Dictionary) -> void:
 
 func _on_hud_drawer_changed(drawer_id: String) -> void:
 	_active_drawer = drawer_id
+	_push_js_bridge_state()
+
+
+func _on_mujoco_snapshot_updated(_state: Dictionary) -> void:
+	if not is_ready:
+		return
+	if hud != null:
+		hud.refresh_from_diagnostics(get_diagnostics())
 	_push_js_bridge_state()
 
 
@@ -1382,6 +1466,40 @@ func _build_js_bridge_state() -> Dictionary:
 		"mobileTouchVisible": bool(d.get("mobile_touch_visible", false)),
 		"provenanceNotice": str(d.get("provenance_notice", PROVENANCE_NOTICE)),
 		"softContactSlotReady": bool(d.get("soft_contact_slot_ready", false)),
+		"softContactState": _soft_contact_state_to_js(d.get("soft_contact_state", {})),
+	}
+
+
+func _soft_contact_state_to_js(st: Dictionary) -> Dictionary:
+	if st.is_empty():
+		return {}
+	return {
+		"benchId": str(st.get("bench_id", "tire_acquisition_bench")),
+		"benchTitle": str(st.get("bench_title", "")),
+		"backend": str(st.get("backend", "analytical_fallback")),
+		"preferredBackend": str(st.get("preferred_backend", "analytical_fallback")),
+		"sidecarUrl": str(st.get("sidecar_url", SoftContactSolverAdapter.DEFAULT_SIDECAR_URL)),
+		"workerStarted": bool(st.get("worker_started", false)),
+		"mujocoVersion": str(st.get("mujoco_version", "4.1.0")),
+		"statusMessage": str(st.get("status_message", "")),
+		"simTimeS": float(st.get("sim_time_s", 0.0)),
+		"stepCount": int(st.get("step_count", 0)),
+		"contactForceN": float(st.get("contact_force_n", 0.0)),
+		"peakForceN": float(st.get("peak_force_n", 0.0)),
+		"compressionMm": float(st.get("compression_mm", 0.0)),
+		"displacementMm": float(st.get("displacement_mm", 0.0)),
+		"yawKickDeg": float(st.get("yaw_kick_deg", 0.0)),
+		"slipRatio": float(st.get("slip_ratio", 0.0)),
+		"tipDeg": float(st.get("tip_deg", 0.0)),
+		"chassisSpeedMS": float(st.get("chassis_speed_m_s", 0.0)),
+		"activeContacts": int(st.get("active_contacts", 0)),
+		"activeHazards": st.get("active_hazards", []),
+		"hazardTriggered": bool(st.get("hazard_triggered", false)),
+		"qpos": st.get("qpos", []),
+		"allFinite": bool(st.get("all_finite", true)),
+		"currentCmd": st.get("current_cmd", {}),
+		"robotParams": _to_json_safe(st.get("robot_params", {})),
+		"xmlSha256": str(st.get("xml_sha256", "")),
 	}
 
 
@@ -1468,6 +1586,20 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_run_telemetry_json()
 		"stepTicks":
 			result = step_headless_ticks(_arg_int(args, 0, 1))
+		"openSoftContactBench":
+			result = open_soft_contact_bench(_arg_str(args, 0, ""))
+		"stepSoftContactBench":
+			var cmd_dict: Variant = _parse_dict_arg(args[0] if args.size() > 0 else {})
+			if cmd_dict == null:
+				result = {"ok": false, "error": "Command must be a JSON object or Dictionary"}
+			else:
+				result = step_soft_contact_bench(cmd_dict as Dictionary, _arg_int(args, 1, 25))
+		"resetSoftContactBench":
+			result = reset_soft_contact_bench()
+		"setSoftContactBackend":
+			result = set_soft_contact_backend(_arg_str(args, 0, "analytical_fallback"))
+		"setSoftContactSidecarUrl":
+			result = set_soft_contact_sidecar_url(_arg_str(args, 0, ""))
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}
 
