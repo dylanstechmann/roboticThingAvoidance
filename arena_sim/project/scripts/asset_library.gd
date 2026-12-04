@@ -169,6 +169,7 @@ func instantiate_visual(
 				wrapper.set_meta("asset_id", asset_id)
 				wrapper.set_meta("tier1_visual_root", true)
 				wrapper.set_meta("lod_distances_m", lod_dists)
+				wrapper.set_meta("preserve_radial_symmetry", bool(entry.get("preserve_radial_symmetry", false)))
 
 				var fit_pivot := Node3D.new()
 				fit_pivot.name = "FitPivot"
@@ -312,6 +313,7 @@ static func refit_visual(wrapper: Node3D, target_size_m: Vector3) -> void:
 	if aabb.size.x <= 1e-4 or aabb.size.y <= 1e-4 or aabb.size.z <= 1e-4:
 		return
 
+	var preserve_radial := bool(wrapper.get_meta("preserve_radial_symmetry", false))
 	var fit_scale := Vector3.ONE
 	if (
 		is_finite(target_size_m.x)
@@ -321,14 +323,18 @@ static func refit_visual(wrapper: Node3D, target_size_m: Vector3) -> void:
 		and target_size_m.y > 0.001
 		and target_size_m.z > 0.001
 	):
-		fit_scale = Vector3(
-			target_size_m.x / aabb.size.x,
-			target_size_m.y / aabb.size.y,
-			target_size_m.z / aabb.size.z
-		)
+		if preserve_radial:
+			var radial_scale := minf(target_size_m.x, target_size_m.z) / aabb.size.z
+			fit_scale = Vector3(radial_scale, target_size_m.y / aabb.size.y, radial_scale)
+		else:
+			fit_scale = Vector3(
+				target_size_m.x / aabb.size.x,
+				target_size_m.y / aabb.size.y,
+				target_size_m.z / aabb.size.z
+			)
 
-	var center_x := aabb.position.x + aabb.size.x * 0.5
-	var center_z := aabb.position.z + aabb.size.z * 0.5
+	var center_x := 0.0 if preserve_radial else (aabb.position.x + aabb.size.x * 0.5)
+	var center_z := 0.0 if preserve_radial else (aabb.position.z + aabb.size.z * 0.5)
 	var min_y := aabb.position.y
 
 	fit_pivot.scale = fit_scale

@@ -780,11 +780,17 @@ def measure_bounds_blender(obj: bpy.types.Object) -> tuple[Vector, Vector]:
     return min_v, max_v
 
 
-def normalize_lods_bottom_center(lods: list[bpy.types.Object]) -> tuple[float, float, float]:
-    """Shift every LOD so bottom is flush at min_z=0 and X/Y centered around 0."""
+def normalize_lods_bottom_center(
+    lods: list[bpy.types.Object],
+    preserve_xy_origin: bool = False,
+) -> tuple[float, float, float]:
+    """Shift all 3 LODs by one shared LOD0_High offset so min_z=0 and LODs never drift apart."""
+    min0, max0 = measure_bounds_blender(lods[0])
+    if preserve_xy_origin:
+        shift = Vector((0.0, 0.0, -min0.z))
+    else:
+        shift = Vector((-(min0.x + max0.x) * 0.5, -(min0.y + max0.y) * 0.5, -min0.z))
     for obj in lods:
-        mi, ma = measure_bounds_blender(obj)
-        shift = Vector((-(mi.x + ma.x) * 0.5, -(mi.y + ma.y) * 0.5, -mi.z))
         bm = bmesh.new()
         bm.from_mesh(obj.data)
         bmesh.ops.transform(bm, matrix=Matrix.Translation(shift), verts=bm.verts)
@@ -796,8 +802,8 @@ def normalize_lods_bottom_center(lods: list[bpy.types.Object]) -> tuple[float, f
         obj.rotation_euler = (0.0, 0.0, 0.0)
         obj.scale = (1.0, 1.0, 1.0)
 
-    min0, max0 = measure_bounds_blender(lods[0])
-    dims = max0 - min0
+    min_norm, max_norm = measure_bounds_blender(lods[0])
+    dims = max_norm - min_norm
     # Return Godot Y-up [W (X), H (Z), D (Y)]
     return (round(dims.x, 5), round(dims.z, 5), round(dims.y, 5))
 
@@ -1086,9 +1092,25 @@ def _u_bay_round_polygon(radius: float, bay_x: float, bay_hw: float, arc_segs: i
     x_edge = math.sqrt(max(1e-6, radius * radius - y_edge * y_edge))
     ang_top = math.atan2(y_edge, x_edge)
     ang_bot = 2.0 * math.pi - ang_top
+
+    raw_angles = [ang_top + (ang_bot - ang_top) * (i / float(arc_segs)) for i in range(arc_segs + 1)]
+    for cardinal in (0.5 * math.pi, math.pi, 1.5 * math.pi):
+        if ang_top + 1e-4 < cardinal < ang_bot - 1e-4:
+            # Replace nearest sample if very close so we hit exact cardinal X/Y axes cleanly
+            nearest_idx = min(range(len(raw_angles)), key=lambda idx: abs(raw_angles[idx] - cardinal))
+            if abs(raw_angles[nearest_idx] - cardinal) < 0.05:
+                raw_angles[nearest_idx] = cardinal
+            else:
+                raw_angles.append(cardinal)
+    raw_angles.sort()
+
+    dedup_angles: list[float] = []
+    for a in raw_angles:
+        if not dedup_angles or abs(a - dedup_angles[-1]) > 1e-4:
+            dedup_angles.append(a)
+
     pts: list[tuple[float, float]] = [(bay_x, -y_edge), (bay_x, y_edge)]
-    for i in range(arc_segs + 1):
-        a = ang_top + (ang_bot - ang_top) * (i / float(arc_segs))
+    for a in dedup_angles:
         pts.append((radius * math.cos(a), radius * math.sin(a)))
     return pts
 
@@ -1120,13 +1142,6 @@ def build_robot_chassis_round10(_specs: dict[str, Any], _tex_paths: dict[int, Pa
             mb.add_cylinder((-0.02, 0.0, thick - 0.0004), 0.018, 0.0008, 12, "chassis_slate")
             for sy in (-0.038, 0.038):
                 mb.add_box((-0.065, sy, thick - 0.0004), (0.045, 0.012, 0.0008), "dark_steel")
-
-        # Add axis-aligned rim nibs on LOD1/LOD2 so circular AABB stays exact 0.254 x 0.254
-        if detail >= 1:
-            mb.add_cylinder((0.0, 0.0, 0.002), 0.003, 0.004, 8, "chassis_carbon")
-            # Ensure exact ±radius X/Y coverage
-            for px, py in [(-radius + 0.001, 0.0), (0.0, -radius + 0.001), (0.0, radius - 0.001)]:
-                mb.add_box((px, py, 0.0025), (0.002, 0.002, 0.004), "anodized_aluminum")
 
         lods.append(mb.to_object(lname))
     return lods, "open_source_procedural_blender"
@@ -1657,17 +1672,20 @@ def build_apriltag_flag_post(_specs: dict[str, Any], tex_paths: dict[int, Path])
 
     for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
         mb = MeshBuilder(f"apriltag_flag_post_{lname}", with_uvs=True)
-        bev = 0.0012 if detail == 0 else 0.0
+        bev = 0.0008 if detail == 0 else 0.0
 
-        # Chamfered dark anodized aluminum perimeter frame bezel
-        mb.add_box((0.0, 0.0, sz * 0.5), (dx - 0.002, sz, sz), "dark_steel", bevel=bev)
-        # White backing plaque plate slightly proud on front (-X) & rear (+X)
-        mb.add_box((-hx + 0.001, 0.0, sz * 0.5), (0.002, sz - 0.005, sz - 0.005), "apriltag_white")
+        # Chamfered dark anodized aluminum perimeter frame bezel (x in [-0.0054, +0.0054])
+        mb.add_box((0.0, 0.0, sz * 0.5), (dx - 0.0012, sz, sz), "dark_steel", bevel=bev)
+        # White backing plaque recessed 0.3 mm behind front (-X) tag quad (x in [-0.0057, -0.0043])
+        mb.add_box((-hx + 0.0010, 0.0, sz * 0.5), (0.0014, sz - 0.004, sz - 0.004), "apriltag_white")
         if detail <= 1:
-            # Rear anodized mounting boss flange (+X)
-            mb.add_box((hx - 0.001, 0.0, sz * 0.5), (0.002, sz - 0.012, sz - 0.012), "anodized_aluminum")
+            # Rear anodized flange recessed 0.3 mm behind rear (+X) tag quad (x in [+0.0043, +0.0057])
+            mb.add_box((hx - 0.0010, 0.0, sz * 0.5), (0.0014, sz - 0.010, sz - 0.010), "anodized_aluminum")
+        else:
+            # LOD2_Low drops secondary rear quad, so rear flange completes exact +hx span cleanly
+            mb.add_box((hx - 0.0007, 0.0, sz * 0.5), (0.0014, sz - 0.010, sz - 0.010), "anodized_aluminum")
 
-        # UV-mapped front (-X) AprilTag 41h12 ID 1 face (exact outer x = -hx)
+        # UV-mapped front (-X) AprilTag 41h12 ID 1 face cleanly proud at exact x = -hx (zero coplanar Z-fighting)
         # Viewed from -X toward +X: Left = +Y, Right = -Y, Top = +Z, Bottom = -Z
         fx = -hx
         mb.add_uv_quad(
@@ -1681,7 +1699,7 @@ def build_apriltag_flag_post(_specs: dict[str, Any], tex_paths: dict[int, Path])
             mat_tag1,
         )
 
-        # Rear (+X) secondary AprilTag 41h12 ID 2 face (on LOD0/LOD1)
+        # Rear (+X) secondary AprilTag 41h12 ID 2 face cleanly proud at exact x = +hx
         if detail <= 1:
             bx = hx
             mb.add_uv_quad(
@@ -1696,10 +1714,10 @@ def build_apriltag_flag_post(_specs: dict[str, Any], tex_paths: dict[int, Path])
             )
 
         if detail == 0:
-            # 4 corner stainless mounting rivets around frame
-            for cy in (-hy + 0.003, hy - 0.003):
-                for cz in (0.003, sz - 0.003):
-                    mb.add_cylinder((-hx + 0.0015, cy, cz), 0.0016, 0.003, 8, "chrome_steel", axis="X")
+            # 4 corner stainless mounting rivets recessed behind tag face on perimeter border
+            for cy in (-hy + 0.0018, hy - 0.0018):
+                for cz in (0.0018, sz - 0.0018):
+                    mb.add_cylinder((-0.0050, cy, cz), 0.0011, 0.0012, 8, "chrome_steel", axis="X")
 
         lods.append(mb.to_object(lname))
     return lods, "open_source_procedural_blender"
@@ -1759,7 +1777,8 @@ def export_asset(
     builder = BUILDERS[asset_id]
     lods, provenance = builder(specs, tex_paths)
     lods = enforce_lod_monotonicity(lods)
-    aabb_m = normalize_lods_bottom_center(lods)
+    preserve_xy = asset_id == "robot_chassis_round10"
+    aabb_m = normalize_lods_bottom_center(lods, preserve_xy_origin=preserve_xy)
 
     use_floor_ao = asset_id not in ("apriltag_flag_post", "sensor_bar_tof_cam", "fork_and_gate_54mm")
     for obj in lods:
@@ -1798,7 +1817,7 @@ def export_asset(
         f"[tier1] {asset_id:24s} | {byte_size:7d} B | "
         f"tris={lod_tris['lod0']}/{lod_tris['lod1']}/{lod_tris['lod2']} | aabb={list(aabb_m)}"
     )
-    return {
+    entry: dict[str, Any] = {
         "tier0_procedural": {
             "size_m": list(aabb_m),
             "shape_hint": SHAPE_HINTS[asset_id],
@@ -1815,6 +1834,9 @@ def export_asset(
             "arena_sim/assets_pipeline/build_assets.py",
         ],
     }
+    if preserve_xy:
+        entry["preserve_radial_symmetry"] = True
+    return entry
 
 
 def serialize_manifest(manifest: dict[str, Any]) -> str:

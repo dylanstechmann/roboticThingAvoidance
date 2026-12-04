@@ -38,7 +38,7 @@
       "lod_tris": {
         "lod0": 184,
         "lod1": 40,
-        "lod2": 26
+        "lod2": 38
       },
       "provenance": "open_source_procedural_blender",
       "source_inputs": [
@@ -53,9 +53,9 @@
           0.075
         ]
       },
-      "tier1_bytes": 35236,
+      "tier1_bytes": 36960,
       "tier1_glb": "res://assets/tier1/apriltag_flag_post.glb",
-      "tier1_sha256": "af7035a0f289b5818426343e0a9c84bebc9a0a2301aeb8dbf7ae42b0cbe0e9d8"
+      "tier1_sha256": "b370bfe0503645a3101aa5bcefd2c0583e7edb1afa3ceeee6a3e452f38dec146"
     },
     "ball_caster": {
       "aabb_m": [
@@ -88,7 +88,7 @@
       },
       "tier1_bytes": 47792,
       "tier1_glb": "res://assets/tier1/ball_caster.glb",
-      "tier1_sha256": "cffa5ff40f5ea9ac58a869fd5b145284696ec8a68d3a7ba4527e41ceb75bc7bf"
+      "tier1_sha256": "42ea1f330fb3980f8896a6ea67428d640be12904404d3e20ba9cefe0097a7130"
     },
     "fork_and_gate_54mm": {
       "aabb_m": [
@@ -119,9 +119,9 @@
           0.09206
         ]
       },
-      "tier1_bytes": 60340,
+      "tier1_bytes": 60332,
       "tier1_glb": "res://assets/tier1/fork_and_gate_54mm.glb",
-      "tier1_sha256": "31083804bbcb7a3928eea0ff1ba13dea30f76199b153c2b83e58b915af976e8a"
+      "tier1_sha256": "06194d9a53b475170c1d9726c02e622e8486e7d2a67244a91d2f182c0df3b1d5"
     },
     "human_safety_disc": {
       "aabb_m": [
@@ -286,7 +286,7 @@
       },
       "tier1_bytes": 130888,
       "tier1_glb": "res://assets/tier1/plush_vehicle_guide.glb",
-      "tier1_sha256": "a6fc76b297dcc1c41b180a2e9dc33afcdb67ae8184f70d4334ac94e0e5768965"
+      "tier1_sha256": "db35865d7364942142ab81e251b68276e4ccf7ed0b242ca97795a4fbcda270d3"
     },
     "plush_vehicle_small": {
       "aabb_m": [
@@ -319,13 +319,13 @@
       },
       "tier1_bytes": 130912,
       "tier1_glb": "res://assets/tier1/plush_vehicle_small.glb",
-      "tier1_sha256": "1f86038f27f82c7ac0a5d3b1db4a932c99764a080ae9142463da819c22eb901b"
+      "tier1_sha256": "1a1aa28d7cbbc1efb34cff303fb58d10c78f34110e32fc96d4510d696d43dda3"
     },
     "robot_chassis_round10": {
       "aabb_m": [
         0.24458,
         0.008,
-        0.25394
+        0.254
       ],
       "lod_distances_m": [
         0.0,
@@ -333,10 +333,11 @@
         22.0
       ],
       "lod_tris": {
-        "lod0": 520,
-        "lod1": 340,
-        "lod2": 176
+        "lod0": 528,
+        "lod1": 292,
+        "lod2": 128
       },
+      "preserve_radial_symmetry": true,
       "provenance": "open_source_procedural_blender",
       "source_inputs": [
         "arena_sim/project/data/arena-catalog.json",
@@ -347,12 +348,12 @@
         "size_m": [
           0.24458,
           0.008,
-          0.25394
+          0.254
         ]
       },
-      "tier1_bytes": 70852,
+      "tier1_bytes": 64604,
       "tier1_glb": "res://assets/tier1/robot_chassis_round10.glb",
-      "tier1_sha256": "9ce4cb22204265c1d969f6479790a3647d15908e3c7155061ec76658ce0d33da"
+      "tier1_sha256": "8d372af3121f1c39541282a0e1080532f588b80ce577e2c70f699d10cb3d58fd"
     },
     "robot_chassis_square10": {
       "aabb_m": [
@@ -449,9 +450,9 @@
           0.12
         ]
       },
-      "tier1_bytes": 66832,
+      "tier1_bytes": 66828,
       "tier1_glb": "res://assets/tier1/sensor_bar_tof_cam.glb",
-      "tier1_sha256": "d540bf66938bd6edebbcacd7fc12117851cedf9c83330d5ccb3a29c3ad93f37f"
+      "tier1_sha256": "ad72ca8742876dcfd2b4cfd2c718868273647851d15b37d10a7b47eff3a27e71"
     },
     "spare_tire_elastomer": {
       "aabb_m": [
@@ -629,5 +630,5 @@
   ],
   "provenance": "open_source_procedural_blender",
   "schema": "arena-sim/assets-manifest/1",
-  "total_bytes": 1315968
+  "total_bytes": 1311432
 }

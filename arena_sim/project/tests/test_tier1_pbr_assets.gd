@@ -224,6 +224,21 @@ func _test_asset_library_loads_all_18_glbs_lods_and_ao(t: TestHarness) -> void:
 				t.assert_near(aabb.size.x, float(m_aabb[0]), 0.005, "%s AABB size.x matches manifest" % aid)
 				t.assert_near(aabb.size.y, float(m_aabb[1]), 0.005, "%s AABB size.y matches manifest" % aid)
 				t.assert_near(aabb.size.z, float(m_aabb[2]), 0.005, "%s AABB size.z matches manifest" % aid)
+			for pair_lod in [["LOD1_Medium", lod1], ["LOD2_Low", lod2]]:
+				var l_name := str(pair_lod[0])
+				var l_mi := pair_lod[1] as MeshInstance3D
+				if l_mi != null and l_mi.mesh != null:
+					var laabb := _transformed_aabb(vis, l_mi)
+					var lc := laabb.position + laabb.size * 0.5
+					t.assert_near(laabb.position.y, 0.0, 0.002, "%s %s bottom flush at y=0" % [aid, l_name])
+					t.assert_true(
+						absf(lc.x - center.x) <= 0.003,
+						"%s %s center.x aligned with LOD0 (drift=%.5f m <= 0.003)" % [aid, l_name, absf(lc.x - center.x)]
+					)
+					t.assert_true(
+						absf(lc.z - center.z) <= 0.003,
+						"%s %s center.z aligned with LOD0 (drift=%.5f m <= 0.003)" % [aid, l_name, absf(lc.z - center.z)]
+					)
 
 		# Verify LOD visibility range bindings across high / medium / low quality tiers
 		if lod0 != null and lod1 != null and lod2 != null:
@@ -240,18 +255,72 @@ func _test_asset_library_loads_all_18_glbs_lods_and_ao(t: TestHarness) -> void:
 
 		vis.free()
 
-	# Verify AprilTag signboard has an embedded albedo texture
+	# Verify AprilTag signboard has embedded high-contrast textures and zero coplanar Z-fighting
 	var tag_vis := lib.instantiate_visual("apriltag_flag_post", Vector3(0.012, 0.075, 0.075), Color.WHITE, "high")
 	if tag_vis != null:
-		var tag_lod0 := _find_lod_mesh(tag_vis, "LOD0_High")
 		var saw_tag_tex := false
-		if tag_lod0 != null and tag_lod0.mesh != null:
-			for s_idx in range(tag_lod0.mesh.get_surface_count()):
-				var mat := tag_lod0.get_active_material(s_idx) as StandardMaterial3D
+		for lname in ["LOD0_High", "LOD1_Medium", "LOD2_Low"]:
+			var tag_mi := _find_lod_mesh(tag_vis, lname)
+			t.assert_not_null(tag_mi, "apriltag_flag_post %s present" % lname)
+			if tag_mi == null or tag_mi.mesh == null:
+				continue
+			var max_solid_front_clearance := 999.0
+			var max_solid_rear_clearance := 999.0
+			for s_idx in range(tag_mi.mesh.get_surface_count()):
+				var mat := tag_mi.get_active_material(s_idx) as StandardMaterial3D
+				var arrays := tag_mi.mesh.surface_get_arrays(s_idx)
+				var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX] if arrays.size() > Mesh.ARRAY_VERTEX else PackedVector3Array()
 				if mat != null and mat.albedo_texture != null:
 					saw_tag_tex = true
+				else:
+					for v in verts:
+						# Quad sits at fx = -0.006 and bx = +0.006; solid backing/frame must stay inset >= 0.25 mm
+						max_solid_front_clearance = minf(max_solid_front_clearance, v.x - (-0.006))
+						max_solid_rear_clearance = minf(max_solid_rear_clearance, 0.006 - v.x)
+			t.assert_true(
+				max_solid_front_clearance >= 0.00025,
+				"apriltag_flag_post %s solid geometry inset >= 0.25 mm behind front -X tag quad (clearance=%.5f m)" % [lname, max_solid_front_clearance]
+			)
+			if lname != "LOD2_Low":
+				t.assert_true(
+					max_solid_rear_clearance >= 0.00025,
+					"apriltag_flag_post %s solid geometry inset >= 0.25 mm behind rear +X tag quad (clearance=%.5f m)" % [lname, max_solid_rear_clearance]
+				)
 		t.assert_true(saw_tag_tex, "apriltag_flag_post embeds high-contrast AprilTag texture")
 		tag_vis.free()
+
+	# Verify robot_chassis_round10 stays circular (zero oval stretch, zero nibs, concentric origin, consistent LOD bounds)
+	var round_vis := lib.instantiate_visual("robot_chassis_round10", Vector3(0.254, 0.008, 0.254), Color.DIM_GRAY, "high")
+	if round_vis != null:
+		var round_entry := lib.get_manifest_entry("robot_chassis_round10")
+		t.assert_true(bool(round_entry.get("preserve_radial_symmetry", false)), "robot_chassis_round10 declares preserve_radial_symmetry")
+		var fit_pivot := round_vis.get_node_or_null("FitPivot") as Node3D
+		t.assert_not_null(fit_pivot, "robot_chassis_round10 has FitPivot")
+		if fit_pivot != null:
+			t.assert_near(fit_pivot.scale.x, fit_pivot.scale.z, 1e-5, "robot_chassis_round10 FitPivot scales X and Z uniformly (no ovalization)")
+			t.assert_near(fit_pivot.scale.x, 1.0, 1e-4, "robot_chassis_round10 FitPivot scale == 1.0")
+			t.assert_near(fit_pivot.position.x, 0.0, 1e-5, "robot_chassis_round10 preserves true circle center X == 0")
+			t.assert_near(fit_pivot.position.z, 0.0, 1e-5, "robot_chassis_round10 preserves true circle center Z == 0")
+		var lod0_r := _transformed_aabb(round_vis, _find_lod_mesh(round_vis, "LOD0_High"))
+		for lname in ["LOD0_High", "LOD1_Medium", "LOD2_Low"]:
+			var r_mi := _find_lod_mesh(round_vis, lname)
+			t.assert_not_null(r_mi, "robot_chassis_round10 %s exists" % lname)
+			if r_mi != null and r_mi.mesh != null:
+				var ra := _transformed_aabb(round_vis, r_mi)
+				t.assert_near(ra.position.x, -0.127, 0.0005, "robot_chassis_round10 %s min_x == -0.127" % lname)
+				t.assert_near(ra.position.z, -0.127, 0.0005, "robot_chassis_round10 %s min_z == -0.127" % lname)
+				t.assert_near(ra.position.z + ra.size.z, 0.127, 0.0005, "robot_chassis_round10 %s max_z == +0.127" % lname)
+				t.assert_near(ra.size.z, 0.254, 0.0005, "robot_chassis_round10 %s full 0.254 m Y/Z diameter" % lname)
+				t.assert_true(absf(ra.size.x - lod0_r.size.x) <= 0.0005, "robot_chassis_round10 %s X span matches LOD0" % lname)
+				# Confirm zero rim nib artifacts outside r=0.127
+				var max_rad := 0.0
+				for s_idx in range(r_mi.mesh.get_surface_count()):
+					var arrays := r_mi.mesh.surface_get_arrays(s_idx)
+					var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX] if arrays.size() > Mesh.ARRAY_VERTEX else PackedVector3Array()
+					for v in verts:
+						max_rad = maxf(max_rad, Vector2(v.x, v.z).length())
+				t.assert_true(max_rad <= 0.12705, "robot_chassis_round10 %s max vertex radius <= 0.127 m (got %.5f)" % [lname, max_rad])
+		round_vis.free()
 
 	# Verify Red vs Blue spare tire distinct tinting
 	var red_vis := lib.instantiate_visual("spare_tire_elastomer", Vector3(0.06818, 0.0276, 0.06818), Color.html("#d93829"), "high")
@@ -324,6 +393,14 @@ func _test_tier_toggle_preserves_jolt_colliders_and_zero_leaks(t: TestHarness) -
 	cfg_alt.apply_patch({"chassis_id": "round_10in", "wheel_id": "90mm_wide", "mechanism_id": "compliant_roller_scoop"})
 	robot.rebuild_from_config(cfg_alt, Vector3(19.479, 39.0, 0.0), arena.get_arena_surface_y())
 	var alt_sig_t1 := _snapshot_colliders(robot)
+	var alt_parts := robot.get_part_nodes()
+	if alt_parts.has("deck"):
+		var deck_root := alt_parts["deck"] as Node3D
+		var deck_pivot := deck_root.get_node_or_null("FitPivot") as Node3D
+		t.assert_not_null(deck_pivot, "round_10in deck visual uses Tier-1 FitPivot")
+		if deck_pivot != null:
+			t.assert_near(deck_pivot.scale.x, deck_pivot.scale.z, 1e-5, "RobotRig3D round_10in deck visual stays circular (scale.x == scale.z)")
+			t.assert_near(deck_pivot.position.x, 0.0, 1e-5, "RobotRig3D round_10in deck visual keeps circle center aligned with Col_ChassisRoundDeck")
 	robot.set_visual_tier("tier0")
 	t.assert_eq(_snapshot_colliders(robot), alt_sig_t1, "round_10in + roller_scoop Jolt colliders invariant in tier0")
 	robot.set_visual_tier("tier1")
