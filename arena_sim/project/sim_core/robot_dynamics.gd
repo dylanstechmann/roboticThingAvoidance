@@ -60,8 +60,8 @@ static func wheel_commands_to_forces(
 	i_r = clampf(stall_a * (duty_r * bus_v / rated_v - omega_r / ideal_omega), -limit_a, limit_a)
 	supply_a = maxf(0.0, duty_l * i_l) + maxf(0.0, duty_r * i_r)
 
-	var torque_l := kt * i_l - kt * no_load_a * tanh(omega_l / FRICTION_SMOOTHING_RAD_S)
-	var torque_r := kt * i_r - kt * no_load_a * tanh(omega_r / FRICTION_SMOOTHING_RAD_S)
+	var torque_l := _motor_output_torque(i_l, omega_l, kt, no_load_a)
+	var torque_r := _motor_output_torque(i_r, omega_r, kt, no_load_a)
 
 	var raw_force_l := torque_l / wheel_radius_m
 	var raw_force_r := torque_r / wheel_radius_m
@@ -99,6 +99,17 @@ static func wheel_commands_to_forces(
 		"right_torque_nm": torque_r,
 		"traction_cap_n": traction_cap_n,
 	}
+
+
+static func _motor_output_torque(current_a: float, omega_rad_s: float, kt: float, no_load_a: float) -> float:
+	var tau_em := kt * current_a
+	var tau_nl := kt * no_load_a
+	var speed_blend := tanh(omega_rad_s / FRICTION_SMOOTHING_RAD_S)
+	var tau_after_kinetic := tau_em - tau_nl * speed_blend
+	var static_cap := tau_nl * (1.0 - absf(speed_blend))
+	if absf(tau_after_kinetic) <= static_cap:
+		return 0.0
+	return tau_after_kinetic - signf(tau_after_kinetic) * static_cap
 
 
 static func _all_finite(values: Array[float]) -> bool:

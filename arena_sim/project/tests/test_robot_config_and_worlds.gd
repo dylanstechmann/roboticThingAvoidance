@@ -361,7 +361,7 @@ func _test_robot_dynamics(t: TestHarness) -> void:
 	t.assert_true(float(launch["bus_v"]) <= cfg.source_voltage_v + 1e-6, "bus_v <= source_voltage_v")
 	t.assert_gt(float(launch["current_a"]), 0.0, "current_a > 0 under load")
 
-	# High friction stall torque cap check
+	# High friction stall torque cap check (with default and zero source resistance)
 	var high_mu := RobotDynamics.wheel_commands_to_forces(cfg, 1.0, 0.0, 0.0, 0.0, 50.0)
 	_assert_all_finite_dict(t, high_mu, "dynamics_high_mu")
 	var wheel_r_m := (cfg.wheel_diameter_mm * 0.5) * 0.001
@@ -370,6 +370,24 @@ func _test_robot_dynamics(t: TestHarness) -> void:
 		float(high_mu["left_force_n"]) <= max_stall_force_per_wheel + 1e-4,
 		"wheel force never exceeds Pololu #4754 stall torque / wheel_radius"
 	)
+
+	var ideal_bus_cfg := cfg.clone()
+	t.assert_true(bool(ideal_bus_cfg.apply_patch({"source_resistance_ohm": 0.0}).get("ok", false)), "patch source_resistance_ohm=0.0")
+	var zero_r_stall := RobotDynamics.wheel_commands_to_forces(ideal_bus_cfg, 1.0, 0.0, 0.0, 0.0, 50.0)
+	_assert_all_finite_dict(t, zero_r_stall, "dynamics_zero_r_stall")
+	t.assert_near(float(zero_r_stall["bus_v"]), ideal_bus_cfg.source_voltage_v, 1e-6, "zero source resistance holds full bus_v")
+	t.assert_true(
+		float(zero_r_stall["left_force_n"]) <= max_stall_force_per_wheel + 1e-5,
+		"zero-resistance stall force never exceeds Pololu #4754 stall torque / wheel_radius"
+	)
+	t.assert_near(float(zero_r_stall["left_force_n"]), max_stall_force_per_wheel, 1e-4, "zero-resistance stall force matches stall_torque_nm / wheel_radius")
+
+	# Sub-no-load current command at rest produces zero breakaway torque/force
+	var sub_noload := RobotDynamics.wheel_commands_to_forces(ideal_bus_cfg, 0.02, 0.0, 0.0, 0.0, 1.0)
+	_assert_all_finite_dict(t, sub_noload, "dynamics_sub_noload")
+	t.assert_lt(float(sub_noload["left_current_a"]), ideal_bus_cfg.motor_no_load_a, "sub-no-load command draws < no_load_a")
+	t.assert_near(float(sub_noload["left_force_n"]), 0.0, 1e-6, "sub-no-load command at rest produces 0 breakaway force")
+	t.assert_near(float(sub_noload["right_force_n"]), 0.0, 1e-6, "sub-no-load command at rest produces 0 right breakaway force")
 
 	# CCW yaw command produces positive yaw torque (right > left)
 	var spin := RobotDynamics.wheel_commands_to_forces(cfg, 0.0, 0.6, 0.0, 0.0, mu)
