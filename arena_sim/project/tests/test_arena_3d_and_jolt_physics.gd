@@ -7,8 +7,11 @@ func run(t: TestHarness) -> void:
 	_test_arena_builder_geometry_plush_humans_and_tires(t)
 	_test_arena_rebuild_zero_leaks_and_variants(t)
 	_test_robot_modular_rebuild_zero_leaks(t)
+	_test_visual_wheel_motor_hub_aabbs(t)
+	_test_lifted_tire_clearance_and_spawn_datum(t)
 	_test_exploded_assembly_and_sizing_box(t)
 	await _test_jolt_physics_drive_contacts_and_tire_exchange(t)
+	await _test_front_divider_blocking_and_pit_rail_clearance(t)
 	await _test_main_scene_loads(t)
 
 
@@ -280,6 +283,97 @@ func _test_robot_modular_rebuild_zero_leaks(t: TestHarness) -> void:
 	robot.free()
 
 
+func _test_visual_wheel_motor_hub_aabbs(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var robot := RobotRig3D.new()
+	t.tree.root.add_child(robot)
+	var arena_y := 0.85
+
+	for wheel_id in ["80mm_rubber", "60mm_high_grip", "90mm_wide"]:
+		var cfg := RobotConfig.default_config(catalog)
+		cfg.apply_patch({"wheel_id": wheel_id})
+		robot.rebuild_from_config(cfg, Vector3(48.0, 24.0, 0.0), arena_y)
+		var wheel_r := (cfg.wheel_diameter_mm * 0.5) * 0.001
+		var parts := robot.get_part_nodes()
+
+		for pname in ["wheel_left", "wheel_right", "hub_left", "hub_right", "motor_left", "motor_right"]:
+			t.assert_true(parts.has(pname), "%s exists for %s" % [pname, wheel_id])
+			var aabb := _world_aabb_of_subtree(parts[pname] as Node3D)
+			t.assert_true(aabb.position.y >= arena_y - 0.002, "%s min_y >= arena_y - 2mm (%s)" % [pname, wheel_id])
+			if pname.begins_with("wheel_"):
+				t.assert_near(aabb.position.y, arena_y, 0.002, "%s bottom sits flush on arena surface (%s)" % [pname, wheel_id])
+				t.assert_near(aabb.get_center().y, arena_y + wheel_r, 0.002, "%s centered at wheel_r (%s)" % [pname, wheel_id])
+			else:
+				t.assert_near(aabb.get_center().y, arena_y + wheel_r, 0.002, "%s centered vertically on axle (%s)" % [pname, wheel_id])
+
+		var wl := _world_aabb_of_subtree(parts["wheel_left"] as Node3D)
+		var wr := _world_aabb_of_subtree(parts["wheel_right"] as Node3D)
+		var hl := _world_aabb_of_subtree(parts["hub_left"] as Node3D)
+		var hr := _world_aabb_of_subtree(parts["hub_right"] as Node3D)
+		var ml := _world_aabb_of_subtree(parts["motor_left"] as Node3D)
+		var mr := _world_aabb_of_subtree(parts["motor_right"] as Node3D)
+
+		t.assert_near(wl.get_center().z + wr.get_center().z, 0.0, 1e-4, "wheels symmetric about Z=0 (%s)" % wheel_id)
+		t.assert_near(hl.get_center().z + hr.get_center().z, 0.0, 1e-4, "hubs symmetric about Z=0 (%s)" % wheel_id)
+		t.assert_near(ml.get_center().z + mr.get_center().z, 0.0, 1e-4, "motors symmetric about Z=0 (%s)" % wheel_id)
+		t.assert_lt(absf(ml.get_center().z), absf(wl.get_center().z), "left motor inboard of left wheel (%s)" % wheel_id)
+		t.assert_lt(absf(mr.get_center().z), absf(wr.get_center().z), "right motor inboard of right wheel (%s)" % wheel_id)
+
+	t.tree.root.remove_child(robot)
+	robot.free()
+
+
+func _test_lifted_tire_clearance_and_spawn_datum(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100)
+	var layout := ArenaLayoutModel.from_world(world)
+	var arena := ArenaBuilder.new()
+	t.tree.root.add_child(arena)
+	arena.rebuild_arena(world, layout, true, true)
+
+	var robot := RobotRig3D.new()
+	t.tree.root.add_child(robot)
+	var arena_y := arena.get_arena_surface_y()
+	var spawn_pose := Vector3(19.479, 39.0, 0.0)
+
+	# Verify red tire spawn sits strictly above tine top (including +2 mm carriage base offset)
+	var default_cfg := RobotConfig.default_config(catalog)
+	robot.rebuild_from_config(default_cfg, spawn_pose, arena_y)
+	var tine_top_y := arena_y + RobotRig3D.FORK_CARRY_LIFT_M + RobotRig3D.CARRIAGE_BASE_Y_M + RobotRig3D.FORK_TINE_THICKNESS_M
+	var red_tire := arena.get_red_tire()
+	t.assert_not_null(red_tire, "red tire exists")
+	if red_tire != null:
+		var red_bottom_y := red_tire.global_position.y - 0.5 * ArenaBuilder.TIRE_THICKNESS_M
+		t.assert_gt(red_bottom_y, tine_top_y, "initial red tire bottom strictly above tine top")
+	var pocket_xf := robot.get_tire_pocket_transform()
+	t.assert_gt(pocket_xf.origin.y - 0.5 * ArenaBuilder.TIRE_THICKNESS_M, tine_top_y, "get_tire_pocket_transform bottom strictly above tine top")
+
+	# Verify zero chassis collider overlap across lift = 0.045 m, 0.050 m, and 0.120 m max lift
+	for patch in [
+		{"chassis_id": "square_10in", "mechanism_id": "fork_and_54mm_gate"},
+		{"chassis_id": "round_10in", "mechanism_id": "fork_and_54mm_gate"},
+		{"chassis_id": "square_10in", "mechanism_id": "compliant_roller_scoop"},
+		{"chassis_id": "round_10in", "mechanism_id": "compliant_roller_scoop"},
+	]:
+		var cfg := RobotConfig.default_config(catalog)
+		cfg.apply_patch(patch)
+		robot.rebuild_from_config(cfg, spawn_pose, arena_y)
+		for lift_h in [0.045, 0.050, 0.120]:
+			t.assert_false(
+				_tire_overlaps_any_chassis_collider(robot, lift_h),
+				"no tire-vs-chassis overlap at lift=%.3f m for %s" % [lift_h, str(patch)]
+			)
+
+	t.tree.root.remove_child(robot)
+	robot.free()
+	t.tree.root.remove_child(arena)
+	arena.free()
+
+
 func _test_exploded_assembly_and_sizing_box(t: TestHarness) -> void:
 	var catalog := ArenaCatalog.load_default()
 	if catalog == null:
@@ -485,6 +579,67 @@ func _test_jolt_physics_drive_contacts_and_tire_exchange(t: TestHarness) -> void
 	arena.free()
 
 
+func _test_front_divider_blocking_and_pit_rail_clearance(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100)
+	var layout := ArenaLayoutModel.from_world(world)
+	var arena := ArenaBuilder.new()
+	t.tree.root.add_child(arena)
+	arena.rebuild_arena(world, layout, true, true)
+
+	var cfg := RobotConfig.default_config(catalog)
+	var robot := RobotRig3D.new()
+	t.tree.root.add_child(robot)
+	robot.set_arena_refs(arena)
+
+	var dt := 1.0 / 120.0
+	# 1. Dead-center collision against 1.0 in east end of center divider (x = 80.0 in, y = 24.0 in)
+	robot.rebuild_from_config(cfg, Vector3(88.5, 24.0, PI), arena.get_arena_surface_y())
+	var saw_divider_hit := false
+	for _i in range(90):
+		robot.apply_drive_command(0.85, 0.0, 0.045, 0.0, dt)
+		await t.tree.physics_frame
+		if bool(robot.get_state_snapshot().get("wall_contact", false)):
+			saw_divider_hit = true
+	var snap_div := robot.get_state_snapshot()
+	var pose_div: Vector3 = snap_div.get("pose_in", Vector3.ZERO)
+	t.assert_true(saw_divider_hit, "dead-center front nose contact with 1.0 in center divider triggers wall_contact")
+	t.assert_gt(pose_div.x, 84.7, "1.0 in divider blocked cleanly at front nose without penetrating chassis (x=%.3f)" % pose_div.x)
+
+	# 2. Straddling 14 mm pit rails cleanly with forks at 4 mm and gate open (stop clear of west wall x=1.0)
+	var box := world.get_pit_box(1)
+	var rail_y := 0.5 * (float(box["y0"]) + float(box["y1"])) - 2.0
+	robot.rebuild_from_config(cfg, Vector3(12.5, rail_y, PI), arena.get_arena_surface_y())
+	for _i in range(5):
+		robot.apply_drive_command(0.0, 0.0, 0.004, 1.0, dt)
+		await t.tree.physics_frame
+	var hit_rail_or_wall := false
+	for _i in range(70):
+		var cur_pose: Vector3 = robot.get_state_snapshot()["pose_in"]
+		if cur_pose.x <= 7.8:
+			break
+		robot.apply_drive_command(0.55, 0.0, 0.004, 1.0, dt)
+		await t.tree.physics_frame
+		var cur_snap := robot.get_state_snapshot()
+		if bool(cur_snap.get("wall_contact", false)):
+			hit_rail_or_wall = true
+		for cb in robot.get_colliding_bodies():
+			if str(cb.get_meta("arena_kind", "")) == "pit_rail":
+				hit_rail_or_wall = true
+	var snap_rail := robot.get_state_snapshot()
+	var pose_rail: Vector3 = snap_rail.get("pose_in", Vector3.ZERO)
+	t.assert_lt(pose_rail.x, 8.8, "robot straddles 14 mm pit rails smoothly (x=%.3f)" % pose_rail.x)
+	t.assert_false(hit_rail_or_wall, "straddling 14 mm pit rails triggers neither rail nor wall contact")
+	t.assert_lt(float(snap_rail.get("tilt_deg", 99.0)), 3.0, "robot stays level while straddling 14 mm pit rails")
+
+	t.tree.root.remove_child(robot)
+	robot.free()
+	t.tree.root.remove_child(arena)
+	arena.free()
+
+
 func _test_main_scene_loads(t: TestHarness) -> void:
 	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
 	t.assert_not_null(packed, "scenes/main.tscn loads cleanly")
@@ -534,3 +689,72 @@ func _count_nodes_of_type(root_node: Node, type_name: String) -> int:
 		for ch in cur.get_children():
 			stack.append(ch)
 	return count
+
+
+func _world_aabb_of_subtree(root_node: Node3D) -> AABB:
+	var has_aabb := false
+	var combined := AABB()
+	var stack: Array[Node] = [root_node]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur is MeshInstance3D:
+			var mi := cur as MeshInstance3D
+			if mi.mesh != null:
+				var local_aabb := mi.mesh.get_aabb()
+				var xf := mi.global_transform
+				for ix in [0.0, 1.0]:
+					for iy in [0.0, 1.0]:
+						for iz in [0.0, 1.0]:
+							var corner := xf * (local_aabb.position + Vector3(
+								local_aabb.size.x * ix,
+								local_aabb.size.y * iy,
+								local_aabb.size.z * iz
+							))
+							if not has_aabb:
+								combined = AABB(corner, Vector3.ZERO)
+								has_aabb = true
+							else:
+								combined = combined.expand(corner)
+		for ch in cur.get_children():
+			stack.append(ch)
+	return combined
+
+
+func _tire_overlaps_any_chassis_collider(robot: RobotRig3D, lift_m: float) -> bool:
+	var tire_r := ArenaBuilder.TIRE_RADIUS_M
+	var tire_cx := RobotRig3D.FORK_POCKET_X_M
+	var tire_y0 := lift_m + RobotRig3D.CARRIAGE_BASE_Y_M + RobotRig3D.FORK_TINE_THICKNESS_M
+	var tire_y1 := tire_y0 + ArenaBuilder.TIRE_THICKNESS_M
+	var tire_x0 := tire_cx - tire_r
+	var tire_x1 := tire_cx + tire_r
+	var tire_z0 := -tire_r
+	var tire_z1 := tire_r
+
+	for cs in robot.get_chassis_collision_shapes():
+		var p := cs.position
+		if cs.shape is BoxShape3D:
+			var h := (cs.shape as BoxShape3D).size * 0.5
+			if (
+				tire_x1 > p.x - h.x and tire_x0 < p.x + h.x
+				and tire_y1 > p.y - h.y and tire_y0 < p.y + h.y
+				and tire_z1 > p.z - h.z and tire_z0 < p.z + h.z
+			):
+				return true
+		elif cs.shape is CylinderShape3D:
+			var cyl := cs.shape as CylinderShape3D
+			var cy0 := p.y - 0.5 * cyl.height
+			var cy1 := p.y + 0.5 * cyl.height
+			if tire_y1 > cy0 and tire_y0 < cy1:
+				var dx := tire_cx - p.x
+				var dz := 0.0 - p.z
+				if sqrt(dx * dx + dz * dz) < cyl.radius + tire_r:
+					return true
+		elif cs.shape is SphereShape3D:
+			var sp := cs.shape as SphereShape3D
+			if tire_y1 > p.y - sp.radius and tire_y0 < p.y + sp.radius:
+				var cl_x := clampf(p.x, tire_x0, tire_x1)
+				var cl_y := clampf(p.y, tire_y0, tire_y1)
+				var cl_z := clampf(p.z, tire_z0, tire_z1)
+				if p.distance_to(Vector3(cl_x, cl_y, cl_z)) < sp.radius:
+					return true
+	return false

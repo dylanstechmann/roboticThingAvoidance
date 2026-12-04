@@ -1009,7 +1009,7 @@ func _build_physical_tires(world: RulesetWorld) -> void:
 	if world.start_box_in.has("center_in"):
 		start_c = world.start_box_in["center_in"]
 
-	var red_z_m := 0.045 + 0.004 + 0.5 * TIRE_THICKNESS_M + 0.0004
+	var red_z_m := 0.045 + 0.002 + 0.004 + 0.5 * TIRE_THICKNESS_M + 0.0003
 	var red_pos := arena_in_to_world(start_c.x + 0.082 * M_TO_IN, start_c.y, red_z_m * M_TO_IN)
 	_red_tire = _create_tire_body("RedSpareTire", red_pos, Color.html("#d93829"), "red", 0)
 	tires_root.add_child(_red_tire)

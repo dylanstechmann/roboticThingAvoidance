@@ -8,6 +8,8 @@ const GATE_SPEED_OPEN_S := 3.0
 const FORK_CARRY_LIFT_M := 0.045
 const FORK_POCKET_X_M := 0.082
 const FORK_TINE_THICKNESS_M := 0.004
+const CARRIAGE_BASE_Y_M := 0.002
+const FRONT_SKIRT_CLEARANCE_M := 0.018
 const SIZING_BOX_M := 0.254
 
 @export var auto_build_on_ready: bool = false
@@ -35,6 +37,7 @@ var _last_drive_forces: Dictionary = {}
 
 var _carriage: AnimatableBody3D = null
 var _gate: AnimatableBody3D = null
+var _front_nose_gate_col: CollisionShape3D = null
 var _onboard_cam_anchor: Node3D = null
 var _sizing_box: Node3D = null
 var _ekf_ghost: Node3D = null
@@ -120,7 +123,13 @@ func get_pose_in() -> Vector3:
 
 
 func get_tire_pocket_transform() -> Transform3D:
-	var local_y := _current_lift_m + FORK_TINE_THICKNESS_M + 0.5 * ArenaBuilder.TIRE_THICKNESS_M + 0.0005
+	var local_y := (
+		_current_lift_m
+		+ CARRIAGE_BASE_Y_M
+		+ FORK_TINE_THICKNESS_M
+		+ 0.5 * ArenaBuilder.TIRE_THICKNESS_M
+		+ 0.0003
+	)
 	var local_xf := Transform3D(Basis.IDENTITY, Vector3(FORK_POCKET_X_M, local_y, 0.0))
 	if is_inside_tree():
 		return global_transform * local_xf
@@ -437,6 +446,7 @@ func _clear_robot_children() -> void:
 	_part_explode_offset.clear()
 	_carriage = null
 	_gate = null
+	_front_nose_gate_col = null
 	_onboard_cam_anchor = null
 	_sizing_box = null
 	_ekf_ghost = null
@@ -497,49 +507,120 @@ func _build_chassis_colliders() -> void:
 		add_child(fcs)
 		_chassis_colliders.append(fcs)
 
-	# Main chassis hull collider (preserves front tire bay at floor level when pickup is active)
-	var upper_y := maxf(0.088, deck_h + 0.056) if _cfg.has_pickup else (deck_h + 0.014)
+	# Main chassis hull collider (preserves open front tire bay across full 0..0.12 m lift while blocking 1.0 in dividers)
+	var half_len := 0.5 * length_m
+	var half_wid := 0.5 * width_m
+	var side_z := clampf(half_intake - 0.018, 0.044, 0.074)
+	var skirt_h := 0.080
+	var skirt_y := FRONT_SKIRT_CLEARANCE_M + 0.5 * skirt_h
+
+	if not _cfg.has_pickup:
+		if _cfg.chassis_shape == "round":
+			var ucs := CollisionShape3D.new()
+			ucs.name = "Col_ChassisRoundDeck"
+			var ucyl := CylinderShape3D.new()
+			ucyl.radius = half_wid
+			ucyl.height = 0.060
+			ucs.shape = ucyl
+			ucs.position = Vector3(0.0, FRONT_SKIRT_CLEARANCE_M + 0.030, 0.0)
+			add_child(ucs)
+			_chassis_colliders.append(ucs)
+		else:
+			var ucs := CollisionShape3D.new()
+			ucs.name = "Col_ChassisSquareDeck"
+			var ubox := BoxShape3D.new()
+			ubox.size = Vector3(length_m, 0.060, width_m)
+			ucs.shape = ubox
+			ucs.position = Vector3(0.0, FRONT_SKIRT_CLEARANCE_M + 0.030, 0.0)
+			add_child(ucs)
+			_chassis_colliders.append(ucs)
+		return
+
+	var pocket_rear_x := minf(0.035, half_len - 0.020)
+	var wing_inner_z := side_z + 0.006
+
 	if _cfg.chassis_shape == "round":
+		var rear_cyl_r := minf(half_wid, 0.5 * (half_len + pocket_rear_x))
+		var rear_cx := -half_len + rear_cyl_r
 		var ucs := CollisionShape3D.new()
 		ucs.name = "Col_ChassisRoundDeck"
 		var ucyl := CylinderShape3D.new()
-		ucyl.radius = 0.5 * width_m
-		ucyl.height = 0.020
+		ucyl.radius = rear_cyl_r
+		ucyl.height = skirt_h
 		ucs.shape = ucyl
-		ucs.position = Vector3(0.0, upper_y, 0.0)
+		ucs.position = Vector3(rear_cx, skirt_y, 0.0)
 		add_child(ucs)
 		_chassis_colliders.append(ucs)
 
-		var rear_len := 0.45 * length_m if _cfg.has_pickup else 0.72 * length_m
-		var rear_x := -0.22 * length_m if _cfg.has_pickup else 0.0
-		var rcs := CollisionShape3D.new()
-		rcs.name = "Col_ChassisCore"
-		var rbox := BoxShape3D.new()
-		rbox.size = Vector3(rear_len, 0.042, 0.68 * width_m)
-		rcs.shape = rbox
-		rcs.position = Vector3(rear_x, maxf(0.036, deck_h + 0.016), 0.0)
-		add_child(rcs)
-		_chassis_colliders.append(rcs)
+		var side_half_x := 0.42 * half_len
+		var chord_z := sqrt(maxf(0.0, half_wid * half_wid - side_half_x * side_half_x))
+		if chord_z > rear_cyl_r + 0.004:
+			var pod_w := chord_z - rear_cyl_r
+			var pod_cz := rear_cyl_r + 0.5 * pod_w
+			for side in [-1.0, 1.0]:
+				var pcs := CollisionShape3D.new()
+				pcs.name = "Col_ChassisRoundSide_%s" % ("L" if side < 0.0 else "R")
+				var pbox := BoxShape3D.new()
+				pbox.size = Vector3(2.0 * side_half_x, skirt_h, pod_w)
+				pcs.shape = pbox
+				pcs.position = Vector3(0.0, skirt_y, side * pod_cz)
+				add_child(pcs)
+				_chassis_colliders.append(pcs)
+
+		if half_wid > wing_inner_z + 0.006:
+			var wing_outer_z := minf(half_wid * 0.85, wing_inner_z + 0.036)
+			var wing_front_x := minf(half_len, sqrt(maxf(0.0, half_wid * half_wid - wing_outer_z * wing_outer_z)))
+			if wing_front_x > pocket_rear_x + 0.006:
+				var wlen := wing_front_x - pocket_rear_x
+				var wcx := 0.5 * (pocket_rear_x + wing_front_x)
+				var ww := wing_outer_z - wing_inner_z
+				var wcz := wing_inner_z + 0.5 * ww
+				for side in [-1.0, 1.0]:
+					var wcs := CollisionShape3D.new()
+					wcs.name = "Col_FrontWing_%s" % ("L" if side < 0.0 else "R")
+					var wbox := BoxShape3D.new()
+					wbox.size = Vector3(wlen, skirt_h, ww)
+					wcs.shape = wbox
+					wcs.position = Vector3(wcx, skirt_y, side * wcz)
+					add_child(wcs)
+					_chassis_colliders.append(wcs)
 	else:
+		var rear_len := maxf(0.02, half_len + pocket_rear_x)
+		var rear_cx := 0.5 * (-half_len + pocket_rear_x)
 		var ucs := CollisionShape3D.new()
 		ucs.name = "Col_ChassisSquareDeck"
 		var ubox := BoxShape3D.new()
-		ubox.size = Vector3(length_m, 0.020, width_m)
+		ubox.size = Vector3(rear_len, skirt_h, width_m)
 		ucs.shape = ubox
-		ucs.position = Vector3(0.0, upper_y, 0.0)
+		ucs.position = Vector3(rear_cx, skirt_y, 0.0)
 		add_child(ucs)
 		_chassis_colliders.append(ucs)
 
-		var rear_len := 0.48 * length_m if _cfg.has_pickup else 0.92 * length_m
-		var rear_x := -0.22 * length_m if _cfg.has_pickup else 0.0
-		var rcs := CollisionShape3D.new()
-		rcs.name = "Col_ChassisCore"
-		var rbox := BoxShape3D.new()
-		rbox.size = Vector3(rear_len, 0.042, 0.88 * width_m)
-		rcs.shape = rbox
-		rcs.position = Vector3(rear_x, maxf(0.036, deck_h + 0.016), 0.0)
-		add_child(rcs)
-		_chassis_colliders.append(rcs)
+		if half_wid > wing_inner_z + 0.004 and half_len > pocket_rear_x + 0.004:
+			var wing_len := half_len - pocket_rear_x
+			var wing_cx := 0.5 * (pocket_rear_x + half_len)
+			var wing_w := half_wid - wing_inner_z
+			var wing_cz := wing_inner_z + 0.5 * wing_w
+			for side in [-1.0, 1.0]:
+				var wcs := CollisionShape3D.new()
+				wcs.name = "Col_FrontWing_%s" % ("L" if side < 0.0 else "R")
+				var wbox := BoxShape3D.new()
+				wbox.size = Vector3(wing_len, skirt_h, wing_w)
+				wcs.shape = wbox
+				wcs.position = Vector3(wing_cx, skirt_y, side * wing_cz)
+				add_child(wcs)
+				_chassis_colliders.append(wcs)
+
+	# Front gate nose blocker: clears 14 mm pit rails (y >= 18 mm) and blocks 1.0 in (25.4 mm) dividers at front face
+	var nose_x := minf(0.124, half_len - 0.003)
+	_front_nose_gate_col = CollisionShape3D.new()
+	_front_nose_gate_col.name = "Col_FrontNoseGate"
+	var ng_box := BoxShape3D.new()
+	ng_box.size = Vector3(0.006, 0.046, 2.0 * (side_z + 0.006))
+	_front_nose_gate_col.shape = ng_box
+	_front_nose_gate_col.position = Vector3(nose_x, FRONT_SKIRT_CLEARANCE_M + 0.023, 0.0)
+	add_child(_front_nose_gate_col)
+	_chassis_colliders.append(_front_nose_gate_col)
 
 
 func _build_visual_parts() -> void:
@@ -603,10 +684,10 @@ func _build_visual_parts() -> void:
 			0.35,
 			0.75
 		)
-		# CylinderMesh along Y; rotate around X by 90 deg to align axis along Z
+		# CylinderMesh along Y; rotate around X by +90 deg maps +Y_vis -> +Z_wrap, so center along Z
 		var m_wrap := Node3D.new()
 		m_wrap.name = "Part_motor_%s" % side_key
-		m_vis.position = Vector3(0.0, -0.5 * motor_l, 0.0)
+		m_vis.position = Vector3(0.0, 0.0, -0.5 * motor_l)
 		m_vis.rotation = Vector3(PI * 0.5, 0.0, 0.0)
 		m_wrap.add_child(m_vis)
 		_register_part(self, "motor_%s" % side_key, m_wrap, Vector3(0.0, wheel_r, sign * motor_z_center), Vector3(0.0, 0.0, sign * 0.075))
@@ -622,7 +703,7 @@ func _build_visual_parts() -> void:
 		)
 		var h_wrap := Node3D.new()
 		h_wrap.name = "Part_hub_%s" % side_key
-		h_vis.position = Vector3(0.0, -0.006, 0.0)
+		h_vis.position = Vector3(0.0, 0.0, -0.006)
 		h_vis.rotation = Vector3(PI * 0.5, 0.0, 0.0)
 		h_wrap.add_child(h_vis)
 		_register_part(self, "hub_%s" % side_key, h_wrap, Vector3(0.0, wheel_r, sign * (half_track - 0.012)), Vector3(0.0, 0.0, sign * 0.115))
@@ -643,7 +724,7 @@ func _build_visual_parts() -> void:
 		)
 		var w_wrap := Node3D.new()
 		w_wrap.name = "Part_wheel_%s" % side_key
-		w_vis.position = Vector3(0.0, -0.5 * wheel_w, 0.0)
+		w_vis.position = Vector3(0.0, 0.0, -0.5 * wheel_w)
 		w_vis.rotation = Vector3(PI * 0.5, 0.0, 0.0)
 		w_wrap.add_child(w_vis)
 		_register_part(self, "wheel_%s" % side_key, w_wrap, Vector3(0.0, wheel_r, sign * half_track), Vector3(0.0, 0.0, sign * 0.155))
@@ -948,9 +1029,12 @@ func _sync_mechanism_transforms(snap: bool) -> void:
 		return
 
 	var gate_travel_m := (_cfg.gate_travel_mm * 0.001) if _cfg != null and _cfg.gate_travel_mm > 0.0 else 0.042
+	if _front_nose_gate_col != null and is_instance_valid(_front_nose_gate_col):
+		_front_nose_gate_col.position.y = FRONT_SKIRT_CLEARANCE_M + 0.023 + _current_gate_open * gate_travel_m
+
 	var release_blend := clampf((0.003 - _current_lift_m) / 0.003, 0.0, 1.0) * clampf((_current_gate_open - 0.5) / 0.5, 0.0, 1.0)
 	var pitch_rad := -deg_to_rad(14.0) * release_blend
-	var pivot := Vector3(0.121, _current_lift_m + 0.002, 0.0)
+	var pivot := Vector3(0.121, _current_lift_m + CARRIAGE_BASE_Y_M, 0.0)
 	var fork_local := Transform3D(Basis(Vector3.BACK, pitch_rad), pivot) * Transform3D(Basis.IDENTITY, Vector3(-0.121, 0.0, 0.0))
 	var gate_local := Transform3D(Basis.IDENTITY, Vector3(0.0, _current_lift_m + _current_gate_open * gate_travel_m, 0.0))
 
