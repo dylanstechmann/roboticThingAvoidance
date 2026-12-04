@@ -314,12 +314,25 @@ func _test_arena_layout_model_and_atomic_save_v1(t: TestHarness) -> void:
 	var first_item: Dictionary = items_arr[0]
 	first_item["cx_in"] = NAN
 
+	var bad_item_height_zero := saved.duplicate(true)
+	(bad_item_height_zero["items"][0] as Dictionary)["height_in"] = 0.0
+	var bad_item_height_nan := saved.duplicate(true)
+	(bad_item_height_nan["items"][0] as Dictionary)["height_in"] = NAN
+	var bad_item_height_str := saved.duplicate(true)
+	(bad_item_height_str["items"][0] as Dictionary)["height_in"] = "tall"
+
 	var snapshot_before := layout.export_save_v1({})
-	for bad_payload in [bad_schema, bad_world, missing_items, bad_robot_cfg, bad_item_nan]:
+	for bad_payload in [bad_schema, bad_world, missing_items, bad_robot_cfg, bad_item_nan, bad_item_height_zero, bad_item_height_nan, bad_item_height_str]:
 		var imp_res := layout.import_save_v1(bad_payload, catalog)
 		t.assert_false(bool(imp_res.get("ok", true)), "corrupt save rejected atomically")
 		t.assert_false(str(imp_res.get("error", "")).is_empty(), "corrupt save returns error")
 		t.assert_eq(layout.export_save_v1({}), snapshot_before, "live layout completely unmutated on failed import")
+
+	# add_item & update_item also reject invalid height_in atomically
+	t.assert_false(bool(layout.add_item({"kind": "plush_guide", "cx_in": 50.0, "cy_in": 12.0, "height_in": -1.0}).get("ok", true)), "add_item rejects negative height_in")
+	t.assert_false(bool(layout.add_item({"kind": "plush_guide", "cx_in": 50.0, "cy_in": 12.0, "height_in": INF}).get("ok", true)), "add_item rejects INF height_in")
+	t.assert_false(bool(layout.update_item("h_test", {"height_in": NAN}).get("ok", true)), "update_item rejects NAN height_in")
+	t.assert_eq(layout.export_save_v1({}), snapshot_before, "failed add/update height_in leaves layout unmutated")
 
 	# Valid round-trip import into a fresh model
 	var layout2 := ArenaLayoutModel.new()
@@ -401,9 +414,42 @@ func _test_mission_controller_modes_observation_scoring_and_safety(t: TestHarnes
 			break
 	t.assert_eq(str(last_cls.get("phase", "")), "DONE", "classical mission completes to DONE")
 	t.assert_eq(int(last_cls.get("laps", 0)), 3, "classical mission completes 3 laps")
+	var cls_events: Dictionary = last_cls.get("events", {})
+	t.assert_contains(cls_events, "lap_1", "classical records lap_1")
+	t.assert_contains(cls_events, "lap_2", "classical records lap_2")
+	t.assert_contains(cls_events, "lap_3", "classical records lap_3")
+	t.assert_gt(float(cls_events.get("lap_2", 0.0)) - float(cls_events.get("lap_1", 0.0)), 5.0, "Lap 2 drives full loop (>= 5 s, not skipped)")
+	t.assert_gt(float(cls_events.get("lap_3", 0.0)) - float(cls_events.get("lap_2", 0.0)), 5.0, "Lap 3 drives full loop (>= 5 s)")
+	t.assert_gt(float(last_cls.get("odometry_m", 0.0)), 10.0, "headless classical accumulates multi-lap odometry_m > 10 m")
+	t.assert_gt((last_cls.get("band_crossings", []) as Array).size(), 0, "headless classical detects checker band crossings")
+	t.assert_contains(cls_events, "finish_line", "headless classical records finish_line on EXIT_PIT crossing")
 	var cls_score: Dictionary = last_cls.get("score_breakdown", {})
 	t.assert_eq(int(cls_score.get("red_drop_pts", 0)), 25, "physical classical exchange awards +25 red drop")
 	t.assert_eq(int(cls_score.get("blue_pickup_pts", 0)), 40, "physical classical exchange awards +40 blue pickup")
+
+	# Headless single-counted contacts & immediate human_abort upon moving onto disc
+	var layout_single_contact := ArenaLayoutModel.from_world(world)
+	layout_single_contact.add_item({"id": "block_ahead", "kind": "plush_guide", "cx_in": 30.0, "cy_in": 39.25, "yaw_rad": 0.0})
+	var mc_sc := MissionController.new()
+	mc_sc.reset(world, cfg, layout_single_contact, {"controller_mode": "manual_teleop", "catalog": catalog})
+	mc_sc.step({"flag_up": false}, 0.5)
+	mc_sc.step({"flag_up": true}, 0.2)
+	mc_sc.step({"flag_up": true}, 0.2)
+	var entered_sc := mc_sc.step({"manual_v": 0.0}, 0.05)
+	t.assert_eq(str(entered_sc.get("phase", "")), "ENTER", "manual teleop enters ENTER after flag")
+	t.assert_eq(entered_sc["score_breakdown"]["vehicle_contacts"], [0, 0, 0], "no contact yet at start position")
+	var contact_ticks := 0
+	var last_vc_sum := 0
+	for _tick in range(15):
+		var out_sc := mc_sc.step({"manual_v": 1.0, "manual_w": 0.0}, 0.05)
+		var vc_arr: Array = out_sc["score_breakdown"]["vehicle_contacts"]
+		var vc_sum := int(vc_arr[0]) + int(vc_arr[1]) + int(vc_arr[2])
+		if vc_sum > last_vc_sum:
+			t.assert_eq(vc_sum - last_vc_sum, 1, "headless vehicle contact increments by 1 per tick (not double-counted)")
+			contact_ticks += 1
+			last_vc_sum = vc_sum
+			break
+	t.assert_eq(contact_ticks, 1, "headless manual teleop hits obstacle ahead with single contact count")
 
 	var mc_sr := MissionController.new()
 	mc_sr.reset(world, cfg, layout, {"controller_mode": "sensed_recovery", "catalog": catalog, "envelope": "nominal", "physical_exchange": true})
@@ -555,29 +601,54 @@ func _test_mission_controller_modes_observation_scoring_and_safety(t: TestHarnes
 	}, 0.05)
 	t.assert_eq(int(r_acq["score_breakdown"]["red_drop_pts"]), 25, "live assigned red drop +25")
 	t.assert_eq(int(r_acq["score_breakdown"]["blue_pickup_pts"]), 40, "live assigned blue pickup +40")
-	# Drop blue tire before Lap 3 finishes -> revoked back to 0!
+	# Drop blue tire before Lap 3 finishes -> revoked back to 0, while red_drop_pts stays 25 even without red_tire_pos_in!
 	var r_drop := mc_revoke.step({
 		"pose_in": Vector3(60.0, 16.5, 0.0),
 		"red_tire_carried": false,
-		"red_tire_pos_in": box_c,
 		"blue_tire_carried": false,
 	}, 0.05)
+	t.assert_eq(int(r_drop["score_breakdown"]["red_drop_pts"]), 25, "earned assigned red_drop_pts (+25) preserved after leaving box without red_tire_pos_in")
 	t.assert_eq(int(r_drop["score_breakdown"]["blue_pickup_pts"]), 0, "dropping blue tire before Lap 3 finish revokes +40 back to 0")
+
+	# none_race_only never gets phantom red_drop_pts when red_tire_carried: false is reported
+	var mc_no_pickup := MissionController.new()
+	mc_no_pickup.reset(world, race_cfg, layout, {"controller_mode": "manual_teleop", "catalog": catalog, "physical_exchange": true})
+	var r_np := mc_no_pickup.step({"pose_in": Vector3(box_c.x, box_c.y, PI), "red_tire_carried": false}, 0.05)
+	t.assert_eq(int(r_np["score_breakdown"]["red_drop_pts"]), 0, "none_race_only does not award phantom red drop credit")
+
+	# blue_tire_source_box == 0 awards +20 (other_area), not +40 (assigned_box)
+	var mc_other_area := MissionController.new()
+	mc_other_area.reset(world, cfg, layout, {"controller_mode": "manual_teleop", "catalog": catalog, "physical_exchange": true})
+	var r_oa := mc_other_area.step({
+		"pose_in": Vector3(45.0, 16.5, 0.0),
+		"blue_tire_carried": true,
+		"blue_tire_source_box": 0,
+	}, 0.05)
+	t.assert_eq(int(r_oa["score_breakdown"]["blue_pickup_pts"]), 20, "blue_tire_source_box=0 awards +20 (other_area), not +40")
 
 	# AUTO_STOP_S = 178.0 enforcement
 	var r_autostop := mc_revoke.step({"pose_in": Vector3(60.0, 16.5, 0.0), "manual_v": 1.0, "sim_time_s": 179.0}, 0.05)
 	t.assert_eq(str(r_autostop.get("phase", "")), "STOPPED", "match stops at AUTO_STOP_S = 178.0")
 	t.assert_near(float(r_autostop.get("v_cmd", 9.0)), 0.0, 1e-6, "v_cmd zeroed after auto_stop")
 
-	# 6. Straightaway white-line violation counter in world-ccw-line-sq-enf-align
+	# 6. Straightaway white-line violation counter in world-ccw-line-sq-enf-align (fine multi-step & jump)
 	var enf_world := RulesetWorld.build(catalog, "world-ccw-line-sq-enf-align", "cad_1x1", 1.0, 100)
 	t.assert_not_null(enf_world, "enforced world builds")
 	if enf_world != null:
 		var mc_enf := MissionController.new()
 		mc_enf.reset(enf_world, cfg, ArenaLayoutModel.from_world(enf_world), {"controller_mode": "manual_teleop", "catalog": catalog})
-		mc_enf.step({"pose_in": Vector3(60.0, 16.5, 0.0)}, 0.05)
-		var crossed := mc_enf.step({"pose_in": Vector3(60.0, 8.0, 0.0)}, 0.05)
-		t.assert_gt(int(crossed.get("line_violations", 0)), 0, "crossing straightaway white band increments line_violations")
+		# Fine multi-step crossing across y = 11.53..12.429 (centerline 11.98) must count exactly 1 violation
+		mc_enf.step({"pose_in": Vector3(60.0, 16.5, -PI * 0.5)}, 0.05)
+		mc_enf.step({"pose_in": Vector3(60.0, 13.0, -PI * 0.5)}, 0.05)
+		mc_enf.step({"pose_in": Vector3(60.0, 12.2, -PI * 0.5)}, 0.05)
+		mc_enf.step({"pose_in": Vector3(60.0, 11.8, -PI * 0.5)}, 0.05)
+		mc_enf.step({"pose_in": Vector3(60.0, 11.4, -PI * 0.5)}, 0.05)
+		var after_cross := mc_enf.step({"pose_in": Vector3(60.0, 8.0, -PI * 0.5)}, 0.05)
+		t.assert_eq(int(after_cross.get("line_violations", 0)), 1, "single fine multi-step crossing counts exactly 1 white-line violation")
+		# Crossing back across the white band counts as 2nd violation
+		mc_enf.step({"pose_in": Vector3(60.0, 12.1, PI * 0.5)}, 0.05)
+		var back_cross := mc_enf.step({"pose_in": Vector3(60.0, 14.0, PI * 0.5)}, 0.05)
+		t.assert_eq(int(back_cross.get("line_violations", 0)), 2, "crossing back counts 2nd white-line violation")
 
 	# 7. Immediate human_abort on overlapping humans-v1 10 in disc (separate from vehicle contacts)
 	var layout_human := ArenaLayoutModel.from_world(world)
@@ -589,3 +660,21 @@ func _test_mission_controller_modes_observation_scoring_and_safety(t: TestHarnes
 	t.assert_eq(str(out_human.get("phase", "")), "STOPPED", "human_abort sets phase to STOPPED")
 	t.assert_near(float(out_human.get("v_cmd", 9.0)), 0.0, 1e-6, "human_abort zeroes v_cmd")
 	t.assert_eq(out_human["score_breakdown"]["vehicle_contacts"], [0, 0, 0], "human contact never counts as vehicle contact")
+
+	# Immediate human_abort in headless mode when moving onto a human disc
+	var layout_human_move := ArenaLayoutModel.from_world(world)
+	layout_human_move.add_item({"id": "H02", "kind": "human_disc", "cx_in": 26.0, "cy_in": 39.0})
+	var mc_hm := MissionController.new()
+	mc_hm.reset(world, cfg, layout_human_move, {"controller_mode": "manual_teleop", "catalog": catalog})
+	mc_hm.step({"flag_up": false}, 0.5)
+	mc_hm.step({"flag_up": true}, 0.2)
+	mc_hm.step({"flag_up": true}, 0.2)
+	var hit_human_headless := false
+	for _k in range(15):
+		var out_hm := mc_hm.step({"manual_v": 1.0, "manual_w": 0.0}, 0.05)
+		if bool(out_hm.get("human_abort", false)):
+			hit_human_headless = true
+			t.assert_eq(str(out_hm.get("phase", "")), "STOPPED", "headless move onto human disc stops immediately")
+			t.assert_near(float(out_hm.get("v_cmd", 9.0)), 0.0, 1e-6, "headless human_abort zeroes v_cmd immediately")
+			break
+	t.assert_true(hit_human_headless, "headless mode triggers immediate human_abort on moving onto human disc")

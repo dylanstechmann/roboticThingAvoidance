@@ -414,10 +414,12 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		_set_route_for_phase(_phase)
 
 	var using_external_pose := state.has("pose_in") and (state["pose_in"] is Vector3)
-	var prev_pose := _sim_pose_in
+	var prev_pose := _prev_pose_in
 	var cur_pose := _sim_pose_in
 	var cur_v_in_s := _sim_v_in_s
 	var cur_w_rad_s := _sim_w_rad_s
+	var cur_lift_m := float(state.get("lift_height_m", _sim_lift_m))
+	var cur_gate_open := float(state.get("gate_open", _sim_gate_open))
 
 	if using_external_pose:
 		cur_pose = state["pose_in"] as Vector3
@@ -436,126 +438,54 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		_sim_v_in_s = cur_v_in_s
 		_sim_w_rad_s = cur_w_rad_s
 
-	var cur_lift_m := float(state.get("lift_height_m", _sim_lift_m))
-	var cur_gate_open := float(state.get("gate_open", _sim_gate_open))
-
-	# Early stop / auto-stop checks
-	if not (_phase in ["DONE", "STOPPED"]):
-		if bool(state.get("estop", false)):
-			_enter_stopped("estop")
-		elif _t0 >= 0.0 and (_t - _t0) >= AUTO_STOP_S:
-			_enter_stopped("auto_stop")
-		elif _t >= HARD_CAP_S:
-			_enter_stopped("hard_cap")
-
-	# Human disc safety check (strictly separate from vehicle contacts)
-	var robot_poly := _get_robot_footprint(cur_pose)
-	if not (_phase in ["DONE", "STOPPED"]):
-		var human_hit := bool(state.get("human_contact", false))
-		if not human_hit and _layout != null:
-			for h in _layout.get_human_discs():
-				var d := SensorSuite.circle_polygon_distance(
-					float(h["cx_in"]),
-					float(h["cy_in"]),
-					float(h.get("radius_in", 5.0)),
-					robot_poly
-				)
-				if d < 0.0:
-					human_hit = true
-					break
-		if human_hit:
-			_human_abort = true
-			_events["human_abort"] = _t
-			_enter_stopped("human_contact")
-
-	# Sensors: camera, ToF, EKF, lap line, reflectance line violations
-	var tag_pose := _layout.get_tag_pose_in() if _layout != null else Vector2(28.0, 39.0)
-	var flag_pose := _layout.get_flag_pose_in() if _layout != null else Vector2(30.0, 39.0)
-	var true_box := _world.assigned_box if _world != null else 1
-	var flag_input_up := bool(state.get("flag_up", _t > 0.6))
-	var cam_read := SensorSuite.read_camera(cur_pose, tag_pose, true_box, flag_pose, flag_input_up)
-
-	if bool(cam_read.get("tag_visible", false)) and _phase in ["WAIT_START", "SWITCH_HOLD", "ENTER", "LAP"]:
-		var tid := int(cam_read.get("tag_id", 0))
-		if tid >= 1 and tid <= 3:
-			_tag_votes[tid] = int(_tag_votes.get(tid, 0)) + 1
+	_check_stop_conditions(state)
 
 	var plush_obstacles := _layout.get_plush_obstacles() if _layout != null else []
-	var suite_id := _cfg.sensor_suite_id if _cfg != null else "tof_5ray_plus_cam"
-	var scan_rng := _sensor_rng if _sensor_noise_enabled else null
-	var tof_hits := SensorSuite.scan_tof(cur_pose, _world, plush_obstacles, suite_id, scan_rng)
-
-	# EKF prediction & measurement fusion
-	if step_dt > 0.0:
-		var enc_delta := Vector2.ZERO
-		if state.has("encoder_delta") and (state["encoder_delta"] is Vector2):
-			enc_delta = state["encoder_delta"]
-		else:
-			enc_delta = _compute_encoder_delta(cur_v_in_s, cur_w_rad_s, step_dt)
-		var gyro_val := float(state.get("gyro_rad_s", cur_w_rad_s))
-		_ekf.predict(enc_delta, gyro_val, step_dt)
-		if enc_delta == Vector2.ZERO:
-			_ekf.update_stillness(gyro_val)
-		_update_ekf_lines(cur_pose)
-		_update_ekf_ranges(cur_pose, tof_hits)
-
+	var cam_read := {}
+	var tof_hits: Array[Dictionary] = []
+	var cmd := {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": cur_lift_m, "gate_target_open": cur_gate_open}
 	var ekf_pose := _ekf.get_pose_in()
-	_vmap.add(tof_hits, ekf_pose)
-	var sensed_vehicles := _vmap.vehicles()
 
-	# Lap line & straightaway white-line violation check
-	if _world != null and SensorSuite.detect_lap_line(cur_pose, _prev_pose_in, _world):
-		var cb_low := Vector2(1.0, 16.0)
-		if _world.checker_band_in.has("low_y"):
-			cb_low = _world.checker_band_in["low_y"]
-		var opening := "low" if (cur_pose.y >= cb_low.x and cur_pose.y <= cb_low.y) else "high"
-		_band_crossings.append({"t": snappedf(_t, 0.001), "phase": _phase, "opening": opening})
-		if _phase == "EXIT_PIT" and not _events.has("finish_line"):
-			_events["finish_line"] = _t
+	if using_external_pose:
+		cam_read = _sample_camera(cur_pose, state, true)
+		tof_hits = _sample_tof(cur_pose, plush_obstacles)
+		if step_dt > 0.0:
+			_run_ekf_step(state, cur_pose, cur_v_in_s, cur_w_rad_s, tof_hits, step_dt)
+		ekf_pose = _ekf.get_pose_in()
+		_vmap.add(tof_hits, ekf_pose)
+		_apply_post_motion(state, prev_pose, cur_pose, cur_lift_m, cur_gate_open, cam_read, plush_obstacles, step_dt)
+		if controller_mode == "sensed_recovery" and _phase == "LAP":
+			_maybe_replan_sensed(cur_pose)
+		var ctrl_pose := ekf_pose if controller_mode == "sensed_recovery" else cur_pose
+		cmd = _compute_command(state, ctrl_pose, cur_v_in_s, cur_w_rad_s, cur_lift_m, cur_gate_open, step_dt)
+	else:
+		_check_human_contact(state, prev_pose)
+		if controller_mode == "sensed_recovery" and _phase == "LAP":
+			_maybe_replan_sensed(prev_pose)
+		var ctrl_pose := ekf_pose if controller_mode == "sensed_recovery" else prev_pose
+		cmd = _compute_command(state, ctrl_pose, cur_v_in_s, cur_w_rad_s, cur_lift_m, cur_gate_open, step_dt)
 
-	if _world != null and _world.lane_rule == "enforced" and not (_phase in ["DONE", "STOPPED"]):
-		_check_straightaway_line_violation(_prev_pose_in, cur_pose)
-
-	# Odometry, contacts, tire retention & state transitions
-	if step_dt > 0.0:
-		var step_dist_in := Vector2(cur_pose.x - _prev_pose_in.x, cur_pose.y - _prev_pose_in.y).length()
-		_odometry_m += step_dist_in * RobotConfig.IN_TO_M
-		_contact_cooldown_s = maxf(0.0, _contact_cooldown_s - step_dt)
-
-	if not (_phase in ["DONE", "STOPPED", "WAIT_START", "SWITCH_HOLD"]):
-		_record_wall_and_vehicle_contacts(state, robot_poly, plush_obstacles)
-
-	_update_physical_tires(state, cur_pose)
-
-	if not (_phase in ["DONE", "STOPPED"]):
-		if using_external_pose:
-			_advance_route_for_pose(cur_pose)
-			_update_supervisor_and_exchange(state, cur_pose, cur_lift_m, cur_gate_open, cam_read, step_dt)
-
-	if controller_mode == "sensed_recovery" and _phase == "LAP":
-		_maybe_replan_sensed(cur_pose)
-
-	# Compute control command
-	var ctrl_pose := ekf_pose if controller_mode == "sensed_recovery" else cur_pose
-	var cmd := _compute_command(state, ctrl_pose, cur_v_in_s, cur_w_rad_s, cur_lift_m, cur_gate_open, step_dt)
-
-	# If running headless without external pose, step internal kinematic simulation after command
-	if not using_external_pose and step_dt > 0.0:
-		if not (_phase in ["DONE", "STOPPED"]):
+		if step_dt > 0.0 and not (_phase in ["DONE", "STOPPED"]):
 			_step_internal_kinematics(float(cmd["v_cmd"]), float(cmd["w_cmd"]), float(cmd["lift_target_m"]), float(cmd["gate_target_open"]), step_dt)
-			_advance_route_for_pose(_sim_pose_in)
-			_update_supervisor_and_exchange(state, _sim_pose_in, _sim_lift_m, _sim_gate_open, cam_read, step_dt)
-			_update_physical_tires(state, _sim_pose_in)
-			if _world != null and _world.lane_rule == "enforced":
-				_check_straightaway_line_violation(cur_pose, _sim_pose_in)
-			if not (_phase in ["DONE", "STOPPED", "WAIT_START", "SWITCH_HOLD"]):
-				var poly_after := _get_robot_footprint(_sim_pose_in)
-				_record_wall_and_vehicle_contacts(state, poly_after, plush_obstacles)
+
 		cur_pose = _sim_pose_in
+		cur_v_in_s = _sim_v_in_s
+		cur_w_rad_s = _sim_w_rad_s
+		cur_lift_m = _sim_lift_m
+		cur_gate_open = _sim_gate_open
+
+		cam_read = _sample_camera(cur_pose, state, true)
+		tof_hits = _sample_tof(cur_pose, plush_obstacles)
+		if step_dt > 0.0:
+			_run_ekf_step(state, cur_pose, cur_v_in_s, cur_w_rad_s, tof_hits, step_dt)
+		ekf_pose = _ekf.get_pose_in()
+		_vmap.add(tof_hits, ekf_pose)
+		_apply_post_motion(state, prev_pose, cur_pose, cur_lift_m, cur_gate_open, cam_read, plush_obstacles, step_dt)
 		if _phase in ["DONE", "STOPPED"]:
 			cmd["v_cmd"] = 0.0
 			cmd["w_cmd"] = 0.0
 
+	var sensed_vehicles := _vmap.vehicles()
 	_prev_pose_in = cur_pose
 	var ekf_errs := _ekf.get_errors(cur_pose, false)
 	var planned_pts := PackedVector2Array()
@@ -583,8 +513,122 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		"laps": _laps,
 		"assigned_box": _resolved_box,
 		"pose_in": cur_pose,
+		"odometry_m": _odometry_m,
 		"band_crossings": _band_crossings.duplicate(true),
 	}
+
+
+func _check_stop_conditions(state: Dictionary) -> void:
+	if _phase in ["DONE", "STOPPED"]:
+		return
+	if bool(state.get("estop", false)):
+		_enter_stopped("estop")
+	elif _t0 >= 0.0 and (_t - _t0) >= AUTO_STOP_S:
+		_enter_stopped("auto_stop")
+	elif _t >= HARD_CAP_S:
+		_enter_stopped("hard_cap")
+
+
+func _check_human_contact(state: Dictionary, pose_in: Vector3) -> void:
+	if _phase in ["DONE", "STOPPED"]:
+		return
+	var human_hit := bool(state.get("human_contact", false))
+	if not human_hit and _layout != null:
+		var robot_poly := _get_robot_footprint(pose_in)
+		for h in _layout.get_human_discs():
+			var d := SensorSuite.circle_polygon_distance(
+				float(h["cx_in"]),
+				float(h["cy_in"]),
+				float(h.get("radius_in", 5.0)),
+				robot_poly
+			)
+			if d < 0.0:
+				human_hit = true
+				break
+	if human_hit:
+		_human_abort = true
+		_events["human_abort"] = _t
+		_enter_stopped("human_contact")
+
+
+func _sample_camera(pose_in: Vector3, state: Dictionary, record_votes: bool) -> Dictionary:
+	var tag_pose := _layout.get_tag_pose_in() if _layout != null else Vector2(28.0, 39.0)
+	var flag_pose := _layout.get_flag_pose_in() if _layout != null else Vector2(30.0, 39.0)
+	var true_box := _world.assigned_box if _world != null else 1
+	var flag_input_up := bool(state.get("flag_up", _t > 0.6))
+	var cam_read := SensorSuite.read_camera(pose_in, tag_pose, true_box, flag_pose, flag_input_up)
+	if record_votes and bool(cam_read.get("tag_visible", false)) and _phase in ["WAIT_START", "SWITCH_HOLD", "ENTER", "LAP"]:
+		var tid := int(cam_read.get("tag_id", 0))
+		if tid >= 1 and tid <= 3:
+			_tag_votes[tid] = int(_tag_votes.get(tid, 0)) + 1
+	return cam_read
+
+
+func _sample_tof(pose_in: Vector3, plush_obstacles: Array) -> Array[Dictionary]:
+	var suite_id := _cfg.sensor_suite_id if _cfg != null else "tof_5ray_plus_cam"
+	var scan_rng := _sensor_rng if _sensor_noise_enabled else null
+	return SensorSuite.scan_tof(pose_in, _world, plush_obstacles, suite_id, scan_rng)
+
+
+func _run_ekf_step(
+	state: Dictionary,
+	pose_in: Vector3,
+	v_in_s: float,
+	w_rad_s: float,
+	tof_hits: Array[Dictionary],
+	dt: float
+) -> void:
+	var enc_delta := Vector2.ZERO
+	if state.has("encoder_delta") and (state["encoder_delta"] is Vector2):
+		enc_delta = state["encoder_delta"]
+	else:
+		enc_delta = _compute_encoder_delta(v_in_s, w_rad_s, dt)
+	var gyro_val := float(state.get("gyro_rad_s", w_rad_s))
+	_ekf.predict(enc_delta, gyro_val, dt)
+	if enc_delta == Vector2.ZERO:
+		_ekf.update_stillness(gyro_val)
+	_update_ekf_lines(pose_in)
+	_update_ekf_ranges(pose_in, tof_hits)
+
+
+func _apply_post_motion(
+	state: Dictionary,
+	prev_pose: Vector3,
+	cur_pose: Vector3,
+	cur_lift_m: float,
+	cur_gate_open: float,
+	cam_read: Dictionary,
+	plush_obstacles: Array,
+	dt: float
+) -> void:
+	_check_human_contact(state, cur_pose)
+
+	if _world != null and SensorSuite.detect_lap_line(cur_pose, prev_pose, _world):
+		var cb_low := Vector2(1.0, 16.0)
+		if _world.checker_band_in.has("low_y"):
+			cb_low = _world.checker_band_in["low_y"]
+		var opening := "low" if (cur_pose.y >= cb_low.x and cur_pose.y <= cb_low.y) else "high"
+		_band_crossings.append({"t": snappedf(_t, 0.001), "phase": _phase, "opening": opening})
+		if _phase == "EXIT_PIT" and not _events.has("finish_line"):
+			_events["finish_line"] = _t
+
+	if _world != null and _world.lane_rule == "enforced" and not (_phase in ["DONE", "STOPPED"]):
+		_check_straightaway_line_violation(prev_pose, cur_pose)
+
+	if dt > 0.0:
+		var step_dist_in := Vector2(cur_pose.x - prev_pose.x, cur_pose.y - prev_pose.y).length()
+		_odometry_m += step_dist_in * RobotConfig.IN_TO_M
+		_contact_cooldown_s = maxf(0.0, _contact_cooldown_s - dt)
+
+	if not (_phase in ["DONE", "STOPPED", "WAIT_START", "SWITCH_HOLD"]):
+		var robot_poly := _get_robot_footprint(cur_pose)
+		_record_wall_and_vehicle_contacts(state, robot_poly, plush_obstacles)
+
+	_update_physical_tires(state, cur_pose)
+
+	if not (_phase in ["DONE", "STOPPED"]):
+		_advance_route_for_pose(cur_pose)
+		_update_supervisor_and_exchange(state, cur_pose, cur_lift_m, cur_gate_open, cam_read, dt)
 
 
 func build_observation(state: Dictionary) -> Array[float]:
@@ -1252,8 +1296,9 @@ func _update_supervisor_and_exchange(
 					_phase = "TO_PIT"
 				else:
 					_exchange_result = "skipped"
-					_route_index = 0
-					_route_done = false
+			if _phase == "LAP":
+				_route_index = 0
+				_route_done = false
 
 	elif _phase == "TO_PIT":
 		if _route_done or bool(state.get("at_pit_box", false)):
@@ -1602,10 +1647,12 @@ func _update_physical_tires(state: Dictionary, pose_in: Vector3) -> void:
 
 	if state.has("red_tire_carried"):
 		var red_now := bool(state["red_tire_carried"])
-		if not red_now:
+		if not red_now and (_red_tire_carried or _red_dropped):
+			var was_dropped := _red_dropped
 			_red_tire_carried = false
 			_red_dropped = true
-			var rpos: Vector2 = state.get("red_tire_pos_in", Vector2(pose_in.x, pose_in.y))
+			var fallback_pos := _red_tire_last_pos_in if was_dropped else Vector2(pose_in.x, pose_in.y)
+			var rpos: Vector2 = state.get("red_tire_pos_in", fallback_pos)
 			_red_tire_last_pos_in = rpos
 			_evaluate_red_drop_credit(rpos, state)
 
@@ -1614,10 +1661,18 @@ func _update_physical_tires(state: Dictionary, pose_in: Vector3) -> void:
 		if blue_now and not _blue_acquired and not _blue_revoked:
 			_blue_acquired = true
 			_blue_tire_carried = true
-			var src_box := int(state.get("blue_tire_source_box", _pit_box_at_point(Vector2(pose_in.x, pose_in.y))))
-			if src_box <= 0:
-				src_box = _resolved_box
-			_blue_source_location = "assigned_box" if src_box == _resolved_box else "other_box"
+			var src_box := 0
+			if state.has("blue_tire_source_box"):
+				src_box = int(state["blue_tire_source_box"])
+			else:
+				var bpos: Vector2 = state.get("blue_tire_pos_in", Vector2(pose_in.x, pose_in.y))
+				src_box = _pit_box_at_point(bpos)
+			if src_box == _resolved_box:
+				_blue_source_location = "assigned_box"
+			elif src_box > 0:
+				_blue_source_location = "other_box"
+			else:
+				_blue_source_location = "other_area"
 		elif not blue_now and _blue_acquired and _laps < 3:
 			_blue_tire_carried = false
 			if not _blue_revoked:
@@ -1654,13 +1709,7 @@ func _check_straightaway_line_violation(prev_pose: Vector3, cur_pose: Vector3) -
 
 	var now_white := false
 	if not outer.is_empty() and not inner.is_empty():
-		if SensorSuite.band_white(Vector2(cur_pose.x, cur_pose.y), outer, inner):
-			now_white = true
-		else:
-			for bit in SensorSuite.reflectance_read(cur_pose, outer, inner):
-				if bit:
-					now_white = true
-					break
+		now_white = SensorSuite.band_white(Vector2(cur_pose.x, cur_pose.y), outer, inner)
 
 	# Detect direct crossing across the low (y=11.98) or high (y=36.02) white band even on coarse steps
 	var crossed_segment := false
@@ -1675,7 +1724,7 @@ func _check_straightaway_line_violation(prev_pose: Vector3, cur_pose: Vector3) -
 				crossed_segment = true
 				break
 
-	if crossed_segment or (now_white and not _was_on_straight_white):
+	if (crossed_segment or now_white) and not _was_on_straight_white:
 		_line_violations += 1
 		_events["line_violation_%d" % _line_violations] = _t
 

@@ -473,6 +473,13 @@ func _normalize_item(raw: Dictionary, existing: Array[Dictionary]) -> Dictionary
 		len_in = 2.0 * rad_in
 		wid_in = 2.0 * rad_in
 
+	var hgt_v: Variant = raw.get("height_in", float(defs["height_in"]))
+	if not _is_finite_number(hgt_v):
+		return {"ok": false, "error": "Item height_in must be finite"}
+	var height_in := float(hgt_v)
+	if height_in <= 0.0 or height_in > 120.0:
+		return {"ok": false, "error": "Item height_in must be in (0, 120]"}
+
 	var item_id := str(raw.get("id", "")).strip_edges()
 	if item_id.is_empty():
 		item_id = _allocate_id(kind, existing)
@@ -496,7 +503,7 @@ func _normalize_item(raw: Dictionary, existing: Array[Dictionary]) -> Dictionary
 			"length_in": len_in,
 			"width_in": wid_in,
 			"radius_in": rad_in,
-			"height_in": float(raw.get("height_in", float(defs["height_in"]))),
+			"height_in": height_in,
 			"side": side,
 			"quadrant": str(raw.get("quadrant", "")),
 			"lane": str(raw.get("lane", "")),
