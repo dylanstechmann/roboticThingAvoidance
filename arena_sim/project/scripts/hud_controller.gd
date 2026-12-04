@@ -1,0 +1,2123 @@
+class_name HudController
+extends CanvasLayer
+
+## Meeting-ready Pit-Wall HUD, modular configurator drawer, exploded BOM &
+## caliper checklist, Build Mode controls, Soft-Contact slot, Save/RL/Telemetry
+## modal, and adaptive mobile touch controls for arena_sim.
+
+signal preset_requested(preset_id: String)
+signal drawer_changed(drawer_id: String)
+
+const PROVENANCE_NOTICE := (
+	"AI-assisted digital simulation for personal hobby/learning project — "
+	+ "not a physically measured or competition-qualified robot."
+)
+
+const PRESET_DEFS: Array[Dictionary] = [
+	{"id": "run_match", "label": "Run Match"},
+	{"id": "swap_parts", "label": "Swap Parts"},
+	{"id": "exploded_assembly", "label": "Exploded"},
+	{"id": "soft_contact_bench", "label": "Soft Bench"},
+	{"id": "edit_arena", "label": "Edit Arena"},
+	{"id": "drive_manually", "label": "Drive"},
+]
+
+const DRAWER_TABS: Array[Dictionary] = [
+	{"id": "world", "label": "World & Run"},
+	{"id": "parts", "label": "Swap Parts"},
+	{"id": "assembly", "label": "Assembly & BOM"},
+	{"id": "build", "label": "Edit Arena"},
+	{"id": "soft_contact", "label": "Soft Bench"},
+	{"id": "save_rl", "label": "Save & RL"},
+]
+
+const CONTROLLER_DEFS: Array[Dictionary] = [
+	{"id": "classical", "label": "Classical Planner"},
+	{"id": "sensed_recovery", "label": "Sensed Recovery (ToF + Cam)"},
+	{"id": "rl_v2_policy", "label": "RL v2 (Trained on v10 CCW gate)"},
+	{"id": "rl_v3_primary_policy", "label": "RL v3 (Trained on world-ccw-line-sq-adv-align)"},
+	{"id": "custom_rl_policy", "label": "Custom rl-policy/1"},
+	{"id": "manual_teleop", "label": "Manual Teleop"},
+]
+
+const DIVIDER_LABELS := {
+	"cad_1x1": "cad_1x1 (1.00 x 1.00 in)",
+	"v3_1x2_on_edge_actual": "v3_1x2_on_edge_actual (0.75 x 1.50 in)",
+	"v3_1x2_flat_actual": "v3_1x2_flat_actual (1.50 x 0.75 in)",
+}
+
+const SPEED_PRESETS: Array[float] = [0.5, 1.0, 2.0, 4.0, 8.0]
+
+const CAMERA_MODES: Array[Dictionary] = [
+	{"id": "orbit", "label": "1 Orbit"},
+	{"id": "chase", "label": "2 Chase"},
+	{"id": "onboard", "label": "3 Onboard"},
+	{"id": "walk", "label": "4 Walk"},
+]
+
+const OVERLAY_DEFS: Array[Dictionary] = [
+	{"id": "tof_rays", "label": "ToF Rays"},
+	{"id": "camera_cone", "label": "Camera Cone"},
+	{"id": "ekf_ghost", "label": "EKF Ghost"},
+	{"id": "planned_path", "label": "Planned Path"},
+	{"id": "clearance_gaps", "label": "Clearance Gaps"},
+	{"id": "sizing_box", "label": "10 in Sizing Box"},
+	{"id": "colliders", "label": "Jolt Colliders"},
+]
+
+const BUILD_PALETTE: Array[Dictionary] = [
+	{"kind": "plush_guide", "label": "Guide Plush"},
+	{"kind": "plush_small", "label": "Small Toy"},
+	{"kind": "human_disc", "label": "Human Disc"},
+	{"kind": "tag_post", "label": "AprilTag Post"},
+	{"kind": "flag_post", "label": "Flag Post"},
+	{"kind": "pit_rail", "label": "Pit Rail"},
+]
+
+const CALIPER_CHECKLIST_ITEMS: Array[String] = [
+	"Caliper-measure received gearmotors (37D x 70L mm body; check 16 mm vs 22 mm D-shaft).",
+	"Confirm >= 8.0 mm inboard motor-body gap at chosen wheel track (widen track or recess hubs if FAIL).",
+	"Drop-test assembled chassis inside physical 10.0 x 10.0 x 10.0 in sizing box before cutting plate.",
+	"Bench-polish 54 mm gate stroke, cam release angle, and fork tine clearance over 14 mm pit rails.",
+	"Re-weigh completed robot and measure plywood tire friction mu before physical RL deployment.",
+]
+
+# High-contrast Pit-Wall Aerospace Engineering Palette
+const COL_BG_DARK := Color(0.05, 0.08, 0.12, 0.92)
+const COL_BG_CARD := Color(0.09, 0.13, 0.19, 0.94)
+const COL_BG_INPUT := Color(0.04, 0.07, 0.11, 0.96)
+const COL_BORDER := Color(0.24, 0.35, 0.48, 0.88)
+const COL_TEXT := Color(0.94, 0.97, 1.0, 1.0)
+const COL_MUTED := Color(0.64, 0.72, 0.81, 1.0)
+const COL_EMERALD := Color(0.14, 0.80, 0.46, 1.0)
+const COL_AMBER := Color(0.96, 0.66, 0.12, 1.0)
+const COL_RED := Color(0.93, 0.26, 0.26, 1.0)
+const COL_CYAN := Color(0.22, 0.78, 0.98, 1.0)
+
+var _main: Node = null
+var _catalog: ArenaCatalog = null
+var _build_mode: BuildModeController = null
+
+var _ui_built: bool = false
+var _syncing_ui: bool = false
+var _active_drawer: String = ""
+var _active_preset: String = "run_match"
+var _last_diag: Dictionary = {}
+
+# Touch control state (-1 = auto, 0 = forced off, 1 = forced on)
+var _touch_auto_enabled: bool = false
+var _touch_override: int = -1
+var _portrait_layout_active: bool = false
+var _layout_initialized: bool = false
+var _touch_dpad_held: Dictionary = {"up": false, "down": false, "left": false, "right": false}
+var _touch_joystick_vec: Vector2 = Vector2.ZERO
+var _touch_lift_dir: int = 0
+var _touch_gate_toggle_queued: bool = false
+
+# Exploded assembly playback state
+var _exploded_anim_playing: bool = false
+var _exploded_anim_dir: float = 1.0
+
+# Root layout
+var _root: Control = null
+var _top_bar: PanelContainer = null
+var _side_drawer: PanelContainer = null
+var _drawer_scroll: ScrollContainer = null
+var _drawer_pages: Dictionary = {}
+var _drawer_tab_buttons: Dictionary = {}
+var _preset_buttons: Dictionary = {}
+var _bottom_strip: PanelContainer = null
+var _status_toast: PanelContainer = null
+var _status_toast_label: Label = null
+
+# Top bar live readouts
+var _lbl_top_status: Label = null
+var _btn_top_pause: Button = null
+var _btn_top_drawer_toggle: Button = null
+var _lbl_gate_10in_top: Label = null
+var _lbl_gate_gap_top: Label = null
+
+# World & Run controls
+var _world_opt: OptionButton = null
+var _world_ids: Array[String] = []
+var _placeholder_banner: PanelContainer = null
+var _placeholder_label: Label = null
+var _divider_opt: OptionButton = null
+var _divider_ids: Array[String] = []
+var _wall_opt: OptionButton = null
+var _seed_spin: SpinBox = null
+var _seed_split_lbl: Label = null
+var _ctrl_opt: OptionButton = null
+var _ctrl_ids: Array[String] = []
+var _chk_physical_exchange: CheckButton = null
+var _chk_movable_plush: CheckButton = null
+var _btn_start_flag: Button = null
+var _speed_buttons: Dictionary = {}
+var _btn_pause_world: Button = null
+var _cam_buttons: Dictionary = {}
+var _btn_walk_persp: Button = null
+var _overlay_checks: Dictionary = {}
+var _tier_buttons: Dictionary = {}
+var _quality_buttons: Dictionary = {}
+var _lbl_score_breakdown: RichTextLabel = null
+var _lbl_ekf_errors: RichTextLabel = null
+
+# Swap Parts Configurator controls
+var _chassis_opt: OptionButton = null
+var _chassis_ids: Array[String] = []
+var _chassis_w_spin: SpinBox = null
+var _chassis_l_spin: SpinBox = null
+var _chassis_mass_spin: SpinBox = null
+var _motor_opt: OptionButton = null
+var _motor_ids: Array[String] = []
+var _lbl_motor_spec: Label = null
+var _wheel_opt: OptionButton = null
+var _wheel_ids: Array[String] = []
+var _wheel_d_spin: SpinBox = null
+var _track_spin: SpinBox = null
+var _mu_spin: SpinBox = null
+var _mech_opt: OptionButton = null
+var _mech_ids: Array[String] = []
+var _sensor_opt: OptionButton = null
+var _sensor_ids: Array[String] = []
+var _badge_sizing_box: PanelContainer = null
+var _lbl_sizing_box: Label = null
+var _badge_motor_gap: PanelContainer = null
+var _lbl_motor_gap: Label = null
+var _lbl_parts_envelope: RichTextLabel = null
+
+# Assembly & BOM controls
+var _exploded_slider: HSlider = null
+var _lbl_exploded_val: Label = null
+var _btn_exploded_play: Button = null
+var _chk_assembly_sizing_box: CheckBox = null
+var _lbl_bom_table: RichTextLabel = null
+var _caliper_checks: Array[CheckBox] = []
+
+# Edit Arena (Build Mode) controls
+var _chk_build_active: CheckButton = null
+var _build_kind_buttons: Dictionary = {}
+var _chk_build_snap: CheckBox = null
+var _lbl_build_selected: RichTextLabel = null
+var _build_pos_x_spin: SpinBox = null
+var _build_pos_y_spin: SpinBox = null
+var _build_size_l_spin: SpinBox = null
+var _build_size_w_spin: SpinBox = null
+var _lbl_build_warnings: RichTextLabel = null
+
+# Soft-Contact Bench slot (Task 8 integration point)
+var _soft_contact_slot: VBoxContainer = null
+var _soft_contact_placeholder_lbl: RichTextLabel = null
+
+# Save / RL / Telemetry controls
+var _json_text_edit: TextEdit = null
+var _lbl_custom_policy_meta: Label = null
+var _lbl_save_status: Label = null
+
+# Mobile Touch HUD controls
+var _mobile_touch_hud: Control = null
+var _mobile_dpad_panel: PanelContainer = null
+var _mobile_dpad_grid: GridContainer = null
+var _mobile_dpad_cells: Array[Control] = []
+var _mobile_dpad_buttons: Array[Button] = []
+var _mobile_act_panel: PanelContainer = null
+var _mobile_act_grid: GridContainer = null
+var _mobile_act_buttons: Array[Button] = []
+var _mobile_btn_pause: Button = null
+
+
+func _ready() -> void:
+	layer = 10
+	_ensure_ui_built()
+	_detect_touch_platform()
+	_connect_viewport_resize()
+	_sync_touch_visibility()
+	apply_responsive_mobile_layout()
+
+
+func setup(
+	main_node: Node,
+	catalog: ArenaCatalog,
+	build_mode: BuildModeController
+) -> void:
+	_main = main_node
+	_catalog = catalog
+	_bind_build_mode(build_mode)
+	_ensure_ui_built()
+	_detect_touch_platform()
+	_connect_viewport_resize()
+	_populate_catalog_options()
+	_sync_touch_visibility()
+	apply_responsive_mobile_layout()
+
+
+func _process(delta: float) -> void:
+	if _exploded_anim_playing and _main != null:
+		var dt := clampf(delta, 0.0, 0.1)
+		var cur := float(_last_diag.get("exploded_factor", 0.0))
+		var nxt := cur + _exploded_anim_dir * dt * 0.75
+		if nxt >= 1.0:
+			nxt = 1.0
+			_exploded_anim_playing = false
+		elif nxt <= 0.0:
+			nxt = 0.0
+			_exploded_anim_playing = false
+		_call_main("set_exploded_factor", [nxt])
+
+
+# ==============================================================================
+# Public API (Main, Tests, and Task 8 Bridge)
+# ==============================================================================
+
+func get_active_drawer() -> String:
+	return _active_drawer
+
+
+func set_active_drawer(drawer_id: String) -> void:
+	_ensure_ui_built()
+	var clean := drawer_id.strip_edges().to_lower()
+	if not clean.is_empty() and not _drawer_pages.has(clean):
+		return
+	var changed := (_active_drawer != clean)
+	_active_drawer = clean
+	if _side_drawer != null:
+		_side_drawer.visible = not _active_drawer.is_empty()
+	for did in _drawer_pages.keys():
+		var page := _drawer_pages[did] as Control
+		if page != null:
+			page.visible = (str(did) == _active_drawer)
+	for did in _drawer_tab_buttons.keys():
+		var btn := _drawer_tab_buttons[did] as Button
+		if btn != null:
+			var active := (str(did) == _active_drawer)
+			_style_chip_button(btn, COL_CYAN if active else COL_BORDER, active)
+	if _btn_top_drawer_toggle != null:
+		_btn_top_drawer_toggle.text = "Close Panel" if not _active_drawer.is_empty() else "Pit-Wall Panel"
+	if changed:
+		drawer_changed.emit(_active_drawer)
+
+
+func set_active_preset_highlight(preset_id: String) -> void:
+	_active_preset = preset_id
+	for pid in _preset_buttons.keys():
+		var btn := _preset_buttons[pid] as Button
+		if btn != null:
+			var is_cur := (str(pid) == preset_id)
+			_style_chip_button(btn, COL_EMERALD if is_cur else COL_BORDER, is_cur)
+
+
+func is_experimental_badge_visible() -> bool:
+	return _placeholder_banner != null and _placeholder_banner.visible
+
+
+func is_touch_controls_visible() -> bool:
+	return _mobile_touch_hud != null and _mobile_touch_hud.visible
+
+
+func set_touch_controls_forced(forced: Variant) -> void:
+	_ensure_ui_built()
+	if forced == null:
+		_touch_override = -1
+	elif bool(forced):
+		_touch_override = 1
+	else:
+		_touch_override = 0
+	_sync_touch_visibility()
+	apply_responsive_mobile_layout()
+
+
+func get_virtual_drive_input() -> Dictionary:
+	var x := _touch_joystick_vec.x
+	var y := _touch_joystick_vec.y
+	if absf(x) < 1e-4 and absf(y) < 1e-4:
+		x = (1.0 if bool(_touch_dpad_held["right"]) else 0.0) - (1.0 if bool(_touch_dpad_held["left"]) else 0.0)
+		y = (1.0 if bool(_touch_dpad_held["up"]) else 0.0) - (1.0 if bool(_touch_dpad_held["down"]) else 0.0)
+	var gate_trig := _touch_gate_toggle_queued
+	_touch_gate_toggle_queued = false
+	return {
+		"forward": clampf(y, -1.0, 1.0),
+		"strafe": clampf(x, -1.0, 1.0),
+		"turn": clampf(-x, -1.0, 1.0),
+		"lift_dir": _touch_lift_dir,
+		"gate_toggle": gate_trig,
+	}
+
+
+func is_text_input_focused() -> bool:
+	if not is_inside_tree():
+		return false
+	var vp := get_viewport()
+	if vp == null:
+		return false
+	var fo := vp.gui_get_focus_owner()
+	return fo != null and (fo is LineEdit or fo is TextEdit)
+
+
+func get_soft_contact_slot() -> VBoxContainer:
+	_ensure_ui_built()
+	return _soft_contact_slot
+
+
+func set_soft_contact_slot_content(custom_panel: Control) -> void:
+	_ensure_ui_built()
+	if _soft_contact_slot == null:
+		return
+	for ch in _soft_contact_slot.get_children():
+		_soft_contact_slot.remove_child(ch)
+		ch.free()
+	_soft_contact_placeholder_lbl = null
+	if custom_panel != null:
+		_soft_contact_slot.add_child(custom_panel)
+
+
+func show_toast(message: String, is_error: bool = false) -> void:
+	_ensure_ui_built()
+	if _status_toast == null or _status_toast_label == null:
+		return
+	_status_toast_label.text = message
+	_status_toast.visible = not message.is_empty()
+	var accent := COL_RED if is_error else COL_EMERALD
+	_status_toast.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.14, 0.96), accent, 6, 2, 10, 6))
+	_status_toast_label.add_theme_color_override("font_color", Color(1.0, 0.85, 0.85) if is_error else Color(0.86, 1.0, 0.90))
+
+
+func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bool:
+	_ensure_ui_built()
+	var vp := viewport_size
+	if vp.x <= 0.0 or vp.y <= 0.0:
+		if is_inside_tree() and get_viewport() != null:
+			vp = get_viewport().get_visible_rect().size
+		else:
+			vp = Vector2(1280.0, 720.0)
+
+	var touch_vis := is_touch_controls_visible()
+	var portrait_or_narrow := (vp.y > vp.x) or (minf(vp.x, vp.y) > 0.0 and minf(vp.x, vp.y) < 700.0)
+	var use_portrait := touch_vis and portrait_or_narrow
+
+	if _side_drawer != null:
+		var drawer_w := clampf(vp.x - 24.0, 280.0, 420.0)
+		_side_drawer.offset_left = -drawer_w - 12.0
+		_side_drawer.offset_right = -12.0
+		if vp.y < 600.0:
+			_side_drawer.offset_bottom = -44.0
+		else:
+			_side_drawer.offset_bottom = -46.0
+
+	if _layout_initialized and use_portrait == _portrait_layout_active:
+		return _portrait_layout_active
+
+	_layout_initialized = true
+	_portrait_layout_active = use_portrait
+
+	if use_portrait:
+		if _mobile_dpad_panel != null:
+			_mobile_dpad_panel.offset_left = 18.0
+			_mobile_dpad_panel.offset_right = 318.0
+			_mobile_dpad_panel.offset_top = -352.0
+			_mobile_dpad_panel.offset_bottom = -52.0
+		if _mobile_dpad_grid != null:
+			_mobile_dpad_grid.add_theme_constant_override("h_separation", 8)
+			_mobile_dpad_grid.add_theme_constant_override("v_separation", 8)
+		for cell in _mobile_dpad_cells:
+			if cell != null:
+				cell.custom_minimum_size = Vector2(88.0, 88.0)
+		for dbtn in _mobile_dpad_buttons:
+			if dbtn != null:
+				dbtn.add_theme_font_size_override("font_size", 26)
+
+		if _mobile_act_panel != null:
+			_mobile_act_panel.offset_left = -312.0
+			_mobile_act_panel.offset_right = -18.0
+			_mobile_act_panel.offset_top = -318.0
+			_mobile_act_panel.offset_bottom = -52.0
+		if _mobile_act_grid != null:
+			_mobile_act_grid.add_theme_constant_override("h_separation", 8)
+			_mobile_act_grid.add_theme_constant_override("v_separation", 8)
+		for abtn in _mobile_act_buttons:
+			if abtn != null:
+				abtn.custom_minimum_size = Vector2(132.0, 74.0)
+				abtn.add_theme_font_size_override("font_size", 20)
+	else:
+		if _mobile_dpad_panel != null:
+			_mobile_dpad_panel.offset_left = 16.0
+			_mobile_dpad_panel.offset_right = 186.0
+			_mobile_dpad_panel.offset_top = -222.0
+			_mobile_dpad_panel.offset_bottom = -52.0
+		if _mobile_dpad_grid != null:
+			_mobile_dpad_grid.add_theme_constant_override("h_separation", 4)
+			_mobile_dpad_grid.add_theme_constant_override("v_separation", 4)
+		for cell in _mobile_dpad_cells:
+			if cell != null:
+				cell.custom_minimum_size = Vector2(48.0, 48.0)
+		for dbtn in _mobile_dpad_buttons:
+			if dbtn != null:
+				dbtn.add_theme_font_size_override("font_size", 16)
+
+		if _mobile_act_panel != null:
+			_mobile_act_panel.offset_left = -228.0
+			_mobile_act_panel.offset_right = -16.0
+			_mobile_act_panel.offset_top = -200.0
+			_mobile_act_panel.offset_bottom = -52.0
+		if _mobile_act_grid != null:
+			_mobile_act_grid.add_theme_constant_override("h_separation", 6)
+			_mobile_act_grid.add_theme_constant_override("v_separation", 6)
+		for abtn in _mobile_act_buttons:
+			if abtn != null:
+				abtn.custom_minimum_size = Vector2(96.0, 42.0)
+				abtn.add_theme_font_size_override("font_size", 13)
+
+	return _portrait_layout_active
+
+
+func refresh_from_diagnostics(diag: Dictionary) -> void:
+	_ensure_ui_built()
+	_last_diag = diag.duplicate(true)
+	var prev_sync := _syncing_ui
+	_syncing_ui = true
+
+	_refresh_top_bar(diag)
+	_refresh_world_tab(diag)
+	_refresh_parts_tab(diag)
+	_refresh_assembly_tab(diag)
+	_refresh_build_tab(diag)
+	_refresh_soft_contact_slot(diag)
+	_refresh_save_rl_tab(diag)
+
+	set_active_preset_highlight(str(diag.get("active_preset", "")))
+	var wanted_drawer := str(diag.get("active_drawer", _active_drawer))
+	if wanted_drawer != _active_drawer:
+		set_active_drawer(wanted_drawer)
+
+	if _mobile_btn_pause != null:
+		_mobile_btn_pause.text = "Resume" if bool(diag.get("paused", false)) else "Pause"
+
+	_syncing_ui = prev_sync
+
+
+func refresh_build_selection_and_warnings() -> void:
+	if _main != null and _main.has_method("get_diagnostics"):
+		refresh_from_diagnostics(_main.call("get_diagnostics") as Dictionary)
+		return
+	var prev_sync := _syncing_ui
+	_syncing_ui = true
+	_refresh_build_tab(_last_diag)
+	_syncing_ui = prev_sync
+
+
+# ==============================================================================
+# Build UI Hierarchy
+# ==============================================================================
+
+func _ensure_ui_built() -> void:
+	if _ui_built:
+		return
+	_ui_built = true
+
+	_root = Control.new()
+	_root.name = "HudRoot"
+	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_root)
+
+	_build_top_bar()
+	_build_side_drawer()
+	_build_bottom_strip()
+	_build_status_toast()
+	_build_mobile_touch_hud()
+
+
+func _build_top_bar() -> void:
+	_top_bar = PanelContainer.new()
+	_top_bar.name = "TopPitWallBar"
+	_top_bar.anchor_left = 0.0
+	_top_bar.anchor_right = 1.0
+	_top_bar.anchor_top = 0.0
+	_top_bar.anchor_bottom = 0.0
+	_top_bar.offset_left = 8.0
+	_top_bar.offset_right = -8.0
+	_top_bar.offset_top = 6.0
+	_top_bar.offset_bottom = 50.0
+	_top_bar.mouse_filter = Control.MOUSE_FILTER_STOP
+	_top_bar.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_DARK, COL_BORDER, 8, 1, 10, 6))
+	_root.add_child(_top_bar)
+
+	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 8)
+	_top_bar.add_child(hbox)
+
+	var title := Label.new()
+	title.name = "BrandLabel"
+	title.text = "ARENA SIM"
+	title.add_theme_font_size_override("font_size", 14)
+	title.add_theme_color_override("font_color", COL_CYAN)
+	hbox.add_child(title)
+
+	_lbl_top_status = Label.new()
+	_lbl_top_status.name = "TopStatusLabel"
+	_lbl_top_status.text = "t=0.0s | WAIT_START | Laps 0/3 | 0/390 pts | EKF 0.00 in"
+	_lbl_top_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_lbl_top_status.clip_text = true
+	_lbl_top_status.add_theme_font_size_override("font_size", 13)
+	_lbl_top_status.add_theme_color_override("font_color", COL_TEXT)
+	hbox.add_child(_lbl_top_status)
+
+	_lbl_gate_10in_top = Label.new()
+	_lbl_gate_10in_top.name = "TopGate10InBadge"
+	_lbl_gate_10in_top.text = "10in:PASS"
+	_lbl_gate_10in_top.add_theme_font_size_override("font_size", 12)
+	hbox.add_child(_lbl_gate_10in_top)
+
+	_lbl_gate_gap_top = Label.new()
+	_lbl_gate_gap_top.name = "TopGateMotorGapBadge"
+	_lbl_gate_gap_top.text = "Gap:FAIL"
+	_lbl_gate_gap_top.add_theme_font_size_override("font_size", 12)
+	hbox.add_child(_lbl_gate_gap_top)
+
+	for pdef in PRESET_DEFS:
+		var pid := str(pdef["id"])
+		var btn := _make_chip_button(str(pdef["label"]), "PresetBtn_%s" % pid, COL_BORDER, false)
+		btn.pressed.connect(_on_preset_pressed.bind(pid))
+		hbox.add_child(btn)
+		_preset_buttons[pid] = btn
+
+	_btn_top_pause = _make_chip_button("Pause", "TopPauseButton", COL_AMBER, false)
+	_btn_top_pause.pressed.connect(func() -> void:
+		var cur_p := bool(_last_diag.get("paused", false))
+		_call_main("set_paused", [not cur_p])
+	)
+	hbox.add_child(_btn_top_pause)
+
+	var reset_btn := _make_chip_button("Reset", "TopResetButton", COL_BORDER, false)
+	reset_btn.pressed.connect(func() -> void: _call_main("reset_match", []))
+	hbox.add_child(reset_btn)
+
+	_btn_top_drawer_toggle = _make_chip_button("Pit-Wall Panel", "TopDrawerToggleButton", COL_CYAN, false)
+	_btn_top_drawer_toggle.pressed.connect(func() -> void:
+		if _active_drawer.is_empty():
+			_request_drawer("world")
+		else:
+			_request_drawer("")
+	)
+	hbox.add_child(_btn_top_drawer_toggle)
+
+
+func _build_side_drawer() -> void:
+	_side_drawer = PanelContainer.new()
+	_side_drawer.name = "SideDrawer"
+	_side_drawer.anchor_left = 1.0
+	_side_drawer.anchor_right = 1.0
+	_side_drawer.anchor_top = 0.0
+	_side_drawer.anchor_bottom = 1.0
+	_side_drawer.offset_left = -432.0
+	_side_drawer.offset_right = -12.0
+	_side_drawer.offset_top = 56.0
+	_side_drawer.offset_bottom = -46.0
+	_side_drawer.visible = false
+	_side_drawer.mouse_filter = Control.MOUSE_FILTER_STOP
+	_side_drawer.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_DARK, COL_BORDER, 10, 1, 10, 10))
+	_root.add_child(_side_drawer)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 8)
+	_side_drawer.add_child(vbox)
+
+	var tab_row := HFlowContainer.new()
+	tab_row.name = "DrawerTabBar"
+	tab_row.add_theme_constant_override("h_separation", 4)
+	tab_row.add_theme_constant_override("v_separation", 4)
+	vbox.add_child(tab_row)
+
+	for tdef in DRAWER_TABS:
+		var did := str(tdef["id"])
+		var tbtn := _make_chip_button(str(tdef["label"]), "TabBtn_%s" % did, COL_BORDER, false)
+		tbtn.pressed.connect(_request_drawer.bind(did))
+		tab_row.add_child(tbtn)
+		_drawer_tab_buttons[did] = tbtn
+
+	var close_btn := _make_chip_button("Hide", "DrawerHideBtn", COL_BORDER, false)
+	close_btn.pressed.connect(_request_drawer.bind(""))
+	tab_row.add_child(close_btn)
+
+	_drawer_scroll = ScrollContainer.new()
+	_drawer_scroll.name = "DrawerScroll"
+	_drawer_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_drawer_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vbox.add_child(_drawer_scroll)
+
+	var pages_host := VBoxContainer.new()
+	pages_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pages_host.add_theme_constant_override("separation", 8)
+	_drawer_scroll.add_child(pages_host)
+
+	_build_world_tab(pages_host)
+	_build_parts_tab(pages_host)
+	_build_assembly_tab(pages_host)
+	_build_build_tab(pages_host)
+	_build_soft_contact_tab(pages_host)
+	_build_save_rl_tab(pages_host)
+
+
+func _make_drawer_page(parent: Control, id: String) -> VBoxContainer:
+	var page := VBoxContainer.new()
+	page.name = "DrawerPage_%s" % id
+	page.visible = false
+	page.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	page.add_theme_constant_override("separation", 8)
+	parent.add_child(page)
+	_drawer_pages[id] = page
+	return page
+
+
+func _build_world_tab(parent: Control) -> void:
+	var page := _make_drawer_page(parent, "world")
+
+	# Experimental Placeholder Banner (enf-align & adv-small)
+	_placeholder_banner = PanelContainer.new()
+	_placeholder_banner.name = "ExperimentalPlaceholderBanner"
+	_placeholder_banner.visible = false
+	_placeholder_banner.add_theme_stylebox_override("panel", _make_panel_style(Color(0.28, 0.14, 0.04, 0.96), COL_AMBER, 6, 2, 8, 6))
+	page.add_child(_placeholder_banner)
+
+	_placeholder_label = Label.new()
+	_placeholder_label.name = "ExperimentalPlaceholderLabel"
+	_placeholder_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_placeholder_label.text = "Experimental placeholder — not an organizer ruling"
+	_placeholder_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.72))
+	_placeholder_label.add_theme_font_size_override("font_size", 12)
+	_placeholder_banner.add_child(_placeholder_label)
+
+	var w_card := _make_section_card(page, "Ruleset World & Arena Geometry")
+	_world_opt = _add_labeled_option(w_card, "World", "WorldOption")
+	_world_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= _world_ids.size():
+			return
+		_call_main("set_world", [_world_ids[idx], int(_seed_spin.value) if _seed_spin != null else -1])
+	)
+
+	_divider_opt = _add_labeled_option(w_card, "Center Divider", "DividerOption")
+	_divider_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= _divider_ids.size():
+			return
+		_call_main("set_divider_variant", [_divider_ids[idx]])
+	)
+
+	_wall_opt = _add_labeled_option(w_card, "Outer Walls", "WallOption")
+	_wall_opt.add_item("1.00 in CAD nominal")
+	_wall_opt.add_item("0.75 in actual 1x4 lumber")
+	_wall_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui:
+			return
+		_call_main("set_wall_thickness", [0.75 if idx == 1 else 1.0])
+	)
+
+	var seed_row := HBoxContainer.new()
+	seed_row.add_theme_constant_override("separation", 6)
+	w_card.add_child(seed_row)
+	seed_row.add_child(_make_label("Seed (0..119):", COL_MUTED, 12))
+	_seed_spin = _make_spinbox(0.0, 999.0, 1.0, 100.0, "SeedSpin")
+	_seed_spin.value_changed.connect(func(val: float) -> void:
+		if _syncing_ui:
+			return
+		var wid := str(_last_diag.get("world_id", "world-ccw-line-sq-adv-align"))
+		_call_main("set_world", [wid, int(roundf(val))])
+	)
+	seed_row.add_child(_seed_spin)
+	_seed_split_lbl = _make_label("Split: eval (100-119)", COL_CYAN, 12)
+	seed_row.add_child(_seed_split_lbl)
+
+	var run_card := _make_section_card(page, "Controller & Simulation Modes")
+	_ctrl_opt = _add_labeled_option(run_card, "Controller", "ControllerOption")
+	for cdef in CONTROLLER_DEFS:
+		_ctrl_ids.append(str(cdef["id"]))
+		_ctrl_opt.add_item(str(cdef["label"]))
+	_ctrl_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= _ctrl_ids.size():
+			return
+		_call_main("set_controller", [_ctrl_ids[idx]])
+	)
+
+	_chk_physical_exchange = CheckButton.new()
+	_chk_physical_exchange.name = "PhysicalExchangeToggle"
+	_chk_physical_exchange.text = "Physical Jolt Tire Exchange (off = 8.0s Timed Parity)"
+	_chk_physical_exchange.focus_mode = Control.FOCUS_NONE
+	_chk_physical_exchange.toggled.connect(func(on: bool) -> void:
+		if not _syncing_ui:
+			_call_main("set_exchange_mode", [on])
+	)
+	run_card.add_child(_chk_physical_exchange)
+
+	_chk_movable_plush = CheckButton.new()
+	_chk_movable_plush.name = "MovablePlushToggle"
+	_chk_movable_plush.text = "Movable Plush (0.20 kg) (off = Rigid Blocker)"
+	_chk_movable_plush.focus_mode = Control.FOCUS_NONE
+	_chk_movable_plush.toggled.connect(func(on: bool) -> void:
+		if not _syncing_ui:
+			_call_main("set_movable_plush", [on])
+	)
+	run_card.add_child(_chk_movable_plush)
+
+	var spd_row := HFlowContainer.new()
+	spd_row.add_theme_constant_override("h_separation", 4)
+	spd_row.add_theme_constant_override("v_separation", 4)
+	run_card.add_child(spd_row)
+
+	_btn_pause_world = _make_chip_button("Pause", "WorldPauseBtn", COL_AMBER, false)
+	_btn_pause_world.pressed.connect(func() -> void:
+		_call_main("set_paused", [not bool(_last_diag.get("paused", false))])
+	)
+	spd_row.add_child(_btn_pause_world)
+
+	for sp in SPEED_PRESETS:
+		var lbl := "%.1fx" % sp if sp < 1.0 else "%dx" % int(sp)
+		var sbtn := _make_chip_button(lbl, "SpeedBtn_%s" % lbl, COL_BORDER, false)
+		sbtn.pressed.connect(func() -> void: _call_main("set_sim_speed", [sp]))
+		spd_row.add_child(sbtn)
+		_speed_buttons[sp] = sbtn
+
+	var rst_btn := _make_chip_button("Reset", "WorldResetBtn", COL_BORDER, false)
+	rst_btn.pressed.connect(func() -> void: _call_main("reset_match", []))
+	spd_row.add_child(rst_btn)
+
+	_btn_start_flag = _make_chip_button("Flag: Auto", "StartFlagBtn", COL_BORDER, false)
+	_btn_start_flag.pressed.connect(func() -> void:
+		var cur_up := bool(_last_diag.get("start_flag_up", false))
+		_call_main("set_start_flag_up", [not cur_up])
+	)
+	spd_row.add_child(_btn_start_flag)
+
+	# Camera, Overlays & Quality
+	var vis_card := _make_section_card(page, "Camera, Overlays & Graphics")
+	var cam_row := HFlowContainer.new()
+	cam_row.add_theme_constant_override("h_separation", 4)
+	cam_row.add_theme_constant_override("v_separation", 4)
+	vis_card.add_child(cam_row)
+	for cdef in CAMERA_MODES:
+		var cid := str(cdef["id"])
+		var cbtn := _make_chip_button(str(cdef["label"]), "CamBtn_%s" % cid, COL_BORDER, false)
+		cbtn.pressed.connect(func() -> void: _call_main("set_camera_mode", [cid]))
+		cam_row.add_child(cbtn)
+		_cam_buttons[cid] = cbtn
+	_btn_walk_persp = _make_chip_button("V: 1P/3P", "WalkPerspBtn", COL_BORDER, false)
+	_btn_walk_persp.pressed.connect(func() -> void: _call_main("toggle_walk_perspective", []))
+	cam_row.add_child(_btn_walk_persp)
+
+	var ov_grid := GridContainer.new()
+	ov_grid.columns = 2
+	ov_grid.add_theme_constant_override("h_separation", 8)
+	ov_grid.add_theme_constant_override("v_separation", 2)
+	vis_card.add_child(ov_grid)
+	for odef in OVERLAY_DEFS:
+		var oid := str(odef["id"])
+		var ochk := CheckBox.new()
+		ochk.name = "OverlayChk_%s" % oid
+		ochk.text = str(odef["label"])
+		ochk.focus_mode = Control.FOCUS_NONE
+		ochk.toggled.connect(func(on: bool) -> void:
+			if not _syncing_ui:
+				_call_main("set_overlay_flags", [{oid: on}])
+		)
+		ov_grid.add_child(ochk)
+		_overlay_checks[oid] = ochk
+
+	var tq_row := HFlowContainer.new()
+	tq_row.add_theme_constant_override("h_separation", 4)
+	tq_row.add_theme_constant_override("v_separation", 4)
+	vis_card.add_child(tq_row)
+	for tid in ["tier1", "tier0"]:
+		var tbtn := _make_chip_button("Tier-1 PBR" if tid == "tier1" else "Tier-0 Block", "VisualTierBtn_%s" % tid, COL_BORDER, false)
+		tbtn.pressed.connect(func() -> void: _call_main("set_visual_tier", [tid]))
+		tq_row.add_child(tbtn)
+		_tier_buttons[tid] = tbtn
+	for qid in ["low", "medium", "high"]:
+		var qbtn := _make_chip_button(qid.capitalize(), "QualityBtn_%s" % qid, COL_BORDER, false)
+		qbtn.pressed.connect(func() -> void: _call_main("set_quality_preset", [qid]))
+		tq_row.add_child(qbtn)
+		_quality_buttons[qid] = qbtn
+
+	# Live GM2 V3 Score & EKF Errors
+	var score_card := _make_section_card(page, "Live GM2 V3 Score & 4-State EKF")
+	_lbl_score_breakdown = _make_rich_label("ScoreBreakdownLabel", 140.0)
+	score_card.add_child(_lbl_score_breakdown)
+	_lbl_ekf_errors = _make_rich_label("EkfErrorsLabel", 72.0)
+	score_card.add_child(_lbl_ekf_errors)
+
+
+func _build_parts_tab(parent: Control) -> void:
+	var page := _make_drawer_page(parent, "parts")
+
+	# Gate Badges
+	var gate_row := HBoxContainer.new()
+	gate_row.add_theme_constant_override("separation", 8)
+	page.add_child(gate_row)
+
+	_badge_sizing_box = PanelContainer.new()
+	_badge_sizing_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_badge_sizing_box.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_EMERALD, 6, 2, 8, 6))
+	gate_row.add_child(_badge_sizing_box)
+	_lbl_sizing_box = _make_label("10 in Box: PASS", COL_EMERALD, 12)
+	_lbl_sizing_box.name = "PartsSizingBoxBadgeLabel"
+	_lbl_sizing_box.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_badge_sizing_box.add_child(_lbl_sizing_box)
+
+	_badge_motor_gap = PanelContainer.new()
+	_badge_motor_gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_badge_motor_gap.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_RED, 6, 2, 8, 6))
+	gate_row.add_child(_badge_motor_gap)
+	_lbl_motor_gap = _make_label("8 mm Motor Gap: FAIL", COL_RED, 12)
+	_lbl_motor_gap.name = "PartsMotorGapBadgeLabel"
+	_lbl_motor_gap.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_badge_motor_gap.add_child(_lbl_motor_gap)
+
+	# Chassis
+	var ch_card := _make_section_card(page, "Chassis Base")
+	_chassis_opt = _add_labeled_option(ch_card, "Preset", "ChassisOption")
+	for cid in RobotConfig.list_chassis_presets():
+		_chassis_ids.append(cid)
+		_chassis_opt.add_item(cid)
+	_chassis_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= _chassis_ids.size():
+			return
+		var cid := _chassis_ids[idx]
+		if cid != "custom":
+			_call_main("apply_robot_patch", [{"chassis_id": cid}])
+	)
+	var ch_grid := GridContainer.new()
+	ch_grid.columns = 2
+	ch_grid.add_theme_constant_override("h_separation", 8)
+	ch_grid.add_theme_constant_override("v_separation", 4)
+	ch_card.add_child(ch_grid)
+	_chassis_w_spin = _add_grid_spin(ch_grid, "Width (in)", 4.0, 16.0, 0.25, 10.0, "ChassisWidthSpin")
+	_chassis_l_spin = _add_grid_spin(ch_grid, "Length (in)", 4.0, 16.0, 0.25, 10.0, "ChassisLengthSpin")
+	_chassis_mass_spin = _add_grid_spin(ch_grid, "Chassis Mass (kg)", 0.1, 3.0, 0.02, 0.32, "ChassisMassSpin")
+	var apply_ch := _make_chip_button("Apply Custom Chassis", "ApplyChassisBtn", COL_CYAN, false)
+	apply_ch.pressed.connect(func() -> void:
+		for sb in [_chassis_w_spin, _chassis_l_spin, _chassis_mass_spin]:
+			sb.apply()
+		_call_main("apply_robot_patch", [{
+			"chassis_id": "custom",
+			"chassis_width_in": _chassis_w_spin.value,
+			"chassis_length_in": _chassis_l_spin.value,
+			"chassis_mass_kg": _chassis_mass_spin.value,
+		}])
+	)
+	ch_card.add_child(apply_ch)
+
+	# Motor
+	var m_card := _make_section_card(page, "Drive Gearmotors (x2)")
+	_motor_opt = _add_labeled_option(m_card, "Motor Preset", "MotorOption")
+	for mid in RobotConfig.list_motor_presets():
+		_motor_ids.append(mid)
+		_motor_opt.add_item(mid)
+	_motor_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= _motor_ids.size():
+			return
+		var mid := _motor_ids[idx]
+		if mid != "custom":
+			_call_main("apply_robot_patch", [{"motor_id": mid}])
+	)
+	_lbl_motor_spec = _make_label("Pololu #4754: 12V | 150 RPM | 27 kg*cm | 37Dx70L mm", COL_MUTED, 11)
+	_lbl_motor_spec.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	m_card.add_child(_lbl_motor_spec)
+
+	# Wheels & Track
+	var wh_card := _make_section_card(page, "Wheels, Track & Surface Traction")
+	_wheel_opt = _add_labeled_option(wh_card, "Wheel Preset", "WheelOption")
+	for wid in RobotConfig.list_wheel_presets():
+		_wheel_ids.append(wid)
+		_wheel_opt.add_item(wid)
+	_wheel_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= _wheel_ids.size():
+			return
+		var wid := _wheel_ids[idx]
+		if wid != "custom":
+			_call_main("apply_robot_patch", [{"wheel_id": wid}])
+	)
+	var wh_grid := GridContainer.new()
+	wh_grid.columns = 2
+	wh_grid.add_theme_constant_override("h_separation", 8)
+	wh_grid.add_theme_constant_override("v_separation", 4)
+	wh_card.add_child(wh_grid)
+	_wheel_d_spin = _add_grid_spin(wh_grid, "Wheel Dia (mm)", 30.0, 140.0, 2.0, 80.0, "WheelDiaSpin")
+	_track_spin = _add_grid_spin(wh_grid, "Track Width (mm)", 120.0, 260.0, 2.0, 190.0, "TrackMmSpin")
+	_mu_spin = _add_grid_spin(wh_grid, "Tire Friction mu", 0.10, 1.20, 0.02, 0.35, "SurfaceMuSpin")
+	var apply_wh := _make_chip_button("Apply Wheel / Track / mu", "ApplyWheelsBtn", COL_CYAN, false)
+	apply_wh.pressed.connect(func() -> void:
+		for sb in [_wheel_d_spin, _track_spin, _mu_spin]:
+			sb.apply()
+		_call_main("apply_robot_patch", [{
+			"wheel_diameter_mm": _wheel_d_spin.value,
+			"track_mm": _track_spin.value,
+			"surface_mu": _mu_spin.value,
+		}])
+	)
+	wh_card.add_child(apply_wh)
+
+	# Mechanism & Sensor Suite
+	var ms_card := _make_section_card(page, "Pickup Mechanism & Sensor Suite")
+	_mech_opt = _add_labeled_option(ms_card, "Mechanism", "MechanismOption")
+	for pk in RobotConfig.list_mechanism_presets():
+		_mech_ids.append(pk)
+		_mech_opt.add_item(pk)
+	_mech_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= _mech_ids.size():
+			return
+		_call_main("apply_robot_patch", [{"mechanism_id": _mech_ids[idx]}])
+	)
+
+	_sensor_opt = _add_labeled_option(ms_card, "Sensor Suite", "SensorSuiteOption")
+	for sk in RobotConfig.list_sensor_presets():
+		_sensor_ids.append(sk)
+		_sensor_opt.add_item(sk)
+	_sensor_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= _sensor_ids.size():
+			return
+		_call_main("apply_robot_patch", [{"sensor_suite_id": _sensor_ids[idx]}])
+	)
+
+	var env_card := _make_section_card(page, "Mass & Performance Envelope")
+	_lbl_parts_envelope = _make_rich_label("PartsEnvelopeLabel", 86.0)
+	env_card.add_child(_lbl_parts_envelope)
+
+	var exp_btn := _make_chip_button("Export robot-config/1 JSON", "ExportRobotConfigBtn", COL_EMERALD, true)
+	exp_btn.pressed.connect(_on_export_robot_config_pressed)
+	env_card.add_child(exp_btn)
+
+
+func _build_assembly_tab(parent: Control) -> void:
+	var page := _make_drawer_page(parent, "assembly")
+
+	var anim_card := _make_section_card(page, "Exploded Assembly View")
+	var sl_row := HBoxContainer.new()
+	sl_row.add_theme_constant_override("separation", 8)
+	anim_card.add_child(sl_row)
+	sl_row.add_child(_make_label("Exploded:", COL_MUTED, 12))
+	_exploded_slider = HSlider.new()
+	_exploded_slider.name = "ExplodedSlider"
+	_exploded_slider.min_value = 0.0
+	_exploded_slider.max_value = 1.0
+	_exploded_slider.step = 0.01
+	_exploded_slider.value = 0.0
+	_exploded_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_exploded_slider.focus_mode = Control.FOCUS_NONE
+	_exploded_slider.value_changed.connect(func(v: float) -> void:
+		if not _syncing_ui:
+			_exploded_anim_playing = false
+			_call_main("set_exploded_factor", [v])
+	)
+	sl_row.add_child(_exploded_slider)
+	_lbl_exploded_val = _make_label("0%", COL_CYAN, 12)
+	_lbl_exploded_val.custom_minimum_size = Vector2(40.0, 0.0)
+	sl_row.add_child(_lbl_exploded_val)
+
+	var btn_row := HFlowContainer.new()
+	btn_row.add_theme_constant_override("h_separation", 6)
+	btn_row.add_theme_constant_override("v_separation", 4)
+	anim_card.add_child(btn_row)
+
+	_btn_exploded_play = _make_chip_button("Play Assembly", "ExplodedPlayBtn", COL_CYAN, false)
+	_btn_exploded_play.pressed.connect(func() -> void:
+		var cur := float(_last_diag.get("exploded_factor", 0.0))
+		if _exploded_anim_playing:
+			_exploded_anim_playing = false
+		else:
+			_exploded_anim_dir = -1.0 if cur >= 0.5 else 1.0
+			_exploded_anim_playing = true
+	)
+	btn_row.add_child(_btn_exploded_play)
+
+	var rst_asm := _make_chip_button("Snap Assembled (0%)", "ExplodedSnap0Btn", COL_BORDER, false)
+	rst_asm.pressed.connect(func() -> void:
+		_exploded_anim_playing = false
+		_call_main("set_exploded_factor", [0.0])
+	)
+	btn_row.add_child(rst_asm)
+
+	var exp_asm := _make_chip_button("Full Explode (100%)", "ExplodedSnap1Btn", COL_BORDER, false)
+	exp_asm.pressed.connect(func() -> void:
+		_exploded_anim_playing = false
+		_call_main("set_exploded_factor", [1.0])
+	)
+	btn_row.add_child(exp_asm)
+
+	_chk_assembly_sizing_box = CheckBox.new()
+	_chk_assembly_sizing_box.name = "AssemblySizingBoxChk"
+	_chk_assembly_sizing_box.text = "Show 10.0 in (0.254 m) Sizing Box Cage"
+	_chk_assembly_sizing_box.focus_mode = Control.FOCUS_NONE
+	_chk_assembly_sizing_box.toggled.connect(func(on: bool) -> void:
+		if not _syncing_ui:
+			_call_main("set_sizing_box_visible", [on])
+	)
+	anim_card.add_child(_chk_assembly_sizing_box)
+
+	var bom_card := _make_section_card(page, "Open-Source Parametric BOM & Part Dimensions (Zero Vendor CAD)")
+	_lbl_bom_table = _make_rich_label("BomTableLabel", 230.0)
+	bom_card.add_child(_lbl_bom_table)
+
+	var chk_card := _make_section_card(page, "Pre-Build Caliper & Bench Polishing Checklist")
+	_caliper_checks.clear()
+	for i in range(CALIPER_CHECKLIST_ITEMS.size()):
+		var cb := CheckBox.new()
+		cb.name = "CaliperCheck_%d" % i
+		cb.text = CALIPER_CHECKLIST_ITEMS[i]
+		cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		cb.focus_mode = Control.FOCUS_NONE
+		chk_card.add_child(cb)
+		_caliper_checks.append(cb)
+
+
+func _build_build_tab(parent: Control) -> void:
+	var page := _make_drawer_page(parent, "build")
+
+	var mode_card := _make_section_card(page, "Arena Editor (Build Mode · Key B)")
+	_chk_build_active = CheckButton.new()
+	_chk_build_active.name = "BuildModeToggle"
+	_chk_build_active.text = "Build Mode Active (Click / Drag 3D Arena)"
+	_chk_build_active.focus_mode = Control.FOCUS_NONE
+	_chk_build_active.toggled.connect(func(on: bool) -> void:
+		if not _syncing_ui:
+			_call_main("set_build_mode", [on])
+	)
+	mode_card.add_child(_chk_build_active)
+
+	var pal := HFlowContainer.new()
+	pal.add_theme_constant_override("h_separation", 4)
+	pal.add_theme_constant_override("v_separation", 4)
+	mode_card.add_child(pal)
+	for bdef in BUILD_PALETTE:
+		var kind := str(bdef["kind"])
+		var bbtn := _make_chip_button(str(bdef["label"]), "BuildKindBtn_%s" % kind, COL_BORDER, false)
+		bbtn.pressed.connect(func() -> void: _call_main("set_build_kind", [kind]))
+		pal.add_child(bbtn)
+		_build_kind_buttons[kind] = bbtn
+
+	_chk_build_snap = CheckBox.new()
+	_chk_build_snap.name = "BuildRotateSnapChk"
+	_chk_build_snap.text = "Snap Rotation to 15 deg"
+	_chk_build_snap.focus_mode = Control.FOCUS_NONE
+	_chk_build_snap.toggled.connect(func(on: bool) -> void:
+		if not _syncing_ui and _build_mode != null:
+			_build_mode.set_rotation_snap(on, 15.0)
+	)
+	mode_card.add_child(_chk_build_snap)
+
+	var place_row := HBoxContainer.new()
+	place_row.add_theme_constant_override("separation", 6)
+	mode_card.add_child(place_row)
+	place_row.add_child(_make_label("X/Y (in):", COL_MUTED, 11))
+	_build_pos_x_spin = _make_spinbox(1.0, 95.0, 0.5, 62.0, "BuildPosXSpin")
+	_build_pos_y_spin = _make_spinbox(1.0, 47.0, 0.5, 16.5, "BuildPosYSpin")
+	place_row.add_child(_build_pos_x_spin)
+	place_row.add_child(_build_pos_y_spin)
+	var place_btn := _make_chip_button("Place", "BuildPlaceBtn", COL_EMERALD, false)
+	place_btn.pressed.connect(func() -> void:
+		_build_pos_x_spin.apply()
+		_build_pos_y_spin.apply()
+		var kind := _build_mode.get_selected_kind() if _build_mode != null else "plush_guide"
+		_call_main("place_build_item", [kind, _build_pos_x_spin.value, _build_pos_y_spin.value, 0.0])
+	)
+	place_row.add_child(place_btn)
+
+	var sel_card := _make_section_card(page, "Selected Item & Corridor Clearance")
+	_lbl_build_selected = _make_rich_label("BuildSelectedLabel", 62.0)
+	sel_card.add_child(_lbl_build_selected)
+
+	var edit_row := HFlowContainer.new()
+	edit_row.add_theme_constant_override("h_separation", 4)
+	edit_row.add_theme_constant_override("v_separation", 4)
+	sel_card.add_child(edit_row)
+	var rot_l := _make_chip_button("Rot -15°", "BuildRotLeftBtn", COL_BORDER, false)
+	rot_l.pressed.connect(func() -> void: _call_main("rotate_selected_build_item", [-15.0]))
+	edit_row.add_child(rot_l)
+	var rot_r := _make_chip_button("Rot +15°", "BuildRotRightBtn", COL_BORDER, false)
+	rot_r.pressed.connect(func() -> void: _call_main("rotate_selected_build_item", [15.0]))
+	edit_row.add_child(rot_r)
+	var del_btn := _make_chip_button("Delete", "BuildDeleteBtn", COL_RED, false)
+	del_btn.pressed.connect(func() -> void: _call_main("delete_selected_build_item", []))
+	edit_row.add_child(del_btn)
+
+	var sz_row := HBoxContainer.new()
+	sz_row.add_theme_constant_override("separation", 6)
+	sel_card.add_child(sz_row)
+	sz_row.add_child(_make_label("L/W (in):", COL_MUTED, 11))
+	_build_size_l_spin = _make_spinbox(1.0, 36.0, 0.25, 8.55, "BuildSizeLSpin")
+	_build_size_w_spin = _make_spinbox(1.0, 36.0, 0.25, 8.20, "BuildSizeWSpin")
+	sz_row.add_child(_build_size_l_spin)
+	sz_row.add_child(_build_size_w_spin)
+	var resz_btn := _make_chip_button("Resize", "BuildResizeBtn", COL_CYAN, false)
+	resz_btn.pressed.connect(func() -> void:
+		_build_size_l_spin.apply()
+		_build_size_w_spin.apply()
+		_call_main("resize_selected_build_item", [_build_size_l_spin.value, _build_size_w_spin.value])
+	)
+	sz_row.add_child(resz_btn)
+
+	_lbl_build_warnings = _make_rich_label("BuildWarningsLabel", 96.0)
+	sel_card.add_child(_lbl_build_warnings)
+
+
+func _build_soft_contact_tab(parent: Control) -> void:
+	var page := _make_drawer_page(parent, "soft_contact")
+	_soft_contact_slot = VBoxContainer.new()
+	_soft_contact_slot.name = "SoftContactBenchSlot"
+	_soft_contact_slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_soft_contact_slot.add_theme_constant_override("separation", 8)
+	page.add_child(_soft_contact_slot)
+
+	var card := _make_section_card(_soft_contact_slot, "MuJoCo 4.1.0 Soft-Contact Focus Benches")
+	_soft_contact_placeholder_lbl = _make_rich_label("SoftContactSlotStatusLabel", 220.0)
+	card.add_child(_soft_contact_placeholder_lbl)
+
+
+func _build_save_rl_tab(parent: Control) -> void:
+	var page := _make_drawer_page(parent, "save_rl")
+
+	var act_card := _make_section_card(page, "Save Scenario, Custom RL Policy & Telemetry")
+	var btn_row := HFlowContainer.new()
+	btn_row.add_theme_constant_override("h_separation", 6)
+	btn_row.add_theme_constant_override("v_separation", 4)
+	act_card.add_child(btn_row)
+
+	var exp_save := _make_chip_button("Export Save/1", "ExportSaveBtn", COL_CYAN, false)
+	exp_save.pressed.connect(_on_export_save_pressed)
+	btn_row.add_child(exp_save)
+
+	var imp_save := _make_chip_button("Import Save/1", "ImportSaveBtn", COL_EMERALD, false)
+	imp_save.pressed.connect(_on_import_save_pressed)
+	btn_row.add_child(imp_save)
+
+	var imp_rl := _make_chip_button("Import rl-policy/1", "ImportRlBtn", COL_EMERALD, false)
+	imp_rl.pressed.connect(_on_import_rl_pressed)
+	btn_row.add_child(imp_rl)
+
+	var exp_cfg := _make_chip_button("Export robot-config/1", "ExportCfgSaveTabBtn", COL_BORDER, false)
+	exp_cfg.pressed.connect(_on_export_robot_config_pressed)
+	btn_row.add_child(exp_cfg)
+
+	var exp_telem := _make_chip_button("Download Telemetry JSON", "ExportTelemetryBtn", COL_AMBER, false)
+	exp_telem.pressed.connect(_on_export_telemetry_pressed)
+	btn_row.add_child(exp_telem)
+
+	_lbl_custom_policy_meta = _make_label("Custom RL: none loaded", COL_MUTED, 11)
+	_lbl_custom_policy_meta.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	act_card.add_child(_lbl_custom_policy_meta)
+
+	_json_text_edit = TextEdit.new()
+	_json_text_edit.name = "SaveRlJsonTextEdit"
+	_json_text_edit.custom_minimum_size = Vector2(0.0, 200.0)
+	_json_text_edit.placeholder_text = "Paste arena-sim/save/1 or rl-policy/1 JSON here, or click Export..."
+	_json_text_edit.add_theme_font_size_override("font_size", 11)
+	act_card.add_child(_json_text_edit)
+
+	_lbl_save_status = _make_label("", COL_CYAN, 11)
+	_lbl_save_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	act_card.add_child(_lbl_save_status)
+
+
+func _build_bottom_strip() -> void:
+	_bottom_strip = PanelContainer.new()
+	_bottom_strip.name = "BottomProvenanceBar"
+	_bottom_strip.anchor_left = 0.0
+	_bottom_strip.anchor_right = 1.0
+	_bottom_strip.anchor_top = 1.0
+	_bottom_strip.anchor_bottom = 1.0
+	_bottom_strip.offset_left = 8.0
+	_bottom_strip.offset_right = -8.0
+	_bottom_strip.offset_top = -34.0
+	_bottom_strip.offset_bottom = -6.0
+	_bottom_strip.mouse_filter = Control.MOUSE_FILTER_STOP
+	_bottom_strip.add_theme_stylebox_override("panel", _make_panel_style(Color(0.04, 0.06, 0.10, 0.85), COL_BORDER, 6, 1, 10, 3))
+	_root.add_child(_bottom_strip)
+
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 12)
+	_bottom_strip.add_child(hb)
+
+	var prov := _make_label(PROVENANCE_NOTICE, COL_MUTED, 11)
+	prov.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	prov.clip_text = true
+	hb.add_child(prov)
+
+	var keys := _make_label("1-4 Cam | WASD Drive/Walk | Q/E Lift | F Gate | B Build | P Pause", COL_CYAN, 11)
+	hb.add_child(keys)
+
+
+func _build_status_toast() -> void:
+	_status_toast = PanelContainer.new()
+	_status_toast.name = "StatusToast"
+	_status_toast.anchor_left = 0.5
+	_status_toast.anchor_right = 0.5
+	_status_toast.anchor_top = 0.0
+	_status_toast.anchor_bottom = 0.0
+	_status_toast.offset_left = -260.0
+	_status_toast.offset_right = 260.0
+	_status_toast.offset_top = 56.0
+	_status_toast.offset_bottom = 90.0
+	_status_toast.visible = false
+	_status_toast.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_status_toast)
+
+	_status_toast_label = _make_label("", COL_TEXT, 12)
+	_status_toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_status_toast_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status_toast.add_child(_status_toast_label)
+
+
+func _build_mobile_touch_hud() -> void:
+	_mobile_touch_hud = Control.new()
+	_mobile_touch_hud.name = "MobileTouchHud"
+	_mobile_touch_hud.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_mobile_touch_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_mobile_touch_hud.visible = false
+	_root.add_child(_mobile_touch_hud)
+
+	# Left D-Pad / Virtual Drive & Walk Pad
+	_mobile_dpad_panel = PanelContainer.new()
+	_mobile_dpad_panel.name = "MobileDpadPanel"
+	_mobile_dpad_panel.anchor_left = 0.0
+	_mobile_dpad_panel.anchor_right = 0.0
+	_mobile_dpad_panel.anchor_top = 1.0
+	_mobile_dpad_panel.anchor_bottom = 1.0
+	_mobile_dpad_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_mobile_dpad_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.13, 0.72), COL_BORDER, 14, 1, 8, 8))
+	_mobile_touch_hud.add_child(_mobile_dpad_panel)
+
+	_mobile_dpad_grid = GridContainer.new()
+	_mobile_dpad_grid.columns = 3
+	_mobile_dpad_panel.add_child(_mobile_dpad_grid)
+
+	var dpad_layout := [
+		["", ""], ["^", "up"], ["", ""],
+		["<", "left"], ["*", "center"], [">", "right"],
+		["", ""], ["v", "down"], ["", ""],
+	]
+	_mobile_dpad_cells.clear()
+	_mobile_dpad_buttons.clear()
+	for cell_spec in dpad_layout:
+		var lbl := str(cell_spec[0])
+		var dir_key := str(cell_spec[1])
+		if lbl.is_empty():
+			var spacer := Control.new()
+			spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			_mobile_dpad_grid.add_child(spacer)
+			_mobile_dpad_cells.append(spacer)
+		elif dir_key == "center":
+			var pad := ColorRect.new()
+			pad.name = "TouchJoystickCenter"
+			pad.color = Color(0.14, 0.22, 0.30, 0.75)
+			pad.gui_input.connect(_on_touch_joystick_gui_input)
+			_mobile_dpad_grid.add_child(pad)
+			_mobile_dpad_cells.append(pad)
+		else:
+			var dbtn := _make_chip_button(lbl, "TouchDir_%s" % dir_key, COL_CYAN, false)
+			dbtn.button_down.connect(func() -> void: _touch_dpad_held[dir_key] = true)
+			dbtn.button_up.connect(func() -> void: _touch_dpad_held[dir_key] = false)
+			_mobile_dpad_grid.add_child(dbtn)
+			_mobile_dpad_cells.append(dbtn)
+			_mobile_dpad_buttons.append(dbtn)
+
+	# Right Action Pad (Lift Up/Down, Gate Toggle, Camera Switch, Pause)
+	_mobile_act_panel = PanelContainer.new()
+	_mobile_act_panel.name = "MobileActionPanel"
+	_mobile_act_panel.anchor_left = 1.0
+	_mobile_act_panel.anchor_right = 1.0
+	_mobile_act_panel.anchor_top = 1.0
+	_mobile_act_panel.anchor_bottom = 1.0
+	_mobile_act_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_mobile_act_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.13, 0.72), COL_BORDER, 14, 1, 8, 8))
+	_mobile_touch_hud.add_child(_mobile_act_panel)
+
+	_mobile_act_grid = GridContainer.new()
+	_mobile_act_grid.columns = 2
+	_mobile_act_panel.add_child(_mobile_act_grid)
+
+	_mobile_act_buttons.clear()
+	var btn_lift_up := _make_chip_button("Lift Up", "TouchLiftUpBtn", COL_EMERALD, false)
+	btn_lift_up.button_down.connect(func() -> void: _touch_lift_dir = 1)
+	btn_lift_up.button_up.connect(func() -> void:
+		if _touch_lift_dir == 1:
+			_touch_lift_dir = 0
+	)
+	_mobile_act_grid.add_child(btn_lift_up)
+	_mobile_act_buttons.append(btn_lift_up)
+
+	var btn_lift_dn := _make_chip_button("Lift Dn", "TouchLiftDnBtn", COL_AMBER, false)
+	btn_lift_dn.button_down.connect(func() -> void: _touch_lift_dir = -1)
+	btn_lift_dn.button_up.connect(func() -> void:
+		if _touch_lift_dir == -1:
+			_touch_lift_dir = 0
+	)
+	_mobile_act_grid.add_child(btn_lift_dn)
+	_mobile_act_buttons.append(btn_lift_dn)
+
+	var btn_gate := _make_chip_button("Gate", "TouchGateBtn", COL_CYAN, false)
+	btn_gate.pressed.connect(func() -> void: _touch_gate_toggle_queued = true)
+	_mobile_act_grid.add_child(btn_gate)
+	_mobile_act_buttons.append(btn_gate)
+
+	var btn_cam := _make_chip_button("Cam", "TouchCamBtn", COL_BORDER, false)
+	btn_cam.pressed.connect(_on_mobile_cycle_camera)
+	_mobile_act_grid.add_child(btn_cam)
+	_mobile_act_buttons.append(btn_cam)
+
+	_mobile_btn_pause = _make_chip_button("Pause", "TouchPauseBtn", COL_AMBER, false)
+	_mobile_btn_pause.pressed.connect(func() -> void:
+		_call_main("set_paused", [not bool(_last_diag.get("paused", false))])
+	)
+	_mobile_act_grid.add_child(_mobile_btn_pause)
+	_mobile_act_buttons.append(_mobile_btn_pause)
+
+
+# ==============================================================================
+# Refresh Methods
+# ==============================================================================
+
+func _refresh_top_bar(diag: Dictionary) -> void:
+	var t_s := float(diag.get("sim_time_s", 0.0))
+	var phase := str(diag.get("phase", "WAIT_START"))
+	var laps := int(diag.get("laps", 0))
+	var score: Dictionary = diag.get("score_breakdown", {})
+	var total_pts := int(score.get("total_pts", 0))
+	var ekf_err: Dictionary = diag.get("ekf_errors", {})
+	var rms := float(ekf_err.get("rms_position_error_in", 0.0))
+	var wid := str(diag.get("world_id", ""))
+	var is_exp := bool(diag.get("experimental_placeholder", false))
+	var exp_tag := " [PLACEHOLDER]" if is_exp else ""
+	var pause_tag := " [PAUSED]" if bool(diag.get("paused", false)) else ""
+	if _lbl_top_status != null:
+		_lbl_top_status.text = "%s%s | t=%.1fs | %s | L%d/3 | %d/390 pts | EKF %.2fin%s" % [
+			wid, exp_tag, t_s, phase, laps, total_pts, rms, pause_tag
+		]
+	if _btn_top_pause != null:
+		var paused := bool(diag.get("paused", false))
+		_btn_top_pause.text = "Resume" if paused else "Pause"
+		_style_chip_button(_btn_top_pause, COL_RED if paused else COL_AMBER, paused)
+
+	var gates: Dictionary = diag.get("gates", {})
+	var box_pass := bool(gates.get("sizing_box_pass", true))
+	var gap_pass := bool(gates.get("motor_gap_pass", false))
+	if _lbl_gate_10in_top != null:
+		_lbl_gate_10in_top.text = "10in:%s" % ("PASS" if box_pass else "FAIL")
+		_lbl_gate_10in_top.add_theme_color_override("font_color", COL_EMERALD if box_pass else COL_RED)
+	if _lbl_gate_gap_top != null:
+		_lbl_gate_gap_top.text = "Gap:%s" % ("PASS" if gap_pass else "FAIL")
+		_lbl_gate_gap_top.add_theme_color_override("font_color", COL_EMERALD if gap_pass else COL_RED)
+
+
+func _refresh_world_tab(diag: Dictionary) -> void:
+	var wid := str(diag.get("world_id", ""))
+	if _world_opt != null and _world_ids.has(wid):
+		_world_opt.select(_world_ids.find(wid))
+
+	var is_exp := bool(diag.get("experimental_placeholder", false))
+	if _placeholder_banner != null:
+		_placeholder_banner.visible = is_exp
+	if _placeholder_label != null and is_exp:
+		var reason := str(diag.get("placeholder_reason", "")).strip_edges()
+		if reason.is_empty():
+			reason = "Experimental placeholder — not an organizer ruling"
+		_placeholder_label.text = "EXPERIMENTAL PLACEHOLDER — NOT AN ORGANIZER RULING\n%s" % reason
+
+	var dvar := str(diag.get("divider_variant", "cad_1x1"))
+	if _divider_opt != null and _divider_ids.has(dvar):
+		_divider_opt.select(_divider_ids.find(dvar))
+	if _wall_opt != null:
+		_wall_opt.select(1 if absf(float(diag.get("wall_thickness_in", 1.0)) - 0.75) < 0.05 else 0)
+	if _seed_spin != null:
+		var s := float(diag.get("seed", 100))
+		if not is_equal_approx(_seed_spin.value, s):
+			_seed_spin.value = s
+	if _seed_split_lbl != null:
+		_seed_split_lbl.text = "Split: %s" % str(diag.get("seed_split", "eval"))
+
+	var cmode := str(diag.get("controller_mode", "classical"))
+	if _ctrl_opt != null and _ctrl_ids.has(cmode):
+		_ctrl_opt.select(_ctrl_ids.find(cmode))
+	if _chk_physical_exchange != null:
+		_chk_physical_exchange.button_pressed = bool(diag.get("physical_exchange", true))
+	if _chk_movable_plush != null:
+		_chk_movable_plush.button_pressed = bool(diag.get("movable_plush", true))
+
+	var paused := bool(diag.get("paused", false))
+	var spd := float(diag.get("sim_speed", 1.0))
+	if _btn_pause_world != null:
+		_btn_pause_world.text = "Resume" if paused else "Pause"
+		_style_chip_button(_btn_pause_world, COL_RED if paused else COL_AMBER, paused)
+	for sp in _speed_buttons.keys():
+		var sbtn := _speed_buttons[sp] as Button
+		if sbtn != null:
+			var act := (not paused) and is_equal_approx(float(sp), spd)
+			_style_chip_button(sbtn, COL_CYAN if act else COL_BORDER, act)
+	if _btn_start_flag != null:
+		var up := bool(diag.get("start_flag_up", false))
+		_btn_start_flag.text = "Flag: UP" if up else "Flag: DOWN"
+		_style_chip_button(_btn_start_flag, COL_EMERALD if up else COL_BORDER, up)
+
+	var cam_m := str(diag.get("camera_mode", "orbit"))
+	for cid in _cam_buttons.keys():
+		var cbtn := _cam_buttons[cid] as Button
+		if cbtn != null:
+			_style_chip_button(cbtn, COL_CYAN if str(cid) == cam_m else COL_BORDER, str(cid) == cam_m)
+	if _btn_walk_persp != null:
+		_btn_walk_persp.disabled = (cam_m != "walk")
+		_btn_walk_persp.text = "V: 3P" if str(diag.get("walk_perspective", "first_person")) == "third_person" else "V: 1P"
+
+	var ov: Dictionary = diag.get("overlay_flags", {})
+	for oid in _overlay_checks.keys():
+		var ochk := _overlay_checks[oid] as CheckBox
+		if ochk != null and ov.has(oid):
+			ochk.button_pressed = bool(ov[oid])
+
+	var vtier := str(diag.get("visual_tier", "tier1"))
+	for tid in _tier_buttons.keys():
+		_style_chip_button(_tier_buttons[tid], COL_CYAN if str(tid) == vtier else COL_BORDER, str(tid) == vtier)
+	var qpre := str(diag.get("quality_preset", "medium"))
+	for qid in _quality_buttons.keys():
+		_style_chip_button(_quality_buttons[qid], COL_CYAN if str(qid) == qpre else COL_BORDER, str(qid) == qpre)
+
+	if _lbl_score_breakdown != null:
+		var sc: Dictionary = diag.get("score_breakdown", {})
+		var rev := " [REVOKED]" if bool(sc.get("blue_revoked", false)) else ""
+		var exch_line := (
+			"Red Drop: +%d | Blue Pickup: +%d%s" % [int(sc.get("red_drop_pts", 0)), int(sc.get("blue_pickup_pts", 0)), rev]
+			if bool(sc.get("physical_exchange", true))
+			else "Timed Exchange (8.0s): +%d" % int(sc.get("timed_exchange_pts", 0))
+		)
+		_lbl_score_breakdown.text = (
+			"Total: %d / 390 pts (Box #%d) | Laps: %d/3 | Phase: %s (%s)\n"
+			+ "Start: %+d | Entry: +%d | Finish: +%d | Speed(<165s): +%d | Park: +%d\n"
+			+ "%s | Flag: +%d\n"
+			+ "Wall Clean: +%d %s | Veh Clean: +%d %s | Line Viol: %d"
+		) % [
+			int(sc.get("total_pts", 0)),
+			int(diag.get("assigned_box", 1)),
+			int(diag.get("laps", 0)),
+			str(diag.get("phase", "WAIT_START")),
+			str(diag.get("exchange_subphase", "none")),
+			int(sc.get("green_start_pts", 0)),
+			int(sc.get("course_entry_pts", 0)),
+			int(sc.get("finish_3_laps_pts", 0)),
+			int(sc.get("speed_bonus_pts", 0)),
+			int(sc.get("final_parking_pts", 0)),
+			exch_line,
+			int(sc.get("final_lap_flag_pts", 0)),
+			int(sc.get("wall_clean_pts", 0)),
+			str(sc.get("wall_contacts", [0, 0, 0])),
+			int(sc.get("vehicle_clean_pts", 0)),
+			str(sc.get("vehicle_contacts", [0, 0, 0])),
+			int(sc.get("line_violations", 0)),
+		]
+
+	if _lbl_ekf_errors != null:
+		var ee: Dictionary = diag.get("ekf_errors", {})
+		_lbl_ekf_errors.text = (
+			"EKF Pos Err: %.3f in | RMS: %.3f in | Max: %.3f in | Head Err: %.2f deg\n"
+			+ "Gyro Bias: %.5f rad/s | Range Upd/Rej: %d/%d | Line Upd: %d"
+		) % [
+			float(ee.get("position_error_in", 0.0)),
+			float(ee.get("rms_position_error_in", 0.0)),
+			float(ee.get("max_position_error_in", 0.0)),
+			float(ee.get("heading_error_deg", 0.0)),
+			float(ee.get("gyro_bias_rad_s", 0.0)),
+			int(ee.get("range_updates", 0)),
+			int(ee.get("range_rejected", 0)),
+			int(ee.get("line_updates", 0)),
+		]
+
+
+func _refresh_parts_tab(diag: Dictionary) -> void:
+	var rc: Dictionary = diag.get("robot_config", {})
+	var gates: Dictionary = diag.get("gates", {})
+	if rc.is_empty():
+		return
+
+	var box_pass := bool(gates.get("sizing_box_pass", true))
+	var ow := float(gates.get("overall_width_in", 10.0))
+	var ol := float(gates.get("overall_length_in", 10.0))
+	var oh := float(gates.get("overall_height_in", 8.2))
+	if _badge_sizing_box != null and _lbl_sizing_box != null:
+		_apply_gate_badge_style(_badge_sizing_box, _lbl_sizing_box, box_pass)
+		_lbl_sizing_box.text = "10 in Sizing Box: %s\n%.2f x %.2f x %.2f in" % ["PASS" if box_pass else "FAIL", ow, ol, oh]
+
+	var gap_mm := float(gates.get("motor_gap_mm", 0.0))
+	var gap_pass := bool(gates.get("motor_gap_pass", false))
+	if _badge_motor_gap != null and _lbl_motor_gap != null:
+		_apply_gate_badge_style(_badge_motor_gap, _lbl_motor_gap, gap_pass)
+		_lbl_motor_gap.text = "8 mm Motor Gap: %s\n%.2f mm (req >= 8.00 mm)" % ["PASS" if gap_pass else "FAIL", gap_mm]
+
+	_select_option_by_id(_chassis_opt, _chassis_ids, str(rc.get("chassis_id", "square_10in")))
+	_set_spin_if_diff(_chassis_w_spin, float(rc.get("chassis_width_in", 10.0)))
+	_set_spin_if_diff(_chassis_l_spin, float(rc.get("chassis_length_in", 10.0)))
+	_set_spin_if_diff(_chassis_mass_spin, float(rc.get("chassis_mass_kg", 0.32)))
+
+	_select_option_by_id(_motor_opt, _motor_ids, str(rc.get("motor_id", "pololu_4754_70to1")))
+	if _lbl_motor_spec != null:
+		_lbl_motor_spec.text = "%s | %.0fV | %.0f RPM | %.1f kg*cm stall | %.0fg | %.0fDx%.0fL mm (%.0fx%.0fmm D-shaft, %d CPR)" % [
+			str(rc.get("motor_id", "")),
+			float(rc.get("motor_voltage_v", 12.0)),
+			float(rc.get("motor_no_load_rpm", 150.0)),
+			float(rc.get("motor_stall_kg_cm", 27.0)),
+			float(rc.get("motor_mass_g", 205.0)),
+			float(rc.get("motor_d_mm", 37.0)),
+			float(rc.get("motor_l_mm", 70.0)),
+			float(rc.get("motor_shaft_d_mm", 6.0)),
+			float(rc.get("motor_shaft_l_mm", 16.0)),
+			int(rc.get("motor_output_cpr", 4480)),
+		]
+
+	_select_option_by_id(_wheel_opt, _wheel_ids, str(rc.get("wheel_id", "80mm_rubber")))
+	_set_spin_if_diff(_wheel_d_spin, float(rc.get("wheel_diameter_mm", 80.0)))
+	_set_spin_if_diff(_track_spin, float(rc.get("track_mm", 190.0)))
+	_set_spin_if_diff(_mu_spin, float(rc.get("surface_mu", 0.35)))
+
+	_select_option_by_id(_mech_opt, _mech_ids, str(rc.get("mechanism_id", "fork_and_54mm_gate")))
+	_select_option_by_id(_sensor_opt, _sensor_ids, str(rc.get("sensor_suite_id", "tof_5ray_plus_cam")))
+
+	if _lbl_parts_envelope != null:
+		_lbl_parts_envelope.text = (
+			"Total Mass: %.3f kg | Max Wheel Speed: %.3f m/s (%.1f in/s)\n"
+			+ "Max Accel: %.2f m/s^2 | 7.5 in U-Turn Limit: %.3f m/s\n"
+			+ "ToF Rays: %d | Camera: %s | Pickup: %s"
+		) % [
+			float(gates.get("total_mass_kg", 1.33)),
+			float(gates.get("max_wheel_speed_m_s", 0.628)),
+			float(gates.get("max_wheel_speed_m_s", 0.628)) * RobotConfig.M_TO_IN,
+			float(gates.get("max_accel_m_s2", 0.0)),
+			float(gates.get("uturn_speed_limit_m_s", 0.0)),
+			int(rc.get("tof_ray_count", 5)),
+			"YES" if bool(rc.get("has_camera", true)) else "NO",
+			"YES" if bool(rc.get("has_pickup", true)) else "NO",
+		]
+
+
+func _refresh_assembly_tab(diag: Dictionary) -> void:
+	var exp_f := float(diag.get("exploded_factor", 0.0))
+	if _exploded_slider != null and not is_equal_approx(_exploded_slider.value, exp_f):
+		_exploded_slider.value = exp_f
+	if _lbl_exploded_val != null:
+		_lbl_exploded_val.text = "%d%%" % int(roundf(exp_f * 100.0))
+	if _btn_exploded_play != null:
+		_btn_exploded_play.text = "Pause Anim" if _exploded_anim_playing else ("Assemble" if exp_f >= 0.5 else "Explode Play")
+	if _chk_assembly_sizing_box != null:
+		_chk_assembly_sizing_box.button_pressed = bool(diag.get("sizing_box_visible", false))
+
+	var rc: Dictionary = diag.get("robot_config", {})
+	var gates: Dictionary = diag.get("gates", {})
+	if _lbl_bom_table != null and not rc.is_empty():
+		var w_mm := float(rc.get("chassis_width_in", 10.0)) * 25.4
+		var l_mm := float(rc.get("chassis_length_in", 10.0)) * 25.4
+		var deck_mm := float(rc.get("deck_height_mm", 28.6))
+		var mech_id := str(rc.get("mechanism_id", "fork_and_54mm_gate"))
+		var mech_line := (
+			"x1 Lift Mast + Forks + 54 mm Gate | %.0f mm intake | %.2f kg [open_source_parametric]" % [
+				float(rc.get("intake_width_mm", 126.0)), float(rc.get("mechanism_mass_kg", 0.26))
+			]
+		)
+		if mech_id == "compliant_roller_scoop":
+			mech_line = "x1 Compliant Roller Scoop | %.0f mm intake | %.2f kg [open_source_parametric]" % [
+				float(rc.get("intake_width_mm", 152.0)), float(rc.get("mechanism_mass_kg", 0.32))
+			]
+		elif mech_id == "none_race_only":
+			mech_line = "None (Race-Only Configuration) | 0.00 kg [open_source_parametric]"
+
+		_lbl_bom_table.text = (
+			"• Chassis Plate (%s): %.1f x %.1f mm @ deck %.1f mm | %.2f kg [open_source_parametric]\n"
+			+ "• Risers + Electronics + 12V Pack: 100x120x24 mm | %.2f kg [open_source_parametric]\n"
+			+ "• Drive Motors x2 (%s): %.0fD x %.0fL mm, %.0fx%.0f mm D-shaft | %.0f g ea [published_spec_not_measured]\n"
+			+ "• Hubs x2 + Wheels x2 (%s): Dia %.1f x %.1f mm, track %.1f mm | %.0f g ea [open_source_parametric]\n"
+			+ "• Rear Ball Caster + Front Skids: 24 mm ball / 20 mm skids [open_source_parametric]\n"
+			+ "• Pickup Assembly: %s\n"
+			+ "• Sensor Bar + Cam Mast + Flag Servo (%s): %d ToF + 8-ch Line | %.2f kg [open_source_parametric]\n"
+			+ "Rollup: Mass %.3f kg | Motor Gap %.2f mm (%s) | Box %s"
+		) % [
+			str(rc.get("chassis_id", "square_10in")), w_mm, l_mm, deck_mm, float(rc.get("chassis_mass_kg", 0.32)),
+			float(rc.get("electronics_mass_kg", 0.20)),
+			str(rc.get("motor_id", "pololu_4754_70to1")),
+			float(rc.get("motor_d_mm", 37.0)), float(rc.get("motor_l_mm", 70.0)),
+			float(rc.get("motor_shaft_d_mm", 6.0)), float(rc.get("motor_shaft_l_mm", 16.0)),
+			float(rc.get("motor_mass_g", 205.0)),
+			str(rc.get("wheel_id", "80mm_rubber")),
+			float(rc.get("wheel_diameter_mm", 80.0)), float(rc.get("wheel_width_mm", 13.5)),
+			float(rc.get("track_mm", 190.0)), float(rc.get("wheel_mass_g", 36.0)),
+			mech_line,
+			str(rc.get("sensor_suite_id", "tof_5ray_plus_cam")), int(rc.get("tof_ray_count", 5)),
+			float(rc.get("sensor_mass_kg", 0.09)),
+			float(gates.get("total_mass_kg", 1.33)),
+			float(gates.get("motor_gap_mm", 0.0)),
+			"PASS" if bool(gates.get("motor_gap_pass", false)) else "FAIL",
+			"PASS" if bool(gates.get("sizing_box_pass", true)) else "FAIL",
+		]
+
+
+func _refresh_build_tab(diag: Dictionary) -> void:
+	if _chk_build_active != null:
+		_chk_build_active.button_pressed = bool(diag.get("build_mode_active", false))
+
+	var skind := _build_mode.get_selected_kind() if _build_mode != null else str(diag.get("build_selected_kind", "plush_guide"))
+	for k in _build_kind_buttons.keys():
+		var btn := _build_kind_buttons[k] as Button
+		if btn != null:
+			_style_chip_button(btn, COL_CYAN if str(k) == skind else COL_BORDER, str(k) == skind)
+
+	if _chk_build_snap != null and _build_mode != null:
+		_chk_build_snap.button_pressed = _build_mode.is_rotation_snap_enabled()
+
+	if _lbl_build_selected != null:
+		var sel: Dictionary = _build_mode.get_selected_item() if _build_mode != null else {}
+		if sel.is_empty():
+			_lbl_build_selected.text = "Selected: none (click an arena item or place one above)"
+		else:
+			_lbl_build_selected.text = "Selected: %s [%s]\nCenter: (%.2f, %.2f) in | Yaw: %.1f deg | Size: %.2f x %.2f in" % [
+				str(sel.get("id", "")),
+				str(sel.get("kind", "")),
+				float(sel.get("cx_in", 0.0)),
+				float(sel.get("cy_in", 0.0)),
+				rad_to_deg(float(sel.get("yaw_rad", 0.0))),
+				float(sel.get("length_in", 0.0)),
+				float(sel.get("width_in", 0.0)),
+			]
+			_set_spin_if_diff(_build_size_l_spin, float(sel.get("length_in", 8.55)))
+			_set_spin_if_diff(_build_size_w_spin, float(sel.get("width_in", 8.20)))
+
+	if _lbl_build_warnings != null:
+		var warns: Array = _build_mode.get_clearance_warnings() if _build_mode != null else diag.get("clearance_warnings", [])
+		if warns.is_empty():
+			_lbl_build_warnings.text = "Corridor Clearances: OK (no tight-corridor squeeze warnings)."
+		else:
+			var lines: PackedStringArray = ["Clearance Warnings (%d):" % warns.size()]
+			for w in warns:
+				if w is Dictionary:
+					lines.append("• %s" % str((w as Dictionary).get("message", "")))
+			_lbl_build_warnings.text = "\n".join(lines)
+
+
+func _refresh_soft_contact_slot(diag: Dictionary) -> void:
+	if _soft_contact_placeholder_lbl == null:
+		return
+	var mp: Dictionary = diag.get("mujoco_params", {})
+	_soft_contact_placeholder_lbl.text = (
+		"Status: Slot ready for Task 8 (MuJoCoBridge / lazy @mujoco/mujoco@4.1.0 WASM worker).\n"
+		+ "Benches prepared: tire_acquisition_bench, plush_obstacle_contact_bench, drivetrain_traction_curb_bench.\n\n"
+		+ "Active RobotConfig Projection (to_mujoco_params):\n"
+		+ "• Chassis: %s (%.3f x %.3f m) | Mass: %.3f kg\n"
+		+ "• Motor: %s (Stall: %.2f N*m, No-Load: %.2f rad/s)\n"
+		+ "• Wheel: %s (R=%.3f m, Track=%.3f m, mu=%.2f)\n"
+		+ "• Mechanism: %s (Pickup=%s, Gate=%.3f m)\n"
+		+ "• Worker Started: false (lazy-loaded on bench activation)"
+	) % [
+		str(mp.get("chassis_id", "")),
+		float(mp.get("chassis_length_m", 0.254)),
+		float(mp.get("chassis_width_m", 0.254)),
+		float(mp.get("total_mass_kg", 1.33)),
+		str(mp.get("motor_id", "")),
+		float(mp.get("motor_stall_torque_nm", 2.65)),
+		float(mp.get("motor_no_load_omega_rad_s", 15.7)),
+		str(mp.get("wheel_id", "")),
+		float(mp.get("wheel_radius_m", 0.04)),
+		float(mp.get("track_m", 0.19)),
+		float(mp.get("surface_mu", 0.35)),
+		str(mp.get("mechanism_id", "")),
+		"YES" if bool(mp.get("has_pickup", true)) else "NO",
+		float(mp.get("gate_travel_m", 0.054)),
+	]
+
+
+func _refresh_save_rl_tab(diag: Dictionary) -> void:
+	if _lbl_custom_policy_meta == null:
+		return
+	var loaded := bool(diag.get("custom_policy_loaded", false))
+	if not loaded:
+		_lbl_custom_policy_meta.text = "Custom RL: none loaded (rl_v2 & rl_v3_primary built in)"
+		_lbl_custom_policy_meta.add_theme_color_override("font_color", COL_MUTED)
+	else:
+		var meta: Dictionary = diag.get("custom_policy_meta", {})
+		_lbl_custom_policy_meta.text = "Custom RL Loaded: %s | World: %s | robot_config_sha256: %s" % [
+			str(meta.get("policy_id", "custom_rl")),
+			str(meta.get("training_world_id", "")),
+			str(meta.get("robot_config_sha256", "")),
+		]
+		_lbl_custom_policy_meta.add_theme_color_override("font_color", COL_EMERALD)
+
+
+# ==============================================================================
+# UI Signal Callbacks & Helper Methods
+# ==============================================================================
+
+func _bind_build_mode(bm: BuildModeController) -> void:
+	if _build_mode != null and is_instance_valid(_build_mode):
+		if _build_mode.selection_changed.is_connected(_on_build_selection_changed):
+			_build_mode.selection_changed.disconnect(_on_build_selection_changed)
+		if _build_mode.layout_changed.is_connected(_on_build_layout_changed):
+			_build_mode.layout_changed.disconnect(_on_build_layout_changed)
+		if _build_mode.active_changed.is_connected(_on_build_active_changed):
+			_build_mode.active_changed.disconnect(_on_build_active_changed)
+		if _build_mode.placement_kind_changed.is_connected(_on_build_kind_changed):
+			_build_mode.placement_kind_changed.disconnect(_on_build_kind_changed)
+	_build_mode = bm
+	if _build_mode != null and is_instance_valid(_build_mode):
+		_build_mode.selection_changed.connect(_on_build_selection_changed)
+		_build_mode.layout_changed.connect(_on_build_layout_changed)
+		_build_mode.active_changed.connect(_on_build_active_changed)
+		_build_mode.placement_kind_changed.connect(_on_build_kind_changed)
+
+
+func _on_build_selection_changed(_item_id: String, _item: Dictionary) -> void:
+	refresh_build_selection_and_warnings()
+
+
+func _on_build_layout_changed(_warnings: Array[Dictionary]) -> void:
+	refresh_build_selection_and_warnings()
+
+
+func _on_build_active_changed(_active: bool) -> void:
+	refresh_build_selection_and_warnings()
+
+
+func _on_build_kind_changed(_kind: String) -> void:
+	refresh_build_selection_and_warnings()
+
+
+func _populate_catalog_options() -> void:
+	if _catalog == null or not _catalog.is_valid():
+		return
+	if _world_opt != null:
+		_world_opt.clear()
+		_world_ids = _catalog.list_world_ids()
+		for wid in _world_ids:
+			var spec := _catalog.get_world(wid)
+			var prefix := "[PLACEHOLDER] " if bool(spec.get("experimental_placeholder", false)) else ""
+			_world_opt.add_item("%s%s" % [prefix, wid])
+	if _divider_opt != null:
+		_divider_opt.clear()
+		_divider_ids = RulesetWorld.list_divider_variants(_catalog)
+		for dvid in _divider_ids:
+			_divider_opt.add_item(str(DIVIDER_LABELS.get(dvid, dvid)))
+
+
+func _on_preset_pressed(preset_id: String) -> void:
+	if _main != null and _main.has_method("apply_preset"):
+		_main.call("apply_preset", preset_id)
+	else:
+		preset_requested.emit(preset_id)
+
+
+func _request_drawer(drawer_id: String) -> void:
+	if _main != null and _main.has_method("set_active_drawer"):
+		_main.call("set_active_drawer", drawer_id)
+	else:
+		set_active_drawer(drawer_id)
+
+
+func _on_export_robot_config_pressed() -> void:
+	if _main == null or not _main.has_method("export_robot_config_json"):
+		return
+	var json_str := str(_main.call("export_robot_config_json"))
+	if _json_text_edit != null:
+		_json_text_edit.text = json_str
+	_trigger_download_or_clipboard("robot-config.json", json_str)
+	show_toast("Exported robot-config/1 JSON.", false)
+
+
+func _on_export_save_pressed() -> void:
+	if _main == null or not _main.has_method("export_save_json"):
+		return
+	var json_str := str(_main.call("export_save_json"))
+	if _json_text_edit != null:
+		_json_text_edit.text = json_str
+	_trigger_download_or_clipboard("arena-sim-save.json", json_str)
+	if _lbl_save_status != null:
+		_lbl_save_status.text = "Exported arena-sim/save/1 (%d bytes)" % json_str.length()
+	show_toast("Exported arena-sim/save/1 JSON.", false)
+
+
+func _on_import_save_pressed() -> void:
+	if _main == null or not _main.has_method("import_save_json") or _json_text_edit == null:
+		return
+	var res: Dictionary = _main.call("import_save_json", _json_text_edit.text)
+	if bool(res.get("ok", false)):
+		if _lbl_save_status != null:
+			_lbl_save_status.text = "Imported save cleanly (%s)" % str(res.get("world_id", ""))
+		show_toast("Imported arena-sim/save/1 cleanly.", false)
+	else:
+		var err := str(res.get("error", "Import rejected"))
+		if _lbl_save_status != null:
+			_lbl_save_status.text = "Rejected: %s" % err
+		show_toast("Save rejected: %s" % err, true)
+
+
+func _on_import_rl_pressed() -> void:
+	if _main == null or not _main.has_method("import_rl_policy_json") or _json_text_edit == null:
+		return
+	var res: Dictionary = _main.call("import_rl_policy_json", _json_text_edit.text)
+	if bool(res.get("ok", false)):
+		if _lbl_save_status != null:
+			_lbl_save_status.text = "Loaded custom rl-policy/1: %s" % str(res.get("policy_id", ""))
+		show_toast("Loaded rl-policy/1 (%s)." % str(res.get("policy_id", "")), false)
+	else:
+		var err := str(res.get("error", "Policy rejected"))
+		if _lbl_save_status != null:
+			_lbl_save_status.text = "Rejected: %s" % err
+		show_toast("Policy rejected: %s" % err, true)
+
+
+func _on_export_telemetry_pressed() -> void:
+	if _main == null or not _main.has_method("export_run_telemetry_json"):
+		return
+	var json_str := str(_main.call("export_run_telemetry_json"))
+	if _json_text_edit != null:
+		_json_text_edit.text = json_str
+	_trigger_download_or_clipboard("arena-sim-telemetry.json", json_str)
+	if _lbl_save_status != null:
+		_lbl_save_status.text = "Exported Run Telemetry JSON (%d bytes)" % json_str.length()
+	show_toast("Exported Run Telemetry JSON.", false)
+
+
+func _trigger_download_or_clipboard(filename: String, content: String) -> void:
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win != null:
+			win._arenaSimDownloadPayload = content
+			win._arenaSimDownloadFilename = filename
+			JavaScriptBridge.eval("""
+			(function() {
+			  try {
+			    var txt = String(window._arenaSimDownloadPayload || "");
+			    var name = String(window._arenaSimDownloadFilename || "arena-sim.json");
+			    var blob = new Blob([txt], {type: "application/json;charset=utf-8"});
+			    var url = URL.createObjectURL(blob);
+			    var a = document.createElement("a");
+			    a.href = url;
+			    a.download = name;
+			    document.body.appendChild(a);
+			    a.click();
+			    setTimeout(function() {
+			      document.body.removeChild(a);
+			      URL.revokeObjectURL(url);
+			      window._arenaSimDownloadPayload = null;
+			    }, 250);
+			  } catch (e) {}
+			})();
+			""", true)
+		return
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.clipboard_set(content)
+
+
+func _on_mobile_cycle_camera() -> void:
+	var order := CameraRig.VALID_MODES
+	var cur := str(_last_diag.get("camera_mode", "orbit"))
+	var idx := order.find(cur)
+	var next_mode := order[(idx + 1) % order.size()]
+	_call_main("set_camera_mode", [next_mode])
+
+
+func _on_touch_joystick_gui_input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		var st := event as InputEventScreenTouch
+		if not st.pressed:
+			_touch_joystick_vec = Vector2.ZERO
+		else:
+			_update_touch_joystick_from_pos(st.position)
+	elif event is InputEventScreenDrag:
+		var sd := event as InputEventScreenDrag
+		_update_touch_joystick_from_pos(sd.position)
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed:
+			_touch_joystick_vec = Vector2.ZERO
+		elif mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
+			_update_touch_joystick_from_pos(mb.position)
+	elif event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		var mm := event as InputEventMouseMotion
+		_update_touch_joystick_from_pos(mm.position)
+
+
+func _update_touch_joystick_from_pos(local_pos: Vector2) -> void:
+	var pad := _mobile_dpad_panel.find_child("TouchJoystickCenter", true, false) as Control if _mobile_dpad_panel != null else null
+	if pad == null:
+		return
+	var half := pad.size * 0.5
+	if half.x <= 1.0 or half.y <= 1.0:
+		return
+	var rel := Vector2(
+		(local_pos.x - half.x) / half.x,
+		(half.y - local_pos.y) / half.y
+	)
+	if rel.length() > 1.0:
+		rel = rel.normalized()
+	_touch_joystick_vec = rel
+
+
+func _detect_touch_platform() -> void:
+	_touch_auto_enabled = (
+		DisplayServer.is_touchscreen_available()
+		or OS.has_feature("mobile")
+		or OS.has_feature("ios")
+		or OS.has_feature("android")
+		or OS.has_feature("web_ios")
+		or OS.has_feature("web_android")
+	)
+
+
+func _sync_touch_visibility() -> void:
+	if _mobile_touch_hud == null:
+		return
+	if _touch_override == 1:
+		_mobile_touch_hud.visible = true
+	elif _touch_override == 0:
+		_mobile_touch_hud.visible = false
+	else:
+		_mobile_touch_hud.visible = _touch_auto_enabled
+
+
+func _connect_viewport_resize() -> void:
+	if not is_inside_tree():
+		return
+	var vp := get_viewport()
+	if vp != null and not vp.size_changed.is_connected(_on_viewport_size_changed):
+		vp.size_changed.connect(_on_viewport_size_changed)
+
+
+func _on_viewport_size_changed() -> void:
+	apply_responsive_mobile_layout()
+
+
+func _call_main(method_name: String, args: Array) -> void:
+	if _main != null and _main.has_method(method_name):
+		_main.callv(method_name, args)
+
+
+func _make_section_card(parent: Control, title_text: String) -> VBoxContainer:
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 8, 1, 10, 8))
+	parent.add_child(card)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 6)
+	card.add_child(vb)
+	var hdr := _make_label(title_text, COL_CYAN, 13)
+	vb.add_child(hdr)
+	return vb
+
+
+func _make_label(txt: String, col: Color, font_px: int) -> Label:
+	var lbl := Label.new()
+	lbl.text = txt
+	lbl.add_theme_color_override("font_color", col)
+	lbl.add_theme_font_size_override("font_size", font_px)
+	return lbl
+
+
+func _make_rich_label(node_name: String, min_h: float) -> RichTextLabel:
+	var rtl := RichTextLabel.new()
+	rtl.name = node_name
+	rtl.fit_content = true
+	rtl.scroll_active = false
+	rtl.selection_enabled = true
+	rtl.custom_minimum_size = Vector2(0.0, min_h)
+	rtl.add_theme_font_size_override("normal_font_size", 12)
+	rtl.add_theme_color_override("default_color", COL_TEXT)
+	return rtl
+
+
+func _add_labeled_option(parent: Control, label_txt: String, opt_name: String) -> OptionButton:
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 6)
+	parent.add_child(hb)
+	var lbl := _make_label("%s:" % label_txt, COL_MUTED, 12)
+	lbl.custom_minimum_size = Vector2(96.0, 0.0)
+	hb.add_child(lbl)
+	var opt := OptionButton.new()
+	opt.name = opt_name
+	opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	opt.focus_mode = Control.FOCUS_NONE
+	opt.add_theme_font_size_override("font_size", 12)
+	hb.add_child(opt)
+	return opt
+
+
+func _make_spinbox(min_v: float, max_v: float, step_v: float, val_v: float, node_name: String) -> SpinBox:
+	var sb := SpinBox.new()
+	sb.name = node_name
+	sb.min_value = min_v
+	sb.max_value = max_v
+	sb.step = step_v
+	sb.value = val_v
+	sb.custom_minimum_size = Vector2(78.0, 26.0)
+	return sb
+
+
+func _add_grid_spin(grid: GridContainer, label_txt: String, min_v: float, max_v: float, step_v: float, val_v: float, node_name: String) -> SpinBox:
+	grid.add_child(_make_label(label_txt, COL_MUTED, 12))
+	var sb := _make_spinbox(min_v, max_v, step_v, val_v, node_name)
+	sb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_child(sb)
+	return sb
+
+
+func _make_chip_button(text_str: String, node_name: String, accent: Color, filled: bool) -> Button:
+	var btn := Button.new()
+	btn.name = node_name
+	btn.text = text_str
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.add_theme_font_size_override("font_size", 12)
+	_style_chip_button(btn, accent, filled)
+	return btn
+
+
+func _apply_gate_badge_style(panel: PanelContainer, lbl: Label, pass_flag: bool) -> void:
+	if panel.has_meta("gate_pass_state") and bool(panel.get_meta("gate_pass_state")) == pass_flag:
+		return
+	var col := COL_EMERALD if pass_flag else COL_RED
+	panel.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, col, 6, 2, 8, 6))
+	lbl.add_theme_color_override("font_color", col)
+	panel.set_meta("gate_pass_state", pass_flag)
+
+
+func _style_chip_button(btn: Button, accent: Color, filled: bool) -> void:
+	if btn == null:
+		return
+	var style_key := "%s|%s" % [accent.to_html(true), "1" if filled else "0"]
+	if btn.has_meta("chip_style_key") and str(btn.get_meta("chip_style_key")) == style_key:
+		return
+	btn.set_meta("chip_style_key", style_key)
+	var bg := Color(accent.r, accent.g, accent.b, 0.25) if filled else COL_BG_INPUT
+	var hover := Color(accent.r, accent.g, accent.b, 0.36)
+	btn.add_theme_stylebox_override("normal", _make_panel_style(bg, accent, 6, 1, 8, 4))
+	btn.add_theme_stylebox_override("hover", _make_panel_style(hover, accent, 6, 1, 8, 4))
+	btn.add_theme_stylebox_override("pressed", _make_panel_style(hover, accent, 6, 2, 8, 4))
+	btn.add_theme_color_override("font_color", COL_TEXT)
+
+
+func _make_panel_style(
+	bg_col: Color,
+	border_col: Color,
+	radius: int = 6,
+	border_w: int = 1,
+	pad_x: int = 8,
+	pad_y: int = 6
+) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg_col
+	sb.border_color = border_col
+	sb.set_border_width_all(border_w)
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = pad_x
+	sb.content_margin_right = pad_x
+	sb.content_margin_top = pad_y
+	sb.content_margin_bottom = pad_y
+	return sb
+
+
+func _select_option_by_id(opt: OptionButton, ids: Array[String], target_id: String) -> void:
+	if opt == null:
+		return
+	var idx := ids.find(target_id)
+	if idx >= 0 and opt.selected != idx:
+		opt.select(idx)
+
+
+func _set_spin_if_diff(sb: SpinBox, target: float) -> void:
+	if sb == null:
+		return
+	if not is_equal_approx(sb.value, target):
+		sb.value = target

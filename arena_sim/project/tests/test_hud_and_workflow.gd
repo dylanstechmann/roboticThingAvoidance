@@ -1,0 +1,400 @@
+extends RefCounted
+
+
+func run(t: TestHarness) -> void:
+	await _test_main_boot_presets_toggles_and_swaps(t)
+	await _test_save_roundtrip_telemetry_rl_and_mobile_touch(t)
+	await _test_badges_bom_build_sync_paused_walk_and_js_bridge(t)
+
+
+func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
+	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	t.assert_not_null(packed, "scenes/main.tscn loads cleanly")
+	if packed == null:
+		return
+
+	var inst := packed.instantiate()
+	t.assert_not_null(inst, "scenes/main.tscn instantiates")
+	if inst == null:
+		return
+
+	t.tree.root.add_child(inst)
+	await t.tree.physics_frame
+	await t.tree.physics_frame
+
+	t.assert_true(inst.has_method("get_diagnostics"), "Main root script attached with get_diagnostics()")
+	if not inst.has_method("get_diagnostics"):
+		t.tree.root.remove_child(inst)
+		inst.free()
+		return
+
+	var main := inst
+	var diag0: Dictionary = main.get_diagnostics()
+	t.assert_true(bool(diag0.get("ready", false)), "Main diagnostics ready == true on boot")
+	t.assert_eq(str(diag0.get("camera_mode", "")), "orbit", "default camera mode is orbit")
+	t.assert_eq(str(diag0.get("world_id", "")), "world-ccw-line-sq-adv-align", "default world_id matches catalog")
+	t.assert_eq(str(diag0.get("active_drawer", "err")), "", "HUD drawer collapsed on boot so center 3D arena is clear")
+	t.assert_false(bool(diag0.get("soft_contact_slot_ready", true)), "Soft-contact bench slot awaits Task 8 MuJoCoBridge")
+	var prov := str(diag0.get("provenance_notice", "")).to_lower()
+	t.assert_contains(prov, "hobby", "provenance notice states personal hobby/learning framing")
+	t.assert_contains(prov, "not", "provenance notice discloses non-qualification")
+
+	var hud := main.get_node_or_null("HudLayer") as HudController
+	t.assert_not_null(hud, "Main scene contains HudLayer (HudController)")
+	var cam_rig := main.get_node_or_null("CameraRig") as CameraRig
+	t.assert_not_null(cam_rig, "Main scene contains CameraRig")
+	var overlay := main.get_node_or_null("SensorOverlay3D") as SensorOverlay3D
+	t.assert_not_null(overlay, "Main scene contains SensorOverlay3D")
+	var build_mode := main.get_node_or_null("BuildModeController") as BuildModeController
+	t.assert_not_null(build_mode, "Main scene contains BuildModeController")
+	var robot := main.get_node_or_null("RobotRig3D") as RobotRig3D
+	t.assert_not_null(robot, "Main scene contains RobotRig3D")
+	var arena := main.get_node_or_null("ArenaBuilder") as ArenaBuilder
+	t.assert_not_null(arena, "Main scene contains ArenaBuilder")
+
+	# 1. All 6 one-tap presets
+	var preset_expectations := {
+		"swap_parts": {"drawer": "parts", "cam": "orbit", "build": false, "exploded": 0.0},
+		"exploded_assembly": {"drawer": "assembly", "cam": "orbit", "build": false, "exploded": 1.0},
+		"soft_contact_bench": {"drawer": "soft_contact", "cam": "orbit", "build": false, "exploded": 0.0},
+		"edit_arena": {"drawer": "build", "cam": "orbit", "build": true, "exploded": 0.0},
+		"drive_manually": {"drawer": "", "cam": "chase", "build": false, "exploded": 0.0, "ctrl": "manual_teleop"},
+		"run_match": {"drawer": "", "cam": "orbit", "build": false, "exploded": 0.0, "ctrl": "classical"},
+	}
+	for pid in ["swap_parts", "exploded_assembly", "soft_contact_bench", "edit_arena", "drive_manually", "run_match"]:
+		var pres_res: Dictionary = main.apply_preset(pid)
+		t.assert_true(bool(pres_res.get("ok", false)), "preset '%s' applies cleanly" % pid)
+		var d: Dictionary = main.get_diagnostics()
+		var exp: Dictionary = preset_expectations[pid]
+		t.assert_eq(str(d.get("active_drawer", "")), str(exp["drawer"]), "preset '%s' sets active_drawer" % pid)
+		t.assert_eq(str(d.get("camera_mode", "")), str(exp["cam"]), "preset '%s' sets camera_mode" % pid)
+		t.assert_eq(bool(d.get("build_mode_active", false)), bool(exp["build"]), "preset '%s' sets build_mode_active" % pid)
+		t.assert_near(float(d.get("exploded_factor", -1.0)), float(exp["exploded"]), 1e-4, "preset '%s' sets exploded_factor" % pid)
+		if exp.has("ctrl"):
+			t.assert_eq(str(d.get("controller_mode", "")), str(exp["ctrl"]), "preset '%s' sets controller_mode" % pid)
+
+	var bad_preset: Dictionary = main.apply_preset("nonexistent_preset")
+	t.assert_false(bool(bad_preset.get("ok", true)), "unknown preset returns ok == false")
+
+	# 2. Review Focus #3: Step 60 ticks in each autonomous mode, then swap parts mid-run
+	for auto_mode in ["classical", "sensed_recovery", "rl_v2_policy", "rl_v3_primary_policy"]:
+		main.set_world("world-ccw-line-sq-adv-align", 100)
+		var ctrl_res: Dictionary = main.set_controller(auto_mode)
+		t.assert_true(bool(ctrl_res.get("ok", false)), "set_controller('%s') succeeds" % auto_mode)
+		main.step_headless_ticks(60)
+		var d_step: Dictionary = main.get_diagnostics()
+		t.assert_eq(int(d_step.get("sim_ticks", 0)), 60, "%s stepped 60 ticks" % auto_mode)
+		t.assert_gt(float(d_step.get("sim_time_s", 0.0)), 0.45, "%s sim_time_s > 0.45s after 60 ticks" % auto_mode)
+		t.assert_ne(str(d_step.get("phase", "WAIT_START")), "WAIT_START", "%s exited WAIT_START after 60 ticks" % auto_mode)
+		var p_arr: Array = d_step.get("pose_in", [0.0, 0.0, 0.0])
+		t.assert_eq(p_arr.size(), 3, "%s pose_in has 3 elements" % auto_mode)
+		for idx in range(3):
+			t.assert_false(is_nan(float(p_arr[idx])) or is_inf(float(p_arr[idx])), "%s pose_in[%d] finite" % [auto_mode, idx])
+
+	# Live mid-run swap after 60 ticks
+	var swap_res: Dictionary = main.apply_robot_patch({
+		"chassis_id": "round_10in",
+		"motor_id": "high_speed_50to1",
+		"mechanism_id": "compliant_roller_scoop",
+	})
+	t.assert_true(bool(swap_res.get("ok", false)), "mid-run apply_robot_patch succeeds")
+	var d_after_swap: Dictionary = main.get_diagnostics()
+	t.assert_near(float(d_after_swap.get("sim_time_s", 99.0)), 0.0, 1e-6, "mid-run part swap resets sim_time_s to 0")
+	t.assert_eq(int(d_after_swap.get("sim_ticks", -1)), 0, "mid-run part swap resets sim_ticks to 0")
+	t.assert_eq(str(d_after_swap.get("phase", "")), "WAIT_START", "mid-run part swap resets phase to WAIT_START")
+	t.assert_eq(int((d_after_swap.get("score_breakdown", {}) as Dictionary).get("total_pts", -1)), 0, "mid-run part swap resets score to 0")
+	t.assert_near(float((d_after_swap.get("ekf_errors", {}) as Dictionary).get("rms_position_error_in", 99.0)), 0.0, 1e-4, "mid-run part swap resets EKF RMS error")
+	var rc_after: Dictionary = d_after_swap.get("robot_config", {})
+	t.assert_eq(str(rc_after.get("chassis_id", "")), "round_10in", "swapped chassis_id persisted")
+	t.assert_eq(str(rc_after.get("motor_id", "")), "high_speed_50to1", "swapped motor_id persisted")
+	t.assert_eq(str(rc_after.get("mechanism_id", "")), "compliant_roller_scoop", "swapped mechanism_id persisted")
+
+	# Continue stepping after swap -> finite poses
+	main.step_headless_ticks(60)
+	var d_post_swap: Dictionary = main.get_diagnostics()
+	t.assert_eq(int(d_post_swap.get("sim_ticks", 0)), 60, "stepping continues cleanly after mid-run swap")
+	t.assert_ne(str(d_post_swap.get("phase", "WAIT_START")), "WAIT_START", "robot runs cleanly after mid-run swap")
+
+	# Reject invalid patch atomically
+	var bad_patch: Dictionary = main.apply_robot_patch({"chassis_mass_kg": 0.0})
+	t.assert_false(bool(bad_patch.get("ok", true)), "invalid patch rejected atomically")
+	t.assert_eq(str((main.get_diagnostics().get("robot_config", {}) as Dictionary).get("chassis_id", "")), "round_10in", "failed patch preserves round_10in")
+
+	# 3. Exchange mode, Movable Plush, Exploded Assembly, World placeholder badges, Tiers & Cameras
+	main.set_exchange_mode(false)
+	var d_timed: Dictionary = main.get_diagnostics()
+	t.assert_false(bool(d_timed.get("physical_exchange", true)), "timed parity toggle sets physical_exchange == false")
+	t.assert_null(arena.get_red_tire(), "timed parity removes physical red tire")
+	main.set_exchange_mode(true)
+	t.assert_true(bool(main.get_diagnostics().get("physical_exchange", false)), "physical exchange toggle restores physical_exchange == true")
+	t.assert_not_null(arena.get_red_tire(), "physical exchange respawns physical red tire")
+
+	main.set_movable_plush(false)
+	t.assert_false(bool(main.get_diagnostics().get("movable_plush", true)), "movable_plush=false updated in diagnostics")
+	for pb in arena.get_plush_bodies():
+		t.assert_true(pb.freeze, "movable_plush=false freezes plush RigidBody3D")
+	main.set_movable_plush(true)
+	t.assert_true(bool(main.get_diagnostics().get("movable_plush", false)), "movable_plush=true updated in diagnostics")
+	for pb in arena.get_plush_bodies():
+		t.assert_false(pb.freeze, "movable_plush=true unfreezes plush RigidBody3D")
+
+	main.set_exploded_factor(1.0)
+	t.assert_near(float(main.get_diagnostics().get("exploded_factor", 0.0)), 1.0, 1e-4, "exploded factor updates to 1.0")
+	t.assert_near(robot.get_exploded_factor(), 1.0, 1e-4, "RobotRig3D exploded factor == 1.0")
+	main.set_exploded_factor(0.0)
+	t.assert_near(float(main.get_diagnostics().get("exploded_factor", 1.0)), 0.0, 1e-4, "exploded factor restores to 0.0")
+
+	for exp_world in ["world-ccw-line-sq-enf-align", "world-ccw-line-sq-adv-small"]:
+		main.set_world(exp_world, 105)
+		var dw: Dictionary = main.get_diagnostics()
+		t.assert_true(bool(dw.get("experimental_placeholder", false)), "%s flagged experimental_placeholder" % exp_world)
+		if hud != null:
+			t.assert_true(hud.is_experimental_badge_visible(), "HUD shows experimental placeholder badge on %s" % exp_world)
+
+	main.set_world("world-cw-line-sq-adv-align", 101)
+	t.assert_false(bool(main.get_diagnostics().get("experimental_placeholder", true)), "CW world not experimental")
+	if hud != null:
+		t.assert_false(hud.is_experimental_badge_visible(), "HUD hides experimental badge on non-placeholder world")
+
+	main.set_visual_tier("tier0")
+	t.assert_eq(str(main.get_diagnostics().get("visual_tier", "")), "tier0", "visual tier switches to tier0")
+	main.set_visual_tier("tier1")
+	t.assert_eq(str(main.get_diagnostics().get("visual_tier", "")), "tier1", "visual tier restores to tier1")
+
+	main.set_quality_preset("low")
+	t.assert_eq(str(main.get_diagnostics().get("quality_preset", "")), "low", "quality preset switches to low")
+	main.set_quality_preset("high")
+	t.assert_eq(str(main.get_diagnostics().get("quality_preset", "")), "high", "quality preset switches to high")
+
+	for cmode in ["chase", "onboard", "walk", "orbit"]:
+		main.set_camera_mode(cmode)
+		t.assert_eq(str(main.get_diagnostics().get("camera_mode", "")), cmode, "camera mode switches to %s" % cmode)
+
+	# Pause & speed controls preserve camera responsiveness and restore cleanly
+	main.set_paused(true)
+	t.assert_true(bool(main.get_diagnostics().get("paused", false)), "paused == true")
+	await t.tree.physics_frame
+	main.set_paused(false)
+	t.assert_false(bool(main.get_diagnostics().get("paused", true)), "paused == false")
+	main.set_sim_speed(4.0)
+	t.assert_near(float(main.get_diagnostics().get("sim_speed", 1.0)), 4.0, 1e-4, "sim_speed switches to 4.0x")
+	main.set_sim_speed(1.0)
+
+	t.tree.root.remove_child(inst)
+	inst.free()
+	t.assert_near(Engine.time_scale, 1.0, 1e-6, "Engine.time_scale restored to 1.0 on exit")
+	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	t.assert_eq(int(end_orphans), int(base_orphans), "Main + HudController lifecycle leaks zero orphan nodes")
+
+
+func _test_save_roundtrip_telemetry_rl_and_mobile_touch(t: TestHarness) -> void:
+	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	if packed == null:
+		return
+	var main := packed.instantiate()
+	t.tree.root.add_child(main)
+	await t.tree.physics_frame
+
+	if not main.has_method("export_save_json"):
+		t.fail("Main missing export_save_json()")
+		t.tree.root.remove_child(main)
+		main.free()
+		return
+
+	var hud := main.get_node_or_null("HudLayer") as HudController
+	var bm := main.get_node_or_null("BuildModeController") as BuildModeController
+
+	# 1. Build Mode custom placement + modified RobotConfig -> export_save_json -> import_save_json round-trip
+	main.set_visual_tier("tier0")
+	main.set_quality_preset("low")
+	main.set_overlay_flags({"tof_rays": true, "ekf_ghost": false, "sizing_box": true})
+	main.apply_robot_patch({"chassis_id": "round_10in", "wheel_id": "90mm_wide", "track_mm": 220.0})
+	main.set_build_mode(true)
+	var p_item: Dictionary = main.place_build_item("human_disc", 38.0, 24.0, 0.0)
+	t.assert_true(bool(p_item.get("ok", false)), "place_build_item('human_disc') succeeds")
+	var p_tight: Dictionary = main.place_build_item("plush_guide", 62.0, 12.25, 0.0)
+	t.assert_true(bool(p_tight.get("ok", false)), "tight plush_guide places in Build Mode")
+	t.assert_gt((main.get_diagnostics().get("clearance_warnings", []) as Array).size(), 0, "tight plush generates live clearance warning")
+
+	var saved_json: String = main.export_save_json()
+	t.assert_contains(saved_json, "\"arena-sim/save/1\"", "export_save_json contains arena-sim/save/1 schema")
+
+	# Mutate away to different world, tier, quality & square chassis
+	main.set_world("world-cw-line-sq-adv-align", 107)
+	main.set_visual_tier("tier1")
+	main.set_quality_preset("high")
+	main.set_overlay_flags({"tof_rays": false, "ekf_ghost": true, "sizing_box": false})
+	main.apply_robot_patch({"chassis_id": "square_10in", "wheel_id": "80mm_rubber", "track_mm": 190.0})
+	var expected_item_count := int(main.get_diagnostics().get("build_item_count", 0))
+
+	# Corrupt saves must fail atomically without mutating current state (Review Focus #2)
+	for bad_json in ["{corrupt", "{\"schema\":\"bad/9\"}", "{\"schema\":\"arena-sim/save/1\",\"world_id\":\"nope\",\"items\":[]}"]:
+		var bad_imp: Dictionary = main.import_save_json(bad_json)
+		t.assert_false(bool(bad_imp.get("ok", true)), "corrupt save rejected atomically")
+		var d_keep: Dictionary = main.get_diagnostics()
+		t.assert_eq(str(d_keep.get("world_id", "")), "world-cw-line-sq-adv-align", "world_id preserved on rejected save")
+		t.assert_eq(str((d_keep.get("robot_config", {}) as Dictionary).get("chassis_id", "")), "square_10in", "chassis preserved on rejected save")
+		t.assert_eq(int(d_keep.get("build_item_count", -1)), expected_item_count, "build items preserved on rejected save")
+
+	# Valid import restores round_10in, 90mm_wide, world-ccw-line-sq-adv-align, and custom human_disc
+	var ok_imp: Dictionary = main.import_save_json(saved_json)
+	t.assert_true(bool(ok_imp.get("ok", false)), "valid import_save_json succeeds")
+	var d_restored: Dictionary = main.get_diagnostics()
+	t.assert_eq(str(d_restored.get("world_id", "")), "world-ccw-line-sq-adv-align", "save restores world_id")
+	t.assert_eq(str(d_restored.get("visual_tier", "")), "tier0", "save restores visual_tier")
+	t.assert_eq(str(d_restored.get("quality_preset", "")), "low", "save restores quality_preset")
+	var ov_restored: Dictionary = d_restored.get("overlay_flags", {})
+	t.assert_false(bool(ov_restored.get("ekf_ghost", true)), "save restores ekf_ghost == false")
+	t.assert_true(bool(ov_restored.get("sizing_box", false)), "save restores sizing_box == true")
+	var rc_restored: Dictionary = d_restored.get("robot_config", {})
+	t.assert_eq(str(rc_restored.get("chassis_id", "")), "round_10in", "save restores round_10in chassis")
+	t.assert_eq(str(rc_restored.get("wheel_id", "")), "90mm_wide", "save restores 90mm_wide wheel")
+	if bm != null:
+		t.assert_gt((bm.get_clearance_warnings() as Array).size(), 0, "restored layout preserves tight clearance warning")
+
+	# 2. RobotConfig JSON export & RL policy import (valid + corrupt rejection)
+	var cfg_json: String = main.export_robot_config_json()
+	t.assert_contains(cfg_json, "\"robot-config/1\"", "export_robot_config_json emits robot-config/1")
+
+	var custom_weights: Array = []
+	for i in range(38):
+		custom_weights.append(0.05 if i % 2 == 0 else -0.02)
+	var valid_rl_json := JSON.stringify({
+		"schema": "rl-policy/1",
+		"policy_id": "test_hud_custom",
+		"training_world_id": "world-ccw-line-sq-adv-align",
+		"robot_config_sha256": "abc123",
+		"weights": custom_weights,
+	})
+	var rl_ok: Dictionary = main.import_rl_policy_json(valid_rl_json)
+	t.assert_true(bool(rl_ok.get("ok", false)), "import_rl_policy_json loads valid 38-weight policy")
+	t.assert_eq(str(main.get_diagnostics().get("controller_mode", "")), "custom_rl_policy", "import activates custom_rl_policy")
+
+	var rl_bad: Dictionary = main.import_rl_policy_json(JSON.stringify({"schema": "rl-policy/1", "weights": custom_weights.slice(0, 37)}))
+	t.assert_false(bool(rl_bad.get("ok", true)), "import_rl_policy_json rejects 37 weights atomically")
+	t.assert_true(bool(main.get_diagnostics().get("custom_policy_loaded", false)), "prior valid policy remains loaded")
+
+	# 3. Run Telemetry JSON export
+	main.step_headless_ticks(60)
+	var telem_str: String = main.export_run_telemetry_json()
+	var parsed_telem: Variant = JSON.parse_string(telem_str)
+	t.assert_true(parsed_telem is Dictionary, "export_run_telemetry_json produces valid JSON object")
+	if parsed_telem is Dictionary:
+		var td: Dictionary = parsed_telem
+		t.assert_eq(str(td.get("world_id", "")), "world-ccw-line-sq-adv-align", "telemetry includes world_id")
+		t.assert_false(str(td.get("catalog_sha256", "")).is_empty(), "telemetry includes catalog_sha256")
+		t.assert_true(td.get("score_breakdown", null) is Dictionary, "telemetry includes score_breakdown")
+		t.assert_true(td.get("ekf_errors", null) is Dictionary, "telemetry includes ekf_errors")
+		var disc := str(td.get("provenance_notice", "")).to_lower()
+		t.assert_contains(disc, "not", "telemetry includes non-qualification notice")
+
+	# 4. Mobile Touch HUD forced activation & portrait responsive layout
+	t.assert_not_null(hud, "HudController available for touch HUD test")
+	if hud != null:
+		hud.set_touch_controls_forced(true)
+		t.assert_true(hud.is_touch_controls_visible(), "set_touch_controls_forced(true) activates mobile touch HUD")
+		t.assert_true(bool(main.get_diagnostics().get("mobile_touch_visible", false)), "diagnostics reflects mobile_touch_visible == true")
+		var portrait_active := hud.apply_responsive_mobile_layout(Vector2(430.0, 932.0))
+		t.assert_true(portrait_active, "portrait iPhone viewport activates portrait touch layout")
+		hud.set_touch_controls_forced(false)
+		t.assert_false(hud.is_touch_controls_visible(), "set_touch_controls_forced(false) hides mobile touch HUD")
+
+	t.tree.root.remove_child(main)
+	main.free()
+	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	t.assert_eq(int(end_orphans), int(base_orphans), "save/telemetry/touch workflow leaks zero orphan nodes")
+
+
+func _test_badges_bom_build_sync_paused_walk_and_js_bridge(t: TestHarness) -> void:
+	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	if packed == null:
+		return
+	var main := packed.instantiate()
+	t.tree.root.add_child(main)
+	await t.tree.physics_frame
+
+	var hud := main.get_node_or_null("HudLayer") as HudController
+	var bm := main.get_node_or_null("BuildModeController") as BuildModeController
+	var cam := main.get_node_or_null("CameraRig") as CameraRig
+
+	# 1. HUD Sizing Box + 8 mm Motor Gap PASS/FAIL badges & dynamic BOM table updates
+	var lbl_box := hud.find_child("PartsSizingBoxBadgeLabel", true, false) as Label
+	var lbl_gap := hud.find_child("PartsMotorGapBadgeLabel", true, false) as Label
+	var lbl_top_gap := hud.find_child("TopGateMotorGapBadge", true, false) as Label
+	var lbl_bom := hud.find_child("BomTableLabel", true, false) as RichTextLabel
+	t.assert_not_null(lbl_box, "PartsSizingBoxBadgeLabel present in HUD")
+	t.assert_not_null(lbl_gap, "PartsMotorGapBadgeLabel present in HUD")
+	t.assert_not_null(lbl_bom, "BomTableLabel present in HUD")
+
+	# Default track 190 mm fails 8 mm motor gap (7.80 mm), widening to 200 mm passes
+	t.assert_contains(lbl_gap.text, "FAIL", "190 mm track fails 8 mm motor gap in HUD badge")
+	t.assert_contains(lbl_top_gap.text, "FAIL", "top bar motor gap badge reports FAIL at 190 mm track")
+	main.apply_robot_patch({"track_mm": 200.0})
+	t.assert_contains(lbl_gap.text, "PASS", "200 mm track flips 8 mm motor gap badge to PASS")
+	t.assert_contains(lbl_top_gap.text, "PASS", "top bar motor gap badge reports PASS at 200 mm track")
+	t.assert_contains(lbl_bom.text, "track 200.0 mm", "BOM table updates dynamically with track width")
+	t.assert_contains(lbl_bom.text, "open_source_parametric", "BOM honestly marks open-source parametric parts")
+
+	# Oversize chassis 11.0 in fails 10 in sizing box badge
+	main.apply_robot_patch({"chassis_id": "custom", "chassis_width_in": 11.0, "chassis_length_in": 10.0})
+	t.assert_contains(lbl_box.text, "FAIL", "11.0 in chassis flips 10 in Sizing Box badge to FAIL")
+	main.apply_robot_patch({"chassis_id": "square_10in", "track_mm": 190.0})
+
+	# 2. BuildModeController layout_changed & selection_changed refresh HUD readout directly
+	var lbl_sel := hud.find_child("BuildSelectedLabel", true, false) as RichTextLabel
+	var lbl_warn := hud.find_child("BuildWarningsLabel", true, false) as RichTextLabel
+	t.assert_not_null(lbl_sel, "BuildSelectedLabel present in HUD")
+	t.assert_not_null(lbl_warn, "BuildWarningsLabel present in HUD")
+
+	main.apply_preset("edit_arena")
+	var placed := bm.place_at_arena_in(Vector2(62.0, 13.0), 0.0)
+	t.assert_true(bool(placed.get("ok", false)), "BuildModeController placed item directly")
+	var item_id := str((placed.get("item", {}) as Dictionary).get("id", ""))
+	t.assert_contains(lbl_sel.text, item_id, "selection_changed updated HUD BuildSelectedLabel")
+	bm.rotate_selected(30.0)
+	t.assert_contains(lbl_sel.text, "30.0 deg", "layout_changed after rotate refreshed HUD yaw readout")
+	bm.resize_selected(Vector2(10.0, 9.0))
+	t.assert_contains(lbl_sel.text, "10.00 x 9.00 in", "layout_changed after resize refreshed HUD dimensions")
+	t.assert_contains(lbl_warn.text, "Clearance Warnings", "layout_changed refreshed tight-corridor warnings in HUD")
+
+	# 3. Paused simulation preserves Walk Camera responsiveness at 1x real time
+	main.apply_preset("run_match")
+	main.set_camera_mode("walk")
+	main.set_paused(true)
+	var walk_body := cam.get_walk_body()
+	var walk_pos0 := walk_body.position
+	var sim_t0 := float(main.get_diagnostics().get("sim_time_s", 0.0))
+	hud.set_touch_controls_forced(true)
+	var touch_up := hud.find_child("TouchDir_up", true, false) as Button
+	t.assert_not_null(touch_up, "TouchDir_up button present")
+	if touch_up != null:
+		touch_up.button_down.emit()
+		for _f in range(6):
+			await t.tree.process_frame
+		touch_up.button_up.emit()
+	var walk_pos1 := walk_body.position
+	var sim_t1 := float(main.get_diagnostics().get("sim_time_s", 0.0))
+	t.assert_gt(walk_pos0.distance_to(walk_pos1), 0.02, "walk camera moves even while simulation is paused")
+	t.assert_near(sim_t1, sim_t0, 1e-6, "paused sim_time_s stays frozen while walking")
+	hud.set_touch_controls_forced(false)
+	main.set_paused(false)
+
+	# 4. JS bridge dispatcher parity (invoke_bridge_method)
+	t.assert_true(bool(main.invoke_bridge_method("setDividerVariant", ["v3_1x2_on_edge_actual"]).get("ok", false)), "bridge setDividerVariant succeeds")
+	t.assert_true(bool(main.invoke_bridge_method("setWallThickness", [0.75]).get("ok", false)), "bridge setWallThickness succeeds")
+	var b_patch: Variant = main.invoke_bridge_method("applyRobotPatch", ['{"chassis_id":"round_10in","track_mm":210.0}'])
+	t.assert_true(bool((b_patch as Dictionary).get("ok", false)), "bridge applyRobotPatch accepts JSON string")
+	var b_ov: Variant = main.invoke_bridge_method("setOverlayFlags", [{"planned_path": true, "sizing_box": true}])
+	t.assert_true(bool((b_ov as Dictionary).get("ok", false)), "bridge setOverlayFlags accepts Dictionary")
+	var b_step: Variant = main.invoke_bridge_method("stepTicks", [30])
+	t.assert_eq(int((b_step as Dictionary).get("sim_ticks", 0)), 30, "bridge stepTicks(30) advances 30 ticks")
+	var b_bad: Variant = main.invoke_bridge_method("noSuchMethod", [])
+	t.assert_false(bool((b_bad as Dictionary).get("ok", true)), "bridge rejects unknown method")
+
+	t.tree.root.remove_child(main)
+	main.free()
+	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	t.assert_eq(int(end_orphans), int(base_orphans), "extended HUD/build/paused-walk/bridge workflow leaks zero orphan nodes")

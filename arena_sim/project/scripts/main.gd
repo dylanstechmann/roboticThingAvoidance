@@ -1,0 +1,1549 @@
+class_name Main
+extends Node3D
+
+## Top-level simulation coordinator for arena_sim:
+## Owns fixed 1/120 s simulation stepping, real-time 1x CameraRig & workshop
+## inspection, live modular part swaps & world rebuilds with clean state reset,
+## atomic saves/policy imports, telemetry export, and window.__ARENA_SIM__ Web JS bridge.
+
+const FIXED_DT := 1.0 / 120.0
+const AUTO_FLAG_RAISE_S := 0.15
+const HUD_REFRESH_INTERVAL_S := 0.10
+const PROVENANCE_NOTICE := (
+	"AI-assisted digital simulation for personal hobby/learning project — "
+	+ "not a physically measured or competition-qualified robot."
+)
+
+const WEB_BRIDGE_BOOTSTRAP_JS := """
+(function() {
+  var existing = window.__ARENA_SIM__;
+  if (existing && existing._initialized) {
+    return;
+  }
+  window.__ARENA_SIM__ = {
+    _initialized: true,
+    _dispatch: null,
+    _lastResult: null,
+    ready: false,
+    worldId: "world-ccw-line-sq-adv-align",
+    experimentalPlaceholder: false,
+    placeholderReason: "",
+    dividerVariant: "cad_1x1",
+    wallThicknessIn: 1.0,
+    seed: 100,
+    controllerMode: "classical",
+    physicalExchange: true,
+    movablePlush: true,
+    paused: false,
+    simSpeed: 1.0,
+    simTimeS: 0.0,
+    simTicks: 0,
+    phase: "WAIT_START",
+    laps: 0,
+    scoreTotal: 0,
+    scoreBreakdown: {},
+    ekfErrors: {},
+    poseIn: [19.479, 39.0, 0.0],
+    ekfPoseIn: [19.479, 39.0, 0.0],
+    gates: {},
+    robotConfig: {},
+    robotConfigSha256: "",
+    customPolicyLoaded: false,
+    customPolicyMeta: {},
+    cameraMode: "orbit",
+    visualTier: "tier1",
+    tier1LoadedCount: 0,
+    qualityPreset: "medium",
+    explodedFactor: 0.0,
+    sizingBoxVisible: false,
+    overlayFlags: {},
+    buildModeActive: false,
+    buildItemCount: 0,
+    clearanceWarnings: [],
+    activePreset: "run_match",
+    activeDrawer: "",
+    mobileTouchVisible: false,
+    provenanceNotice: "",
+    softContactSlotReady: false,
+    _applyState: function(state) {
+      if (!state || typeof state !== "object") return;
+      for (var k in state) {
+        if (Object.prototype.hasOwnProperty.call(state, k)) {
+          this[k] = state[k];
+        }
+      }
+    },
+    _call: function(name, args) {
+      this._lastResult = null;
+      if (this._dispatch) {
+        this._dispatch(name, JSON.stringify(args || []));
+      }
+      return this._lastResult;
+    },
+    getDiagnostics: function() { return this._call("getDiagnostics", []); },
+    getState: function() { return this._call("getDiagnostics", []); },
+    applyPreset: function(id) { return this._call("applyPreset", [id]); },
+    setWorld: function(id, seed) {
+      return arguments.length >= 2 ? this._call("setWorld", [id, seed]) : this._call("setWorld", [id]);
+    },
+    setDividerVariant: function(variantId) { return this._call("setDividerVariant", [variantId]); },
+    setWallThickness: function(inches) { return this._call("setWallThickness", [inches]); },
+    setController: function(mode) { return this._call("setController", [mode]); },
+    setExchangeMode: function(physical) { return this._call("setExchangeMode", [physical]); },
+    setMovablePlush: function(movable) { return this._call("setMovablePlush", [movable]); },
+    applyRobotPatch: function(jsonOrObj) { return this._call("applyRobotPatch", [jsonOrObj]); },
+    setCameraMode: function(mode) { return this._call("setCameraMode", [mode]); },
+    setExplodedFactor: function(t) { return this._call("setExplodedFactor", [t]); },
+    setSizingBoxVisible: function(vis) { return this._call("setSizingBoxVisible", [vis]); },
+    setVisualTier: function(tier) { return this._call("setVisualTier", [tier]); },
+    setQualityPreset: function(preset) { return this._call("setQualityPreset", [preset]); },
+    setOverlayFlags: function(jsonOrObj) { return this._call("setOverlayFlags", [jsonOrObj]); },
+    setBuildMode: function(enabled) { return this._call("setBuildMode", [enabled]); },
+    placeBuildItem: function(kind, xIn, yIn, yawDeg) {
+      return this._call("placeBuildItem", [kind, xIn, yIn, yawDeg || 0]);
+    },
+    selectBuildKind: function(kind) { return this._call("selectBuildKind", [kind]); },
+    rotateSelectedBuildItem: function(deltaDeg) { return this._call("rotateSelectedBuildItem", [deltaDeg]); },
+    resizeSelectedBuildItem: function(lenIn, widIn) { return this._call("resizeSelectedBuildItem", [lenIn, widIn]); },
+    deleteSelectedBuildItem: function() { return this._call("deleteSelectedBuildItem", []); },
+    setPaused: function(paused) { return this._call("setPaused", [paused]); },
+    setSimSpeed: function(speed) { return this._call("setSimSpeed", [speed]); },
+    resetMatch: function() { return this._call("resetMatch", []); },
+    setActiveDrawer: function(drawerId) { return this._call("setActiveDrawer", [drawerId]); },
+    setTouchControlsForced: function(forced) { return this._call("setTouchControlsForced", [forced]); },
+    importRlPolicyJson: function(text) { return this._call("importRlPolicyJson", [text]); },
+    exportRobotConfigJson: function() { return this._call("exportRobotConfigJson", []); },
+    exportSaveJson: function() { return this._call("exportSaveJson", []); },
+    importSaveJson: function(text) { return this._call("importSaveJson", [text]); },
+    exportRunTelemetryJson: function() { return this._call("exportRunTelemetryJson", []); },
+    stepTicks: function(n) { return this._call("stepTicks", [n]); }
+  };
+})();
+"""
+
+var quality_manager: QualityManager = null
+var arena_builder: ArenaBuilder = null
+var robot_rig: RobotRig3D = null
+var camera_rig: CameraRig = null
+var sensor_overlay: SensorOverlay3D = null
+var build_mode: BuildModeController = null
+var hud: HudController = null
+
+var _catalog: ArenaCatalog = null
+var _asset_library: AssetLibrary = null
+var _world: RulesetWorld = null
+var _robot_cfg: RobotConfig = null
+var _layout: ArenaLayoutModel = null
+var _mission: MissionController = null
+
+var is_ready: bool = false
+var _controller_mode: String = "classical"
+var _physical_exchange: bool = true
+var _movable_plush: bool = true
+var _visual_tier: String = "tier1"
+var _quality_preset: String = "medium"
+var _exploded_factor: float = 0.0
+var _sizing_box_visible: bool = false
+var _ekf_ghost_visible: bool = true
+var _active_preset: String = "run_match"
+var _active_drawer: String = ""
+
+var _paused: bool = false
+var _sim_speed: float = 1.0
+var _sim_time_s: float = 0.0
+var _sim_ticks: int = 0
+var _sim_accum: float = 0.0
+var _headless_stepping: bool = false
+var _manual_flag_override: int = -1 # -1 = auto, 0 = down, 1 = up
+
+var _manual_lift_target_m: float = RobotRig3D.FORK_CARRY_LIFT_M
+var _manual_gate_open: float = 0.0
+
+var _last_mission_out: Dictionary = {}
+var _saved_body_velocities: Dictionary = {}
+var _hud_refresh_accum: float = 0.0
+var _hud_dirty: bool = false
+var _left_drag_active: bool = false
+var _middle_drag_active: bool = false
+var _right_drag_active: bool = false
+var _js_callbacks: Array = []
+var _js_bridge_registered: bool = false
+
+
+func _ready() -> void:
+	_catalog = ArenaCatalog.load_default()
+	_asset_library = AssetLibrary.new()
+	_mission = MissionController.new()
+
+	quality_manager = _ensure_child_node("QualityManager", QualityManager) as QualityManager
+	arena_builder = _ensure_child_node("ArenaBuilder", ArenaBuilder) as ArenaBuilder
+	robot_rig = _ensure_child_node("RobotRig3D", RobotRig3D) as RobotRig3D
+	camera_rig = _ensure_child_node("CameraRig", CameraRig) as CameraRig
+	sensor_overlay = _ensure_child_node("SensorOverlay3D", SensorOverlay3D) as SensorOverlay3D
+	build_mode = _ensure_child_node("BuildModeController", BuildModeController) as BuildModeController
+	hud = _ensure_child_node("HudLayer", HudController) as HudController
+
+	var preview_cam := get_node_or_null("PreviewCamera") as Camera3D
+	if preview_cam != null:
+		preview_cam.current = false
+		remove_child(preview_cam)
+		preview_cam.free()
+
+	if arena_builder != null:
+		arena_builder.set_asset_library(_asset_library)
+	if robot_rig != null:
+		robot_rig.set_asset_library(_asset_library)
+
+	var default_wid := _catalog.get_default_world_id() if _catalog != null else "world-ccw-line-sq-adv-align"
+	_world = RulesetWorld.build(_catalog, default_wid, "cad_1x1", 1.0, 100)
+	_robot_cfg = RobotConfig.default_config(_catalog)
+	_layout = ArenaLayoutModel.from_world(_world)
+	_quality_preset = quality_manager.detect_default_preset() if quality_manager != null else "medium"
+	_visual_tier = _asset_library.get_visual_tier()
+
+	if hud != null:
+		hud.setup(self, _catalog, build_mode)
+
+	_connect_signals()
+	_rebuild_simulation_state(true, true, true)
+	if camera_rig != null:
+		camera_rig.set_mode("orbit")
+		camera_rig.step_camera(0.0, robot_rig, {})
+
+	is_ready = true
+	_refresh_overlays_and_hud(true)
+
+	if OS.has_feature("web"):
+		_register_web_js_bridge()
+		_push_js_bridge_state()
+
+
+func _exit_tree() -> void:
+	Engine.time_scale = 1.0
+	Engine.max_physics_steps_per_frame = 8
+
+
+func _physics_process(delta: float) -> void:
+	if not is_ready or _paused or _headless_stepping or _mission == null or robot_rig == null:
+		return
+	var safe_dt := clampf(delta, 0.0, 0.1)
+	_sim_accum += safe_dt
+	while _sim_accum >= FIXED_DT - 1e-7:
+		_sim_accum -= FIXED_DT
+		_step_live_physics_tick(FIXED_DT)
+		_hud_dirty = true
+
+
+func _process(delta: float) -> void:
+	if not is_ready:
+		return
+
+	var real_dt := clampf(delta / maxf(0.01, Engine.time_scale), 0.0, 0.1)
+	if camera_rig != null:
+		var cam_input := _collect_camera_input(real_dt)
+		camera_rig.step_camera(real_dt, robot_rig, cam_input)
+
+	_update_overlays()
+
+	_hud_refresh_accum += real_dt
+	if _hud_refresh_accum >= HUD_REFRESH_INTERVAL_S:
+		_hud_refresh_accum = 0.0
+		_hud_dirty = false
+		if hud != null:
+			hud.refresh_from_diagnostics(get_diagnostics())
+		_push_js_bridge_state()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not is_ready:
+		return
+
+	var text_focused := hud != null and hud.is_text_input_focused()
+	if event is InputEventKey and not text_focused:
+		var ke := event as InputEventKey
+		if ke.pressed and not ke.echo:
+			if _handle_hotkey(ke):
+				_mark_input_handled()
+				return
+
+	if build_mode != null and build_mode.is_active():
+		if _handle_build_pointer_input(event):
+			_mark_input_handled()
+			return
+
+	_handle_camera_pointer_input(event)
+
+
+# ==============================================================================
+# Public Scriptable Coordinator & JS-Bridge API
+# ==============================================================================
+
+func get_world_environment() -> WorldEnvironment:
+	return arena_builder.get_world_environment() if arena_builder != null else null
+
+
+func get_sun_light() -> DirectionalLight3D:
+	return arena_builder.get_sun_light() if arena_builder != null else null
+
+
+func get_robot_config_sha256() -> String:
+	if _robot_cfg == null:
+		return ""
+	var canonical := JSON.stringify(_to_json_safe(_robot_cfg.to_dict()), "", true)
+	var ctx := HashingContext.new()
+	ctx.start(HashingContext.HASH_SHA256)
+	ctx.update(canonical.to_utf8_buffer())
+	return ctx.finish().hex_encode()
+
+
+func get_overlay_flags() -> Dictionary:
+	var flags := sensor_overlay.get_flags() if sensor_overlay != null else {}
+	flags["ekf_ghost"] = _ekf_ghost_visible
+	flags["sizing_box"] = _sizing_box_visible
+	return flags
+
+
+func get_diagnostics() -> Dictionary:
+	var snap: Dictionary = robot_rig.get_state_snapshot() if robot_rig != null else {}
+	var pose_v: Vector3 = snap.get("pose_in", _last_mission_out.get("pose_in", Vector3.ZERO))
+	var ekf_v: Vector3 = _last_mission_out.get("ekf_pose_in", pose_v)
+	var score_bd: Dictionary = _last_mission_out.get("score_breakdown", _mission.compute_score() if _mission != null else {})
+	var ekf_errs: Dictionary = _last_mission_out.get("ekf_errors", {})
+	var gates: Dictionary = _robot_cfg.evaluate_gates() if _robot_cfg != null else {}
+	var mujoco_p: Dictionary = _robot_cfg.to_mujoco_params() if _robot_cfg != null else {}
+	var warnings := build_mode.get_clearance_warnings() if build_mode != null else []
+
+	return {
+		"ready": is_ready,
+		"provenance_notice": PROVENANCE_NOTICE,
+		"catalog_sha256": _catalog.get_catalog_sha256() if _catalog != null else "",
+		"world_id": _world.world_id if _world != null else "",
+		"world_description": _world.description if _world != null else "",
+		"experimental_placeholder": _world.experimental_placeholder if _world != null else false,
+		"placeholder_reason": _world.placeholder_reason if _world != null else "",
+		"divider_variant": _world.divider_variant if _world != null else "cad_1x1",
+		"wall_thickness_in": _world.wall_thickness_in if _world != null else 1.0,
+		"seed": _world.seed if _world != null else 100,
+		"seed_split": _world.seed_split if _world != null else "eval",
+		"assigned_box": int(_last_mission_out.get("assigned_box", _world.assigned_box if _world != null else 1)),
+		"controller_mode": _controller_mode,
+		"custom_policy_loaded": _mission.has_custom_policy() if _mission != null else false,
+		"custom_policy_meta": _mission.get_custom_policy_meta() if _mission != null else {},
+		"robot_config_sha256": get_robot_config_sha256(),
+		"physical_exchange": _physical_exchange,
+		"movable_plush": _movable_plush,
+		"paused": _paused,
+		"sim_speed": _sim_speed,
+		"sim_time_s": snappedf(_sim_time_s, 0.0001),
+		"sim_ticks": _sim_ticks,
+		"phase": str(_last_mission_out.get("phase", "WAIT_START")),
+		"exchange_subphase": str(_last_mission_out.get("exchange_subphase", "none")),
+		"laps": int(_last_mission_out.get("laps", 0)),
+		"score_breakdown": score_bd,
+		"ekf_errors": ekf_errs,
+		"pose_in": [pose_v.x, pose_v.y, pose_v.z],
+		"ekf_pose_in": [ekf_v.x, ekf_v.y, ekf_v.z],
+		"robot_state": {
+			"v_in_s": float(snap.get("v_in_s", 0.0)),
+			"w_rad_s": float(snap.get("w_rad_s", 0.0)),
+			"tilt_deg": float(snap.get("tilt_deg", 0.0)),
+			"lift_height_m": float(snap.get("lift_height_m", 0.0)),
+			"gate_open": float(snap.get("gate_open", 0.0)),
+			"red_tire_carried": bool(snap.get("red_tire_carried", false)),
+			"blue_tire_carried": bool(snap.get("blue_tire_carried", false)),
+			"wall_contact": bool(snap.get("wall_contact", false)),
+			"vehicle_contact": bool(snap.get("vehicle_contact", false)),
+			"human_contact": bool(snap.get("human_contact", false)),
+		},
+		"robot_config": _robot_cfg.to_dict() if _robot_cfg != null else {},
+		"gates": gates,
+		"mujoco_params": mujoco_p,
+		"camera_mode": camera_rig.get_mode() if camera_rig != null else "orbit",
+		"walk_perspective": camera_rig.get_walk_perspective() if camera_rig != null else "first_person",
+		"overlay_flags": get_overlay_flags(),
+		"exploded_factor": robot_rig.get_exploded_factor() if robot_rig != null else _exploded_factor,
+		"sizing_box_visible": robot_rig.is_sizing_box_visible() if robot_rig != null else _sizing_box_visible,
+		"ekf_ghost_visible": _ekf_ghost_visible,
+		"visual_tier": _visual_tier,
+		"tier1_loaded_count": _asset_library.get_tier1_loaded_count() if _asset_library != null else 0,
+		"quality_preset": _quality_preset,
+		"build_mode_active": build_mode.is_active() if build_mode != null else false,
+		"build_selected_kind": build_mode.get_selected_kind() if build_mode != null else "plush_guide",
+		"build_selected_id": build_mode.get_selected_id() if build_mode != null else "",
+		"build_item_count": _layout.get_items().size() if _layout != null else 0,
+		"clearance_warnings": warnings,
+		"active_preset": _active_preset,
+		"active_drawer": _active_drawer,
+		"mobile_touch_visible": hud.is_touch_controls_visible() if hud != null else false,
+		"start_flag_up": arena_builder.is_start_flag_up() if arena_builder != null else false,
+		"orphan_node_count": int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)),
+		"soft_contact_slot_ready": false,
+	}
+
+
+func apply_preset(preset_id: String) -> Dictionary:
+	var clean := preset_id.strip_edges().to_lower()
+	match clean:
+		"run_match":
+			_active_preset = clean
+			set_build_mode(false)
+			set_exploded_factor(0.0)
+			set_camera_mode("orbit")
+			if _controller_mode == "manual_teleop":
+				set_controller("classical")
+			set_paused(false)
+			set_active_drawer("")
+		"swap_parts":
+			_active_preset = clean
+			set_build_mode(false)
+			set_exploded_factor(0.0)
+			set_camera_mode("orbit")
+			set_active_drawer("parts")
+		"exploded_assembly":
+			_active_preset = clean
+			set_build_mode(false)
+			set_camera_mode("orbit")
+			set_exploded_factor(1.0)
+			set_sizing_box_visible(true)
+			set_active_drawer("assembly")
+		"soft_contact_bench":
+			_active_preset = clean
+			set_build_mode(false)
+			set_exploded_factor(0.0)
+			set_camera_mode("orbit")
+			set_active_drawer("soft_contact")
+		"edit_arena":
+			_active_preset = clean
+			set_exploded_factor(0.0)
+			set_camera_mode("orbit")
+			set_build_mode(true)
+			set_active_drawer("build")
+		"drive_manually":
+			_active_preset = clean
+			set_build_mode(false)
+			set_exploded_factor(0.0)
+			set_controller("manual_teleop")
+			set_camera_mode("chase")
+			set_paused(false)
+			set_active_drawer("")
+		_:
+			return {"ok": false, "error": "Unknown preset '%s'" % preset_id}
+
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "preset": _active_preset, "active_drawer": _active_drawer}
+
+
+func set_world(
+	world_id: String,
+	seed: int = -1,
+	divider_variant: String = "",
+	wall_thickness_in: float = -1.0
+) -> Dictionary:
+	if _catalog == null or not _catalog.is_valid():
+		return {"ok": false, "error": "Catalog not loaded"}
+	var clean_wid := world_id.strip_edges()
+	if not _catalog.has_world(clean_wid):
+		return {"ok": false, "error": "Unknown world_id '%s'" % world_id}
+
+	var eff_seed := seed if seed >= 0 else (_world.seed if _world != null else 100)
+	var eff_div := divider_variant if not divider_variant.is_empty() else (_world.divider_variant if _world != null else "cad_1x1")
+	var eff_wall := wall_thickness_in if wall_thickness_in > 0.0 else (_world.wall_thickness_in if _world != null else 1.0)
+
+	var next_world := RulesetWorld.build(_catalog, clean_wid, eff_div, eff_wall, eff_seed)
+	if next_world == null:
+		return {"ok": false, "error": "Failed to build world '%s'" % clean_wid}
+
+	_world = next_world
+	_layout = ArenaLayoutModel.from_world(_world)
+	_rebuild_simulation_state(true, true, true)
+	return {
+		"ok": true,
+		"world_id": _world.world_id,
+		"seed": _world.seed,
+		"experimental_placeholder": _world.experimental_placeholder,
+	}
+
+
+func set_divider_variant(variant_id: String) -> Dictionary:
+	if _world == null:
+		return {"ok": false, "error": "World not initialized"}
+	return set_world(_world.world_id, _world.seed, variant_id, _world.wall_thickness_in)
+
+
+func set_wall_thickness(thickness_in: float) -> Dictionary:
+	if _world == null:
+		return {"ok": false, "error": "World not initialized"}
+	return set_world(_world.world_id, _world.seed, _world.divider_variant, thickness_in)
+
+
+func set_controller(mode: String) -> Dictionary:
+	var clean := mode.strip_edges()
+	if not (clean in MissionController.VALID_MODES):
+		return {"ok": false, "error": "Unknown controller mode '%s'" % mode}
+	_controller_mode = clean
+	_rebuild_simulation_state(true, true, true)
+	return {"ok": true, "controller_mode": _controller_mode}
+
+
+func set_exchange_mode(physical: bool) -> Dictionary:
+	if _physical_exchange == physical:
+		return {"ok": true, "physical_exchange": _physical_exchange}
+	_physical_exchange = physical
+	_rebuild_simulation_state(true, true, true)
+	return {"ok": true, "physical_exchange": _physical_exchange}
+
+
+func set_movable_plush(movable: bool) -> Dictionary:
+	if _movable_plush == movable:
+		return {"ok": true, "movable_plush": _movable_plush}
+	_movable_plush = movable
+	_rebuild_simulation_state(true, true, true)
+	return {"ok": true, "movable_plush": _movable_plush}
+
+
+func apply_robot_patch(patch: Dictionary) -> Dictionary:
+	if _robot_cfg == null:
+		return {"ok": false, "error": "RobotConfig not initialized"}
+	var res := _robot_cfg.apply_patch(patch)
+	if not bool(res.get("ok", false)):
+		return res
+	_rebuild_simulation_state(true, true, true)
+	var out := res.duplicate(true)
+	out["gates"] = _robot_cfg.evaluate_gates()
+	out["robot_config"] = _robot_cfg.to_dict()
+	return out
+
+
+func set_camera_mode(mode: String) -> Dictionary:
+	var clean := mode.strip_edges().to_lower()
+	if not (clean in CameraRig.VALID_MODES):
+		return {"ok": false, "error": "Unknown camera mode '%s'" % mode}
+	if camera_rig != null:
+		camera_rig.set_mode(clean)
+		camera_rig.step_camera(0.0, robot_rig, {})
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "camera_mode": clean}
+
+
+func toggle_walk_perspective() -> Dictionary:
+	if camera_rig == null:
+		return {"ok": false}
+	var persp := camera_rig.toggle_walk_perspective()
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "walk_perspective": persp}
+
+
+func set_exploded_factor(t: float) -> Dictionary:
+	if not is_finite(t):
+		return {"ok": false, "error": "Exploded factor must be finite"}
+	_exploded_factor = clampf(t, 0.0, 1.0)
+	if robot_rig != null:
+		robot_rig.set_exploded_factor(_exploded_factor)
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "exploded_factor": _exploded_factor}
+
+
+func set_sizing_box_visible(vis: bool) -> Dictionary:
+	_sizing_box_visible = vis
+	if robot_rig != null:
+		robot_rig.set_sizing_box_visible(vis)
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "sizing_box_visible": _sizing_box_visible}
+
+
+func set_visual_tier(tier: String) -> Dictionary:
+	_visual_tier = AssetLibrary.normalize_visual_tier(tier)
+	if _asset_library != null:
+		_asset_library.set_visual_tier(_visual_tier)
+	if arena_builder != null and _world != null and _layout != null:
+		arena_builder.rebuild_arena(_world, _layout, _movable_plush, _physical_exchange)
+	var surf_y := arena_builder.get_arena_surface_y() if arena_builder != null else ArenaBuilder.ARENA_SURFACE_Y
+	if robot_rig != null and _robot_cfg != null:
+		var pose := robot_rig.get_pose_in()
+		robot_rig.rebuild_from_config(_robot_cfg, pose, surf_y)
+		robot_rig.set_exploded_factor(_exploded_factor)
+		robot_rig.set_sizing_box_visible(_sizing_box_visible)
+		if _mission != null:
+			_sync_headless_tires(surf_y)
+	_apply_quality_and_overlay_bindings()
+	if _paused:
+		_apply_pause_physics_state(true)
+	_refresh_overlays_and_hud(true)
+	return {
+		"ok": true,
+		"visual_tier": _visual_tier,
+		"tier1_loaded_count": _asset_library.get_tier1_loaded_count() if _asset_library != null else 0,
+	}
+
+
+func set_quality_preset(preset: String) -> Dictionary:
+	if quality_manager == null:
+		return {"ok": false, "error": "QualityManager unavailable"}
+	var cfg := quality_manager.apply_preset(preset, get_world_environment(), get_sun_light(), self)
+	_quality_preset = quality_manager.get_current_preset()
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "quality_preset": _quality_preset, "spec": cfg}
+
+
+func set_overlay_flags(flags: Dictionary) -> Dictionary:
+	if flags.has("ekf_ghost"):
+		_ekf_ghost_visible = bool(flags["ekf_ghost"])
+		if robot_rig != null:
+			var ekf_v: Vector3 = _last_mission_out.get("ekf_pose_in", robot_rig.get_pose_in())
+			robot_rig.update_ekf_ghost(ekf_v, _ekf_ghost_visible)
+	if flags.has("sizing_box"):
+		_sizing_box_visible = bool(flags["sizing_box"])
+		if robot_rig != null:
+			robot_rig.set_sizing_box_visible(_sizing_box_visible)
+	if sensor_overlay != null:
+		sensor_overlay.set_flags(flags)
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "overlay_flags": get_overlay_flags()}
+
+
+func set_build_mode(enabled: bool) -> Dictionary:
+	if build_mode != null:
+		build_mode.set_active(enabled)
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "build_mode_active": build_mode.is_active() if build_mode != null else false}
+
+
+func set_build_kind(kind: String) -> Dictionary:
+	if build_mode != null:
+		build_mode.set_selected_kind(kind)
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "build_selected_kind": build_mode.get_selected_kind() if build_mode != null else ""}
+
+
+func place_build_item(kind: String, x_in: float, y_in: float, yaw_deg: float = 0.0) -> Dictionary:
+	if build_mode == null:
+		return {"ok": false, "error": "BuildModeController unavailable"}
+	if not (kind in ArenaLayoutModel.VALID_KINDS):
+		return {"ok": false, "error": "Unknown build kind '%s'" % kind}
+	build_mode.set_selected_kind(kind)
+	var res := build_mode.place_at_arena_in(Vector2(x_in, y_in), yaw_deg)
+	_refresh_overlays_and_hud(true)
+	return res
+
+
+func rotate_selected_build_item(delta_deg: float) -> Dictionary:
+	if build_mode == null:
+		return {"ok": false, "error": "BuildModeController unavailable"}
+	var res := build_mode.rotate_selected(delta_deg)
+	_refresh_overlays_and_hud(true)
+	return res
+
+
+func resize_selected_build_item(length_in: float, width_in: float) -> Dictionary:
+	if build_mode == null:
+		return {"ok": false, "error": "BuildModeController unavailable"}
+	var res := build_mode.resize_selected(Vector2(length_in, width_in))
+	_refresh_overlays_and_hud(true)
+	return res
+
+
+func delete_selected_build_item() -> Dictionary:
+	if build_mode == null:
+		return {"ok": false, "error": "BuildModeController unavailable"}
+	var ok := build_mode.delete_selected()
+	_refresh_overlays_and_hud(true)
+	return {"ok": ok}
+
+
+func set_paused(paused_flag: bool) -> Dictionary:
+	if _paused == paused_flag:
+		return {"ok": true, "paused": _paused}
+	_paused = paused_flag
+	_apply_pause_physics_state(_paused)
+	if not _paused:
+		Engine.time_scale = _sim_speed
+		Engine.max_physics_steps_per_frame = maxi(8, int(ceilf(_sim_speed * 4.0)))
+	else:
+		Engine.time_scale = 1.0
+		Engine.max_physics_steps_per_frame = 8
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "paused": _paused}
+
+
+func set_sim_speed(speed: float) -> Dictionary:
+	if not is_finite(speed) or speed <= 0.0:
+		return {"ok": false, "error": "Speed must be positive and finite"}
+	_sim_speed = clampf(speed, 0.25, 16.0)
+	if not _paused:
+		Engine.time_scale = _sim_speed
+		Engine.max_physics_steps_per_frame = maxi(8, int(ceilf(_sim_speed * 4.0)))
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "sim_speed": _sim_speed}
+
+
+func set_start_flag_up(up: bool) -> Dictionary:
+	_manual_flag_override = 1 if up else 0
+	if arena_builder != null:
+		arena_builder.set_start_flag_up(up)
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "start_flag_up": up}
+
+
+func set_active_drawer(drawer_id: String) -> Dictionary:
+	var clean := drawer_id.strip_edges().to_lower()
+	if hud != null:
+		hud.set_active_drawer(clean)
+		_active_drawer = hud.get_active_drawer()
+	else:
+		_active_drawer = clean
+	_push_js_bridge_state()
+	return {"ok": true, "active_drawer": _active_drawer}
+
+
+func set_touch_controls_forced(forced: Variant) -> Dictionary:
+	if hud != null:
+		hud.set_touch_controls_forced(forced)
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "mobile_touch_visible": hud.is_touch_controls_visible() if hud != null else false}
+
+
+func reset_match() -> Dictionary:
+	_rebuild_simulation_state(true, true, true)
+	return {"ok": true, "phase": str(_last_mission_out.get("phase", "WAIT_START"))}
+
+
+func import_rl_policy_json(text: String) -> Dictionary:
+	if _mission == null:
+		return {"ok": false, "error": "MissionController unavailable"}
+	var res := _mission.load_custom_policy_json(text)
+	if not bool(res.get("ok", false)):
+		return res
+	_controller_mode = "custom_rl_policy"
+	_rebuild_simulation_state(true, true, true)
+	return res
+
+
+func export_robot_config_json() -> String:
+	if _robot_cfg == null:
+		return "{}"
+	return JSON.stringify(_to_json_safe(_robot_cfg.to_dict()), "\t")
+
+
+func export_save_json() -> String:
+	if _layout == null:
+		return "{}"
+	var meta := {
+		"robot_config": _robot_cfg.to_dict() if _robot_cfg != null else {},
+		"controller_mode": _controller_mode,
+		"physical_exchange": _physical_exchange,
+		"movable_plush": _movable_plush,
+		"visual_tier": _visual_tier,
+		"quality_preset": _quality_preset,
+		"camera_mode": camera_rig.get_mode() if camera_rig != null else "orbit",
+		"overlay_flags": get_overlay_flags(),
+		"exploded_factor": _exploded_factor,
+		"provenance_notice": PROVENANCE_NOTICE,
+	}
+	return JSON.stringify(_to_json_safe(_layout.export_save_v1(meta)), "\t")
+
+
+func import_save_json(text: String) -> Dictionary:
+	if text.strip_edges().is_empty():
+		return {"ok": false, "error": "Save JSON text cannot be empty"}
+	var json := JSON.new()
+	if json.parse(text) != OK or not (json.data is Dictionary):
+		return {"ok": false, "error": "Invalid save JSON at line %d: %s" % [json.get_error_line(), json.get_error_message()]}
+	var data := json.data as Dictionary
+	var imp_res := _layout.import_save_v1(data, _catalog)
+	if not bool(imp_res.get("ok", false)):
+		return {"ok": false, "error": str(imp_res.get("error", "Import failed"))}
+
+	var new_world := imp_res.get("world", null) as RulesetWorld
+	if new_world != null:
+		_world = new_world
+	var new_cfg := imp_res.get("robot_config", null) as RobotConfig
+	if new_cfg != null:
+		_robot_cfg = new_cfg
+	if data.has("physical_exchange") and typeof(data["physical_exchange"]) == TYPE_BOOL:
+		_physical_exchange = bool(data["physical_exchange"])
+	if data.has("movable_plush") and typeof(data["movable_plush"]) == TYPE_BOOL:
+		_movable_plush = bool(data["movable_plush"])
+	if data.has("controller_mode") and str(data["controller_mode"]) in MissionController.VALID_MODES:
+		_controller_mode = str(data["controller_mode"])
+	if data.has("visual_tier") and data["visual_tier"] is String:
+		_visual_tier = AssetLibrary.normalize_visual_tier(str(data["visual_tier"]))
+		if _asset_library != null:
+			_asset_library.set_visual_tier(_visual_tier)
+	if data.has("quality_preset") and data["quality_preset"] is String:
+		_quality_preset = str(data["quality_preset"]).strip_edges().to_lower()
+	if data.has("overlay_flags") and data["overlay_flags"] is Dictionary:
+		var saved_flags: Dictionary = data["overlay_flags"]
+		if saved_flags.has("ekf_ghost"):
+			_ekf_ghost_visible = bool(saved_flags["ekf_ghost"])
+		if saved_flags.has("sizing_box"):
+			_sizing_box_visible = bool(saved_flags["sizing_box"])
+		if sensor_overlay != null:
+			sensor_overlay.set_flags(saved_flags)
+	if data.has("exploded_factor") and _is_finite_num(data["exploded_factor"]):
+		_exploded_factor = clampf(float(data["exploded_factor"]), 0.0, 1.0)
+	if data.has("camera_mode") and str(data["camera_mode"]) in CameraRig.VALID_MODES and camera_rig != null:
+		camera_rig.set_mode(str(data["camera_mode"]))
+
+	_rebuild_simulation_state(true, true, true)
+	return {
+		"ok": true,
+		"error": "",
+		"world_id": _world.world_id if _world != null else "",
+		"item_count": _layout.get_items().size(),
+	}
+
+
+func export_run_telemetry_json() -> String:
+	var diag := get_diagnostics()
+	var payload := {
+		"schema": "arena-sim/telemetry/1",
+		"provenance_notice": PROVENANCE_NOTICE,
+		"disclaimer": "Synthetic simulation telemetry only — not physical hardware measurements or competition qualification.",
+		"world_id": diag.get("world_id", ""),
+		"experimental_placeholder": diag.get("experimental_placeholder", false),
+		"placeholder_reason": diag.get("placeholder_reason", ""),
+		"divider_variant": diag.get("divider_variant", "cad_1x1"),
+		"wall_thickness_in": diag.get("wall_thickness_in", 1.0),
+		"seed": diag.get("seed", 100),
+		"seed_split": diag.get("seed_split", "eval"),
+		"assigned_box": diag.get("assigned_box", 1),
+		"catalog_sha256": diag.get("catalog_sha256", ""),
+		"controller_mode": diag.get("controller_mode", "classical"),
+		"physical_exchange": diag.get("physical_exchange", true),
+		"movable_plush": diag.get("movable_plush", true),
+		"sim_time_s": diag.get("sim_time_s", 0.0),
+		"sim_ticks": diag.get("sim_ticks", 0),
+		"phase": diag.get("phase", "WAIT_START"),
+		"laps": diag.get("laps", 0),
+		"pose_in": diag.get("pose_in", [0.0, 0.0, 0.0]),
+		"ekf_pose_in": diag.get("ekf_pose_in", [0.0, 0.0, 0.0]),
+		"score_breakdown": diag.get("score_breakdown", {}),
+		"ekf_errors": diag.get("ekf_errors", {}),
+		"events": _last_mission_out.get("events", {}),
+		"band_crossings": _last_mission_out.get("band_crossings", []),
+		"gates": diag.get("gates", {}),
+		"robot_config": diag.get("robot_config", {}),
+		"robot_config_sha256": diag.get("robot_config_sha256", ""),
+		"custom_policy_meta": diag.get("custom_policy_meta", {}),
+		"clearance_warnings": diag.get("clearance_warnings", []),
+	}
+	return JSON.stringify(_to_json_safe(payload), "\t")
+
+
+func step_headless_ticks(n: int) -> Dictionary:
+	var steps := maxi(0, n)
+	if _mission == null or robot_rig == null:
+		return get_diagnostics()
+
+	_headless_stepping = true
+	for _i in range(steps):
+		_sim_ticks += 1
+		_sim_time_s += FIXED_DT
+		var flag_up := (_manual_flag_override == 1) if _manual_flag_override >= 0 else (_sim_time_s >= AUTO_FLAG_RAISE_S)
+		if arena_builder != null:
+			arena_builder.set_start_flag_up(flag_up)
+		var step_state := {
+			"sim_time_s": _sim_time_s,
+			"flag_up": flag_up,
+		}
+		if _controller_mode == "manual_teleop":
+			var teleop := _collect_manual_teleop_input(FIXED_DT)
+			for tk in teleop.keys():
+				step_state[tk] = teleop[tk]
+		_last_mission_out = _mission.step(step_state, FIXED_DT)
+
+	var final_pose: Vector3 = _last_mission_out.get("pose_in", robot_rig.get_pose_in())
+	var surf_y := arena_builder.get_arena_surface_y() if arena_builder != null else ArenaBuilder.ARENA_SURFACE_Y
+	var w_pos := ArenaBuilder.arena_in_to_world(final_pose.x, final_pose.y, 0.0, surf_y)
+	var w_xf := Transform3D(Basis(Vector3.UP, final_pose.z), w_pos)
+	_teleport_rigid_body(robot_rig, w_xf)
+
+	robot_rig.apply_drive_command(
+		0.0,
+		0.0,
+		float(_last_mission_out.get("lift_target_m", RobotRig3D.FORK_CARRY_LIFT_M)),
+		float(_last_mission_out.get("gate_target_open", 0.0)),
+		FIXED_DT
+	)
+	robot_rig._sync_mechanism_transforms(true)
+	_sync_headless_tires(surf_y)
+	robot_rig.update_ekf_ghost(_last_mission_out.get("ekf_pose_in", final_pose), _ekf_ghost_visible)
+	_headless_stepping = false
+
+	_refresh_overlays_and_hud(true)
+	return get_diagnostics()
+
+
+func _teleport_rigid_body(body: RigidBody3D, xf: Transform3D) -> void:
+	if body == null or not is_instance_valid(body):
+		return
+	body.transform = xf
+	body.linear_velocity = Vector3.ZERO
+	body.angular_velocity = Vector3.ZERO
+	if body.is_inside_tree():
+		body.global_transform = xf
+		PhysicsServer3D.body_set_state(body.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, xf)
+		PhysicsServer3D.body_set_state(body.get_rid(), PhysicsServer3D.BODY_STATE_LINEAR_VELOCITY, Vector3.ZERO)
+		PhysicsServer3D.body_set_state(body.get_rid(), PhysicsServer3D.BODY_STATE_ANGULAR_VELOCITY, Vector3.ZERO)
+
+
+func _sync_headless_tires(surf_y: float) -> void:
+	if not _physical_exchange or arena_builder == null or robot_rig == null or _mission == null:
+		return
+	if _mission._red_tire_carried:
+		arena_builder.seat_red_tire_on_robot(robot_rig)
+	elif _mission._red_dropped:
+		var red_b := arena_builder.get_red_tire()
+		var drop_pos := ArenaBuilder.arena_in_to_world(
+			_mission._red_tire_last_pos_in.x,
+			_mission._red_tire_last_pos_in.y,
+			ArenaBuilder.TIRE_THICKNESS_M * 0.5 * ArenaBuilder.M_TO_IN,
+			surf_y
+		)
+		_teleport_rigid_body(red_b, Transform3D(Basis.IDENTITY, drop_pos))
+	if _mission._blue_tire_carried and robot_rig.has_pickup():
+		var blue_b := arena_builder.get_blue_tire()
+		_teleport_rigid_body(blue_b, robot_rig.get_tire_pocket_transform())
+
+
+# ==============================================================================
+# Internal Simulation & Scene Coordination
+# ==============================================================================
+
+func _step_live_physics_tick(dt: float) -> void:
+	_sim_ticks += 1
+	_sim_time_s += dt
+	var flag_up := (_manual_flag_override == 1) if _manual_flag_override >= 0 else (_sim_time_s >= AUTO_FLAG_RAISE_S)
+	if arena_builder != null:
+		arena_builder.set_start_flag_up(flag_up)
+
+	var snap := robot_rig.get_state_snapshot()
+	var state_dict := {
+		"pose_in": snap.get("pose_in", Vector3.ZERO),
+		"v_in_s": float(snap.get("v_in_s", 0.0)),
+		"w_rad_s": float(snap.get("w_rad_s", 0.0)),
+		"lift_height_m": float(snap.get("lift_height_m", 0.0)),
+		"gate_open": float(snap.get("gate_open", 0.0)),
+		"wall_contact": bool(snap.get("wall_contact", false)),
+		"vehicle_contact": bool(snap.get("vehicle_contact", false)),
+		"human_contact": bool(snap.get("human_contact", false)),
+		"red_tire_pos_in": snap.get("red_tire_pos_in", Vector2.ZERO),
+		"blue_tire_pos_in": snap.get("blue_tire_pos_in", Vector2.ZERO),
+		"blue_tire_in_intake": bool(snap.get("blue_tire_in_intake", false)),
+		"blue_tire_source_box": int(snap.get("blue_tire_source_box", 0)),
+		"sim_time_s": _sim_time_s,
+		"flag_up": flag_up,
+	}
+
+	# Avoid false red_tire_dropped during initial 2-frame Jolt contact settle at WAIT_START
+	if _sim_ticks >= 3 and not (_mission._phase in ["WAIT_START", "SWITCH_HOLD"]):
+		state_dict["red_tire_carried"] = bool(snap.get("red_tire_carried", false))
+		state_dict["blue_tire_carried"] = bool(snap.get("blue_tire_carried", false))
+
+	if _controller_mode == "manual_teleop":
+		var teleop := _collect_manual_teleop_input(dt)
+		for tk in teleop.keys():
+			state_dict[tk] = teleop[tk]
+
+	_last_mission_out = _mission.step(state_dict, dt)
+	robot_rig.apply_drive_command(
+		float(_last_mission_out.get("v_cmd", 0.0)),
+		float(_last_mission_out.get("w_cmd", 0.0)),
+		float(_last_mission_out.get("lift_target_m", 0.0)),
+		float(_last_mission_out.get("gate_target_open", 0.0)),
+		dt
+	)
+	robot_rig.update_ekf_ghost(
+		_last_mission_out.get("ekf_pose_in", snap.get("pose_in", Vector3.ZERO)),
+		_ekf_ghost_visible
+	)
+
+
+func _rebuild_simulation_state(
+	rebuild_arena_flag: bool,
+	rebuild_robot_flag: bool,
+	reset_mission_flag: bool
+) -> void:
+	if reset_mission_flag:
+		_saved_body_velocities.clear()
+		_sim_time_s = 0.0
+		_sim_ticks = 0
+		_sim_accum = 0.0
+		_manual_flag_override = -1
+		_manual_lift_target_m = RobotRig3D.FORK_CARRY_LIFT_M if (_robot_cfg != null and _robot_cfg.has_pickup) else 0.0
+		_manual_gate_open = 0.0
+
+	var start_c := Vector2(19.479, 39.0)
+	if _world != null and _world.start_box_in.has("center_in"):
+		start_c = _world.start_box_in["center_in"]
+	var spawn_pose := Vector3(start_c.x, start_c.y, 0.0)
+
+	if rebuild_arena_flag and arena_builder != null:
+		arena_builder.set_start_flag_up(false)
+		arena_builder.rebuild_arena(_world, _layout, _movable_plush, _physical_exchange)
+
+	if rebuild_robot_flag and robot_rig != null:
+		robot_rig.set_arena_refs(arena_builder)
+		var surf_y := arena_builder.get_arena_surface_y() if arena_builder != null else ArenaBuilder.ARENA_SURFACE_Y
+		robot_rig.rebuild_from_config(_robot_cfg, spawn_pose, surf_y)
+		robot_rig.set_exploded_factor(_exploded_factor)
+		robot_rig.set_sizing_box_visible(_sizing_box_visible)
+
+	if arena_builder != null and robot_rig != null and _physical_exchange:
+		arena_builder.seat_red_tire_on_robot(robot_rig)
+
+	if reset_mission_flag and _mission != null:
+		_mission.reset(_world, _robot_cfg, _layout, {
+			"controller_mode": _controller_mode,
+			"physical_exchange": _physical_exchange,
+			"catalog": _catalog,
+		})
+		_last_mission_out = _mission.step({
+			"sim_time_s": 0.0,
+			"pose_in": spawn_pose,
+			"flag_up": false,
+		}, 0.0)
+		if robot_rig != null:
+			robot_rig.update_ekf_ghost(spawn_pose, _ekf_ghost_visible)
+
+	if build_mode != null:
+		build_mode.bind(arena_builder, _layout, _world, _robot_cfg, _movable_plush, _physical_exchange)
+
+	_apply_quality_and_overlay_bindings()
+	if _paused:
+		_apply_pause_physics_state(true)
+	_refresh_overlays_and_hud(true)
+
+
+func _apply_quality_and_overlay_bindings() -> void:
+	if sensor_overlay != null:
+		var roots: Array = []
+		if arena_builder != null:
+			roots.append(arena_builder)
+		if robot_rig != null:
+			roots.append(robot_rig)
+		sensor_overlay.set_collider_roots(roots)
+		sensor_overlay.set_layout_model(_layout)
+	if quality_manager != null:
+		quality_manager.apply_preset(_quality_preset, get_world_environment(), get_sun_light(), self)
+
+
+func _apply_pause_physics_state(paused_flag: bool) -> void:
+	var bodies: Array[RigidBody3D] = []
+	if robot_rig != null and is_instance_valid(robot_rig):
+		bodies.append(robot_rig)
+		robot_rig.set_physics_process(not paused_flag)
+	if arena_builder != null:
+		for pb in arena_builder.get_plush_bodies():
+			if is_instance_valid(pb):
+				bodies.append(pb)
+		var rt := arena_builder.get_red_tire()
+		if rt != null and is_instance_valid(rt):
+			bodies.append(rt)
+		var bt := arena_builder.get_blue_tire()
+		if bt != null and is_instance_valid(bt):
+			bodies.append(bt)
+
+	if paused_flag:
+		for body in bodies:
+			var bid := body.get_instance_id()
+			if not _saved_body_velocities.has(bid):
+				_saved_body_velocities[bid] = [body.linear_velocity, body.angular_velocity]
+			body.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
+			body.freeze = true
+	else:
+		for body in bodies:
+			var bid := body.get_instance_id()
+			var is_frozen_plush := (not _movable_plush) and body.is_in_group("plush_obstacle")
+			body.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
+			body.freeze = is_frozen_plush
+			if not is_frozen_plush and _saved_body_velocities.has(bid):
+				var vpair: Array = _saved_body_velocities[bid]
+				body.linear_velocity = vpair[0]
+				body.angular_velocity = vpair[1]
+				body.sleeping = false
+		_saved_body_velocities.clear()
+
+
+func _update_overlays() -> void:
+	if sensor_overlay == null:
+		return
+	var snap := robot_rig.get_state_snapshot() if robot_rig != null else {}
+	snap["sensor_height_in"] = _robot_cfg.sensor_height_in if _robot_cfg != null else 4.5
+	snap["has_camera"] = _robot_cfg.has_camera if _robot_cfg != null else true
+	snap["layout"] = _layout
+	var warnings := build_mode.get_clearance_warnings() if build_mode != null else []
+	var surf_y := arena_builder.get_arena_surface_y() if arena_builder != null else ArenaBuilder.ARENA_SURFACE_Y
+	sensor_overlay.update_overlays(snap, _last_mission_out, warnings, _world, surf_y)
+
+
+func _refresh_overlays_and_hud(push_js: bool) -> void:
+	_update_overlays()
+	if hud != null:
+		hud.refresh_from_diagnostics(get_diagnostics())
+	if push_js:
+		_push_js_bridge_state()
+
+
+func _collect_manual_teleop_input(dt: float) -> Dictionary:
+	var v_cmd := 0.0
+	var w_cmd := 0.0
+	var text_focused := hud != null and hud.is_text_input_focused()
+	var walk_mode := camera_rig != null and camera_rig.get_mode() == "walk"
+
+	if not text_focused and not walk_mode:
+		var fwd := (1.0 if Input.is_action_pressed("move_forward") else 0.0) - (1.0 if Input.is_action_pressed("move_back") else 0.0)
+		var turn := (1.0 if Input.is_action_pressed("move_left") else 0.0) - (1.0 if Input.is_action_pressed("move_right") else 0.0)
+		v_cmd += fwd
+		w_cmd += turn
+		if Input.is_action_pressed("lift_up"):
+			_manual_lift_target_m = clampf(_manual_lift_target_m + RobotRig3D.LIFT_SPEED_M_S * dt, 0.0, 0.12)
+		if Input.is_action_pressed("lift_down"):
+			_manual_lift_target_m = clampf(_manual_lift_target_m - RobotRig3D.LIFT_SPEED_M_S * dt, 0.0, 0.12)
+		if Input.is_action_pressed("brake_estop"):
+			v_cmd = 0.0
+			w_cmd = 0.0
+
+	if hud != null and not walk_mode:
+		var virt := hud.get_virtual_drive_input()
+		v_cmd = clampf(v_cmd + float(virt.get("forward", 0.0)), -1.0, 1.0)
+		w_cmd = clampf(w_cmd + float(virt.get("turn", 0.0)), -1.0, 1.0)
+		var ldir := int(virt.get("lift_dir", 0))
+		if ldir != 0:
+			_manual_lift_target_m = clampf(_manual_lift_target_m + float(ldir) * RobotRig3D.LIFT_SPEED_M_S * dt, 0.0, 0.12)
+		if bool(virt.get("gate_toggle", false)):
+			_manual_gate_open = 0.0 if _manual_gate_open >= 0.5 else 1.0
+
+	return {
+		"manual_v": clampf(v_cmd, -1.0, 1.0),
+		"manual_w": clampf(w_cmd, -1.0, 1.0),
+		"manual_lift_target_m": _manual_lift_target_m,
+		"manual_gate_open": _manual_gate_open,
+	}
+
+
+func _collect_camera_input(real_dt: float) -> Dictionary:
+	var out := {}
+	if camera_rig == null or camera_rig.get_mode() != "walk":
+		return out
+	var text_focused := hud != null and hud.is_text_input_focused()
+	var walk_fwd := 0.0
+	var walk_strafe := 0.0
+	if not text_focused:
+		walk_fwd = (1.0 if Input.is_action_pressed("move_forward") else 0.0) - (1.0 if Input.is_action_pressed("move_back") else 0.0)
+		walk_strafe = (1.0 if Input.is_action_pressed("move_right") else 0.0) - (1.0 if Input.is_action_pressed("move_left") else 0.0)
+		out["sprint"] = Input.is_action_pressed("sprint")
+		out["crouch"] = Input.is_action_pressed("crouch")
+	if hud != null:
+		var virt := hud.get_virtual_drive_input()
+		walk_fwd = clampf(walk_fwd + float(virt.get("forward", 0.0)), -1.0, 1.0)
+		walk_strafe = clampf(walk_strafe + float(virt.get("strafe", 0.0)), -1.0, 1.0)
+		var ldir := int(virt.get("lift_dir", 0))
+		if ldir != 0 and _controller_mode == "manual_teleop":
+			_manual_lift_target_m = clampf(_manual_lift_target_m + float(ldir) * RobotRig3D.LIFT_SPEED_M_S * real_dt, 0.0, 0.12)
+	out["walk_forward"] = walk_fwd
+	out["walk_strafe"] = walk_strafe
+	return out
+
+
+func _handle_hotkey(ke: InputEventKey) -> bool:
+	if ke.is_action_pressed("camera_1"):
+		set_camera_mode("orbit")
+		return true
+	if ke.is_action_pressed("camera_2"):
+		set_camera_mode("chase")
+		return true
+	if ke.is_action_pressed("camera_3"):
+		set_camera_mode("onboard")
+		return true
+	if ke.is_action_pressed("camera_4"):
+		set_camera_mode("walk")
+		return true
+	if ke.is_action_pressed("toggle_camera") and camera_rig != null and camera_rig.get_mode() == "walk":
+		toggle_walk_perspective()
+		return true
+	if ke.is_action_pressed("toggle_build"):
+		set_build_mode(not (build_mode != null and build_mode.is_active()))
+		return true
+	if ke.is_action_pressed("toggle_pause"):
+		set_paused(not _paused)
+		return true
+	if ke.is_action_pressed("toggle_gate") and _controller_mode == "manual_teleop":
+		_manual_gate_open = 0.0 if _manual_gate_open >= 0.5 else 1.0
+		return true
+	if build_mode != null and build_mode.is_active():
+		if ke.keycode == KEY_BRACKETLEFT:
+			rotate_selected_build_item(-15.0)
+			return true
+		if ke.keycode == KEY_BRACKETRIGHT or ke.keycode == KEY_R:
+			rotate_selected_build_item(15.0)
+			return true
+		if ke.keycode == KEY_DELETE or ke.keycode == KEY_BACKSPACE:
+			delete_selected_build_item()
+			return true
+	return false
+
+
+func _handle_build_pointer_input(event: InputEvent) -> bool:
+	var cam := camera_rig.get_active_camera() if camera_rig != null else null
+	if cam == null:
+		return false
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				var res := build_mode.handle_pointer_press(cam, mb.position)
+				return bool(res.get("handled", false))
+			else:
+				build_mode.handle_pointer_release()
+				return false
+	elif event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+			return build_mode.handle_pointer_drag(cam, mm.position)
+	return false
+
+
+func _handle_camera_pointer_input(event: InputEvent) -> void:
+	if camera_rig == null:
+		return
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			_left_drag_active = mb.pressed
+		elif mb.button_index == MOUSE_BUTTON_MIDDLE:
+			_middle_drag_active = mb.pressed
+		elif mb.button_index == MOUSE_BUTTON_RIGHT:
+			_right_drag_active = mb.pressed
+		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+			camera_rig.orbit_zoom(-0.22)
+		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			camera_rig.orbit_zoom(0.22)
+	elif event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if _middle_drag_active or (_left_drag_active and mm.shift_pressed):
+			camera_rig.orbit_pan(mm.relative)
+		elif _right_drag_active or (_left_drag_active and not (build_mode != null and build_mode.is_active())):
+			camera_rig.orbit_drag(mm.relative)
+	elif event is InputEventScreenDrag:
+		var sd := event as InputEventScreenDrag
+		camera_rig.orbit_drag(sd.relative)
+
+
+func _connect_signals() -> void:
+	if build_mode != null:
+		if not build_mode.layout_changed.is_connected(_on_build_layout_changed):
+			build_mode.layout_changed.connect(_on_build_layout_changed)
+		if not build_mode.selection_changed.is_connected(_on_build_selection_changed):
+			build_mode.selection_changed.connect(_on_build_selection_changed)
+	if hud != null:
+		if not hud.preset_requested.is_connected(apply_preset):
+			hud.preset_requested.connect(apply_preset)
+		if not hud.drawer_changed.is_connected(_on_hud_drawer_changed):
+			hud.drawer_changed.connect(_on_hud_drawer_changed)
+
+
+func _on_build_layout_changed(_warnings: Array[Dictionary]) -> void:
+	if _sim_time_s < 0.001 and _mission != null:
+		_mission.reset(_world, _robot_cfg, _layout, {
+			"controller_mode": _controller_mode,
+			"physical_exchange": _physical_exchange,
+			"catalog": _catalog,
+		})
+		_last_mission_out = _mission.step({
+			"sim_time_s": 0.0,
+			"pose_in": robot_rig.get_pose_in() if robot_rig != null else Vector3(19.479, 39.0, 0.0),
+			"flag_up": false,
+		}, 0.0)
+	_apply_quality_and_overlay_bindings()
+	if _paused:
+		_apply_pause_physics_state(true)
+	_refresh_overlays_and_hud(true)
+
+
+func _on_build_selection_changed(_item_id: String, _item: Dictionary) -> void:
+	_refresh_overlays_and_hud(true)
+
+
+func _on_hud_drawer_changed(drawer_id: String) -> void:
+	_active_drawer = drawer_id
+	_push_js_bridge_state()
+
+
+func _ensure_child_node(node_name: String, script_cls: Variant) -> Node:
+	var existing := get_node_or_null(node_name)
+	if existing != null:
+		return existing
+	var created: Node = script_cls.new()
+	created.name = node_name
+	add_child(created)
+	return created
+
+
+func _mark_input_handled() -> void:
+	if is_inside_tree():
+		var vp := get_viewport()
+		if vp != null:
+			vp.set_input_as_handled()
+
+
+# ==============================================================================
+# Web JS Bridge (window.__ARENA_SIM__)
+# ==============================================================================
+
+func _build_js_bridge_state() -> Dictionary:
+	var d := get_diagnostics()
+	return {
+		"ready": bool(d.get("ready", false)),
+		"worldId": str(d.get("world_id", "")),
+		"experimentalPlaceholder": bool(d.get("experimental_placeholder", false)),
+		"placeholderReason": str(d.get("placeholder_reason", "")),
+		"dividerVariant": str(d.get("divider_variant", "cad_1x1")),
+		"wallThicknessIn": float(d.get("wall_thickness_in", 1.0)),
+		"seed": int(d.get("seed", 100)),
+		"controllerMode": str(d.get("controller_mode", "classical")),
+		"physicalExchange": bool(d.get("physical_exchange", true)),
+		"movablePlush": bool(d.get("movable_plush", true)),
+		"paused": bool(d.get("paused", false)),
+		"simSpeed": float(d.get("sim_speed", 1.0)),
+		"simTimeS": float(d.get("sim_time_s", 0.0)),
+		"simTicks": int(d.get("sim_ticks", 0)),
+		"phase": str(d.get("phase", "WAIT_START")),
+		"laps": int(d.get("laps", 0)),
+		"scoreTotal": int((d.get("score_breakdown", {}) as Dictionary).get("total_pts", 0)),
+		"scoreBreakdown": d.get("score_breakdown", {}),
+		"ekfErrors": d.get("ekf_errors", {}),
+		"poseIn": d.get("pose_in", [0.0, 0.0, 0.0]),
+		"ekfPoseIn": d.get("ekf_pose_in", [0.0, 0.0, 0.0]),
+		"gates": d.get("gates", {}),
+		"robotConfig": d.get("robot_config", {}),
+		"robotConfigSha256": str(d.get("robot_config_sha256", "")),
+		"customPolicyLoaded": bool(d.get("custom_policy_loaded", false)),
+		"customPolicyMeta": d.get("custom_policy_meta", {}),
+		"cameraMode": str(d.get("camera_mode", "orbit")),
+		"visualTier": str(d.get("visual_tier", "tier1")),
+		"tier1LoadedCount": int(d.get("tier1_loaded_count", 0)),
+		"qualityPreset": str(d.get("quality_preset", "medium")),
+		"explodedFactor": float(d.get("exploded_factor", 0.0)),
+		"sizingBoxVisible": bool(d.get("sizing_box_visible", false)),
+		"overlayFlags": d.get("overlay_flags", {}),
+		"buildModeActive": bool(d.get("build_mode_active", false)),
+		"buildItemCount": int(d.get("build_item_count", 0)),
+		"clearanceWarnings": d.get("clearance_warnings", []),
+		"activePreset": str(d.get("active_preset", "")),
+		"activeDrawer": str(d.get("active_drawer", "")),
+		"mobileTouchVisible": bool(d.get("mobile_touch_visible", false)),
+		"provenanceNotice": str(d.get("provenance_notice", PROVENANCE_NOTICE)),
+		"softContactSlotReady": bool(d.get("soft_contact_slot_ready", false)),
+	}
+
+
+func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
+	var result: Variant = null
+	match method_name:
+		"getDiagnostics", "getState":
+			result = get_diagnostics()
+		"applyPreset":
+			result = apply_preset(_arg_str(args, 0, ""))
+		"setWorld":
+			var wid := _arg_str(args, 0, "")
+			var seed_v := _arg_int(args, 1, -1)
+			result = set_world(wid, seed_v)
+		"setDividerVariant":
+			result = set_divider_variant(_arg_str(args, 0, "cad_1x1"))
+		"setWallThickness":
+			result = set_wall_thickness(_arg_float(args, 0, 1.0))
+		"setController":
+			result = set_controller(_arg_str(args, 0, "classical"))
+		"setExchangeMode":
+			result = set_exchange_mode(_arg_bool(args, 0, true))
+		"setMovablePlush":
+			result = set_movable_plush(_arg_bool(args, 0, true))
+		"applyRobotPatch":
+			var p_dict: Variant = _parse_dict_arg(args[0] if args.size() > 0 else {})
+			if p_dict == null:
+				result = {"ok": false, "error": "Robot patch must be a JSON object or Dictionary"}
+			else:
+				result = apply_robot_patch(p_dict as Dictionary)
+		"setCameraMode":
+			result = set_camera_mode(_arg_str(args, 0, "orbit"))
+		"setExplodedFactor":
+			result = set_exploded_factor(_arg_float(args, 0, 0.0))
+		"setSizingBoxVisible":
+			result = set_sizing_box_visible(_arg_bool(args, 0, false))
+		"setVisualTier":
+			result = set_visual_tier(_arg_str(args, 0, "tier1"))
+		"setQualityPreset":
+			result = set_quality_preset(_arg_str(args, 0, "medium"))
+		"setOverlayFlags":
+			var f_dict: Variant = _parse_dict_arg(args[0] if args.size() > 0 else {})
+			if f_dict == null:
+				result = {"ok": false, "error": "Overlay flags must be a JSON object or Dictionary"}
+			else:
+				result = set_overlay_flags(f_dict as Dictionary)
+		"setBuildMode":
+			result = set_build_mode(_arg_bool(args, 0, false))
+		"placeBuildItem":
+			result = place_build_item(
+				_arg_str(args, 0, "plush_guide"),
+				_arg_float(args, 1, 62.0),
+				_arg_float(args, 2, 16.5),
+				_arg_float(args, 3, 0.0)
+			)
+		"selectBuildKind":
+			result = set_build_kind(_arg_str(args, 0, "plush_guide"))
+		"rotateSelectedBuildItem":
+			result = rotate_selected_build_item(_arg_float(args, 0, 15.0))
+		"resizeSelectedBuildItem":
+			result = resize_selected_build_item(_arg_float(args, 0, 8.55), _arg_float(args, 1, 8.2))
+		"deleteSelectedBuildItem":
+			result = delete_selected_build_item()
+		"setPaused":
+			result = set_paused(_arg_bool(args, 0, false))
+		"setSimSpeed":
+			result = set_sim_speed(_arg_float(args, 0, 1.0))
+		"resetMatch":
+			result = reset_match()
+		"setActiveDrawer":
+			result = set_active_drawer(_arg_str(args, 0, ""))
+		"setTouchControlsForced":
+			var f_arg: Variant = args[0] if args.size() > 0 else null
+			result = set_touch_controls_forced(f_arg)
+		"importRlPolicyJson":
+			result = import_rl_policy_json(_arg_str(args, 0, ""))
+		"exportRobotConfigJson":
+			result = export_robot_config_json()
+		"exportSaveJson":
+			result = export_save_json()
+		"importSaveJson":
+			result = import_save_json(_arg_str(args, 0, ""))
+		"exportRunTelemetryJson":
+			result = export_run_telemetry_json()
+		"stepTicks":
+			result = step_headless_ticks(_arg_int(args, 0, 1))
+		_:
+			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}
+
+	_push_js_bridge_state()
+	return result
+
+
+func _register_web_js_bridge() -> void:
+	if _js_bridge_registered or not OS.has_feature("web"):
+		return
+	JavaScriptBridge.eval(WEB_BRIDGE_BOOTSTRAP_JS, true)
+	var dispatch_cb := JavaScriptBridge.create_callback(_on_js_bridge_dispatch)
+	# Store callback reference on self so Godot GC never collects it.
+	_js_callbacks.append(dispatch_cb)
+
+	var win := JavaScriptBridge.get_interface("window")
+	if win != null and win.__ARENA_SIM__ != null:
+		win.__ARENA_SIM__._dispatch = dispatch_cb
+		_js_bridge_registered = true
+
+
+func _on_js_bridge_dispatch(js_args: Array) -> void:
+	var method_name := str(js_args[0]) if js_args.size() > 0 else ""
+	var raw_args_json := str(js_args[1]) if js_args.size() > 1 else "[]"
+	var parsed_args: Array = []
+	var parsed: Variant = JSON.parse_string(raw_args_json)
+	if parsed is Array:
+		parsed_args = parsed
+
+	var result: Variant = invoke_bridge_method(method_name, parsed_args)
+	var result_json := JSON.stringify(_to_json_safe(result))
+
+	var win := JavaScriptBridge.get_interface("window")
+	var js_json := JavaScriptBridge.get_interface("JSON")
+	if win != null and win.__ARENA_SIM__ != null and js_json != null:
+		win.__ARENA_SIM__._lastResult = js_json.parse(result_json)
+
+
+func _push_js_bridge_state() -> void:
+	if not OS.has_feature("web"):
+		return
+	if not _js_bridge_registered:
+		_register_web_js_bridge()
+	var win := JavaScriptBridge.get_interface("window")
+	var js_json := JavaScriptBridge.get_interface("JSON")
+	if win == null or win.__ARENA_SIM__ == null or js_json == null:
+		return
+	var state_json := JSON.stringify(_to_json_safe(_build_js_bridge_state()))
+	win.__ARENA_SIM__._applyState(js_json.parse(state_json))
+
+
+static func _parse_dict_arg(raw: Variant) -> Variant:
+	if raw is Dictionary:
+		return (raw as Dictionary).duplicate(true)
+	if raw is String:
+		var parsed: Variant = JSON.parse_string(str(raw))
+		if parsed is Dictionary:
+			return parsed as Dictionary
+	return null
+
+
+static func _arg_str(args: Array, idx: int, fallback: String) -> String:
+	if idx < args.size() and args[idx] != null:
+		return str(args[idx])
+	return fallback
+
+
+static func _arg_int(args: Array, idx: int, fallback: int) -> int:
+	if idx < args.size() and args[idx] != null:
+		var v: Variant = args[idx]
+		if typeof(v) == TYPE_INT:
+			return int(v)
+		if typeof(v) == TYPE_FLOAT and is_finite(float(v)):
+			return int(roundf(float(v)))
+		if typeof(v) == TYPE_STRING and str(v).is_valid_float():
+			return int(roundf(float(str(v))))
+	return fallback
+
+
+static func _arg_float(args: Array, idx: int, fallback: float) -> float:
+	if idx < args.size() and args[idx] != null:
+		var v: Variant = args[idx]
+		if (typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT) and is_finite(float(v)):
+			return float(v)
+		if typeof(v) == TYPE_STRING and str(v).is_valid_float():
+			var f := float(str(v))
+			if is_finite(f):
+				return f
+	return fallback
+
+
+static func _arg_bool(args: Array, idx: int, fallback: bool) -> bool:
+	if idx < args.size() and args[idx] != null:
+		return bool(args[idx])
+	return fallback
+
+
+static func _is_finite_num(v: Variant) -> bool:
+	return (typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT) and is_finite(float(v))
+
+
+static func _to_json_safe(v: Variant) -> Variant:
+	if v is Vector3:
+		var vec := v as Vector3
+		return [vec.x, vec.y, vec.z]
+	if v is Vector2:
+		var vec2 := v as Vector2
+		return [vec2.x, vec2.y]
+	if v is PackedVector2Array:
+		var out_pv2: Array = []
+		for p in (v as PackedVector2Array):
+			out_pv2.append([p.x, p.y])
+		return out_pv2
+	if v is Color:
+		return (v as Color).to_html(true)
+	if v is Dictionary:
+		var out_d: Dictionary = {}
+		for k in (v as Dictionary).keys():
+			out_d[str(k)] = _to_json_safe((v as Dictionary)[k])
+		return out_d
+	if v is Array:
+		var out_a: Array = []
+		for item in (v as Array):
+			out_a.append(_to_json_safe(item))
+		return out_a
+	return v
