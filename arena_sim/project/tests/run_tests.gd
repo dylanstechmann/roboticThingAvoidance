@@ -15,10 +15,10 @@ func _initialize() -> void:
 
 func _process(_delta: float) -> bool:
 	if _suites_executed:
-		return true
+		return false
 	_suites_executed = true
 	_run_all_suites()
-	return true
+	return false
 
 
 func _run_all_suites() -> void:
@@ -54,7 +54,7 @@ func _run_all_suites() -> void:
 		harness.current_suite = file_name
 
 		var initial_children := root.get_children()
-		suite.run(harness)
+		await suite.run(harness)
 		_cleanup_spawned_nodes(initial_children)
 
 		total_passed += harness.assertions_passed

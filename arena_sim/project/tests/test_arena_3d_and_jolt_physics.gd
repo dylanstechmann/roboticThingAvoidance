@@ -1,0 +1,536 @@
+extends RefCounted
+
+
+func run(t: TestHarness) -> void:
+	_test_coordinate_mapping(t)
+	_test_asset_library_and_quality_manager(t)
+	_test_arena_builder_geometry_plush_humans_and_tires(t)
+	_test_arena_rebuild_zero_leaks_and_variants(t)
+	_test_robot_modular_rebuild_zero_leaks(t)
+	_test_exploded_assembly_and_sizing_box(t)
+	await _test_jolt_physics_drive_contacts_and_tire_exchange(t)
+	await _test_main_scene_loads(t)
+
+
+func _test_coordinate_mapping(t: TestHarness) -> void:
+	var c := ArenaBuilder.arena_in_to_world(48.0, 24.0, 0.0)
+	t.assert_near(c.x, 0.0, 1e-6, "center X maps to 0.0 m")
+	t.assert_near(c.y, 0.85, 1e-6, "surface Z=0 maps to y=0.85 m")
+	t.assert_near(c.z, 0.0, 1e-6, "center Y maps to 0.0 m")
+
+	var corner0 := ArenaBuilder.arena_in_to_world(0.0, 0.0, 0.0)
+	t.assert_near(corner0.x, -48.0 * 0.0254, 1e-6, "x=0 maps to -48 in in meters")
+	t.assert_near(corner0.z, 24.0 * 0.0254, 1e-6, "y=0 maps to +24 in along +Z")
+
+	var corner1 := ArenaBuilder.arena_in_to_world(96.0, 48.0, 4.0)
+	t.assert_near(corner1.x, 48.0 * 0.0254, 1e-6, "x=96 maps to +48 in in meters")
+	t.assert_near(corner1.y, 0.85 + 4.0 * 0.0254, 1e-6, "z_in=4 maps to +4 in above table")
+	t.assert_near(corner1.z, -24.0 * 0.0254, 1e-6, "y=48 maps to -24 in along -Z")
+
+	for sample in [Vector3(19.479, 39.0, 0.0), Vector3(7.0, 9.0, 1.5), Vector3(82.3, 14.2, 5.5)]:
+		var world_p := ArenaBuilder.arena_in_to_world(sample.x, sample.y, sample.z)
+		var back := ArenaBuilder.world_to_arena_in(world_p)
+		t.assert_near(back.x, sample.x, 1e-4, "round-trip x_in")
+		t.assert_near(back.y, sample.y, 1e-4, "round-trip y_in")
+		t.assert_near(back.z, sample.z, 1e-4, "round-trip z_in")
+
+
+func _test_asset_library_and_quality_manager(t: TestHarness) -> void:
+	var lib := AssetLibrary.new()
+	t.assert_eq(lib.get_visual_tier(), "tier1", "default visual tier is tier1")
+	t.assert_eq(lib.get_tier1_loaded_count(), 0, "0 tier1 glbs loaded prior to Task 7")
+
+	lib.set_visual_tier("tier0")
+	t.assert_eq(lib.get_visual_tier(), "tier0", "set_visual_tier toggles to tier0")
+	lib.set_visual_tier("tier1")
+	t.assert_eq(lib.get_visual_tier(), "tier1", "set_visual_tier toggles back to tier1")
+
+	var vis := lib.instantiate_visual("robot_chassis_square10", Vector3(0.254, 0.0286, 0.254), Color.DIM_GRAY)
+	t.assert_not_null(vis, "instantiate_visual gracefully renders Tier-0 fallback Node3D")
+	if vis != null:
+		t.assert_eq(_count_physics_nodes(vis), 0, "visual subtree contains zero physics/collision nodes")
+		vis.free()
+
+	var qm := QualityManager.new()
+	var def_preset := qm.detect_default_preset()
+	t.assert_contains(["low", "medium", "high"], def_preset, "detect_default_preset returns valid preset")
+	for preset in ["low", "medium", "high"]:
+		var res: Variant = qm.apply_preset(preset)
+		t.assert_true(res is Dictionary, "apply_preset returns Dictionary for %s" % preset)
+	qm.free()
+
+
+func _test_arena_builder_geometry_plush_humans_and_tires(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	t.assert_not_null(catalog, "catalog loads")
+	if catalog == null:
+		return
+
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100)
+	var layout := ArenaLayoutModel.from_world(world)
+	layout.add_item({"id": "H_test", "kind": "human_disc", "cx_in": 38.0, "cy_in": 24.0})
+
+	var arena := ArenaBuilder.new()
+	t.tree.root.add_child(arena)
+	t.assert_near(arena.get_arena_surface_y(), 0.85, 1e-6, "arena table surface y == 0.85 m")
+
+	arena.rebuild_arena(world, layout, true, true)
+
+	# Table, 4 outer walls, center divider, pit divider, 3 pit boxes, AprilTag post, start flag
+	t.assert_not_null(arena.get_table_body(), "table StaticBody3D exists")
+	var barriers := arena.get_barrier_bodies()
+	t.assert_eq(barriers.size(), 6, "4 outer walls + center divider + pit divider = 6 barrier bodies")
+	t.assert_eq(arena.get_pit_box_markers().size(), 3, "3 pit boxes created")
+	t.assert_true(arena.get_tag_post_nodes().size() >= 1, "AprilTag signpost created")
+	t.assert_not_null(arena.get_flag_post_node(), "start flag post created")
+	t.assert_eq(arena.get_human_bodies().size(), 1, "human disc collider created")
+
+	# Verify center divider exact metric coordinate
+	var cd_body: StaticBody3D = null
+	for b in barriers:
+		if b.name == "Barrier_center_divider":
+			cd_body = b
+			break
+	t.assert_not_null(cd_body, "Barrier_center_divider exists")
+	if cd_body != null:
+		var expected_cd := ArenaBuilder.arena_in_to_world(62.0, 24.0, 0.5)
+		t.assert_near(cd_body.position.x, expected_cd.x, 1e-4, "center divider X matches field-v10")
+		t.assert_near(cd_body.position.z, expected_cd.z, 1e-4, "center divider Z matches field-v10")
+
+	# Start flag toggle
+	arena.set_start_flag_up(false)
+	t.assert_false(arena.is_start_flag_up(), "start flag down")
+	arena.set_start_flag_up(true)
+	t.assert_true(arena.is_start_flag_up(), "start flag up")
+
+	# Movable plush RigidBody3D bodies (mass == 0.20 kg) at exact world obstacle coords
+	var plush := arena.get_plush_bodies()
+	t.assert_eq(plush.size(), world.obstacles.size(), "plush body count matches world obstacles")
+	if plush.size() > 0:
+		var p0 := plush[0]
+		t.assert_true(p0 is RigidBody3D, "plush obstacle is RigidBody3D")
+		t.assert_near(p0.mass, 0.20, 1e-5, "movable plush mass == 0.20 kg")
+		t.assert_false(p0.freeze, "movable_plush=true leaves RigidBody3D unfrozen")
+		var obs0: Dictionary = world.obstacles[0]
+		var exp_obs := ArenaBuilder.arena_in_to_world(float(obs0["cx_in"]), float(obs0["cy_in"]), 2.75)
+		t.assert_near(p0.position.x, exp_obs.x, 1e-3, "plush X matches obstacle cx_in")
+		t.assert_near(p0.position.z, exp_obs.z, 1e-3, "plush Z matches obstacle cy_in")
+
+	# Real RigidBody3D spare tires (zero welds)
+	var red_tire := arena.get_red_tire()
+	var blue_tire := arena.get_blue_tire()
+	t.assert_not_null(red_tire, "red spare tire spawned")
+	t.assert_not_null(blue_tire, "blue spare tire spawned")
+	if red_tire != null and blue_tire != null:
+		t.assert_true(red_tire is RigidBody3D, "red tire is RigidBody3D")
+		t.assert_true(blue_tire is RigidBody3D, "blue tire is RigidBody3D")
+		t.assert_near(red_tire.mass, 0.08, 1e-4, "red tire mass == 0.08 kg")
+		t.assert_near(blue_tire.mass, 0.08, 1e-4, "blue tire mass == 0.08 kg")
+		t.assert_true(red_tire.continuous_cd, "red tire has continuous_cd")
+		t.assert_true(blue_tire.continuous_cd, "blue tire has continuous_cd")
+		t.assert_eq(_count_nodes_of_type(arena, "Joint3D"), 0, "zero pickup welds (Joint3D) in arena")
+
+	# Switching movable_plush = false converts plush bodies to frozen/static rigid blockers
+	arena.rebuild_arena(world, layout, false, true)
+	var frozen_plush := arena.get_plush_bodies()
+	t.assert_eq(frozen_plush.size(), world.obstacles.size(), "frozen plush count matches")
+	for pb in frozen_plush:
+		t.assert_true(pb.freeze, "movable_plush=false freezes RigidBody3D")
+		t.assert_eq(pb.freeze_mode, RigidBody3D.FREEZE_MODE_STATIC, "frozen plush uses FREEZE_MODE_STATIC")
+
+	# physical_tires = false omits rigid tires
+	arena.rebuild_arena(world, layout, true, false)
+	t.assert_null(arena.get_red_tire(), "red tire null when physical_tires=false")
+	t.assert_null(arena.get_blue_tire(), "blue tire null when physical_tires=false")
+
+	t.tree.root.remove_child(arena)
+	arena.free()
+
+
+func _test_arena_rebuild_zero_leaks_and_variants(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	var arena := ArenaBuilder.new()
+	t.tree.root.add_child(arena)
+
+	var variant_world := RulesetWorld.build(catalog, "world-cw-line-sq-adv-align", "v3_1x2_on_edge_actual", 0.75, 105)
+	var variant_layout := ArenaLayoutModel.from_world(variant_world)
+	arena.rebuild_arena(variant_world, variant_layout, true, true)
+
+	var cd_body: StaticBody3D = null
+	for b in arena.get_barrier_bodies():
+		if b.name == "Barrier_center_divider":
+			cd_body = b
+			break
+	t.assert_not_null(cd_body, "v3_1x2_on_edge_actual Barrier_center_divider exists")
+	if cd_body != null:
+		var cs := cd_body.get_child(0) as CollisionShape3D
+		var box := cs.shape as BoxShape3D
+		t.assert_near(box.size.z, 0.75 * 0.0254, 1e-5, "center divider width matches 0.75 in")
+		t.assert_near(box.size.y, 1.5 * 0.0254, 1e-5, "center divider height matches 1.5 in")
+
+	# QualityManager integration with ArenaBuilder
+	var qm := QualityManager.new()
+	t.tree.root.add_child(qm)
+	qm.apply_preset("low", null, null, arena)
+	t.assert_false(arena.get_sun_light().shadow_enabled, "low preset disables sun shadows on arena")
+	var bench := arena.find_child("Detail_LabWorkbench", true, false) as Node3D
+	t.assert_not_null(bench, "Detail_LabWorkbench detail prop exists")
+	if bench != null:
+		t.assert_false(bench.visible, "low preset hides quality_detail_prop nodes")
+	qm.apply_preset("high", null, null, arena)
+	t.assert_true(arena.get_sun_light().shadow_enabled, "high preset enables sun shadows on arena")
+	if bench != null:
+		t.assert_true(bench.visible, "high preset shows quality_detail_prop nodes")
+
+	# Tier-0 vs Tier-1 rebuild preserves collider count identically and leaks zero nodes
+	var col_before := _count_nodes_of_type(arena, "CollisionShape3D")
+	arena.set_visual_tier("tier0")
+	var col_t0 := _count_nodes_of_type(arena, "CollisionShape3D")
+	arena.set_visual_tier("tier1")
+	var col_t1 := _count_nodes_of_type(arena, "CollisionShape3D")
+	t.assert_eq(col_t0, col_before, "tier0 preserves Jolt CollisionShape3D count")
+	t.assert_eq(col_t1, col_before, "tier1 preserves Jolt CollisionShape3D count")
+
+	t.tree.root.remove_child(qm)
+	qm.free()
+	t.tree.root.remove_child(arena)
+	arena.free()
+	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	t.assert_eq(int(end_orphans), int(base_orphans), "zero orphan nodes leaked across arena rebuilds and quality sweeps")
+
+
+func _test_robot_modular_rebuild_zero_leaks(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+
+	var robot := RobotRig3D.new()
+	t.tree.root.add_child(robot)
+	var spawn := Vector3(19.479, 39.0, 0.0)
+	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+
+	var configs := [
+		{"chassis_id": "square_10in", "mechanism_id": "fork_and_54mm_gate"},
+		{"chassis_id": "round_10in", "mechanism_id": "fork_and_54mm_gate"},
+		{"chassis_id": "round_10in", "mechanism_id": "compliant_roller_scoop"},
+		{"chassis_id": "square_10in", "mechanism_id": "none_race_only"},
+		{"chassis_id": "square_10in", "mechanism_id": "fork_and_54mm_gate"},
+	]
+
+	for patch in configs:
+		var cfg := RobotConfig.default_config(catalog)
+		var res := cfg.apply_patch(patch)
+		t.assert_true(bool(res.get("ok", false)), "patch %s valid" % str(patch))
+		robot.rebuild_from_config(cfg, spawn, 0.85)
+
+		t.assert_near(robot.mass, cfg.get_total_mass_kg(), 1e-4, "Jolt mass matches config for %s" % str(patch))
+		var shapes := robot.get_chassis_collision_shapes()
+		t.assert_gt(shapes.size(), 0, "chassis has collision shapes")
+		if cfg.chassis_shape == "round":
+			var has_cyl := false
+			for cs in shapes:
+				if cs.shape is CylinderShape3D:
+					has_cyl = true
+			t.assert_true(has_cyl, "round_10in creates CylinderShape3D collider")
+		else:
+			var has_box := false
+			for cs in shapes:
+				if cs.shape is BoxShape3D:
+					has_box = true
+			t.assert_true(has_box, "square_10in creates BoxShape3D collider")
+
+		var parts := robot.get_part_nodes()
+		if cfg.mechanism_id == "fork_and_54mm_gate":
+			t.assert_true(parts.has("gate"), "fork_and_54mm_gate has gate node")
+			t.assert_true(parts.has("forks"), "fork_and_54mm_gate has forks node")
+		elif cfg.mechanism_id == "compliant_roller_scoop":
+			t.assert_true(parts.has("roller_scoop"), "compliant_roller_scoop has roller_scoop node")
+			t.assert_false(parts.has("gate"), "compliant_roller_scoop has no 54mm gate node")
+		else:
+			t.assert_false(parts.has("forks"), "none_race_only has no forks node")
+			t.assert_false(parts.has("gate"), "none_race_only has no gate node")
+			t.assert_false(parts.has("roller_scoop"), "none_race_only has no roller_scoop node")
+
+	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	t.assert_eq(int(end_orphans), int(base_orphans), "zero orphan nodes leaked across modular rebuilds")
+
+	# Onboard camera anchor at +4.5 in forward
+	var cam_anchor := robot.get_onboard_camera_anchor()
+	t.assert_not_null(cam_anchor, "onboard camera anchor exists")
+	if cam_anchor != null:
+		t.assert_near(cam_anchor.position.x, 4.5 * 0.0254, 1e-4, "onboard cam at +4.5 in forward")
+
+	# EKF ghost & drive command snapshot sanity
+	robot.update_ekf_ghost(Vector3(25.0, 15.0, PI * 0.5), true)
+	robot.apply_drive_command(0.5, 0.2, 0.010, 0.75, 0.5)
+	var snap := robot.get_state_snapshot()
+	t.assert_true(snap.has("pose_in"), "snapshot has pose_in")
+	t.assert_true(snap.has("wall_contact"), "snapshot has wall_contact")
+	t.assert_true(snap.has("vehicle_contact"), "snapshot has vehicle_contact")
+	t.assert_true(snap.has("human_contact"), "snapshot has human_contact")
+	t.assert_true(snap.has("red_tire_contact"), "snapshot has red_tire_contact")
+	t.assert_true(snap.has("blue_tire_contact"), "snapshot has blue_tire_contact")
+	t.assert_gt(float(snap.get("gate_open", 0.0)), 0.5, "gate_open advances continuously")
+	t.assert_lt(float(snap.get("lift_height_m", 1.0)), 0.045, "lift_height_m lowers continuously")
+
+	t.tree.root.remove_child(robot)
+	robot.free()
+
+
+func _test_exploded_assembly_and_sizing_box(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var cfg := RobotConfig.default_config(catalog)
+	var robot := RobotRig3D.new()
+	t.tree.root.add_child(robot)
+	robot.rebuild_from_config(cfg, Vector3(19.479, 39.0, 0.0), 0.85)
+
+	var key_parts := ["deck", "motor_left", "wheel_left", "mast", "forks", "gate"]
+	var zero_positions := {}
+	var parts := robot.get_part_nodes()
+	for pname in key_parts:
+		t.assert_true(parts.has(pname), "part '%s' exists" % pname)
+		if parts.has(pname):
+			zero_positions[pname] = (parts[pname] as Node3D).position
+
+	robot.set_exploded_factor(1.0)
+	parts = robot.get_part_nodes()
+	for pname in key_parts:
+		if parts.has(pname) and zero_positions.has(pname):
+			var moved_dist := ((parts[pname] as Node3D).position as Vector3).distance_to(zero_positions[pname] as Vector3)
+			t.assert_gt(moved_dist, 0.015, "exploded factor 1.0 separates part '%s'" % pname)
+
+	robot.set_exploded_factor(0.0)
+	parts = robot.get_part_nodes()
+	for pname in key_parts:
+		if parts.has(pname) and zero_positions.has(pname):
+			var restore_dist := ((parts[pname] as Node3D).position as Vector3).distance_to(zero_positions[pname] as Vector3)
+			t.assert_near(restore_dist, 0.0, 1e-6, "exploded factor 0.0 restores zero-datum for '%s'" % pname)
+
+	# 10 in (0.254 m) sizing box toggle
+	robot.set_sizing_box_visible(true)
+	t.assert_true(robot.is_sizing_box_visible(), "sizing box visible when toggled true")
+	var sbox := robot.get_node_or_null("SizingBox") as Node3D
+	t.assert_not_null(sbox, "SizingBox node exists")
+	if sbox != null:
+		t.assert_true(sbox.visible, "SizingBox node visible")
+		var sz: Vector3 = sbox.get_meta("sizing_box_m", Vector3.ZERO)
+		t.assert_near(sz.x, 0.254, 1e-5, "sizing box X == 0.254 m")
+		t.assert_near(sz.y, 0.254, 1e-5, "sizing box Y == 0.254 m")
+		t.assert_near(sz.z, 0.254, 1e-5, "sizing box Z == 0.254 m")
+	robot.set_sizing_box_visible(false)
+	t.assert_false(robot.is_sizing_box_visible(), "sizing box hidden when toggled false")
+
+	t.tree.root.remove_child(robot)
+	robot.free()
+
+
+func _test_jolt_physics_drive_contacts_and_tire_exchange(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100)
+	var layout := ArenaLayoutModel.from_world(world)
+	layout.add_item({"id": "H_drive_test", "kind": "human_disc", "cx_in": 40.0, "cy_in": 39.0})
+
+	var arena := ArenaBuilder.new()
+	t.tree.root.add_child(arena)
+	arena.rebuild_arena(world, layout, true, true)
+
+	var cfg := RobotConfig.default_config(catalog)
+	var robot := RobotRig3D.new()
+	t.tree.root.add_child(robot)
+	robot.set_arena_refs(arena)
+	var start_pose := Vector3(19.479, 39.0, 0.0)
+	robot.rebuild_from_config(cfg, start_pose, arena.get_arena_surface_y())
+	arena.seat_red_tire_on_robot(robot)
+
+	var dt := 1.0 / 120.0
+	# 1. Settle and drive forward carrying red tire on forks (zero weld)
+	for _i in range(10):
+		robot.apply_drive_command(0.0, 0.0, 0.045, 0.0, dt)
+		await t.tree.physics_frame
+	var s_init := robot.get_state_snapshot()
+	t.assert_true(bool(s_init.get("red_tire_contact", false)), "red tire rests in contact with forks")
+	t.assert_true(bool(s_init.get("red_tire_carried", false)), "red tire carried at start")
+	t.assert_lt(float(s_init.get("tilt_deg", 99.0)), 3.0, "robot sits level on table")
+
+	for _i in range(60):
+		robot.apply_drive_command(0.8, 0.0, 0.045, 0.0, dt)
+		await t.tree.physics_frame
+	var s_drive := robot.get_state_snapshot()
+	var pose_drive: Vector3 = s_drive.get("pose_in", Vector3.ZERO)
+	t.assert_gt(pose_drive.x, start_pose.x + 2.0, "Jolt wheel forces drive robot forward")
+	t.assert_true(bool(s_drive.get("red_tire_carried", false)), "red tire stays carried during drive without weld")
+
+	# 2. Lower lift, open continuous 54 mm gate, and reverse -> red tire left on floor
+	for _i in range(80):
+		robot.apply_drive_command(0.0, 0.0, 0.0, 1.0, dt)
+		await t.tree.physics_frame
+	for _i in range(60):
+		robot.apply_drive_command(-0.6, 0.0, 0.0, 1.0, dt)
+		await t.tree.physics_frame
+	var s_drop := robot.get_state_snapshot()
+	t.assert_false(bool(s_drop.get("red_tire_carried", true)), "red tire released after gate open + lower + back-off")
+	t.assert_lt(float(s_drop.get("red_tire_height_m", 1.0)), 0.020, "dropped red tire rests on arena surface")
+
+	# 3. Blue tire acquisition from pit rails (zero weld)
+	var box := world.get_pit_box(world.assigned_box)
+	var blue_pos := Vector2(float(box["x0"]) + 4.5, 0.5 * (float(box["y0"]) + float(box["y1"])) - 2.0)
+	var approach_pose := Vector3(blue_pos.x + 6.5, blue_pos.y, PI)
+	robot.rebuild_from_config(cfg, approach_pose, arena.get_arena_surface_y())
+	for _i in range(5):
+		robot.apply_drive_command(0.0, 0.0, 0.004, 1.0, dt)
+		await t.tree.physics_frame
+	# Drive onto blue tire on rails with forks at 4 mm and gate open
+	for _i in range(85):
+		var cur_snap := robot.get_state_snapshot()
+		if bool(cur_snap.get("blue_tire_in_intake", false)):
+			break
+		robot.apply_drive_command(0.45, 0.0, 0.004, 1.0, dt)
+		await t.tree.physics_frame
+	for _i in range(55):
+		robot.apply_drive_command(0.0, 0.0, 0.004, 0.0, dt)
+		await t.tree.physics_frame
+	for _i in range(65):
+		robot.apply_drive_command(0.0, 0.0, 0.050, 0.0, dt)
+		await t.tree.physics_frame
+	var s_blue := robot.get_state_snapshot()
+	t.assert_true(bool(s_blue.get("blue_tire_contact", false)), "blue tire in physical contact with forks/gate")
+	t.assert_true(bool(s_blue.get("blue_tire_carried", false)), "blue tire physically lifted & carried")
+	t.assert_gt(float(s_blue.get("blue_tire_height_m", 0.0)), 0.030, "blue tire lifted clear of rails")
+	t.assert_eq(int(s_blue.get("blue_tire_source_box", 0)), world.assigned_box, "blue tire source box recorded")
+
+	# 4. Human contact flag check
+	robot.rebuild_from_config(cfg, Vector3(31.0, 39.0, 0.0), arena.get_arena_surface_y())
+	var saw_human := false
+	for _i in range(90):
+		robot.apply_drive_command(0.7, 0.0, 0.045, 0.0, dt)
+		await t.tree.physics_frame
+		if bool(robot.get_state_snapshot().get("human_contact", false)):
+			saw_human = true
+			break
+	t.assert_true(saw_human, "contacting 10 in human disc sets human_contact == true")
+
+	# 5. Wall contact flag check (pit divider / north wall)
+	robot.rebuild_from_config(cfg, Vector3(19.0, 41.5, PI * 0.5), arena.get_arena_surface_y())
+	var saw_wall := false
+	for _i in range(70):
+		robot.apply_drive_command(0.8, 0.0, 0.045, 0.0, dt)
+		await t.tree.physics_frame
+		if bool(robot.get_state_snapshot().get("wall_contact", false)):
+			saw_wall = true
+			break
+	t.assert_true(saw_wall, "contacting arena wall sets wall_contact == true")
+
+	# 6. Movable plush vs frozen plush physical interaction
+	var plush_list := arena.get_plush_bodies()
+	if not plush_list.is_empty():
+		var obs0: Dictionary = world.obstacles[0]
+		var target_plush := plush_list[0]
+		var p_before := target_plush.global_position
+		robot.rebuild_from_config(cfg, Vector3(float(obs0["cx_in"]) - 9.5, float(obs0["cy_in"]), 0.0), arena.get_arena_surface_y())
+		var saw_plush := false
+		for _i in range(80):
+			robot.apply_drive_command(0.9, 0.0, 0.045, 0.0, dt)
+			await t.tree.physics_frame
+			if bool(robot.get_state_snapshot().get("vehicle_contact", false)):
+				saw_plush = true
+		t.assert_true(saw_plush, "hitting movable plush sets vehicle_contact == true")
+		t.assert_gt(target_plush.global_position.distance_to(p_before), 0.005, "movable_plush=true physically displaces plush")
+
+		# Frozen plush resists displacement
+		arena.rebuild_arena(world, layout, false, false)
+		var frozen_plush := arena.get_plush_bodies()[0]
+		var fp_before := frozen_plush.global_position
+		robot.rebuild_from_config(cfg, Vector3(float(obs0["cx_in"]) - 9.5, float(obs0["cy_in"]), 0.0), arena.get_arena_surface_y())
+		var saw_frozen := false
+		for _i in range(80):
+			robot.apply_drive_command(0.9, 0.0, 0.045, 0.0, dt)
+			await t.tree.physics_frame
+			if bool(robot.get_state_snapshot().get("vehicle_contact", false)):
+				saw_frozen = true
+		t.assert_true(saw_frozen, "hitting frozen plush sets vehicle_contact == true")
+		t.assert_lt(frozen_plush.global_position.distance_to(fp_before), 0.001, "movable_plush=false keeps plush stationary")
+
+	# 7. compliant_roller_scoop & none_race_only Jolt drive sanity
+	var scoop_cfg := RobotConfig.default_config(catalog)
+	scoop_cfg.apply_patch({"chassis_id": "round_10in", "mechanism_id": "compliant_roller_scoop"})
+	arena.rebuild_arena(world, layout, true, true)
+	robot.rebuild_from_config(scoop_cfg, start_pose, arena.get_arena_surface_y())
+	arena.seat_red_tire_on_robot(robot)
+	for _i in range(40):
+		robot.apply_drive_command(0.7, 0.2, 0.045, 0.0, dt)
+		await t.tree.physics_frame
+	var s_scoop := robot.get_state_snapshot()
+	t.assert_true(bool(s_scoop.get("red_tire_carried", false)), "compliant_roller_scoop retains red tire while driving")
+
+	var race_cfg := RobotConfig.default_config(catalog)
+	race_cfg.apply_patch({"mechanism_id": "none_race_only"})
+	robot.rebuild_from_config(race_cfg, start_pose, arena.get_arena_surface_y())
+	for _i in range(25):
+		robot.apply_drive_command(0.8, 0.0, 0.045, 1.0, dt)
+		await t.tree.physics_frame
+	var s_race := robot.get_state_snapshot()
+	t.assert_near(float(s_race.get("lift_height_m", 9.0)), 0.0, 1e-5, "none_race_only keeps lift_height_m == 0.0")
+	t.assert_gt(float((s_race["pose_in"] as Vector3).x), start_pose.x + 0.3, "none_race_only drives cleanly")
+
+	t.tree.root.remove_child(robot)
+	robot.free()
+	t.tree.root.remove_child(arena)
+	arena.free()
+
+
+func _test_main_scene_loads(t: TestHarness) -> void:
+	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	t.assert_not_null(packed, "scenes/main.tscn loads cleanly")
+	if packed != null:
+		var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+		var inst := packed.instantiate()
+		t.assert_not_null(inst, "scenes/main.tscn instantiates")
+		if inst != null:
+			t.tree.root.add_child(inst)
+			for _i in range(6):
+				await t.tree.physics_frame
+			var arena_node := inst.get_node_or_null("ArenaBuilder") as ArenaBuilder
+			var robot_node := inst.get_node_or_null("RobotRig3D") as RobotRig3D
+			var qm_node := inst.get_node_or_null("QualityManager") as QualityManager
+			t.assert_not_null(arena_node, "main.tscn contains ArenaBuilder")
+			t.assert_not_null(robot_node, "main.tscn contains RobotRig3D")
+			t.assert_not_null(qm_node, "main.tscn contains QualityManager")
+			if robot_node != null:
+				var snap := robot_node.get_state_snapshot()
+				t.assert_true(bool(snap.get("red_tire_carried", false)), "main.tscn robot starts carrying red tire on forks")
+				t.assert_lt(float(snap.get("tilt_deg", 99.0)), 3.0, "main.tscn robot settles flat on table")
+			t.tree.root.remove_child(inst)
+			inst.free()
+			var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+			t.assert_eq(int(end_orphans), int(base_orphans), "main.tscn cleanup leaks zero orphan nodes")
+
+
+func _count_physics_nodes(root_node: Node) -> int:
+	var count := 0
+	var stack: Array[Node] = [root_node]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur is CollisionShape3D or cur is CollisionPolygon3D or cur is PhysicsBody3D or cur is Area3D:
+			count += 1
+		for ch in cur.get_children():
+			stack.append(ch)
+	return count
+
+
+func _count_nodes_of_type(root_node: Node, type_name: String) -> int:
+	var count := 0
+	var stack: Array[Node] = [root_node]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur.is_class(type_name):
+			count += 1
+		for ch in cur.get_children():
+			stack.append(ch)
+	return count

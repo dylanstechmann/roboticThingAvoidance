@@ -1,0 +1,1105 @@
+class_name ArenaBuilder
+extends Node3D
+
+const IN_TO_M := 0.0254
+const M_TO_IN := 1.0 / 0.0254
+const ARENA_SURFACE_Y := 0.85
+const BOARD_LENGTH_IN := 96.0
+const BOARD_WIDTH_IN := 48.0
+const BOARD_HALF_X_IN := 48.0
+const BOARD_HALF_Y_IN := 24.0
+const BOARD_THICKNESS_M := 0.0254
+
+const LAYER_WORLD := 1
+const LAYER_BARRIER := 2
+const LAYER_ROBOT := 4
+const LAYER_MECHANISM := 8
+const LAYER_PLUSH := 16
+const LAYER_HUMAN := 32
+const LAYER_TIRE := 64
+
+const TIRE_OD_M := 0.06818
+const TIRE_RADIUS_M := 0.03409
+const TIRE_THICKNESS_M := 0.0276
+const TIRE_MASS_KG := 0.08
+const PLUSH_MASS_KG := 0.20
+
+const RAIL_HEIGHT_M := 0.014
+const RAIL_HALF_SPAN_M := 0.026
+const RAIL_LENGTH_M := 0.11
+const RAIL_WIDTH_M := 0.006
+
+@export var auto_build_on_ready: bool = false
+
+var asset_library: AssetLibrary = AssetLibrary.new()
+
+var _current_world: RulesetWorld = null
+var _current_layout: ArenaLayoutModel = null
+var _movable_plush: bool = true
+var _physical_tires: bool = true
+var _flag_up: bool = false
+
+var _world_env: WorldEnvironment = null
+var _sun_light: DirectionalLight3D = null
+var _table_body: StaticBody3D = null
+var _barrier_bodies: Array[StaticBody3D] = []
+var _plush_bodies: Array[RigidBody3D] = []
+var _human_bodies: Array[StaticBody3D] = []
+var _pit_rail_bodies: Array[StaticBody3D] = []
+var _pit_box_markers: Dictionary = {}
+var _tag_post_nodes: Array[Node3D] = []
+var _flag_post_node: Node3D = null
+var _flag_arm_node: Node3D = null
+var _red_tire: RigidBody3D = null
+var _blue_tire: RigidBody3D = null
+var _blue_tire_source_box: int = 1
+
+var _mat_cache: Dictionary = {}
+
+
+func _ready() -> void:
+	if auto_build_on_ready and _table_body == null:
+		var catalog := ArenaCatalog.load_default()
+		if catalog != null:
+			var world := RulesetWorld.build(catalog, catalog.get_default_world_id())
+			var layout := ArenaLayoutModel.from_world(world)
+			rebuild_arena(world, layout, true, true)
+
+
+static func arena_in_to_world(
+	x_in: float,
+	y_in: float,
+	z_in: float = 0.0,
+	surface_y: float = ARENA_SURFACE_Y
+) -> Vector3:
+	return Vector3(
+		(x_in - BOARD_HALF_X_IN) * IN_TO_M,
+		surface_y + z_in * IN_TO_M,
+		-(y_in - BOARD_HALF_Y_IN) * IN_TO_M
+	)
+
+
+static func world_to_arena_in(
+	world_pos: Vector3,
+	surface_y: float = ARENA_SURFACE_Y
+) -> Vector3:
+	return Vector3(
+		world_pos.x * M_TO_IN + BOARD_HALF_X_IN,
+		-world_pos.z * M_TO_IN + BOARD_HALF_Y_IN,
+		(world_pos.y - surface_y) * M_TO_IN
+	)
+
+
+func set_asset_library(lib: AssetLibrary) -> void:
+	asset_library = lib if lib != null else AssetLibrary.new()
+
+
+func get_asset_library() -> AssetLibrary:
+	return asset_library
+
+
+func set_visual_tier(tier: String) -> void:
+	if asset_library == null:
+		asset_library = AssetLibrary.new()
+	asset_library.set_visual_tier(tier)
+	if _current_world != null and _current_layout != null:
+		rebuild_arena(_current_world, _current_layout, _movable_plush, _physical_tires)
+
+
+func get_arena_surface_y() -> float:
+	return ARENA_SURFACE_Y
+
+
+func get_plush_bodies() -> Array[RigidBody3D]:
+	return _plush_bodies.duplicate()
+
+
+func get_red_tire() -> RigidBody3D:
+	return _red_tire
+
+
+func get_blue_tire() -> RigidBody3D:
+	return _blue_tire
+
+
+func get_blue_tire_source_box() -> int:
+	return _blue_tire_source_box
+
+
+func get_table_body() -> StaticBody3D:
+	return _table_body
+
+
+func get_barrier_bodies() -> Array[StaticBody3D]:
+	return _barrier_bodies.duplicate()
+
+
+func get_human_bodies() -> Array[StaticBody3D]:
+	return _human_bodies.duplicate()
+
+
+func get_pit_rail_bodies() -> Array[StaticBody3D]:
+	return _pit_rail_bodies.duplicate()
+
+
+func get_pit_box_markers() -> Dictionary:
+	return _pit_box_markers.duplicate()
+
+
+func get_tag_post_nodes() -> Array[Node3D]:
+	return _tag_post_nodes.duplicate()
+
+
+func get_flag_post_node() -> Node3D:
+	return _flag_post_node
+
+
+func get_world_environment() -> WorldEnvironment:
+	return _world_env
+
+
+func get_sun_light() -> DirectionalLight3D:
+	return _sun_light
+
+
+func get_workshop_bounds() -> Dictionary:
+	return {
+		"min_x": -4.6,
+		"max_x": 4.6,
+		"min_z": -3.4,
+		"max_z": 3.4,
+		"floor_y": 0.0,
+		"ceiling_y": 3.4,
+		"table_half_x": 0.5 * BOARD_LENGTH_IN * IN_TO_M,
+		"table_half_z": 0.5 * BOARD_WIDTH_IN * IN_TO_M,
+		"table_top_y": ARENA_SURFACE_Y,
+	}
+
+
+func set_start_flag_up(up: bool) -> void:
+	_flag_up = up
+	if _flag_arm_node != null and is_instance_valid(_flag_arm_node):
+		_flag_arm_node.rotation = Vector3(0.0, 0.0, 0.22 if _flag_up else -PI * 0.46)
+
+
+func is_start_flag_up() -> bool:
+	return _flag_up
+
+
+func set_movable_plush(movable: bool) -> void:
+	_movable_plush = movable
+	for pb in _plush_bodies:
+		if is_instance_valid(pb):
+			pb.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
+			pb.freeze = not movable
+			if movable:
+				pb.sleeping = false
+
+
+func seat_red_tire_on_robot(robot: RobotRig3D) -> void:
+	if _red_tire == null or not is_instance_valid(_red_tire) or robot == null or not is_instance_valid(robot):
+		return
+	var target_xf := Transform3D.IDENTITY
+	if robot.has_pickup():
+		target_xf = robot.get_tire_pocket_transform()
+	else:
+		var stage_pos := arena_in_to_world(6.0, 40.0, TIRE_THICKNESS_M * 0.5 * M_TO_IN)
+		target_xf = Transform3D(Basis.IDENTITY, stage_pos)
+	_red_tire.linear_velocity = Vector3.ZERO
+	_red_tire.angular_velocity = Vector3.ZERO
+	if _red_tire.is_inside_tree() and robot.is_inside_tree():
+		_red_tire.global_transform = target_xf
+		PhysicsServer3D.body_set_state(_red_tire.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, target_xf)
+		PhysicsServer3D.body_set_state(_red_tire.get_rid(), PhysicsServer3D.BODY_STATE_LINEAR_VELOCITY, Vector3.ZERO)
+		PhysicsServer3D.body_set_state(_red_tire.get_rid(), PhysicsServer3D.BODY_STATE_ANGULAR_VELOCITY, Vector3.ZERO)
+	else:
+		_red_tire.transform = target_xf
+
+
+func rebuild_arena(
+	world: RulesetWorld,
+	layout: ArenaLayoutModel,
+	movable_plush: bool,
+	physical_tires: bool
+) -> void:
+	_clear_arena()
+
+	if world == null:
+		var catalog := ArenaCatalog.load_default()
+		if catalog != null:
+			world = RulesetWorld.build(catalog, catalog.get_default_world_id())
+	if layout == null and world != null:
+		layout = ArenaLayoutModel.from_world(world)
+
+	_current_world = world
+	_current_layout = layout
+	_movable_plush = movable_plush
+	_physical_tires = physical_tires
+	if asset_library == null:
+		asset_library = AssetLibrary.new()
+
+	_build_environment_and_lighting()
+	_build_workshop_room()
+	_build_table_and_surface(world)
+
+	if world != null:
+		_build_barriers(world)
+		_build_pit_boxes_and_rails(world, layout)
+	if world != null or layout != null:
+		_build_tags_and_flag(world, layout)
+	if layout != null:
+		_build_plush_obstacles(layout, movable_plush)
+		_build_human_discs(layout)
+	if physical_tires and world != null:
+		_build_physical_tires(world)
+
+	set_start_flag_up(_flag_up)
+
+
+func _clear_arena() -> void:
+	_barrier_bodies.clear()
+	_plush_bodies.clear()
+	_human_bodies.clear()
+	_pit_rail_bodies.clear()
+	_pit_box_markers.clear()
+	_tag_post_nodes.clear()
+	_mat_cache.clear()
+	_world_env = null
+	_sun_light = null
+	_table_body = null
+	_flag_post_node = null
+	_flag_arm_node = null
+	_red_tire = null
+	_blue_tire = null
+
+	for ch in get_children():
+		remove_child(ch)
+		ch.free()
+
+
+func _build_environment_and_lighting() -> void:
+	_world_env = WorldEnvironment.new()
+	_world_env.name = "WorldEnvironment"
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color.html("#1a2028")
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.62, 0.66, 0.72)
+	env.ambient_light_energy = 0.65
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure = 1.06
+	env.glow_enabled = true
+	env.glow_intensity = 0.25
+	env.ssao_enabled = false
+	env.sdfgi_enabled = false
+	_world_env.environment = env
+	add_child(_world_env)
+
+	_sun_light = DirectionalLight3D.new()
+	_sun_light.name = "WorkshopKeyLight"
+	_sun_light.light_color = Color(1.0, 0.97, 0.92)
+	_sun_light.light_energy = 1.35
+	_sun_light.rotation_degrees = Vector3(-56.0, 28.0, 0.0)
+	_sun_light.shadow_enabled = true
+	_sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	_sun_light.directional_shadow_max_distance = 18.0
+	_sun_light.shadow_bias = 0.03
+	add_child(_sun_light)
+
+	for lx in [-0.9, 0.9]:
+		var bay_light := OmniLight3D.new()
+		bay_light.name = "ShopBayLight_%s" % ("W" if lx < 0.0 else "E")
+		bay_light.position = Vector3(lx, 2.75, 0.0)
+		bay_light.light_color = Color(0.96, 0.98, 1.0)
+		bay_light.light_energy = 1.15
+		bay_light.omni_range = 7.5
+		bay_light.shadow_enabled = false
+		bay_light.set_meta("high_tier_shadow", true)
+		add_child(bay_light)
+
+
+func _build_workshop_room() -> void:
+	var room := Node3D.new()
+	room.name = "WorkshopRoom"
+	add_child(room)
+
+	# Lab concrete floor (top face at y = 0.0)
+	var floor_body := StaticBody3D.new()
+	floor_body.name = "WorkshopFloor"
+	floor_body.collision_layer = LAYER_WORLD
+	floor_body.collision_mask = 0
+	var f_cs := CollisionShape3D.new()
+	var f_box := BoxShape3D.new()
+	f_box.size = Vector3(10.0, 0.2, 8.0)
+	f_cs.shape = f_box
+	f_cs.position = Vector3(0.0, -0.1, 0.0)
+	floor_body.add_child(f_cs)
+	var f_vis := _make_box_mesh(Vector3(10.0, 0.2, 8.0), Color.html("#3d444d"), 0.85, 0.04)
+	f_vis.position = Vector3(0.0, -0.1, 0.0)
+	floor_body.add_child(f_vis)
+	room.add_child(floor_body)
+
+	# 4 perimeter workshop walls
+	var wall_specs := [
+		["Wall_North", Vector3(0.0, 1.7, -3.7), Vector3(10.0, 3.4, 0.2)],
+		["Wall_South", Vector3(0.0, 1.7, 3.7), Vector3(10.0, 3.4, 0.2)],
+		["Wall_West", Vector3(-4.9, 1.7, 0.0), Vector3(0.2, 3.4, 7.6)],
+		["Wall_East", Vector3(4.9, 1.7, 0.0), Vector3(0.2, 3.4, 7.6)],
+	]
+	for spec in wall_specs:
+		var wb := StaticBody3D.new()
+		wb.name = str(spec[0])
+		wb.collision_layer = LAYER_WORLD
+		wb.collision_mask = 0
+		wb.position = spec[1]
+		var wcs := CollisionShape3D.new()
+		var wbox := BoxShape3D.new()
+		wbox.size = spec[2]
+		wcs.shape = wbox
+		wb.add_child(wcs)
+		var wvis := _make_box_mesh(spec[2], Color.html("#b6bec7"), 0.88, 0.02)
+		wb.add_child(wvis)
+		room.add_child(wb)
+
+	# Ceiling & overhead shop light bars
+	var ceil_vis := _make_box_mesh(Vector3(10.0, 0.12, 8.0), Color.html("#9aa3ad"), 0.9, 0.02)
+	ceil_vis.position = Vector3(0.0, 3.46, 0.0)
+	room.add_child(ceil_vis)
+
+	for lx in [-0.9, 0.9]:
+		var fixture := _make_box_mesh(Vector3(1.1, 0.04, 0.24), Color.html("#eef5ff"), 0.2, 0.1, Color(0.9, 0.95, 1.0), 1.4)
+		fixture.position = Vector3(lx, 3.36, 0.0)
+		fixture.add_to_group("quality_detail_prop")
+		room.add_child(fixture)
+
+	# Workshop detail props (tool chest & bench along north lab wall)
+	var workbench := StaticBody3D.new()
+	workbench.name = "Detail_LabWorkbench"
+	workbench.collision_layer = LAYER_WORLD
+	workbench.collision_mask = 0
+	workbench.position = Vector3(0.0, 0.45, -3.15)
+	workbench.add_to_group("quality_detail_prop")
+	var bcs := CollisionShape3D.new()
+	var bbox := BoxShape3D.new()
+	bbox.size = Vector3(2.2, 0.9, 0.7)
+	bcs.shape = bbox
+	workbench.add_child(bcs)
+	workbench.add_child(_make_box_mesh(Vector3(2.2, 0.9, 0.7), Color.html("#5a4636"), 0.72, 0.08))
+	room.add_child(workbench)
+
+
+func _build_table_and_surface(world: RulesetWorld) -> void:
+	var board_len_m := BOARD_LENGTH_IN * IN_TO_M
+	var board_wid_m := BOARD_WIDTH_IN * IN_TO_M
+
+	_table_body = StaticBody3D.new()
+	_table_body.name = "ArenaTable"
+	_table_body.collision_layer = LAYER_WORLD
+	_table_body.collision_mask = 0
+	_table_body.set_meta("arena_kind", "table")
+
+	var table_phys := PhysicsMaterial.new()
+	table_phys.friction = 0.85
+	table_phys.bounce = 0.0
+	_table_body.physics_material_override = table_phys
+
+	# Top board collision box (exact top surface at y = ARENA_SURFACE_Y = 0.85 m)
+	var board_cs := CollisionShape3D.new()
+	board_cs.name = "BoardCollider"
+	var board_box := BoxShape3D.new()
+	board_box.size = Vector3(board_len_m, BOARD_THICKNESS_M, board_wid_m)
+	board_cs.shape = board_box
+	board_cs.position = Vector3(0.0, ARENA_SURFACE_Y - 0.5 * BOARD_THICKNESS_M, 0.0)
+	_table_body.add_child(board_cs)
+
+	var board_vis := asset_library.instantiate_visual(
+		"workshop_table_4x8",
+		Vector3(board_len_m, BOARD_THICKNESS_M, board_wid_m),
+		Color.html("#262b33"),
+		"medium",
+		"box",
+		0.82,
+		0.03
+	)
+	board_vis.position = Vector3(0.0, ARENA_SURFACE_Y - BOARD_THICKNESS_M, 0.0)
+	_table_body.add_child(board_vis)
+
+	# 4 support legs + frame under the plywood board
+	var leg_h := ARENA_SURFACE_Y - BOARD_THICKNESS_M
+	var leg_x := 0.5 * board_len_m - 0.12
+	var leg_z := 0.5 * board_wid_m - 0.10
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			var lcs := CollisionShape3D.new()
+			var lbox := BoxShape3D.new()
+			lbox.size = Vector3(0.08, leg_h, 0.08)
+			lcs.shape = lbox
+			lcs.position = Vector3(sx * leg_x, 0.5 * leg_h, sz * leg_z)
+			_table_body.add_child(lcs)
+
+			var lvis := _make_box_mesh(Vector3(0.08, leg_h, 0.08), Color.html("#4a515b"), 0.55, 0.35)
+			lvis.position = Vector3(sx * leg_x, 0.5 * leg_h, sz * leg_z)
+			_table_body.add_child(lvis)
+
+	add_child(_table_body)
+
+	# Painted arena surface markings (track ring, checkered line, start box)
+	var markings := Node3D.new()
+	markings.name = "ArenaMarkings"
+	add_child(markings)
+
+	_build_white_track_ring(markings)
+	if world != null:
+		_build_checker_band(markings, world.checker_band_in)
+		_build_zone_outline(markings, "StartBox", world.start_box_in, Color.html("#38b000"), "START")
+
+
+func _build_white_track_ring(parent: Node3D) -> void:
+	var outer := PackedVector2Array()
+	for pt in SensorSuite.DEFAULT_OUTER_RING:
+		outer.append(Vector2(float(pt[0]), float(pt[1])))
+	var inner := PackedVector2Array()
+	for pt in SensorSuite.DEFAULT_INNER_RING:
+		inner.append(Vector2(float(pt[0]), float(pt[1])))
+
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var y_top := ARENA_SURFACE_Y + 0.0005
+	var n := outer.size()
+	for i in range(n):
+		var j := (i + 1) % n
+		var o0 := arena_in_to_world(outer[i].x, outer[i].y, 0.0, y_top)
+		var o1 := arena_in_to_world(outer[j].x, outer[j].y, 0.0, y_top)
+		var i0 := arena_in_to_world(inner[i].x, inner[i].y, 0.0, y_top)
+		var i1 := arena_in_to_world(inner[j].x, inner[j].y, 0.0, y_top)
+
+		st.set_normal(Vector3.UP)
+		st.add_vertex(o0)
+		st.set_normal(Vector3.UP)
+		st.add_vertex(i0)
+		st.set_normal(Vector3.UP)
+		st.add_vertex(i1)
+
+		st.set_normal(Vector3.UP)
+		st.add_vertex(o0)
+		st.set_normal(Vector3.UP)
+		st.add_vertex(i1)
+		st.set_normal(Vector3.UP)
+		st.add_vertex(o1)
+
+	var mi := MeshInstance3D.new()
+	mi.name = "TrackWhiteRing"
+	mi.mesh = st.commit()
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color.html("#f0f3f7")
+	mat.roughness = 0.72
+	mat.vertex_color_use_as_albedo = false
+	mi.material_override = mat
+	parent.add_child(mi)
+
+
+func _build_checker_band(parent: Node3D, cb: Dictionary) -> void:
+	if cb.is_empty():
+		return
+	var x0 := float(cb.get("x0", 25.0))
+	var x1 := float(cb.get("x1", 29.0))
+	var sq: Vector2 = cb.get("square_in", Vector2(1.333, 1.5))
+	var dx := maxf(0.1, sq.x)
+	var dy := maxf(0.1, sq.y)
+	var cols := maxi(1, int(roundf((x1 - x0) / dx)))
+	var step_x := (x1 - x0) / float(cols)
+
+	var st_white := SurfaceTool.new()
+	st_white.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var st_black := SurfaceTool.new()
+	st_black.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var y_top := ARENA_SURFACE_Y + 0.0007
+	for band_key in ["low_y", "high_y"]:
+		var yr: Vector2 = cb.get(band_key, Vector2(1.0, 16.0))
+		var rows := maxi(1, int(roundf((yr.y - yr.x) / dy)))
+		var step_y := (yr.y - yr.x) / float(rows)
+		for ix in range(cols):
+			for iy in range(rows):
+				var sx0 := x0 + float(ix) * step_x
+				var sx1 := sx0 + step_x
+				var sy0 := yr.x + float(iy) * step_y
+				var sy1 := sy0 + step_y
+				var is_white := ((ix + iy) % 2) == 0
+				var st := st_white if is_white else st_black
+				_add_world_quad_up(
+					st,
+					arena_in_to_world(sx0, sy0, 0.0, y_top),
+					arena_in_to_world(sx1, sy0, 0.0, y_top),
+					arena_in_to_world(sx1, sy1, 0.0, y_top),
+					arena_in_to_world(sx0, sy1, 0.0, y_top)
+				)
+
+	var mesh := st_white.commit()
+	var mat_w := StandardMaterial3D.new()
+	mat_w.albedo_color = Color.html("#f4f6f8")
+	mat_w.roughness = 0.72
+	mat_w.vertex_color_use_as_albedo = false
+	mesh.surface_set_material(0, mat_w)
+
+	var black_mesh := st_black.commit()
+	if black_mesh.get_surface_count() > 0:
+		var arrays := black_mesh.surface_get_arrays(0)
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		var mat_b := StandardMaterial3D.new()
+		mat_b.albedo_color = Color.html("#15181c")
+		mat_b.roughness = 0.78
+		mat_b.vertex_color_use_as_albedo = false
+		mesh.surface_set_material(1, mat_b)
+
+	var mi := MeshInstance3D.new()
+	mi.name = "CheckerStartFinishBand"
+	mi.mesh = mesh
+	parent.add_child(mi)
+
+
+func _add_world_quad_up(st: SurfaceTool, p00: Vector3, p10: Vector3, p11: Vector3, p01: Vector3) -> void:
+	# Winding order CCW looking from +Y (p00 -> p01 -> p11, p00 -> p11 -> p10)
+	st.set_normal(Vector3.UP)
+	st.add_vertex(p00)
+	st.set_normal(Vector3.UP)
+	st.add_vertex(p01)
+	st.set_normal(Vector3.UP)
+	st.add_vertex(p11)
+
+	st.set_normal(Vector3.UP)
+	st.add_vertex(p00)
+	st.set_normal(Vector3.UP)
+	st.add_vertex(p11)
+	st.set_normal(Vector3.UP)
+	st.add_vertex(p10)
+
+
+func _build_zone_outline(parent: Node3D, node_name: String, rect_dict: Dictionary, color: Color, label_text: String) -> Node3D:
+	var x0 := float(rect_dict.get("x0", 0.0))
+	var y0 := float(rect_dict.get("y0", 0.0))
+	var x1 := float(rect_dict.get("x1", 0.0))
+	var y1 := float(rect_dict.get("y1", 0.0))
+	var cx := 0.5 * (x0 + x1)
+	var cy := 0.5 * (y0 + y1)
+	var w_m := (x1 - x0) * IN_TO_M
+	var d_m := (y1 - y0) * IN_TO_M
+	var strip := 0.014
+
+	var root_n := Node3D.new()
+	root_n.name = node_name
+	root_n.position = arena_in_to_world(cx, cy, 0.0)
+
+	var pad := _make_box_mesh(Vector3(w_m, 0.001, d_m), Color(color.r, color.g, color.b, 0.16), 0.8, 0.0)
+	pad.position = Vector3(0.0, 0.0006, 0.0)
+	var pad_mat := pad.material_override as StandardMaterial3D
+	if pad_mat != null:
+		pad_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	root_n.add_child(pad)
+
+	var edges := [
+		[Vector3(0.0, 0.0012, -0.5 * d_m), Vector3(w_m, 0.0014, strip)],
+		[Vector3(0.0, 0.0012, 0.5 * d_m), Vector3(w_m, 0.0014, strip)],
+		[Vector3(-0.5 * w_m, 0.0012, 0.0), Vector3(strip, 0.0014, d_m)],
+		[Vector3(0.5 * w_m, 0.0012, 0.0), Vector3(strip, 0.0014, d_m)],
+	]
+	for e in edges:
+		var bar := _make_box_mesh(e[1], color, 0.65, 0.0)
+		bar.position = e[0]
+		root_n.add_child(bar)
+
+	if not label_text.is_empty():
+		var lbl := Label3D.new()
+		lbl.name = "ZoneLabel"
+		lbl.text = label_text
+		lbl.font_size = 24
+		lbl.pixel_size = 0.0022
+		lbl.modulate = color
+		lbl.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+		lbl.position = Vector3(0.0, 0.003, 0.0)
+		root_n.add_child(lbl)
+
+	parent.add_child(root_n)
+	return root_n
+
+
+func _build_barriers(world: RulesetWorld) -> void:
+	var barriers_root := Node3D.new()
+	barriers_root.name = "ArenaBarriers"
+	add_child(barriers_root)
+
+	for b in world.barriers_in:
+		var bid := str(b.get("id", "barrier"))
+		var kind := str(b.get("kind", "wall"))
+		var x0 := float(b["x0"])
+		var y0 := float(b["y0"])
+		var x1 := float(b["x1"])
+		var y1 := float(b["y1"])
+		var h_in := float(b.get("height_in", 4.0))
+
+		var cx_in := 0.5 * (x0 + x1)
+		var cy_in := 0.5 * (y0 + y1)
+		var size_m := Vector3((x1 - x0) * IN_TO_M, h_in * IN_TO_M, (y1 - y0) * IN_TO_M)
+
+		var body := StaticBody3D.new()
+		body.name = "Barrier_%s" % bid
+		body.collision_layer = LAYER_BARRIER
+		body.collision_mask = 0
+		body.position = arena_in_to_world(cx_in, cy_in, 0.5 * h_in)
+		body.set_meta("arena_kind", kind)
+		body.set_meta("barrier_id", bid)
+		body.add_to_group("arena_barrier")
+
+		var pmat := PhysicsMaterial.new()
+		pmat.friction = 0.45
+		pmat.bounce = 0.05
+		body.physics_material_override = pmat
+
+		var cs := CollisionShape3D.new()
+		var box := BoxShape3D.new()
+		box.size = size_m
+		cs.shape = box
+		body.add_child(cs)
+
+		var col := Color.html("#d4b483") if kind == "wall" else Color.html("#e0a96d")
+		var vis := asset_library.instantiate_visual("barrier_%s" % kind, size_m, col, "medium", "box", 0.78, 0.02)
+		vis.position = Vector3(0.0, -0.5 * size_m.y, 0.0)
+		body.add_child(vis)
+
+		barriers_root.add_child(body)
+		_barrier_bodies.append(body)
+
+
+func _build_pit_boxes_and_rails(world: RulesetWorld, layout: ArenaLayoutModel) -> void:
+	var pit_root := Node3D.new()
+	pit_root.name = "PitBoxesAndRails"
+	add_child(pit_root)
+
+	for b in world.pit_boxes_in:
+		var box_num := int(b.get("box", 0))
+		var is_assigned := (box_num == world.assigned_box)
+		var col := Color.html("#3a86ff") if is_assigned else Color.html("#6c757d")
+		var marker := _build_zone_outline(pit_root, "PitBox_%d" % box_num, b, col, "BOX %d" % box_num)
+		_pit_box_markers[box_num] = marker
+
+		# Proposed pit-box rails positioned at nominal blue tire target inside each box
+		var box_cy := 0.5 * (float(b["y0"]) + float(b["y1"]))
+		var rail_center_in := Vector2(float(b["x0"]) + 4.5, box_cy - 2.0)
+		_spawn_pit_rail_pair(pit_root, "PitRails_Box%d" % box_num, rail_center_in, 0.0, box_num)
+
+	if layout != null:
+		for pr in layout.get_pit_rails():
+			var item_id := str(pr.get("id", "pit_rail"))
+			var cx_in := float(pr.get("cx_in", 6.0))
+			var cy_in := float(pr.get("cy_in", 9.0))
+			var yaw_rad := float(pr.get("yaw_rad", 0.0))
+			var len_m := float(pr.get("length_in", 4.5)) * IN_TO_M
+			var wid_m := float(pr.get("width_in", 1.0)) * IN_TO_M
+			var hgt_m := float(pr.get("height_in", 1.5)) * IN_TO_M
+			_spawn_single_custom_rail(pit_root, "CustomRail_%s" % item_id, Vector2(cx_in, cy_in), yaw_rad, Vector3(len_m, hgt_m, wid_m))
+
+
+func _spawn_pit_rail_pair(parent: Node3D, node_name: String, center_in: Vector2, yaw_rad: float, box_num: int) -> void:
+	var body := StaticBody3D.new()
+	body.name = node_name
+	body.collision_layer = LAYER_BARRIER
+	body.collision_mask = 0
+	body.position = arena_in_to_world(center_in.x, center_in.y, 0.0)
+	body.rotation = Vector3(0.0, yaw_rad, 0.0)
+	body.set_meta("arena_kind", "pit_rail")
+	body.set_meta("pit_box", box_num)
+	body.add_to_group("pit_rail")
+
+	var pmat := PhysicsMaterial.new()
+	pmat.friction = 0.55
+	body.physics_material_override = pmat
+
+	var rail_size := Vector3(RAIL_LENGTH_M, RAIL_HEIGHT_M, RAIL_WIDTH_M)
+	for side in [-1.0, 1.0]:
+		var cs := CollisionShape3D.new()
+		var box := BoxShape3D.new()
+		box.size = rail_size
+		cs.shape = box
+		cs.position = Vector3(0.0, 0.5 * RAIL_HEIGHT_M, side * RAIL_HALF_SPAN_M)
+		body.add_child(cs)
+
+		var vis := asset_library.instantiate_visual("pit_rail_fixture", rail_size, Color.html("#7c8999"), "medium", "box", 0.48, 0.35)
+		vis.position = Vector3(0.0, 0.0, side * RAIL_HALF_SPAN_M)
+		body.add_child(vis)
+
+	parent.add_child(body)
+	_pit_rail_bodies.append(body)
+
+
+func _spawn_single_custom_rail(parent: Node3D, node_name: String, center_in: Vector2, yaw_rad: float, size_m: Vector3) -> void:
+	var body := StaticBody3D.new()
+	body.name = node_name
+	body.collision_layer = LAYER_BARRIER
+	body.collision_mask = 0
+	body.position = arena_in_to_world(center_in.x, center_in.y, 0.5 * size_m.y * M_TO_IN)
+	body.rotation = Vector3(0.0, yaw_rad, 0.0)
+	body.set_meta("arena_kind", "pit_rail")
+	body.add_to_group("pit_rail")
+
+	var cs := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = size_m
+	cs.shape = box
+	body.add_child(cs)
+
+	var vis := asset_library.instantiate_visual("pit_rail_fixture", size_m, Color.html("#7c8999"), "medium", "box", 0.48, 0.35)
+	vis.position = Vector3(0.0, -0.5 * size_m.y, 0.0)
+	body.add_child(vis)
+
+	parent.add_child(body)
+	_pit_rail_bodies.append(body)
+
+
+func _build_tags_and_flag(world: RulesetWorld, layout: ArenaLayoutModel) -> void:
+	var fixtures := Node3D.new()
+	fixtures.name = "TagAndFlagPosts"
+	add_child(fixtures)
+
+	var assigned_box := world.assigned_box if world != null else 1
+	var default_tag := world.tag_pose_in if world != null else Vector2(28.0, 39.0)
+	var default_flag := world.flag_pose_in if world != null else Vector2(30.0, 39.0)
+
+	var custom_tags := layout.get_items_by_kind(["tag_post"]) if layout != null else []
+	if custom_tags.is_empty():
+		_tag_post_nodes.append(_build_tag_post(fixtures, "AprilTagPost_Default", default_tag, 0.0, assigned_box, true))
+	else:
+		for ct in custom_tags:
+			var pos := Vector2(float(ct["cx_in"]), float(ct["cy_in"]))
+			_tag_post_nodes.append(_build_tag_post(fixtures, "AprilTagPost_%s" % str(ct["id"]), pos, float(ct["yaw_rad"]), assigned_box, false))
+
+	var custom_flags := layout.get_items_by_kind(["flag_post"]) if layout != null else []
+	var flag_pos := default_flag
+	var flag_yaw := 0.0
+	var overhead := true
+	if not custom_flags.is_empty():
+		var cf: Dictionary = custom_flags[custom_flags.size() - 1]
+		flag_pos = Vector2(float(cf["cx_in"]), float(cf["cy_in"]))
+		flag_yaw = float(cf["yaw_rad"])
+		overhead = false
+	_flag_post_node = _build_flag_post(fixtures, "StartFlagPost", flag_pos, flag_yaw, overhead)
+
+
+func _build_tag_post(
+	parent: Node3D,
+	node_name: String,
+	pos_in: Vector2,
+	yaw_rad: float,
+	box_id: int,
+	overhead_cantilever: bool
+) -> Node3D:
+	var post_root := Node3D.new()
+	post_root.name = node_name
+	post_root.position = arena_in_to_world(pos_in.x, pos_in.y, 0.0)
+	post_root.rotation = Vector3(0.0, yaw_rad, 0.0)
+	post_root.set_meta("arena_kind", "tag_post")
+
+	var board_y := 0.23 if overhead_cantilever else 0.14
+	var board_sz := Vector3(0.012, 0.075, 0.075)
+	var board_vis := asset_library.instantiate_visual("apriltag_flag_post", board_sz, Color.html("#f5f5f5"), "medium", "box", 0.55, 0.05)
+	board_vis.position = Vector3(0.0, board_y - 0.5 * board_sz.y, 0.0)
+	post_root.add_child(board_vis)
+
+	var lbl := Label3D.new()
+	lbl.name = "TagIdLabel"
+	lbl.text = "TAG\n#%d" % box_id
+	lbl.font_size = 32
+	lbl.pixel_size = 0.0016
+	lbl.modulate = Color.html("#111111")
+	lbl.rotation_degrees = Vector3(0.0, -90.0, 0.0)
+	lbl.position = Vector3(-0.008, board_y, 0.0)
+	post_root.add_child(lbl)
+
+	if overhead_cantilever:
+		# Overhead gantry bar anchored at north outer wall (y=47.2 in) so drive lane stays unobstructed
+		var north_wall_z := -(47.2 - pos_in.y) * IN_TO_M
+		var arm_len := absf(north_wall_z)
+		var arm := _make_box_mesh(Vector3(0.014, 0.014, arm_len), Color.html("#4a5568"), 0.5, 0.4)
+		arm.position = Vector3(0.0, board_y + 0.05, north_wall_z * 0.5)
+		post_root.add_child(arm)
+
+		var upright := _make_box_mesh(Vector3(0.02, board_y + 0.05, 0.02), Color.html("#4a5568"), 0.5, 0.4)
+		upright.position = Vector3(0.0, (board_y + 0.05) * 0.5, north_wall_z)
+		post_root.add_child(upright)
+	else:
+		var body := StaticBody3D.new()
+		body.collision_layer = LAYER_BARRIER
+		body.collision_mask = 0
+		body.set_meta("arena_kind", "post")
+		var cs := CollisionShape3D.new()
+		var box := BoxShape3D.new()
+		box.size = Vector3(0.04, 0.20, 0.04)
+		cs.shape = box
+		cs.position = Vector3(0.0, 0.10, 0.0)
+		body.add_child(cs)
+		body.add_child(_make_box_mesh(Vector3(0.028, 0.20, 0.028), Color.html("#4a5568"), 0.5, 0.4))
+		post_root.add_child(body)
+
+	parent.add_child(post_root)
+	return post_root
+
+
+func _build_flag_post(
+	parent: Node3D,
+	node_name: String,
+	pos_in: Vector2,
+	yaw_rad: float,
+	overhead_cantilever: bool
+) -> Node3D:
+	var post_root := Node3D.new()
+	post_root.name = node_name
+	post_root.position = arena_in_to_world(pos_in.x, pos_in.y, 0.0)
+	post_root.rotation = Vector3(0.0, yaw_rad, 0.0)
+	post_root.set_meta("arena_kind", "flag_post")
+
+	var top_y := 0.28
+	if overhead_cantilever:
+		var north_wall_z := -(47.2 - pos_in.y) * IN_TO_M
+		var arm_len := absf(north_wall_z)
+		var arm := _make_box_mesh(Vector3(0.012, 0.012, arm_len), Color.html("#4a5568"), 0.5, 0.4)
+		arm.position = Vector3(0.0, top_y, north_wall_z * 0.5)
+		post_root.add_child(arm)
+		var upright := _make_box_mesh(Vector3(0.02, top_y, 0.02), Color.html("#4a5568"), 0.5, 0.4)
+		upright.position = Vector3(0.0, top_y * 0.5, north_wall_z)
+		post_root.add_child(upright)
+	else:
+		var body := StaticBody3D.new()
+		body.collision_layer = LAYER_BARRIER
+		body.collision_mask = 0
+		body.set_meta("arena_kind", "post")
+		var cs := CollisionShape3D.new()
+		var box := BoxShape3D.new()
+		box.size = Vector3(0.036, top_y, 0.036)
+		cs.shape = box
+		cs.position = Vector3(0.0, top_y * 0.5, 0.0)
+		body.add_child(cs)
+		var mast := _make_box_mesh(Vector3(0.024, top_y, 0.024), Color.html("#4a5568"), 0.5, 0.4)
+		mast.position = Vector3(0.0, top_y * 0.5, 0.0)
+		body.add_child(mast)
+		post_root.add_child(body)
+
+	_flag_arm_node = Node3D.new()
+	_flag_arm_node.name = "FlagArmPivot"
+	_flag_arm_node.position = Vector3(0.0, top_y - 0.01, 0.0)
+	var rod := _make_box_mesh(Vector3(0.095, 0.006, 0.006), Color.html("#d1d5db"), 0.4, 0.4)
+	rod.position = Vector3(0.047, 0.0, 0.0)
+	_flag_arm_node.add_child(rod)
+
+	var pennant := _make_box_mesh(Vector3(0.055, 0.040, 0.004), Color.html("#2ecc71"), 0.55, 0.05)
+	pennant.position = Vector3(0.068, -0.020, 0.0)
+	_flag_arm_node.add_child(pennant)
+
+	post_root.add_child(_flag_arm_node)
+	parent.add_child(post_root)
+	return post_root
+
+
+func _build_plush_obstacles(layout: ArenaLayoutModel, movable: bool) -> void:
+	var plush_root := Node3D.new()
+	plush_root.name = "PlushObstacles"
+	add_child(plush_root)
+
+	for obs in layout.get_plush_obstacles():
+		var item_id := str(obs.get("id", "plush"))
+		var kind := str(obs.get("kind", "plush_guide"))
+		var cx_in := float(obs.get("cx_in", 52.0))
+		var cy_in := float(obs.get("cy_in", 12.0))
+		var yaw_rad := float(obs.get("yaw_rad", 0.0))
+		var len_in := float(obs.get("length_in", 8.55))
+		var wid_in := float(obs.get("width_in", 8.2))
+		var hgt_in := float(obs.get("height_in", 5.5))
+
+		var size_m := Vector3(len_in * IN_TO_M, hgt_in * IN_TO_M, wid_in * IN_TO_M)
+		var body := RigidBody3D.new()
+		body.name = "Plush_%s" % item_id
+		body.mass = PLUSH_MASS_KG
+		body.collision_layer = LAYER_PLUSH
+		body.collision_mask = LAYER_WORLD | LAYER_BARRIER | LAYER_ROBOT | LAYER_MECHANISM | LAYER_PLUSH | LAYER_TIRE
+		body.linear_damp = 2.0
+		body.angular_damp = 2.0
+		body.can_sleep = false
+		body.contact_monitor = true
+		body.max_contacts_reported = 8
+		body.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
+		body.freeze = not movable
+		body.position = arena_in_to_world(cx_in, cy_in, 0.5 * hgt_in)
+		body.rotation = Vector3(0.0, yaw_rad, 0.0)
+		body.set_meta("arena_kind", "plush")
+		body.set_meta("item_id", item_id)
+		body.set_meta("experimental_placeholder", bool(obs.get("experimental_placeholder", false)))
+		body.add_to_group("plush_obstacle")
+
+		var pmat := PhysicsMaterial.new()
+		pmat.friction = 0.55
+		pmat.bounce = 0.08
+		body.physics_material_override = pmat
+
+		var cs := CollisionShape3D.new()
+		var box := BoxShape3D.new()
+		box.size = size_m
+		cs.shape = box
+		body.add_child(cs)
+
+		var asset_id := "plush_vehicle_small" if kind == "plush_small" else "plush_vehicle_guide"
+		var col := Color.html("#f4a261") if kind == "plush_small" else Color.html("#e76f51")
+		var vis := asset_library.instantiate_visual(asset_id, size_m, col, "medium", "box", 0.88, 0.0)
+		vis.position = Vector3(0.0, -0.5 * size_m.y, 0.0)
+		body.add_child(vis)
+
+		plush_root.add_child(body)
+		_plush_bodies.append(body)
+
+
+func _build_human_discs(layout: ArenaLayoutModel) -> void:
+	var humans_root := Node3D.new()
+	humans_root.name = "HumanSafetyDiscs"
+	add_child(humans_root)
+
+	for h in layout.get_human_discs():
+		var item_id := str(h.get("id", "human"))
+		var cx_in := float(h.get("cx_in", 40.0))
+		var cy_in := float(h.get("cy_in", 24.0))
+		var r_in := float(h.get("radius_in", 5.0))
+		var hgt_in := float(h.get("height_in", 0.5))
+		var r_m := r_in * IN_TO_M
+		var h_m := hgt_in * IN_TO_M
+
+		var body := StaticBody3D.new()
+		body.name = "HumanDisc_%s" % item_id
+		body.collision_layer = LAYER_HUMAN
+		body.collision_mask = 0
+		body.position = arena_in_to_world(cx_in, cy_in, 0.5 * hgt_in)
+		body.set_meta("arena_kind", "human_disc")
+		body.set_meta("item_id", item_id)
+		body.add_to_group("human_obstacle")
+
+		var cs := CollisionShape3D.new()
+		var cyl := CylinderShape3D.new()
+		cyl.radius = r_m
+		cyl.height = h_m
+		cs.shape = cyl
+		body.add_child(cs)
+
+		var vis := asset_library.instantiate_visual(
+			"human_safety_disc",
+			Vector3(2.0 * r_m, h_m, 2.0 * r_m),
+			Color.html("#e63946"),
+			"medium",
+			"cylinder",
+			0.65,
+			0.02
+		)
+		vis.position = Vector3(0.0, -0.5 * h_m, 0.0)
+		body.add_child(vis)
+
+		humans_root.add_child(body)
+		_human_bodies.append(body)
+
+
+func _build_physical_tires(world: RulesetWorld) -> void:
+	var tires_root := Node3D.new()
+	tires_root.name = "PhysicalSpareTires"
+	add_child(tires_root)
+
+	var start_c := Vector2(19.479, 39.0)
+	if world.start_box_in.has("center_in"):
+		start_c = world.start_box_in["center_in"]
+
+	var red_z_m := 0.045 + 0.004 + 0.5 * TIRE_THICKNESS_M + 0.0004
+	var red_pos := arena_in_to_world(start_c.x + 0.082 * M_TO_IN, start_c.y, red_z_m * M_TO_IN)
+	_red_tire = _create_tire_body("RedSpareTire", red_pos, Color.html("#d93829"), "red", 0)
+	tires_root.add_child(_red_tire)
+
+	_blue_tire_source_box = world.assigned_box
+	var box := world.get_pit_box(_blue_tire_source_box)
+	if box.is_empty():
+		box = {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0}
+	var box_cy := 0.5 * (float(box["y0"]) + float(box["y1"]))
+	var blue_z_m := RAIL_HEIGHT_M + 0.5 * TIRE_THICKNESS_M + 0.0004
+	var blue_pos := arena_in_to_world(float(box["x0"]) + 4.5, box_cy - 2.0, blue_z_m * M_TO_IN)
+	_blue_tire = _create_tire_body("BlueSpareTire", blue_pos, Color.html("#2274e0"), "blue", _blue_tire_source_box)
+	tires_root.add_child(_blue_tire)
+
+
+func _create_tire_body(
+	node_name: String,
+	pos_world: Vector3,
+	tint: Color,
+	tire_color: String,
+	source_box: int
+) -> RigidBody3D:
+	var tire := RigidBody3D.new()
+	tire.name = node_name
+	tire.mass = TIRE_MASS_KG
+	tire.continuous_cd = true
+	tire.can_sleep = false
+	tire.contact_monitor = true
+	tire.max_contacts_reported = 16
+	tire.linear_damp = 0.4
+	tire.angular_damp = 0.6
+	tire.collision_layer = LAYER_TIRE
+	tire.collision_mask = LAYER_WORLD | LAYER_BARRIER | LAYER_ROBOT | LAYER_MECHANISM | LAYER_PLUSH | LAYER_TIRE
+	tire.position = pos_world
+	tire.set_meta("arena_kind", "tire")
+	tire.set_meta("tire_color", tire_color)
+	tire.set_meta("source_box", source_box)
+	tire.add_to_group("spare_tire")
+
+	var pmat := PhysicsMaterial.new()
+	pmat.friction = 0.85
+	pmat.bounce = 0.0
+	tire.physics_material_override = pmat
+
+	var cs := CollisionShape3D.new()
+	var cyl := CylinderShape3D.new()
+	cyl.radius = TIRE_RADIUS_M
+	cyl.height = TIRE_THICKNESS_M
+	cs.shape = cyl
+	tire.add_child(cs)
+
+	var vis := asset_library.instantiate_visual(
+		"spare_tire_elastomer",
+		Vector3(TIRE_OD_M, TIRE_THICKNESS_M, TIRE_OD_M),
+		tint,
+		"medium",
+		"torus",
+		0.72,
+		0.05
+	)
+	vis.position = Vector3(0.0, -0.5 * TIRE_THICKNESS_M, 0.0)
+	tire.add_child(vis)
+	return tire
+
+
+func _make_box_mesh(
+	size_m: Vector3,
+	albedo: Color,
+	roughness: float,
+	metallic: float,
+	emission: Color = Color.BLACK,
+	emission_energy: float = 0.0
+) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = size_m
+	mi.mesh = box
+
+	var key := "%s|%.2f|%.2f|%s|%.2f" % [albedo.to_html(true), roughness, metallic, emission.to_html(true), emission_energy]
+	var mat: StandardMaterial3D = _mat_cache.get(key, null) as StandardMaterial3D
+	if mat == null:
+		mat = StandardMaterial3D.new()
+		mat.albedo_color = albedo
+		mat.roughness = clampf(roughness, 0.05, 1.0)
+		mat.metallic = clampf(metallic, 0.0, 1.0)
+		mat.vertex_color_use_as_albedo = false
+		if emission_energy > 0.0:
+			mat.emission_enabled = true
+			mat.emission = emission
+			mat.emission_energy_multiplier = emission_energy
+		_mat_cache[key] = mat
+	mi.material_override = mat
+	return mi

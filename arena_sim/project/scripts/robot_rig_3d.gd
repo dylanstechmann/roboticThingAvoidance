@@ -1,0 +1,986 @@
+class_name RobotRig3D
+extends RigidBody3D
+
+const IN_TO_M := 0.0254
+const M_TO_IN := 1.0 / 0.0254
+const LIFT_SPEED_M_S := 0.12
+const GATE_SPEED_OPEN_S := 3.0
+const FORK_CARRY_LIFT_M := 0.045
+const FORK_POCKET_X_M := 0.082
+const FORK_TINE_THICKNESS_M := 0.004
+const SIZING_BOX_M := 0.254
+
+@export var auto_build_on_ready: bool = false
+
+var _cfg: RobotConfig = null
+var _arena_y: float = ArenaBuilder.ARENA_SURFACE_Y
+var _asset_library: AssetLibrary = AssetLibrary.new()
+var _arena_ref: ArenaBuilder = null
+
+var _exploded_factor: float = 0.0
+var _sizing_box_visible: bool = false
+var _ekf_pose_in: Vector3 = Vector3.ZERO
+var _ekf_visible: bool = false
+
+var _current_lift_m: float = FORK_CARRY_LIFT_M
+var _current_gate_open: float = 0.0
+var _cmd_v: float = 0.0
+var _cmd_w: float = 0.0
+var _cmd_lift_target_m: float = FORK_CARRY_LIFT_M
+var _cmd_gate_target_open: float = 0.0
+var _cmd_updated_this_tick: bool = false
+
+var _wheel_angles_rad: Vector2 = Vector2.ZERO
+var _last_drive_forces: Dictionary = {}
+
+var _carriage: AnimatableBody3D = null
+var _gate: AnimatableBody3D = null
+var _onboard_cam_anchor: Node3D = null
+var _sizing_box: Node3D = null
+var _ekf_ghost: Node3D = null
+
+var _chassis_colliders: Array[CollisionShape3D] = []
+var _mech_colliders: Array[CollisionShape3D] = []
+var _part_nodes: Dictionary = {}
+var _part_base_pos: Dictionary = {}
+var _part_explode_offset: Dictionary = {}
+
+
+func _ready() -> void:
+	if auto_build_on_ready and _cfg == null:
+		var catalog := ArenaCatalog.load_default()
+		if catalog != null:
+			var cfg := RobotConfig.default_config(catalog)
+			rebuild_from_config(cfg, Vector3(19.479, 39.0, 0.0), ArenaBuilder.ARENA_SURFACE_Y)
+			var arena := _resolve_arena_ref()
+			if arena != null:
+				arena.seat_red_tire_on_robot(self)
+
+
+func _enter_tree() -> void:
+	_sync_mechanism_transforms(true)
+	_sync_ekf_ghost_transform()
+
+
+func set_asset_library(lib: AssetLibrary) -> void:
+	_asset_library = lib if lib != null else AssetLibrary.new()
+
+
+func set_visual_tier(tier: String) -> void:
+	if _asset_library == null:
+		_asset_library = AssetLibrary.new()
+	_asset_library.set_visual_tier(tier)
+	if _cfg != null:
+		var pose := get_pose_in()
+		rebuild_from_config(_cfg, pose, _arena_y)
+
+
+func set_arena_refs(arena: ArenaBuilder) -> void:
+	_arena_ref = arena
+
+
+func get_config() -> RobotConfig:
+	return _cfg
+
+
+func has_pickup() -> bool:
+	return _cfg != null and _cfg.has_pickup
+
+
+func get_chassis_collision_shapes() -> Array[CollisionShape3D]:
+	return _chassis_colliders.duplicate()
+
+
+func get_mechanism_colliders() -> Array[CollisionShape3D]:
+	return _mech_colliders.duplicate()
+
+
+func get_part_nodes() -> Dictionary:
+	return _part_nodes.duplicate()
+
+
+func get_onboard_camera_anchor() -> Node3D:
+	return _onboard_cam_anchor
+
+
+func get_exploded_factor() -> float:
+	return _exploded_factor
+
+
+func is_sizing_box_visible() -> bool:
+	return _sizing_box_visible
+
+
+func get_pose_in() -> Vector3:
+	var p := global_position if is_inside_tree() else position
+	var b := global_basis if is_inside_tree() else transform.basis
+	var arena_pos := ArenaBuilder.world_to_arena_in(p, _arena_y)
+	var heading := atan2(-b.x.z, b.x.x)
+	return Vector3(arena_pos.x, arena_pos.y, heading)
+
+
+func get_tire_pocket_transform() -> Transform3D:
+	var local_y := _current_lift_m + FORK_TINE_THICKNESS_M + 0.5 * ArenaBuilder.TIRE_THICKNESS_M + 0.0005
+	var local_xf := Transform3D(Basis.IDENTITY, Vector3(FORK_POCKET_X_M, local_y, 0.0))
+	if is_inside_tree():
+		return global_transform * local_xf
+	return transform * local_xf
+
+
+func rebuild_from_config(cfg: RobotConfig, spawn_pose_in: Vector3, arena_y: float) -> void:
+	if cfg == null:
+		var catalog := ArenaCatalog.load_default()
+		cfg = RobotConfig.default_config(catalog) if catalog != null else RobotConfig.new()
+	_cfg = cfg.clone()
+	_arena_y = arena_y if is_finite(arena_y) else ArenaBuilder.ARENA_SURFACE_Y
+
+	_clear_robot_children()
+
+	var gates := _cfg.evaluate_gates()
+	mass = maxf(0.1, _cfg.get_total_mass_kg())
+	center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
+	center_of_mass = gates.get("com_local_m", Vector3(0.0, 0.04, 0.0))
+	inertia = Vector3.ZERO
+	contact_monitor = true
+	max_contacts_reported = 16
+	can_sleep = false
+	continuous_cd = true
+	linear_damp = 0.05
+	angular_damp = 0.15
+	collision_layer = ArenaBuilder.LAYER_ROBOT
+	collision_mask = (
+		ArenaBuilder.LAYER_WORLD
+		| ArenaBuilder.LAYER_BARRIER
+		| ArenaBuilder.LAYER_PLUSH
+		| ArenaBuilder.LAYER_HUMAN
+		| ArenaBuilder.LAYER_TIRE
+	)
+
+	var glide_mat := PhysicsMaterial.new()
+	glide_mat.friction = 0.0
+	glide_mat.bounce = 0.0
+	physics_material_override = glide_mat
+
+	linear_velocity = Vector3.ZERO
+	angular_velocity = Vector3.ZERO
+	var spawn_world := ArenaBuilder.arena_in_to_world(spawn_pose_in.x, spawn_pose_in.y, 0.0, _arena_y)
+	var spawn_basis := Basis(Vector3.UP, spawn_pose_in.z)
+	transform = Transform3D(spawn_basis, spawn_world)
+	if is_inside_tree():
+		PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, global_transform)
+		PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_LINEAR_VELOCITY, Vector3.ZERO)
+		PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_ANGULAR_VELOCITY, Vector3.ZERO)
+
+	_current_lift_m = FORK_CARRY_LIFT_M if _cfg.has_pickup else 0.0
+	_current_gate_open = 0.0
+	_cmd_v = 0.0
+	_cmd_w = 0.0
+	_cmd_lift_target_m = _current_lift_m
+	_cmd_gate_target_open = 0.0
+	_cmd_updated_this_tick = false
+	_wheel_angles_rad = Vector2.ZERO
+	_last_drive_forces = {}
+
+	_build_chassis_colliders()
+	_build_visual_parts()
+	_build_mechanism()
+	_build_helpers()
+
+	_sync_mechanism_transforms(true)
+	_apply_exploded_transforms()
+
+
+func apply_drive_command(
+	v_cmd: float,
+	w_cmd: float,
+	lift_target_m: float,
+	gate_open: float,
+	dt: float
+) -> void:
+	_cmd_v = clampf(v_cmd, -1.0, 1.0) if is_finite(v_cmd) else 0.0
+	_cmd_w = clampf(w_cmd, -1.0, 1.0) if is_finite(w_cmd) else 0.0
+
+	if _cfg != null and _cfg.has_pickup:
+		_cmd_lift_target_m = clampf(lift_target_m, 0.0, 0.12) if is_finite(lift_target_m) else FORK_CARRY_LIFT_M
+		_cmd_gate_target_open = clampf(gate_open, 0.0, 1.0) if is_finite(gate_open) else 0.0
+	else:
+		_cmd_lift_target_m = 0.0
+		_cmd_gate_target_open = 0.0
+
+	var step_dt := maxf(0.0, dt) if is_finite(dt) else 0.0
+	if step_dt > 0.0:
+		_advance_mechanism_actuators(step_dt)
+		_cmd_updated_this_tick = true
+
+
+func _physics_process(delta: float) -> void:
+	if _cfg == null:
+		return
+
+	if not _cmd_updated_this_tick:
+		_advance_mechanism_actuators(delta)
+	_cmd_updated_this_tick = false
+
+	_apply_wheel_dynamics_and_grip(delta)
+	_sync_mechanism_transforms(false)
+
+
+func _advance_mechanism_actuators(dt: float) -> void:
+	if _cfg == null or not _cfg.has_pickup:
+		_current_lift_m = 0.0
+		_current_gate_open = 0.0
+		return
+	_current_lift_m = move_toward(_current_lift_m, _cmd_lift_target_m, LIFT_SPEED_M_S * dt)
+	_current_gate_open = move_toward(_current_gate_open, _cmd_gate_target_open, GATE_SPEED_OPEN_S * dt)
+
+
+func _apply_wheel_dynamics_and_grip(dt: float) -> void:
+	if not is_inside_tree():
+		return
+	var tilt_rad := acos(clampf(global_basis.y.dot(Vector3.UP), -1.0, 1.0))
+	var near_surface := absf(global_position.y - _arena_y) < 0.08
+	if tilt_rad > deg_to_rad(45.0) or not near_surface:
+		_last_drive_forces = {}
+		return
+
+	var fwd_dir := global_basis.x
+	var up_dir := global_basis.y
+	var right_dir := global_basis.z
+
+	var current_v := linear_velocity.dot(fwd_dir)
+	var current_w := angular_velocity.dot(up_dir)
+	var current_lat := linear_velocity.dot(right_dir)
+
+	var dyn := RobotDynamics.wheel_commands_to_forces(
+		_cfg,
+		_cmd_v,
+		_cmd_w,
+		current_v,
+		current_w,
+		_cfg.surface_mu
+	)
+	_last_drive_forces = dyn
+
+	var fwd_force := float(dyn.get("forward_force_n", 0.0))
+	var yaw_torque := float(dyn.get("yaw_torque_nm", 0.0))
+
+	# Rolling resistance + parking hold when command is zero and nearly at rest
+	var roll_n := _cfg.rolling_resistance_coeff * mass * RobotConfig.G_MPS2 * tanh(current_v / 0.03)
+	if absf(_cmd_v) < 1e-4 and absf(current_v) < 0.04:
+		fwd_force -= current_v * mass * 16.0
+	if absf(_cmd_w) < 1e-4 and absf(current_w) < 0.08:
+		yaw_torque -= current_w * 0.25
+
+	# Anisotropic lateral wheel grip capped at Coulomb tire friction
+	var max_lat_force := _cfg.surface_mu * _cfg.driven_weight_fraction * mass * RobotConfig.G_MPS2
+	var lat_force := clampf(-current_lat * mass * 28.0, -max_lat_force, max_lat_force)
+
+	apply_central_force(fwd_dir * (fwd_force - roll_n) + right_dir * lat_force)
+	apply_torque(up_dir * yaw_torque)
+
+	# Spin visual wheels proportionally to wheel kinematics
+	var wheel_r := maxf(0.005, (_cfg.wheel_diameter_mm * 0.5) * 0.001)
+	var half_track := (_cfg.track_mm * 0.5) * 0.001
+	var omega_l := (current_v - half_track * current_w) / wheel_r
+	var omega_r := (current_v + half_track * current_w) / wheel_r
+	_wheel_angles_rad.x = wrapf(_wheel_angles_rad.x + omega_l * dt, -PI, PI)
+	_wheel_angles_rad.y = wrapf(_wheel_angles_rad.y + omega_r * dt, -PI, PI)
+	if _part_nodes.has("wheel_left") and is_instance_valid(_part_nodes["wheel_left"]):
+		(_part_nodes["wheel_left"] as Node3D).rotation = Vector3(0.0, 0.0, -_wheel_angles_rad.x)
+	if _part_nodes.has("wheel_right") and is_instance_valid(_part_nodes["wheel_right"]):
+		(_part_nodes["wheel_right"] as Node3D).rotation = Vector3(0.0, 0.0, -_wheel_angles_rad.y)
+
+
+func set_exploded_factor(t: float) -> void:
+	_exploded_factor = clampf(t, 0.0, 1.0) if is_finite(t) else 0.0
+	_apply_exploded_transforms()
+
+
+func set_sizing_box_visible(vis: bool) -> void:
+	_sizing_box_visible = vis
+	if _sizing_box != null and is_instance_valid(_sizing_box):
+		_sizing_box.visible = vis
+
+
+func update_ekf_ghost(ekf_pose_in: Vector3, vis: bool) -> void:
+	_ekf_pose_in = ekf_pose_in
+	_ekf_visible = vis
+	if _ekf_ghost != null and is_instance_valid(_ekf_ghost):
+		_ekf_ghost.visible = vis
+		_sync_ekf_ghost_transform()
+
+
+func get_state_snapshot() -> Dictionary:
+	var pose_in := get_pose_in()
+	var b := global_basis if is_inside_tree() else transform.basis
+	var v_m_s := linear_velocity.dot(b.x)
+	var w_rad_s := angular_velocity.dot(b.y)
+	var speed_m_s := Vector2(linear_velocity.x, linear_velocity.z).length()
+	var tilt_deg := rad_to_deg(acos(clampf(b.y.dot(Vector3.UP), -1.0, 1.0)))
+
+	var wall_contact := false
+	var vehicle_contact := false
+	var human_contact := false
+	var red_contact := false
+	var blue_contact := false
+
+	if is_inside_tree():
+		for col_body in get_colliding_bodies():
+			if not is_instance_valid(col_body):
+				continue
+			var kind := str(col_body.get_meta("arena_kind", ""))
+			if kind == "wall" or kind == "divider":
+				wall_contact = true
+			elif kind == "plush" or col_body.is_in_group("plush_obstacle"):
+				vehicle_contact = true
+			elif kind == "human_disc" or col_body.is_in_group("human_obstacle"):
+				human_contact = true
+			elif kind == "tire":
+				var tc := str(col_body.get_meta("tire_color", ""))
+				if tc == "red":
+					red_contact = true
+				elif tc == "blue":
+					blue_contact = true
+
+	var arena := _resolve_arena_ref()
+	var red_tire: RigidBody3D = arena.get_red_tire() if arena != null else null
+	var blue_tire: RigidBody3D = arena.get_blue_tire() if arena != null else null
+
+	var red_pos_in := Vector2(pose_in.x, pose_in.y)
+	var red_height_m := 0.0
+	var red_carried := false
+	if red_tire != null and is_instance_valid(red_tire):
+		var rp := red_tire.global_position if red_tire.is_inside_tree() else red_tire.position
+		var r_arena := ArenaBuilder.world_to_arena_in(rp, _arena_y)
+		red_pos_in = Vector2(r_arena.x, r_arena.y)
+		red_height_m = maxf(0.0, rp.y - _arena_y - 0.5 * ArenaBuilder.TIRE_THICKNESS_M)
+		if red_tire.is_inside_tree():
+			for cb in red_tire.get_colliding_bodies():
+				if cb == self or cb == _carriage or cb == _gate:
+					red_contact = true
+					break
+		var r_dist := Vector2(rp.x - global_position.x, rp.z - global_position.z).length() if is_inside_tree() else 0.0
+		red_carried = red_contact and red_height_m >= 0.025 and r_dist < 0.25
+
+	var blue_pos_in := Vector2.ZERO
+	var blue_height_m := 0.0
+	var blue_carried := false
+	var blue_in_intake := false
+	var blue_source_box := 0
+	if blue_tire != null and is_instance_valid(blue_tire):
+		blue_source_box = int(blue_tire.get_meta("source_box", 0))
+		var bp := blue_tire.global_position if blue_tire.is_inside_tree() else blue_tire.position
+		var b_arena := ArenaBuilder.world_to_arena_in(bp, _arena_y)
+		blue_pos_in = Vector2(b_arena.x, b_arena.y)
+		blue_height_m = maxf(0.0, bp.y - _arena_y - 0.5 * ArenaBuilder.TIRE_THICKNESS_M)
+		if blue_tire.is_inside_tree():
+			for cb in blue_tire.get_colliding_bodies():
+				if cb == self or cb == _carriage or cb == _gate:
+					blue_contact = true
+					break
+		var b_dist := Vector2(bp.x - global_position.x, bp.z - global_position.z).length() if is_inside_tree() else 99.0
+		blue_carried = blue_contact and blue_height_m >= 0.025 and b_dist < 0.25
+		if is_inside_tree() and blue_tire.is_inside_tree() and has_pickup():
+			var local_bp := global_transform.affine_inverse() * bp
+			blue_in_intake = (
+				local_bp.x >= 0.055
+				and local_bp.x <= 0.095
+				and absf(local_bp.z) <= 0.045
+				and absf(local_bp.y - _current_lift_m) <= 0.065
+			)
+
+	return {
+		"pose_in": pose_in,
+		"v_m_s": v_m_s,
+		"v_in_s": v_m_s * M_TO_IN,
+		"w_rad_s": w_rad_s,
+		"speed_m_s": speed_m_s,
+		"speed_in_s": speed_m_s * M_TO_IN,
+		"tilt_deg": tilt_deg,
+		"lift_height_m": _current_lift_m,
+		"gate_open": _current_gate_open,
+		"wall_contact": wall_contact,
+		"vehicle_contact": vehicle_contact,
+		"human_contact": human_contact,
+		"red_tire_contact": red_contact,
+		"red_tire_height_m": red_height_m,
+		"red_tire_pos_in": red_pos_in,
+		"red_tire_carried": red_carried,
+		"blue_tire_contact": blue_contact,
+		"blue_tire_height_m": blue_height_m,
+		"blue_tire_pos_in": blue_pos_in,
+		"blue_tire_carried": blue_carried,
+		"blue_tire_in_intake": blue_in_intake,
+		"blue_tire_source_box": blue_source_box,
+		"wheel_angles_rad": _wheel_angles_rad,
+		"last_drive_forces": _last_drive_forces.duplicate(true),
+	}
+
+
+func _resolve_arena_ref() -> ArenaBuilder:
+	if _arena_ref != null and is_instance_valid(_arena_ref):
+		return _arena_ref
+	var p := get_parent()
+	if p != null:
+		for sibling in p.get_children():
+			if sibling is ArenaBuilder and is_instance_valid(sibling):
+				_arena_ref = sibling as ArenaBuilder
+				return _arena_ref
+	return null
+
+
+func _clear_robot_children() -> void:
+	_chassis_colliders.clear()
+	_mech_colliders.clear()
+	_part_nodes.clear()
+	_part_base_pos.clear()
+	_part_explode_offset.clear()
+	_carriage = null
+	_gate = null
+	_onboard_cam_anchor = null
+	_sizing_box = null
+	_ekf_ghost = null
+
+	for ch in get_children():
+		remove_child(ch)
+		ch.free()
+
+
+func _build_chassis_colliders() -> void:
+	var width_m := _cfg.chassis_width_in * IN_TO_M
+	var length_m := _cfg.chassis_length_in * IN_TO_M
+	var deck_h := _cfg.deck_height_mm * 0.001
+	var wheel_r := (_cfg.wheel_diameter_mm * 0.5) * 0.001
+	var half_track := (_cfg.track_mm * 0.5) * 0.001
+	var half_intake := 0.5 * (_cfg.intake_width_mm * 0.001)
+
+	# Drive wheel contact spheres (isotropic friction = 0.0 on RigidBody; RobotDynamics governs drive & grip)
+	for side in [-1.0, 1.0]:
+		var wcs := CollisionShape3D.new()
+		wcs.name = "Col_Wheel_%s" % ("L" if side < 0.0 else "R")
+		var wsp := SphereShape3D.new()
+		wsp.radius = wheel_r
+		wcs.shape = wsp
+		wcs.position = Vector3(0.0, wheel_r, side * half_track)
+		add_child(wcs)
+		_chassis_colliders.append(wcs)
+
+	# Rear ball caster
+	var ccs := CollisionShape3D.new()
+	ccs.name = "Col_CasterRear"
+	var csp := SphereShape3D.new()
+	csp.radius = 0.012
+	ccs.shape = csp
+	ccs.position = Vector3(-0.40 * length_m, 0.012, 0.0)
+	add_child(ccs)
+	_chassis_colliders.append(ccs)
+
+	# Front support skids/caster (clear of central intake & pit rails when pickup equipped)
+	if _cfg.has_pickup:
+		var skid_z := clampf(maxf(0.068, half_intake + 0.008), 0.065, 0.45 * width_m)
+		for side in [-1.0, 1.0]:
+			var scs := CollisionShape3D.new()
+			scs.name = "Col_FrontSkid_%s" % ("L" if side < 0.0 else "R")
+			var ssp := SphereShape3D.new()
+			ssp.radius = 0.010
+			scs.shape = ssp
+			scs.position = Vector3(0.38 * length_m, 0.010, side * skid_z)
+			add_child(scs)
+			_chassis_colliders.append(scs)
+	else:
+		var fcs := CollisionShape3D.new()
+		fcs.name = "Col_CasterFront"
+		var fsp := SphereShape3D.new()
+		fsp.radius = 0.012
+		fcs.shape = fsp
+		fcs.position = Vector3(0.40 * length_m, 0.012, 0.0)
+		add_child(fcs)
+		_chassis_colliders.append(fcs)
+
+	# Main chassis hull collider (preserves front tire bay at floor level when pickup is active)
+	var upper_y := maxf(0.088, deck_h + 0.056) if _cfg.has_pickup else (deck_h + 0.014)
+	if _cfg.chassis_shape == "round":
+		var ucs := CollisionShape3D.new()
+		ucs.name = "Col_ChassisRoundDeck"
+		var ucyl := CylinderShape3D.new()
+		ucyl.radius = 0.5 * width_m
+		ucyl.height = 0.020
+		ucs.shape = ucyl
+		ucs.position = Vector3(0.0, upper_y, 0.0)
+		add_child(ucs)
+		_chassis_colliders.append(ucs)
+
+		var rear_len := 0.45 * length_m if _cfg.has_pickup else 0.72 * length_m
+		var rear_x := -0.22 * length_m if _cfg.has_pickup else 0.0
+		var rcs := CollisionShape3D.new()
+		rcs.name = "Col_ChassisCore"
+		var rbox := BoxShape3D.new()
+		rbox.size = Vector3(rear_len, 0.042, 0.68 * width_m)
+		rcs.shape = rbox
+		rcs.position = Vector3(rear_x, maxf(0.036, deck_h + 0.016), 0.0)
+		add_child(rcs)
+		_chassis_colliders.append(rcs)
+	else:
+		var ucs := CollisionShape3D.new()
+		ucs.name = "Col_ChassisSquareDeck"
+		var ubox := BoxShape3D.new()
+		ubox.size = Vector3(length_m, 0.020, width_m)
+		ucs.shape = ubox
+		ucs.position = Vector3(0.0, upper_y, 0.0)
+		add_child(ucs)
+		_chassis_colliders.append(ucs)
+
+		var rear_len := 0.48 * length_m if _cfg.has_pickup else 0.92 * length_m
+		var rear_x := -0.22 * length_m if _cfg.has_pickup else 0.0
+		var rcs := CollisionShape3D.new()
+		rcs.name = "Col_ChassisCore"
+		var rbox := BoxShape3D.new()
+		rbox.size = Vector3(rear_len, 0.042, 0.88 * width_m)
+		rcs.shape = rbox
+		rcs.position = Vector3(rear_x, maxf(0.036, deck_h + 0.016), 0.0)
+		add_child(rcs)
+		_chassis_colliders.append(rcs)
+
+
+func _build_visual_parts() -> void:
+	var width_m := _cfg.chassis_width_in * IN_TO_M
+	var length_m := _cfg.chassis_length_in * IN_TO_M
+	var deck_h := _cfg.deck_height_mm * 0.001
+	var wheel_r := (_cfg.wheel_diameter_mm * 0.5) * 0.001
+	var wheel_w := _cfg.wheel_width_mm * 0.001
+	var half_track := (_cfg.track_mm * 0.5) * 0.001
+	var motor_d := _cfg.motor_d_mm * 0.001
+	var motor_l := _cfg.motor_l_mm * 0.001
+	var hub_off := _cfg.hub_offset_mm * 0.001
+
+	# 1. Deck plate
+	var deck_asset := "robot_chassis_round10" if _cfg.chassis_shape == "round" else "robot_chassis_square10"
+	var deck_shape := "cylinder" if _cfg.chassis_shape == "round" else "box"
+	var deck_vis := _asset_library.instantiate_visual(
+		deck_asset,
+		Vector3(length_m, 0.008, width_m),
+		Color.html("#2f3742"),
+		"medium",
+		deck_shape,
+		0.45,
+		0.25
+	)
+	_register_part(self, "deck", deck_vis, Vector3(0.0, deck_h, 0.0), Vector3(0.0, 0.06, 0.0))
+
+	# 2. Risers / Upper electronics deck
+	var risers_vis := _asset_library.instantiate_visual(
+		"chassis_risers",
+		Vector3(0.11, 0.036, 0.14),
+		Color.html("#4a5568"),
+		"medium",
+		"box",
+		0.5,
+		0.3
+	)
+	_register_part(self, "risers", risers_vis, Vector3(-0.04, deck_h + 0.008, 0.0), Vector3(0.0, 0.028, 0.0))
+
+	var elec_vis := _asset_library.instantiate_visual(
+		"electronics_pack",
+		Vector3(0.10, 0.024, 0.12),
+		Color.html("#1e4e79"),
+		"medium",
+		"box",
+		0.42,
+		0.15
+	)
+	_register_part(self, "electronics", elec_vis, Vector3(-0.04, deck_h + 0.044, 0.0), Vector3(-0.03, 0.11, 0.0))
+
+	# 3. Left & right 37Dx70L gearmotors, hubs, and wheels
+	var motor_z_center := maxf(0.020, half_track - hub_off - 0.5 * motor_l)
+	for side_key in ["left", "right"]:
+		var sign := -1.0 if side_key == "left" else 1.0
+		var m_vis := _asset_library.instantiate_visual(
+			"motor_37d70l_16mm",
+			Vector3(motor_d, motor_l, motor_d),
+			Color.html("#8d99ae"),
+			"medium",
+			"cylinder",
+			0.35,
+			0.75
+		)
+		# CylinderMesh along Y; rotate around X by 90 deg to align axis along Z
+		var m_wrap := Node3D.new()
+		m_wrap.name = "Part_motor_%s" % side_key
+		m_vis.position = Vector3(0.0, -0.5 * motor_l, 0.0)
+		m_vis.rotation = Vector3(PI * 0.5, 0.0, 0.0)
+		m_wrap.add_child(m_vis)
+		_register_part(self, "motor_%s" % side_key, m_wrap, Vector3(0.0, wheel_r, sign * motor_z_center), Vector3(0.0, 0.0, sign * 0.075))
+
+		var h_vis := _asset_library.instantiate_visual(
+			"wheel_hub",
+			Vector3(0.024, 0.012, 0.024),
+			Color.html("#adb5bd"),
+			"medium",
+			"cylinder",
+			0.3,
+			0.8
+		)
+		var h_wrap := Node3D.new()
+		h_wrap.name = "Part_hub_%s" % side_key
+		h_vis.position = Vector3(0.0, -0.006, 0.0)
+		h_vis.rotation = Vector3(PI * 0.5, 0.0, 0.0)
+		h_wrap.add_child(h_vis)
+		_register_part(self, "hub_%s" % side_key, h_wrap, Vector3(0.0, wheel_r, sign * (half_track - 0.012)), Vector3(0.0, 0.0, sign * 0.115))
+
+		var wheel_asset := "wheel_80mm"
+		if _cfg.wheel_id == "60mm_high_grip":
+			wheel_asset = "wheel_60mm"
+		elif _cfg.wheel_id == "90mm_wide":
+			wheel_asset = "wheel_90mm"
+		var w_vis := _asset_library.instantiate_visual(
+			wheel_asset,
+			Vector3(wheel_r * 2.0, wheel_w, wheel_r * 2.0),
+			Color.html("#1f242b"),
+			"medium",
+			"cylinder",
+			0.78,
+			0.05
+		)
+		var w_wrap := Node3D.new()
+		w_wrap.name = "Part_wheel_%s" % side_key
+		w_vis.position = Vector3(0.0, -0.5 * wheel_w, 0.0)
+		w_vis.rotation = Vector3(PI * 0.5, 0.0, 0.0)
+		w_wrap.add_child(w_vis)
+		_register_part(self, "wheel_%s" % side_key, w_wrap, Vector3(0.0, wheel_r, sign * half_track), Vector3(0.0, 0.0, sign * 0.155))
+
+	# 4. Rear ball caster
+	var caster_vis := _asset_library.instantiate_visual(
+		"ball_caster",
+		Vector3(0.024, 0.024, 0.024),
+		Color.html("#cfd4da"),
+		"medium",
+		"sphere",
+		0.25,
+		0.85
+	)
+	_register_part(self, "caster_rear", caster_vis, Vector3(-0.40 * length_m, 0.0, 0.0), Vector3(-0.06, -0.025, 0.0))
+
+	# 5. Sensor suite (ToF bar, camera mast, flag servo)
+	var sensor_h_m := _cfg.sensor_height_in * IN_TO_M
+	if _cfg.tof_ray_count > 0 or _cfg.has_reflectance:
+		var sbar_vis := _asset_library.instantiate_visual(
+			"sensor_bar_tof_cam",
+			Vector3(0.018, 0.016, 0.12),
+			Color.html("#1b9aaa"),
+			"medium",
+			"box",
+			0.45,
+			0.15
+		)
+		_register_part(self, "sensor_bar", sbar_vis, Vector3(0.105, sensor_h_m, 0.0), Vector3(0.10, 0.09, 0.0))
+
+	if _cfg.has_camera:
+		var cam_vis := _asset_library.instantiate_visual(
+			"camera_module",
+			Vector3(0.024, 0.026, 0.032),
+			Color.html("#0f172a"),
+			"medium",
+			"box",
+			0.35,
+			0.25
+		)
+		_register_part(self, "camera_mast", cam_vis, Vector3(4.5 * IN_TO_M, sensor_h_m + 0.016, 0.0), Vector3(0.08, 0.15, 0.0))
+
+	var flag_servo_vis := _asset_library.instantiate_visual(
+		"flag_servo",
+		Vector3(0.024, 0.030, 0.016),
+		Color.html("#2ec4b6"),
+		"medium",
+		"box",
+		0.45,
+		0.15
+	)
+	_register_part(self, "flag_servo", flag_servo_vis, Vector3(-0.085, deck_h + 0.068, 0.045), Vector3(-0.07, 0.13, 0.04))
+
+
+func _build_mechanism() -> void:
+	if not _cfg.has_pickup:
+		return
+
+	var deck_h := _cfg.deck_height_mm * 0.001
+	var mast_h := maxf(0.12, _cfg.mechanism_height_in * IN_TO_M - deck_h)
+
+	# Mast mounted on chassis
+	var mast_vis := _asset_library.instantiate_visual(
+		"lift_mast_assembly",
+		Vector3(0.024, mast_h, 0.068),
+		Color.html("#6c757d"),
+		"medium",
+		"box",
+		0.45,
+		0.55
+	)
+	_register_part(self, "mast", mast_vis, Vector3(0.028, deck_h + 0.008, 0.0), Vector3(0.06, 0.11, 0.0))
+
+	# Articulated Lift Carriage (AnimatableBody3D — zero pickup weld!)
+	_carriage = AnimatableBody3D.new()
+	_carriage.name = "LiftCarriage"
+	_carriage.top_level = true
+	_carriage.sync_to_physics = true
+	_carriage.collision_layer = ArenaBuilder.LAYER_MECHANISM
+	_carriage.collision_mask = ArenaBuilder.LAYER_TIRE
+
+	var fork_phys := PhysicsMaterial.new()
+	fork_phys.friction = 0.12
+	fork_phys.bounce = 0.0
+	_carriage.physics_material_override = fork_phys
+
+	var half_intake := 0.5 * (_cfg.intake_width_mm * 0.001)
+	var side_z := clampf(half_intake - 0.018, 0.044, 0.074)
+
+	# Dual inner lifting tines (pass between 52 mm pit rails)
+	for z_tine in [-0.011, 0.011]:
+		var fcs := CollisionShape3D.new()
+		var fbox := BoxShape3D.new()
+		fbox.size = Vector3(0.078, FORK_TINE_THICKNESS_M, 0.008)
+		fcs.shape = fbox
+		fcs.position = Vector3(FORK_POCKET_X_M, 0.5 * FORK_TINE_THICKNESS_M, z_tine)
+		_carriage.add_child(fcs)
+		_mech_colliders.append(fcs)
+
+	# Rear pocket backstop
+	var bcs := CollisionShape3D.new()
+	var bbox := BoxShape3D.new()
+	bbox.size = Vector3(0.006, 0.036, side_z * 2.0 + 0.006)
+	bcs.shape = bbox
+	bcs.position = Vector3(0.038, 0.020, 0.0)
+	_carriage.add_child(bcs)
+	_mech_colliders.append(bcs)
+
+	# Side guide walls (pass outside pit rails)
+	for side in [-1.0, 1.0]:
+		var scs := CollisionShape3D.new()
+		var sbox := BoxShape3D.new()
+		sbox.size = Vector3(0.084, 0.036, 0.006)
+		scs.shape = sbox
+		scs.position = Vector3(FORK_POCKET_X_M, 0.020, side * side_z)
+		_carriage.add_child(scs)
+		_mech_colliders.append(scs)
+
+	var fork_asset := "fork_and_gate_54mm" if _cfg.mechanism_id == "fork_and_54mm_gate" else "roller_scoop_intake"
+	var fork_vis := _asset_library.instantiate_visual(
+		fork_asset,
+		Vector3(0.084, 0.036, side_z * 2.0),
+		Color.html("#f59e0b"),
+		"medium",
+		"box",
+		0.42,
+		0.45
+	)
+	_register_part(_carriage, "forks", fork_vis, Vector3(FORK_POCKET_X_M, 0.002, 0.0), Vector3(0.13, 0.04, 0.0))
+	add_child(_carriage)
+
+	# Articulated Front Retention Mechanism (54 mm prismatic gate OR compliant roller bar)
+	_gate = AnimatableBody3D.new()
+	_gate.name = "FrontRetentionGate"
+	_gate.top_level = true
+	_gate.sync_to_physics = true
+	_gate.collision_layer = ArenaBuilder.LAYER_MECHANISM
+	_gate.collision_mask = ArenaBuilder.LAYER_TIRE
+
+	var gcs := CollisionShape3D.new()
+	var gbox := BoxShape3D.new()
+	gbox.size = Vector3(0.006, 0.036, side_z * 2.0 + 0.006)
+	gcs.shape = gbox
+	gcs.position = Vector3(0.124, 0.024, 0.0)
+	_gate.add_child(gcs)
+	_mech_colliders.append(gcs)
+
+	if _cfg.mechanism_id == "fork_and_54mm_gate":
+		var gate_vis := _asset_library.instantiate_visual(
+			"gate_54mm_bar",
+			Vector3(0.008, 0.036, side_z * 2.0),
+			Color.html("#ef4444"),
+			"medium",
+			"box",
+			0.38,
+			0.5
+		)
+		_register_part(_gate, "gate", gate_vis, Vector3(0.124, 0.006, 0.0), Vector3(0.20, 0.06, 0.0))
+	else:
+		var scoop_vis := _asset_library.instantiate_visual(
+			"roller_scoop_intake",
+			Vector3(0.020, 0.026, side_z * 2.0),
+			Color.html("#10b981"),
+			"medium",
+			"cylinder",
+			0.65,
+			0.1
+		)
+		_register_part(_gate, "roller_scoop", scoop_vis, Vector3(0.124, 0.010, 0.0), Vector3(0.18, 0.06, 0.0))
+
+	add_child(_gate)
+
+
+func _build_helpers() -> void:
+	# 1. Onboard Camera Anchor (+4.5 in forward, sensor_height_in up, looking along +X)
+	_onboard_cam_anchor = Node3D.new()
+	_onboard_cam_anchor.name = "OnboardCameraAnchor"
+	_onboard_cam_anchor.position = Vector3(
+		SensorSuite.CAMERA_FORWARD_IN * IN_TO_M,
+		_cfg.sensor_height_in * IN_TO_M,
+		0.0
+	)
+	_onboard_cam_anchor.rotation = Vector3(0.0, -PI * 0.5, 0.0)
+	add_child(_onboard_cam_anchor)
+
+	# 2. Exact 10 in (0.254 m) Translucent Sizing-Box Cage
+	_sizing_box = Node3D.new()
+	_sizing_box.name = "SizingBox"
+	_sizing_box.position = Vector3(0.0, 0.5 * SIZING_BOX_M, 0.0)
+	_sizing_box.visible = _sizing_box_visible
+	_sizing_box.set_meta("sizing_box_m", Vector3(SIZING_BOX_M, SIZING_BOX_M, SIZING_BOX_M))
+
+	var box_mi := MeshInstance3D.new()
+	box_mi.name = "SizingCubeFill"
+	var bmesh := BoxMesh.new()
+	bmesh.size = Vector3(SIZING_BOX_M, SIZING_BOX_M, SIZING_BOX_M)
+	box_mi.mesh = bmesh
+	var bmat := StandardMaterial3D.new()
+	bmat.albedo_color = Color(0.22, 0.85, 1.0, 0.14)
+	bmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	bmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	bmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bmat.vertex_color_use_as_albedo = false
+	box_mi.material_override = bmat
+	_sizing_box.add_child(box_mi)
+
+	var edge_mi := MeshInstance3D.new()
+	edge_mi.name = "SizingCubeEdges"
+	edge_mi.mesh = _build_wireframe_box_mesh(Vector3(SIZING_BOX_M, SIZING_BOX_M, SIZING_BOX_M))
+	var emat := StandardMaterial3D.new()
+	emat.albedo_color = Color(0.30, 0.92, 1.0, 0.9)
+	emat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	emat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	emat.vertex_color_use_as_albedo = false
+	edge_mi.material_override = emat
+	_sizing_box.add_child(edge_mi)
+	add_child(_sizing_box)
+
+	# 3. EKF Pose Ghost (top_level = true, zero colliders)
+	_ekf_ghost = Node3D.new()
+	_ekf_ghost.name = "EkfGhost"
+	_ekf_ghost.top_level = true
+	_ekf_ghost.visible = _ekf_visible
+
+	var width_m := _cfg.chassis_width_in * IN_TO_M
+	var length_m := _cfg.chassis_length_in * IN_TO_M
+	var ghost_mi := MeshInstance3D.new()
+	if _cfg.chassis_shape == "round":
+		var gcyl := CylinderMesh.new()
+		gcyl.top_radius = 0.5 * width_m
+		gcyl.bottom_radius = 0.5 * width_m
+		gcyl.height = 0.04
+		ghost_mi.mesh = gcyl
+	else:
+		var gbox := BoxMesh.new()
+		gbox.size = Vector3(length_m, 0.04, width_m)
+		ghost_mi.mesh = gbox
+	ghost_mi.position = Vector3(0.0, 0.025, 0.0)
+	var gmat := StandardMaterial3D.new()
+	gmat.albedo_color = Color(0.18, 0.95, 0.65, 0.32)
+	gmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	gmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	gmat.vertex_color_use_as_albedo = false
+	ghost_mi.material_override = gmat
+	_ekf_ghost.add_child(ghost_mi)
+
+	var arrow_mi := MeshInstance3D.new()
+	var abox := BoxMesh.new()
+	abox.size = Vector3(0.09, 0.012, 0.016)
+	arrow_mi.mesh = abox
+	arrow_mi.position = Vector3(0.5 * length_m + 0.03, 0.035, 0.0)
+	arrow_mi.material_override = gmat
+	_ekf_ghost.add_child(arrow_mi)
+
+	add_child(_ekf_ghost)
+	_sync_ekf_ghost_transform()
+
+
+func _build_wireframe_box_mesh(sz: Vector3) -> ImmediateMesh:
+	var hx := sz.x * 0.5
+	var hy := sz.y * 0.5
+	var hz := sz.z * 0.5
+	var im := ImmediateMesh.new()
+	im.surface_begin(Mesh.PRIMITIVE_LINES)
+	var corners := [
+		Vector3(-hx, -hy, -hz), Vector3(hx, -hy, -hz),
+		Vector3(hx, -hy, hz), Vector3(-hx, -hy, hz),
+		Vector3(-hx, hy, -hz), Vector3(hx, hy, -hz),
+		Vector3(hx, hy, hz), Vector3(-hx, hy, hz),
+	]
+	var edges := [
+		[0, 1], [1, 2], [2, 3], [3, 0],
+		[4, 5], [5, 6], [6, 7], [7, 4],
+		[0, 4], [1, 5], [2, 6], [3, 7],
+	]
+	for e in edges:
+		im.surface_add_vertex(corners[e[0]])
+		im.surface_add_vertex(corners[e[1]])
+	im.surface_end()
+	return im
+
+
+func _register_part(parent: Node, part_name: String, node: Node3D, base_pos: Vector3, explode_offset: Vector3) -> void:
+	node.position = base_pos
+	parent.add_child(node)
+	_part_nodes[part_name] = node
+	_part_base_pos[part_name] = base_pos
+	_part_explode_offset[part_name] = explode_offset
+
+
+func _apply_exploded_transforms() -> void:
+	for pname in _part_nodes.keys():
+		var node: Variant = _part_nodes[pname]
+		if node is Node3D and is_instance_valid(node):
+			var base_p: Vector3 = _part_base_pos.get(pname, Vector3.ZERO)
+			var off_p: Vector3 = _part_explode_offset.get(pname, Vector3.ZERO)
+			(node as Node3D).position = base_p + off_p * _exploded_factor
+
+
+func _sync_mechanism_transforms(snap: bool) -> void:
+	if _carriage == null and _gate == null:
+		return
+
+	var gate_travel_m := (_cfg.gate_travel_mm * 0.001) if _cfg != null and _cfg.gate_travel_mm > 0.0 else 0.042
+	var release_blend := clampf((0.003 - _current_lift_m) / 0.003, 0.0, 1.0) * clampf((_current_gate_open - 0.5) / 0.5, 0.0, 1.0)
+	var pitch_rad := -deg_to_rad(14.0) * release_blend
+	var pivot := Vector3(0.121, _current_lift_m + 0.002, 0.0)
+	var fork_local := Transform3D(Basis(Vector3.BACK, pitch_rad), pivot) * Transform3D(Basis.IDENTITY, Vector3(-0.121, 0.0, 0.0))
+	var gate_local := Transform3D(Basis.IDENTITY, Vector3(0.0, _current_lift_m + _current_gate_open * gate_travel_m, 0.0))
+
+	var base_xf := global_transform if is_inside_tree() else transform
+	var c_xf := base_xf * fork_local
+	var g_xf := base_xf * gate_local
+
+	if _carriage != null and is_instance_valid(_carriage):
+		if is_inside_tree() and _carriage.is_inside_tree():
+			_carriage.global_transform = c_xf
+			if snap:
+				PhysicsServer3D.body_set_state(_carriage.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, c_xf)
+		else:
+			_carriage.transform = c_xf
+
+	if _gate != null and is_instance_valid(_gate):
+		if is_inside_tree() and _gate.is_inside_tree():
+			_gate.global_transform = g_xf
+			if snap:
+				PhysicsServer3D.body_set_state(_gate.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, g_xf)
+		else:
+			_gate.transform = g_xf
+
+
+func _sync_ekf_ghost_transform() -> void:
+	if _ekf_ghost == null or not is_instance_valid(_ekf_ghost):
+		return
+	var wpos := ArenaBuilder.arena_in_to_world(_ekf_pose_in.x, _ekf_pose_in.y, 0.0, _arena_y)
+	var xf := Transform3D(Basis(Vector3.UP, _ekf_pose_in.z), wpos)
+	if is_inside_tree() and _ekf_ghost.is_inside_tree():
+		_ekf_ghost.global_transform = xf
+	else:
+		_ekf_ghost.transform = xf
