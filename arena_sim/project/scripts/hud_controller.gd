@@ -2119,10 +2119,8 @@ func _on_soft_overload_pressed() -> void:
 		"drivetrain_traction_curb_bench":
 			cmd = {"approach_speed_m_s": 0.95, "surface_mu": 0.25, "curb_height_mm": 25.4, "max_torque_mode": true}
 	_apply_soft_cmd_to_controls(cmd)
-	if _main.has_method("reset_soft_contact_bench"):
-		_main.call("reset_soft_contact_bench")
 	if _main.has_method("step_soft_contact_bench"):
-		_main.call("step_soft_contact_bench", cmd, substeps)
+		_main.call("step_soft_contact_bench", cmd, substeps, true)
 
 
 func _on_soft_reset_pressed() -> void:

@@ -120,22 +120,22 @@ class BenchRuntime:
             return
         self.robot_params = dict(robot_params)
         if self.bench_id == "plush_obstacle_contact_bench":
-            total_m = float(robot_params.get("total_mass_kg", 1.33))
-            if math.isfinite(total_m) and total_m > 0.1:
+            raw_m = robot_params.get("total_mass_kg", 1.33)
+            if not isinstance(raw_m, bool) and isinstance(raw_m, (int, float)) and math.isfinite(float(raw_m)) and float(raw_m) > 0.1:
                 bid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "robot_bumper_chassis")
                 if bid >= 1:
-                    self.model.body_mass[bid] = total_m
+                    self.model.body_mass[bid] = float(raw_m)
         elif self.bench_id == "drivetrain_traction_curb_bench":
-            total_m = float(robot_params.get("total_mass_kg", 1.33))
-            if math.isfinite(total_m) and total_m > 0.2:
+            raw_m = robot_params.get("total_mass_kg", 1.33)
+            if not isinstance(raw_m, bool) and isinstance(raw_m, (int, float)) and math.isfinite(float(raw_m)) and float(raw_m) > 0.2:
                 bid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "robot_chassis")
                 if bid >= 1:
-                    self.model.body_mass[bid] = max(0.2, total_m - 0.072)
-            mu = float(robot_params.get("surface_mu", 0.35))
-            if math.isfinite(mu) and mu > 0.01:
+                    self.model.body_mass[bid] = max(0.2, float(raw_m) - 0.072)
+            raw_mu = robot_params.get("surface_mu", 0.35)
+            if not isinstance(raw_mu, bool) and isinstance(raw_mu, (int, float)) and math.isfinite(float(raw_mu)) and float(raw_mu) > 0.01:
                 for g in range(int(self.model.ngeom)):
                     if self.model.geom(g).name in ("arena_floor_slab_col", "left_wheel_col", "right_wheel_col"):
-                        self.model.geom_friction[g][0] = mu
+                        self.model.geom_friction[g][0] = float(raw_mu)
 
     def reset(self, robot_params: dict[str, Any] | None = None) -> dict[str, Any]:
         if robot_params is not None:
@@ -174,10 +174,8 @@ class BenchRuntime:
         cmd: dict[str, Any],
         substeps: int = 25,
         robot_params: dict[str, Any] | None = None,
+        reset_first: bool = False,
     ) -> dict[str, Any]:
-        if robot_params is not None:
-            self._apply_robot_params(robot_params)
-
         steps = max(MIN_SUBSTEPS, min(MAX_SUBSTEPS, int(substeps)))
         merged = dict(self.default_cmd)
         for k, v in cmd.items():
@@ -194,6 +192,12 @@ class BenchRuntime:
                 if not math.isfinite(fv):
                     raise ValueError(f"Command field {k!r} must be finite")
                 merged[k] = fv
+
+        if reset_first:
+            self.reset(robot_params)
+        elif robot_params is not None:
+            self._apply_robot_params(robot_params)
+
         self._last_cmd = merged
 
         if self.bench_id == "tire_acquisition_bench":
@@ -353,9 +357,12 @@ class BenchRuntime:
             if self.model.geom(g).name in ("arena_floor_slab_col", "left_wheel_col", "right_wheel_col"):
                 self.model.geom_friction[g][0] = mu
 
-        wheel_r = max(0.01, float(self.robot_params.get("wheel_radius_m", 0.040)))
-        stall_t = max(0.2, float(self.robot_params.get("motor_stall_torque_nm", 2.6478)))
-        no_load_w = max(1.0, float(self.robot_params.get("motor_no_load_omega_rad_s", 15.707963)))
+        left_wg = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "left_wheel_col")
+        mjcf_wheel_r = float(self.model.geom_size[left_wg][0]) if left_wg >= 0 else 0.040
+        cfg_wheel_r = max(0.01, float(self.robot_params.get("wheel_radius_m", mjcf_wheel_r)))
+        r_scale = mjcf_wheel_r / cfg_wheel_r
+        stall_t = max(0.2, float(self.robot_params.get("motor_stall_torque_nm", 2.6478))) * r_scale
+        no_load_w = max(1.0, float(self.robot_params.get("motor_no_load_omega_rad_s", 15.707963))) / r_scale
         curb_m = max(0.0, min(0.050, curb_mm * 0.001))
 
         robot_bids = {
@@ -382,7 +389,7 @@ class BenchRuntime:
                 tr = -stall_t * 0.95
             else:
                 ramp = min(1.0, float(s_idx - 20) / 100.0)
-                w_ref = (spd * ramp) / wheel_r
+                w_ref = (spd * ramp) / mjcf_wheel_r
                 tl = max(-stall_t, min(stall_t, 0.25 * (w_ref - wl)))
                 tr = max(-stall_t, min(stall_t, 0.25 * (w_ref - wr)))
 
@@ -419,7 +426,7 @@ class BenchRuntime:
                 self.tip_deg = max(self.tip_deg, _quat_tilt_deg(self.data.body("robot_chassis").xquat))
             if s_idx >= 25 and spd > 1e-4:
                 vx_now = float(self.data.sensor("chassis_vel").data[0])
-                v_w = 0.5 * (float(self.data.joint("left_wheel_hinge").qvel[0]) + float(self.data.joint("right_wheel_hinge").qvel[0])) * wheel_r
+                v_w = 0.5 * (float(self.data.joint("left_wheel_hinge").qvel[0]) + float(self.data.joint("right_wheel_hinge").qvel[0])) * mjcf_wheel_r
                 denom = max(abs(v_w), abs(vx_now), 0.20)
                 self.slip_ratio = max(self.slip_ratio, abs(v_w - vx_now) / denom)
 
@@ -496,12 +503,13 @@ class SidecarEngine:
         cmd: dict[str, Any],
         substeps: int = 25,
         robot_params: dict[str, Any] | None = None,
+        reset_first: bool = False,
     ) -> dict[str, Any]:
         with self._lock:
             rt = self._benches.get(bench_id)
             if rt is None:
                 raise KeyError(f"Unknown bench_id: {bench_id!r}")
-            return rt.step(cmd, substeps, robot_params)
+            return rt.step(cmd, substeps, robot_params, reset_first=reset_first)
 
 
 class SidecarHTTPServer(ThreadingHTTPServer):
@@ -610,7 +618,10 @@ class SidecarRequestHandler(BaseHTTPRequestHandler):
                     if k in payload
                 }
             substeps = _parse_substeps(payload, "substeps", 25)
-            snap = self.server.engine.step(bench_id, cmd, substeps, robot_params)
+            reset_first_raw = payload.get("reset_first", False)
+            if not isinstance(reset_first_raw, bool):
+                raise ValueError("Field 'reset_first' must be a boolean")
+            snap = self.server.engine.step(bench_id, cmd, substeps, robot_params, reset_first=reset_first_raw)
             self._write_json(200, snap)
         except KeyError as exc:
             self._write_json(404, {"ok": False, "error": str(exc)})

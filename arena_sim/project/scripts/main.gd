@@ -119,7 +119,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     exportRunTelemetryJson: function() { return this._call("exportRunTelemetryJson", []); },
     stepTicks: function(n) { return this._call("stepTicks", [n]); },
     openSoftContactBench: function(benchId) { return this._call("openSoftContactBench", benchId !== undefined ? [benchId] : []); },
-    stepSoftContactBench: function(cmdObj, substeps) {
+    stepSoftContactBench: function(cmdObj, substeps, resetFirst) {
+      if (arguments.length >= 3) return this._call("stepSoftContactBench", [cmdObj || {}, substeps, Boolean(resetFirst)]);
       return arguments.length >= 2 ? this._call("stepSoftContactBench", [cmdObj || {}, substeps]) : this._call("stepSoftContactBench", [cmdObj || {}]);
     },
     resetSoftContactBench: function() { return this._call("resetSoftContactBench", []); },
@@ -731,10 +732,10 @@ func open_soft_contact_bench(bench_id: String = "") -> Dictionary:
 	return res
 
 
-func step_soft_contact_bench(cmd: Dictionary = {}, substeps: int = 25) -> Dictionary:
+func step_soft_contact_bench(cmd: Dictionary = {}, substeps: int = 25, reset_first: bool = false) -> Dictionary:
 	if mujoco_bridge == null:
 		return {"ok": false, "error": "MuJoCoBridge unavailable"}
-	var res := mujoco_bridge.step_bench(cmd, substeps)
+	var res := mujoco_bridge.step_bench(cmd, substeps, reset_first)
 	_refresh_overlays_and_hud(true)
 	return res
 
@@ -1593,7 +1594,7 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			if cmd_dict == null:
 				result = {"ok": false, "error": "Command must be a JSON object or Dictionary"}
 			else:
-				result = step_soft_contact_bench(cmd_dict as Dictionary, _arg_int(args, 1, 25))
+				result = step_soft_contact_bench(cmd_dict as Dictionary, _arg_int(args, 1, 25), _arg_bool(args, 2, false))
 		"resetSoftContactBench":
 			result = reset_soft_contact_bench()
 		"setSoftContactBackend":

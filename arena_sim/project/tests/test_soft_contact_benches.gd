@@ -92,10 +92,30 @@ func _test_tire_acquisition_nominal_and_hazards(t: TestHarness) -> void:
 	t.assert_true(bool(drop.get("all_finite", false)), "tire drop all_finite == true")
 	t.assert_contains(drop.get("active_hazards", []), "mujoco_tire_drop", "35 mm offset triggers mujoco_tire_drop")
 
+	# 5. Higher safe lift force (15 N) with gentle gate (4 N) must NOT false-trigger mujoco_gate_pinch_jam
+	adapter.reset_bench()
+	var hi_lift := adapter.step_analytical({
+		"lift_force_n": 15.0,
+		"gate_force_n": 4.0,
+		"gate_stroke_mm": 54.0,
+		"lateral_offset_mm": 0.0,
+	}, 450)
+	t.assert_true(bool(hi_lift.get("all_finite", false)), "15 N lift all_finite == true")
+	t.assert_gt(float(hi_lift.get("displacement_mm", 0.0)), 12.0, "15 N lift acquires & lifts cleanly")
+	t.assert_lt(float(hi_lift.get("peak_force_n", 99.0)), 30.0, "15 N lift stays under double gate pinch limit")
+	t.assert_eq((hi_lift.get("active_hazards", ["x"]) as Array).size(), 0, "15 N lift with 4 N gate raises zero false gate_pinch_jam")
+
 	# Reset clears hazards cleanly
 	var rst := adapter.reset_bench()
 	t.assert_eq((rst.get("active_hazards", ["x"]) as Array).size(), 0, "reset_bench clears tire hazards")
 	t.assert_near(float(rst.get("peak_force_n", 1.0)), 0.0, 1e-6, "reset_bench clears peak_force_n")
+
+	# Atomic reset_first clears prior overload hazards & steps nominal cleanly in one call
+	adapter.step_analytical({"lift_force_n": 8.0, "gate_force_n": 28.0, "gate_stroke_mm": 54.0, "lateral_offset_mm": 0.0}, 450)
+	t.assert_contains(adapter.active_hazards, "mujoco_gate_pinch_jam", "overload prerequisite fired pinch hazard")
+	var atomic_nom := adapter.step_analytical({"lift_force_n": 8.0, "gate_force_n": 4.0, "gate_stroke_mm": 54.0, "lateral_offset_mm": 0.0}, 450, true)
+	t.assert_eq((atomic_nom.get("active_hazards", ["x"]) as Array).size(), 0, "step_analytical(..., reset_first=true) clears prior hazards atomically")
+	t.assert_lt(float(atomic_nom.get("peak_force_n", 99.0)), 15.0, "atomic reset_first restores nominal peak_force_n")
 
 	# Non-finite command rejected cleanly
 	var nan_res := adapter.step_analytical({"lift_force_n": NAN}, 25)
@@ -223,11 +243,69 @@ func _test_mujoco_bridge_robot_config_propagation_and_snapshots(t: TestHarness) 
 	t.assert_false(bool(st0.get("worker_started", true)), "MuJoCoBridge worker_started == false at boot")
 	t.assert_eq(str(st0.get("backend", "")), "analytical_fallback", "default backend in headless is analytical_fallback")
 
-	# Backend validation
-	t.assert_true(bool(bridge.set_backend("wasm_worker").get("ok", false)), "set_backend('wasm_worker') accepted")
+	# Backend validation & desktop UI sync (preferred_backend matches effective backend when WASM unavailable)
+	var wasm_d := bridge.set_backend("wasm_worker")
+	t.assert_true(bool(wasm_d.get("ok", false)), "set_backend('wasm_worker') handled cleanly")
+	t.assert_eq(str(wasm_d.get("preferred_backend", "")), "analytical_fallback", "desktop unavailable WASM syncs preferred_backend to analytical_fallback")
 	t.assert_true(bool(bridge.set_backend("local_sidecar").get("ok", false)), "set_backend('local_sidecar') accepted")
 	t.assert_true(bool(bridge.set_backend("analytical_fallback").get("ok", false)), "set_backend('analytical_fallback') accepted")
 	t.assert_false(bool(bridge.set_backend("remote_cloud_gpu").get("ok", true)), "invalid backend rejected")
+
+	# Web runtime simulation: defaults lazy to wasm_worker, yet explicitly honors analytical_fallback without forcing worker
+	bridge._set_web_override_for_test(1)
+	bridge.setup(cfg)
+	var web_boot := bridge.get_state()
+	t.assert_eq(str(web_boot.get("preferred_backend", "")), "wasm_worker", "Web boot defaults preferred_backend to wasm_worker")
+	t.assert_false(bool(web_boot.get("worker_started", true)), "Web boot keeps worker_started == false (lazy)")
+	var web_ana := bridge.set_backend("analytical_fallback")
+	t.assert_eq(str(web_ana.get("preferred_backend", "")), "analytical_fallback", "explicit Web analytical_fallback updates preferred_backend")
+	var web_open := bridge.open_bench("tire_acquisition_bench", cfg)
+	t.assert_eq(str(web_open.get("preferred_backend", "")), "analytical_fallback", "Web open_bench preserves explicit analytical_fallback")
+	t.assert_eq(str(web_open.get("backend", "")), "analytical_fallback", "Web open_bench runs analytical_fallback when selected")
+	t.assert_false(bool(web_open.get("worker_started", true)), "Web analytical_fallback open_bench never starts worker")
+	var web_step := bridge.step_bench({"lift_force_n": 8.0, "gate_force_n": 4.0}, 100)
+	t.assert_eq(str(web_step.get("backend", "")), "analytical_fallback", "Web step_bench honors explicit analytical_fallback")
+	t.assert_false(bool(web_step.get("worker_started", true)), "Web analytical_fallback step_bench never starts worker")
+	bridge._set_web_override_for_test(-1)
+	bridge.setup(cfg)
+
+	# Sidecar epoch & busy queue guard: rapid reset + step keeps hazard/epoch safe without fallback downgrade
+	bridge._set_headless_override_for_test(0)
+	bridge.set_backend("local_sidecar")
+	# 1) Busy socket: rapid reset_bench() + step_bench(..., false) queues /step with reset_first=true promoted
+	var stale_epoch := bridge._sidecar_epoch
+	bridge._sidecar_busy = true
+	bridge._inflight_sidecar_epoch = stale_epoch
+	bridge.reset_bench()
+	bridge.step_bench({"lift_force_n": 8.0, "gate_force_n": 28.0}, 450, false)
+	t.assert_gt(bridge._sidecar_epoch, stale_epoch, "superseding step_bench bumps _sidecar_epoch")
+	t.assert_eq(str(bridge._pending_sidecar_req.get("endpoint", "")), "/step", "busy sidecar queues /step instead of dropping")
+	t.assert_true(bool((bridge._pending_sidecar_req.get("body", {}) as Dictionary).get("reset_first", false)), "queued reset_bench + step_bench promotes reset_first=true atomically")
+	t.assert_eq(str(bridge.get_state().get("preferred_backend", "")), "local_sidecar", "queued /step preserves local_sidecar without downgrading")
+	# 2) Simulate active overload telemetry while delayed stale /reset completion arrives with stale_epoch -> ignored cleanly
+	bridge._pending_sidecar_req.clear() # avoid dispatching real HTTP during offline unit test
+	bridge.ingest_external_snapshot({
+		"backend": "local_sidecar",
+		"bench_id": "tire_acquisition_bench",
+		"peak_force_n": 85.89,
+		"active_hazards": ["mujoco_gate_pinch_jam"],
+		"all_finite": true,
+	})
+	bridge._sidecar_busy = true
+	bridge._inflight_sidecar_epoch = stale_epoch
+	var clean_reset_bytes := JSON.stringify({"ok": true, "backend": "local_sidecar", "bench_id": "tire_acquisition_bench", "peak_force_n": 0.0, "active_hazards": [], "all_finite": true}).to_utf8_buffer()
+	bridge._on_sidecar_http_completed(HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), clean_reset_bytes)
+	t.assert_eq(str(bridge.get_state().get("backend", "")), "local_sidecar", "stale completion ignored cleanly without fallback overwrite")
+	t.assert_contains(bridge.get_state().get("active_hazards", []), "mujoco_gate_pinch_jam", "stale reset completion preserves active hazard")
+	t.assert_near(float(bridge.get_state().get("peak_force_n", 0.0)), 85.89, 1e-2, "stale reset completion preserves peak_force_n")
+	# 3) Direct atomic step_bench(..., reset_first=true) wipes prior hazards and steps nominal cleanly
+	t.assert_contains(bridge.get_state().get("active_hazards", []), "mujoco_gate_pinch_jam", "prior pinch hazard active before atomic reset_first step")
+	bridge._set_headless_override_for_test(-1)
+	bridge.set_backend("analytical_fallback")
+	var atomic_bridge_nom := bridge.step_bench({"lift_force_n": 8.0, "gate_force_n": 4.0, "gate_stroke_mm": 54.0, "lateral_offset_mm": 0.0}, 450, true)
+	t.assert_eq((atomic_bridge_nom.get("active_hazards", ["x"]) as Array).size(), 0, "bridge.step_bench(..., reset_first=true) clears prior hazards atomically")
+	t.assert_lt(float(atomic_bridge_nom.get("peak_force_n", 99.0)), 15.0, "bridge.step_bench(..., reset_first=true) produces nominal peak force")
+	bridge.setup(cfg)
 
 	# Open drivetrain bench with default Pololu #4754 config
 	bridge.open_bench("drivetrain_traction_curb_bench", cfg)

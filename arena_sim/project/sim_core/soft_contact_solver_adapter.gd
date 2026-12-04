@@ -58,6 +58,7 @@ var _lift_vz_m_s: float = 0.0
 var _gate_pos_m: float = 0.0
 var _pinch_comp_m: float = 0.0
 var _pinch_v_m_s: float = 0.0
+var _peak_pinch_force_n: float = 0.0
 var _tire_z_rel_m: float = 0.0
 var _tire_tilt_deg: float = 0.0
 var _robot_x_m: float = 0.0
@@ -303,6 +304,7 @@ func _reset_state_fields() -> void:
 	_gate_pos_m = 0.0
 	_pinch_comp_m = 0.0
 	_pinch_v_m_s = 0.0
+	_peak_pinch_force_n = 0.0
 	_tire_z_rel_m = 0.0
 	_tire_tilt_deg = 0.0
 	_robot_x_m = 0.0
@@ -458,7 +460,7 @@ func _validate_and_merge_cmd(cmd: Dictionary) -> Dictionary:
 
 ## Calibrated Kelvin-Voigt analytical fallback matching MuJoCo 4.1.0 sweeps.
 ## Never silently clamps excessive operator commands; overload inputs fire real hazards.
-func step_analytical(cmd: Dictionary = {}, substeps: int = 25) -> Dictionary:
+func step_analytical(cmd: Dictionary = {}, substeps: int = 25, reset_first: bool = false) -> Dictionary:
 	var val_res := _validate_and_merge_cmd(cmd)
 	if not bool(val_res.get("ok", false)):
 		return {
@@ -466,6 +468,10 @@ func step_analytical(cmd: Dictionary = {}, substeps: int = 25) -> Dictionary:
 			"error": str(val_res.get("error", "non_finite_command")),
 			"all_finite": true,
 		}
+
+	if reset_first:
+		reset_bench()
+		val_res = _validate_and_merge_cmd(cmd)
 
 	current_cmd = (val_res["cmd"] as Dictionary).duplicate(true)
 	var n_steps := clampi(substeps, MIN_STEPS, MAX_STEPS)
@@ -534,6 +540,8 @@ func _step_analytical_tire(spec: Dictionary, cmd: Dictionary, n_steps: int, dt: 
 		var f_total := f_support + 2.0 * f_pinch
 		if s_idx < 35:
 			f_total = 0.785
+		else:
+			_peak_pinch_force_n = maxf(_peak_pinch_force_n, f_pinch)
 		contact_force_n = f_total
 		peak_force_n = maxf(peak_force_n, f_total)
 		compression_mm = maxf(compression_mm, _pinch_comp_m * 1000.0 + (0.43 if s_idx >= 10 else 0.0))
@@ -560,7 +568,7 @@ func _step_analytical_tire(spec: Dictionary, cmd: Dictionary, n_steps: int, dt: 
 	var hazards: Array[String] = []
 	if absf(lat_mm) > max_lat or tip_deg > max_tilt or (_lift_z_m * 1000.0 > 15.0 and displacement_mm < 5.0):
 		hazards.append("mujoco_tire_drop")
-	if peak_force_n > pinch_lim or pinch_drive > pinch_lim:
+	if _peak_pinch_force_n > pinch_lim or pinch_drive > pinch_lim or (absf(lat_mm) <= max_lat and peak_force_n > pinch_lim * 2.0):
 		hazards.append("mujoco_gate_pinch_jam")
 	if lift_f < resist_f or (step_count >= 250 and absf(lat_mm) <= max_lat and (_lift_z_m * 1000.0) < min_lift):
 		hazards.append("mujoco_lift_stall")
