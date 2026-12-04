@@ -1,0 +1,1753 @@
+class_name MissionController
+extends RefCounted
+
+const BONUS_S := 165.0
+const AUTO_STOP_S := 178.0
+const HARD_CAP_S := 180.0
+const EXCHANGE_S := 8.0
+
+const R_TURN := 7.5
+const GATE := Vector2(36.5, 24.0)
+const LOW_LANE := 16.5
+const HIGH_LANE := 31.5
+const ROUTE_STEP := 0.5
+const CORRIDOR_MARGIN_IN := 0.25
+const LAP_TOLERANCE := 0.15
+const EXCHANGE_BUDGET_S := 20.0
+const REPLAN_LOOKAHEAD_IN := 30.0
+const OBS_LEN := 18
+const POLICY_WEIGHT_COUNT := 38
+const RL_POLICY_SCHEMA := "rl-policy/1"
+
+const PHASE_ORDER: Array[String] = [
+	"WAIT_START",
+	"SWITCH_HOLD",
+	"ENTER",
+	"LAP",
+	"TO_PIT",
+	"EXCHANGE",
+	"EXIT_PIT",
+	"PARK",
+	"DONE",
+	"STOPPED",
+]
+
+const VALID_MODES: Array[String] = [
+	"classical",
+	"sensed_recovery",
+	"rl_v2_policy",
+	"rl_v3_primary_policy",
+	"custom_rl_policy",
+	"manual_teleop",
+]
+
+const ENVELOPES := {
+	"v9": {"cruise": 8.0, "lane_change": 4.0, "lat_accel": 38.6, "spin_rad_s": 1.8},
+	"nominal": {"cruise": 12.0, "lane_change": 6.0, "lat_accel": 38.6, "spin_rad_s": 2.5},
+	"fast": {"cruise": 16.0, "lane_change": 8.0, "lat_accel": 38.6, "spin_rad_s": 3.0},
+}
+
+const PRESETS := {
+	"aggressive": {"exchange_attempts": 2, "speed_scale": 1.0, "attempt_exchange": true},
+	"safe": {"exchange_attempts": 1, "speed_scale": 0.85, "attempt_exchange": true},
+	"drive_only": {"exchange_attempts": 0, "speed_scale": 0.85, "attempt_exchange": false},
+}
+
+
+class RoutePath extends RefCounted:
+	var pts: PackedVector2Array = PackedVector2Array()
+	var s: PackedFloat64Array = PackedFloat64Array()
+	var length: float = 0.0
+
+	func _init(p_pts: PackedVector2Array = PackedVector2Array()) -> void:
+		pts = p_pts
+		s = PackedFloat64Array()
+		if pts.is_empty():
+			length = 0.0
+			return
+		s.append(0.0)
+		for i in range(1, pts.size()):
+			s.append(s[i - 1] + pts[i - 1].distance_to(pts[i]))
+		length = s[s.size() - 1]
+
+	func nearest(x: float, y: float, start_idx: int, window: int = 60) -> int:
+		if pts.is_empty():
+			return 0
+		var best := clampi(start_idx, 0, pts.size() - 1)
+		var best_d := INF
+		var end_idx := mini(pts.size(), best + window)
+		for i in range(best, end_idx):
+			var dx := pts[i].x - x
+			var dy := pts[i].y - y
+			var d := dx * dx + dy * dy
+			if d < best_d:
+				best_d = d
+				best = i
+		return best
+
+	func at(dist: float) -> Vector2:
+		if pts.is_empty():
+			return Vector2.ZERO
+		if dist <= 0.0:
+			return pts[0]
+		if dist >= length:
+			return pts[pts.size() - 1]
+		var lo := 0
+		var hi := s.size() - 1
+		while hi - lo > 1:
+			var mid := (lo + hi) / 2
+			if s[mid] <= dist:
+				lo = mid
+			else:
+				hi = mid
+		var denom := maxf(1e-9, s[hi] - s[lo])
+		var t := (dist - s[lo]) / denom
+		return pts[lo].lerp(pts[hi], t)
+
+
+var _catalog: ArenaCatalog = null
+var _world: RulesetWorld = null
+var _cfg: RobotConfig = null
+var _layout: ArenaLayoutModel = null
+
+var controller_mode: String = "classical"
+var physical_exchange: bool = true
+var preset_id: String = "aggressive"
+var envelope_id: String = "nominal"
+
+var _custom_policy_weights: Array[float] = []
+var _custom_policy_meta: Dictionary = {}
+var _rl_v2_weights: Array[float] = []
+var _rl_v3_weights: Array[float] = []
+
+var _ekf: EkfEstimator = EkfEstimator.new()
+var _vmap: SensorSuite.VehicleMap = SensorSuite.VehicleMap.new(3, 6.0)
+var _sensor_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+var _band_rings: Dictionary = {}
+
+var _routes: Dictionary = {}
+var _lap_length_in: float = 160.0
+var _route_name: String = ""
+var _route_index: int = 0
+var _route_done: bool = false
+
+var _phase: String = "WAIT_START"
+var _t: float = 0.0
+var _t0: float = -1.0
+var _start_kind: String = ""
+var _laps: int = 0
+var _finish_s: float = -1.0
+var _odometry_m: float = 0.0
+var _lap_ref_odo_m: float = 0.0
+
+var _flag_down_frames: int = 0
+var _flag_down_s: float = 0.0
+var _flag_up_frames: int = 0
+var _flag_up_s: float = 0.0
+var _flag_armed: bool = false
+var _flag_servo_up: bool = false
+
+var _tag_votes: Dictionary = {}
+var _resolved_box: int = 1
+var _box_source: String = ""
+
+var _green_start: bool = false
+var _early_start: bool = false
+var _entered: bool = false
+var _parked: bool = false
+var _human_abort: bool = false
+var _stop_reason: String = ""
+
+var _wall_contacts: Array[int] = [0, 0, 0]
+var _vehicle_contacts: Array[int] = [0, 0, 0]
+var _contact_cooldown_s: float = 0.0
+var _line_violations: int = 0
+var _was_on_straight_white: bool = false
+
+var _exchange_started_s: float = -1.0
+var _exchange_attempt: int = 0
+var _exchange_result: String = ""
+var _exchange_success_sim: bool = true
+var _exchange_subphase: String = "none"
+var _subphase_t: float = 0.0
+var _exchange_drop_anchor_in: Vector2 = Vector2.ZERO
+
+var _red_tire_carried: bool = true
+var _red_dropped: bool = false
+var _red_drop_location: String = "none"
+var _red_tire_last_pos_in: Vector2 = Vector2.ZERO
+
+var _blue_tire_carried: bool = false
+var _blue_acquired: bool = false
+var _blue_source_location: String = "none"
+var _blue_revoked: bool = false
+
+var _events: Dictionary = {}
+var _band_crossings: Array[Dictionary] = []
+var _replanned_vehicle_count: int = 0
+var _replan_count: int = 0
+
+var _sim_pose_in: Vector3 = Vector3(19.479, 39.0, 0.0)
+var _prev_pose_in: Vector3 = Vector3(19.479, 39.0, 0.0)
+var _sim_v_in_s: float = 0.0
+var _sim_w_rad_s: float = 0.0
+var _sim_lift_m: float = 0.045
+var _sim_gate_open: float = 0.0
+var _sim_wheel_travel_in: Vector2 = Vector2.ZERO
+var _sim_enc_counts: Vector2i = Vector2i.ZERO
+var _last_white_bits: Array[bool] = []
+var _has_prev_white: bool = false
+
+var _v_max_in_s: float = 15.0
+var _w_max_rad_s: float = 2.5
+var _cruise_in_s: float = 12.0
+var _a_max_in_s2: float = 24.0
+var _alpha_max_rad_s2: float = 8.0
+var _speed_scale: float = 1.0
+var _attempt_exchange: bool = true
+var _max_exchange_attempts: int = 2
+var _sensor_noise_enabled: bool = false
+
+
+func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, options: Dictionary = {}) -> void:
+	_catalog = options.get("catalog", null) as ArenaCatalog
+	if _catalog == null:
+		_catalog = ArenaCatalog.load_default()
+
+	_world = world
+	_cfg = cfg
+	_layout = layout if layout != null else ArenaLayoutModel.from_world(world)
+
+	var req_mode := str(options.get("controller_mode", controller_mode))
+	controller_mode = req_mode if (req_mode in VALID_MODES) else "classical"
+	physical_exchange = bool(options.get("physical_exchange", true))
+	preset_id = str(options.get("preset", "aggressive"))
+	if not PRESETS.has(preset_id):
+		preset_id = "aggressive"
+	envelope_id = str(options.get("envelope", "nominal"))
+	if not ENVELOPES.has(envelope_id):
+		envelope_id = "nominal"
+
+	var preset_cfg: Dictionary = PRESETS[preset_id]
+	_speed_scale = float(preset_cfg["speed_scale"])
+	_attempt_exchange = bool(preset_cfg["attempt_exchange"])
+	_max_exchange_attempts = int(preset_cfg["exchange_attempts"])
+
+	var env_cfg: Dictionary = ENVELOPES[envelope_id]
+	_cruise_in_s = float(env_cfg["cruise"])
+	_v_max_in_s = _cruise_in_s * 1.25
+	_w_max_rad_s = float(env_cfg["spin_rad_s"])
+	if _cfg != null:
+		var gates := _cfg.evaluate_gates()
+		var hw_v_in_s := float(gates.get("max_wheel_speed_m_s", 0.628)) * RobotConfig.M_TO_IN
+		_v_max_in_s = maxf(_v_max_in_s, hw_v_in_s)
+
+	_load_catalog_policies()
+	_band_rings = SensorSuite.band_rings_from_catalog(_catalog)
+
+	var seed_val := int(options.get("sensor_seed", _world.seed if _world != null else 100))
+	_sensor_rng = RandomNumberGenerator.new()
+	_sensor_rng.seed = seed_val
+	_sensor_noise_enabled = bool(options.get("sensor_noise", false))
+	_exchange_success_sim = bool(options.get("exchange_success", true))
+
+	var start_c := Vector2(19.479, 39.0)
+	if _world != null and _world.start_box_in.has("center_in"):
+		start_c = _world.start_box_in["center_in"]
+	_sim_pose_in = Vector3(start_c.x, start_c.y, 0.0)
+	_prev_pose_in = _sim_pose_in
+	_sim_v_in_s = 0.0
+	_sim_w_rad_s = 0.0
+	_sim_wheel_travel_in = Vector2.ZERO
+	_sim_enc_counts = Vector2i.ZERO
+	_last_white_bits = []
+	_has_prev_white = false
+
+	_ekf = EkfEstimator.new()
+	if _cfg != null:
+		var wr_in := (_cfg.wheel_diameter_mm * 0.5) * 0.001 * RobotConfig.M_TO_IN
+		var cpr_x1 := maxi(1, int(roundf(float(_cfg.motor_output_cpr) * 0.25)))
+		_ekf.configure_wheel(wr_in, cpr_x1)
+	_ekf.init_pose(_sim_pose_in)
+
+	_vmap = SensorSuite.VehicleMap.new(3, 6.0)
+	_replanned_vehicle_count = 0
+	_replan_count = 0
+
+	_phase = "WAIT_START"
+	_t = 0.0
+	_t0 = -1.0
+	_start_kind = ""
+	_laps = 0
+	_finish_s = -1.0
+	_odometry_m = 0.0
+	_lap_ref_odo_m = 0.0
+
+	_flag_down_frames = 0
+	_flag_down_s = 0.0
+	_flag_up_frames = 0
+	_flag_up_s = 0.0
+	_flag_armed = false
+	_flag_servo_up = false
+
+	_tag_votes.clear()
+	_resolved_box = _world.assigned_box if _world != null else 1
+	_box_source = ""
+
+	_green_start = false
+	_early_start = false
+	_entered = false
+	_parked = false
+	_human_abort = false
+	_stop_reason = ""
+
+	_wall_contacts = [0, 0, 0]
+	_vehicle_contacts = [0, 0, 0]
+	_contact_cooldown_s = 0.0
+	_line_violations = 0
+	_was_on_straight_white = false
+
+	_exchange_started_s = -1.0
+	_exchange_attempt = 0
+	_exchange_result = ""
+	_exchange_subphase = "none"
+	_subphase_t = 0.0
+	_exchange_drop_anchor_in = Vector2.ZERO
+
+	var has_pickup := _cfg.has_pickup if _cfg != null else true
+	_red_tire_carried = has_pickup and physical_exchange
+	_red_dropped = false
+	_red_drop_location = "none"
+	_red_tire_last_pos_in = start_c
+	_sim_lift_m = 0.045 if _red_tire_carried else 0.0
+	_sim_gate_open = 0.0
+
+	_blue_tire_carried = false
+	_blue_acquired = false
+	_blue_source_location = "none"
+	_blue_revoked = false
+
+	_events.clear()
+	_band_crossings.clear()
+	_route_name = ""
+	_route_index = 0
+	_route_done = false
+
+	_build_routes()
+
+
+func load_custom_policy_json(json_text: String) -> Dictionary:
+	if json_text.strip_edges().is_empty():
+		return {"ok": false, "error": "Policy JSON text cannot be empty"}
+
+	var json := JSON.new()
+	var parse_err := json.parse(json_text)
+	if parse_err != OK:
+		return {
+			"ok": false,
+			"error": "Invalid policy JSON at line %d: %s" % [json.get_error_line(), json.get_error_message()],
+		}
+	if not (json.data is Dictionary):
+		return {"ok": false, "error": "Policy JSON root must be a Dictionary"}
+
+	var root: Dictionary = json.data
+	var schema_val: Variant = root.get("schema", "")
+	if not (schema_val is String) or str(schema_val) != RL_POLICY_SCHEMA:
+		return {
+			"ok": false,
+			"error": "Unexpected policy schema '%s' (expected '%s')" % [str(schema_val), RL_POLICY_SCHEMA],
+		}
+
+	var weights_val: Variant = root.get("weights", null)
+	if not (weights_val is Array):
+		return {"ok": false, "error": "Policy JSON missing 'weights' array"}
+	var raw_weights: Array = weights_val
+	if raw_weights.size() != POLICY_WEIGHT_COUNT:
+		return {
+			"ok": false,
+			"error": "Policy 'weights' must have %d entries (got %d)" % [POLICY_WEIGHT_COUNT, raw_weights.size()],
+		}
+
+	var parsed_weights: Array[float] = []
+	for i in range(raw_weights.size()):
+		var w_v: Variant = raw_weights[i]
+		var wt := typeof(w_v)
+		if wt != TYPE_FLOAT and wt != TYPE_INT:
+			return {"ok": false, "error": "Policy weight at index %d must be numeric" % i}
+		var wf := float(w_v)
+		if is_nan(wf) or is_inf(wf):
+			return {"ok": false, "error": "Policy weight at index %d must be finite" % i}
+		parsed_weights.append(wf)
+
+	_custom_policy_weights = parsed_weights
+	_custom_policy_meta = {
+		"policy_id": str(root.get("policy_id", "custom_rl")),
+		"training_world_id": str(root.get("training_world_id", "")),
+		"robot_config_sha256": str(root.get("robot_config_sha256", "")),
+		"label": str(root.get("label", "Custom RL policy")),
+	}
+	return {
+		"ok": true,
+		"error": "",
+		"policy_id": _custom_policy_meta["policy_id"],
+		"robot_config_sha256": _custom_policy_meta["robot_config_sha256"],
+	}
+
+
+func get_custom_policy_meta() -> Dictionary:
+	return _custom_policy_meta.duplicate(true)
+
+
+func has_custom_policy() -> bool:
+	return _custom_policy_weights.size() == POLICY_WEIGHT_COUNT
+
+
+func step(state: Dictionary, dt: float) -> Dictionary:
+	var step_dt := maxf(0.0, dt) if is_finite(dt) else 0.0
+	if state.has("sim_time_s") and _is_finite_number(state["sim_time_s"]):
+		_t = float(state["sim_time_s"])
+	else:
+		_t += step_dt
+
+	if state.has("phase_override") and str(state["phase_override"]) in PHASE_ORDER:
+		_phase = str(state["phase_override"])
+		_set_route_for_phase(_phase)
+
+	var using_external_pose := state.has("pose_in") and (state["pose_in"] is Vector3)
+	var prev_pose := _sim_pose_in
+	var cur_pose := _sim_pose_in
+	var cur_v_in_s := _sim_v_in_s
+	var cur_w_rad_s := _sim_w_rad_s
+
+	if using_external_pose:
+		cur_pose = state["pose_in"] as Vector3
+		cur_pose.z = SensorSuite.wrap_angle(cur_pose.z)
+		if state.has("v_in_s") and _is_finite_number(state["v_in_s"]):
+			cur_v_in_s = float(state["v_in_s"])
+		elif state.has("v_m_s") and _is_finite_number(state["v_m_s"]):
+			cur_v_in_s = float(state["v_m_s"]) * RobotConfig.M_TO_IN
+		elif step_dt > 1e-6:
+			cur_v_in_s = Vector2(cur_pose.x - prev_pose.x, cur_pose.y - prev_pose.y).length() / step_dt
+		if state.has("w_rad_s") and _is_finite_number(state["w_rad_s"]):
+			cur_w_rad_s = float(state["w_rad_s"])
+		elif step_dt > 1e-6:
+			cur_w_rad_s = SensorSuite.wrap_angle(cur_pose.z - prev_pose.z) / step_dt
+		_sim_pose_in = cur_pose
+		_sim_v_in_s = cur_v_in_s
+		_sim_w_rad_s = cur_w_rad_s
+
+	var cur_lift_m := float(state.get("lift_height_m", _sim_lift_m))
+	var cur_gate_open := float(state.get("gate_open", _sim_gate_open))
+
+	# Early stop / auto-stop checks
+	if not (_phase in ["DONE", "STOPPED"]):
+		if bool(state.get("estop", false)):
+			_enter_stopped("estop")
+		elif _t0 >= 0.0 and (_t - _t0) >= AUTO_STOP_S:
+			_enter_stopped("auto_stop")
+		elif _t >= HARD_CAP_S:
+			_enter_stopped("hard_cap")
+
+	# Human disc safety check (strictly separate from vehicle contacts)
+	var robot_poly := _get_robot_footprint(cur_pose)
+	if not (_phase in ["DONE", "STOPPED"]):
+		var human_hit := bool(state.get("human_contact", false))
+		if not human_hit and _layout != null:
+			for h in _layout.get_human_discs():
+				var d := SensorSuite.circle_polygon_distance(
+					float(h["cx_in"]),
+					float(h["cy_in"]),
+					float(h.get("radius_in", 5.0)),
+					robot_poly
+				)
+				if d < 0.0:
+					human_hit = true
+					break
+		if human_hit:
+			_human_abort = true
+			_events["human_abort"] = _t
+			_enter_stopped("human_contact")
+
+	# Sensors: camera, ToF, EKF, lap line, reflectance line violations
+	var tag_pose := _layout.get_tag_pose_in() if _layout != null else Vector2(28.0, 39.0)
+	var flag_pose := _layout.get_flag_pose_in() if _layout != null else Vector2(30.0, 39.0)
+	var true_box := _world.assigned_box if _world != null else 1
+	var flag_input_up := bool(state.get("flag_up", _t > 0.6))
+	var cam_read := SensorSuite.read_camera(cur_pose, tag_pose, true_box, flag_pose, flag_input_up)
+
+	if bool(cam_read.get("tag_visible", false)) and _phase in ["WAIT_START", "SWITCH_HOLD", "ENTER", "LAP"]:
+		var tid := int(cam_read.get("tag_id", 0))
+		if tid >= 1 and tid <= 3:
+			_tag_votes[tid] = int(_tag_votes.get(tid, 0)) + 1
+
+	var plush_obstacles := _layout.get_plush_obstacles() if _layout != null else []
+	var suite_id := _cfg.sensor_suite_id if _cfg != null else "tof_5ray_plus_cam"
+	var scan_rng := _sensor_rng if _sensor_noise_enabled else null
+	var tof_hits := SensorSuite.scan_tof(cur_pose, _world, plush_obstacles, suite_id, scan_rng)
+
+	# EKF prediction & measurement fusion
+	if step_dt > 0.0:
+		var enc_delta := Vector2.ZERO
+		if state.has("encoder_delta") and (state["encoder_delta"] is Vector2):
+			enc_delta = state["encoder_delta"]
+		else:
+			enc_delta = _compute_encoder_delta(cur_v_in_s, cur_w_rad_s, step_dt)
+		var gyro_val := float(state.get("gyro_rad_s", cur_w_rad_s))
+		_ekf.predict(enc_delta, gyro_val, step_dt)
+		if enc_delta == Vector2.ZERO:
+			_ekf.update_stillness(gyro_val)
+		_update_ekf_lines(cur_pose)
+		_update_ekf_ranges(cur_pose, tof_hits)
+
+	var ekf_pose := _ekf.get_pose_in()
+	_vmap.add(tof_hits, ekf_pose)
+	var sensed_vehicles := _vmap.vehicles()
+
+	# Lap line & straightaway white-line violation check
+	if _world != null and SensorSuite.detect_lap_line(cur_pose, _prev_pose_in, _world):
+		var cb_low := Vector2(1.0, 16.0)
+		if _world.checker_band_in.has("low_y"):
+			cb_low = _world.checker_band_in["low_y"]
+		var opening := "low" if (cur_pose.y >= cb_low.x and cur_pose.y <= cb_low.y) else "high"
+		_band_crossings.append({"t": snappedf(_t, 0.001), "phase": _phase, "opening": opening})
+		if _phase == "EXIT_PIT" and not _events.has("finish_line"):
+			_events["finish_line"] = _t
+
+	if _world != null and _world.lane_rule == "enforced" and not (_phase in ["DONE", "STOPPED"]):
+		_check_straightaway_line_violation(_prev_pose_in, cur_pose)
+
+	# Odometry, contacts, tire retention & state transitions
+	if step_dt > 0.0:
+		var step_dist_in := Vector2(cur_pose.x - _prev_pose_in.x, cur_pose.y - _prev_pose_in.y).length()
+		_odometry_m += step_dist_in * RobotConfig.IN_TO_M
+		_contact_cooldown_s = maxf(0.0, _contact_cooldown_s - step_dt)
+
+	if not (_phase in ["DONE", "STOPPED", "WAIT_START", "SWITCH_HOLD"]):
+		_record_wall_and_vehicle_contacts(state, robot_poly, plush_obstacles)
+
+	_update_physical_tires(state, cur_pose)
+
+	if not (_phase in ["DONE", "STOPPED"]):
+		if using_external_pose:
+			_advance_route_for_pose(cur_pose)
+			_update_supervisor_and_exchange(state, cur_pose, cur_lift_m, cur_gate_open, cam_read, step_dt)
+
+	if controller_mode == "sensed_recovery" and _phase == "LAP":
+		_maybe_replan_sensed(cur_pose)
+
+	# Compute control command
+	var ctrl_pose := ekf_pose if controller_mode == "sensed_recovery" else cur_pose
+	var cmd := _compute_command(state, ctrl_pose, cur_v_in_s, cur_w_rad_s, cur_lift_m, cur_gate_open, step_dt)
+
+	# If running headless without external pose, step internal kinematic simulation after command
+	if not using_external_pose and step_dt > 0.0:
+		if not (_phase in ["DONE", "STOPPED"]):
+			_step_internal_kinematics(float(cmd["v_cmd"]), float(cmd["w_cmd"]), float(cmd["lift_target_m"]), float(cmd["gate_target_open"]), step_dt)
+			_advance_route_for_pose(_sim_pose_in)
+			_update_supervisor_and_exchange(state, _sim_pose_in, _sim_lift_m, _sim_gate_open, cam_read, step_dt)
+			_update_physical_tires(state, _sim_pose_in)
+			if _world != null and _world.lane_rule == "enforced":
+				_check_straightaway_line_violation(cur_pose, _sim_pose_in)
+			if not (_phase in ["DONE", "STOPPED", "WAIT_START", "SWITCH_HOLD"]):
+				var poly_after := _get_robot_footprint(_sim_pose_in)
+				_record_wall_and_vehicle_contacts(state, poly_after, plush_obstacles)
+		cur_pose = _sim_pose_in
+		if _phase in ["DONE", "STOPPED"]:
+			cmd["v_cmd"] = 0.0
+			cmd["w_cmd"] = 0.0
+
+	_prev_pose_in = cur_pose
+	var ekf_errs := _ekf.get_errors(cur_pose, false)
+	var planned_pts := PackedVector2Array()
+	if not _route_name.is_empty() and _routes.has(_route_name):
+		planned_pts = (_routes[_route_name] as RoutePath).pts
+
+	return {
+		"v_cmd": float(cmd["v_cmd"]),
+		"w_cmd": float(cmd["w_cmd"]),
+		"lift_target_m": float(cmd["lift_target_m"]),
+		"gate_target_open": float(cmd["gate_target_open"]),
+		"phase": _phase,
+		"exchange_subphase": _exchange_subphase,
+		"score_breakdown": compute_score(),
+		"events": _events.duplicate(true),
+		"planned_path_in": planned_pts,
+		"ekf_pose_in": ekf_pose,
+		"ekf_errors": ekf_errs,
+		"tof_hits": tof_hits,
+		"sensed_vehicles": sensed_vehicles,
+		"camera_read": cam_read,
+		"human_abort": _human_abort,
+		"stop_reason": _stop_reason,
+		"line_violations": _line_violations,
+		"laps": _laps,
+		"assigned_box": _resolved_box,
+		"pose_in": cur_pose,
+		"band_crossings": _band_crossings.duplicate(true),
+	}
+
+
+func build_observation(state: Dictionary) -> Array[float]:
+	var pose_in: Vector3 = state.get("pose_in", _sim_pose_in)
+	var v_in_s := _sim_v_in_s
+	if state.has("v_in_s") and _is_finite_number(state["v_in_s"]):
+		v_in_s = float(state["v_in_s"])
+	elif state.has("v_m_s") and _is_finite_number(state["v_m_s"]):
+		v_in_s = float(state["v_m_s"]) * RobotConfig.M_TO_IN
+	var w_rad_s := float(state.get("w_rad_s", _sim_w_rad_s))
+
+	var tx := pose_in.x
+	var ty := pose_in.y
+	var remaining := 0.0
+	if not _route_name.is_empty() and _routes.has(_route_name):
+		var target_info := _target_for_pose(pose_in)
+		var tp: Vector2 = target_info["point"]
+		tx = tp.x
+		ty = tp.y
+		remaining = float(target_info["remaining"])
+
+	var c := cos(-pose_in.z)
+	var s := sin(-pose_in.z)
+	var rx := tx - pose_in.x
+	var ry := ty - pose_in.y
+	var lx := c * rx - s * ry
+	var ly := s * rx + c * ry
+
+	var nearest := 96.0
+	var obstacles := _layout.get_plush_obstacles() if _layout != null else []
+	if not obstacles.is_empty():
+		nearest = INF
+		for v in obstacles:
+			var d := Vector2(float(v["cx_in"]) - pose_in.x, float(v["cy_in"]) - pose_in.y).length()
+			if d < nearest:
+				nearest = d
+
+	var phase_idx := PHASE_ORDER.find(_phase)
+	if phase_idx < 0:
+		phase_idx = 0
+
+	var v_denom := maxf(1e-6, _v_max_in_s)
+	var w_denom := maxf(1e-6, _w_max_rad_s)
+	var obs: Array[float] = [
+		pose_in.x / 96.0,
+		pose_in.y / 48.0,
+		sin(pose_in.z),
+		cos(pose_in.z),
+		v_in_s / v_denom,
+		w_rad_s / w_denom,
+		lx / 10.0,
+		ly / 10.0,
+		atan2(ly, lx) / PI,
+		minf(1.0, remaining / 200.0),
+		float(phase_idx) / 9.0,
+		float(_laps) / 3.0,
+		float(_resolved_box) / 3.0,
+		1.0 if _flag_servo_up else 0.0,
+		_t / 180.0,
+		minf(1.0, nearest / 48.0),
+		_speed_scale,
+		1.0 if _contact_cooldown_s > 0.0 else 0.0,
+	]
+	return obs
+
+
+func compute_score() -> Dictionary:
+	return evaluate_gm2_v3_score({
+		"green_start": _green_start,
+		"early_start": _early_start,
+		"entered": _entered,
+		"laps": _laps,
+		"finish_s": _finish_s,
+		"parked": _parked,
+		"physical_exchange": physical_exchange,
+		"red_drop_location": _red_drop_location,
+		"blue_source_location": _blue_source_location,
+		"blue_revoked": _blue_revoked,
+		"exchange_result": _exchange_result,
+		"wall_contacts": _wall_contacts,
+		"vehicle_contacts": _vehicle_contacts,
+		"flag_servo_up": _flag_servo_up,
+		"line_violations": _line_violations,
+		"human_abort": _human_abort,
+	})
+
+
+static func evaluate_gm2_v3_score(params: Dictionary) -> Dictionary:
+	var green_start := bool(params.get("green_start", false))
+	var early_start := bool(params.get("early_start", false))
+	var entered := bool(params.get("entered", false))
+	var laps := clampi(int(params.get("laps", 0)), 0, 3)
+	var finish_s := float(params.get("finish_s", -1.0))
+	var parked := bool(params.get("parked", false))
+	var is_physical := bool(params.get("physical_exchange", true))
+	var red_loc := str(params.get("red_drop_location", "none"))
+	var blue_loc := str(params.get("blue_source_location", "none"))
+	var blue_revoked := bool(params.get("blue_revoked", false))
+	var exch_res := str(params.get("exchange_result", ""))
+	var wall_arr: Array = params.get("wall_contacts", [0, 0, 0])
+	var veh_arr: Array = params.get("vehicle_contacts", [0, 0, 0])
+	var flag_up := bool(params.get("flag_servo_up", false))
+	var line_viol := int(params.get("line_violations", 0))
+	var h_abort := bool(params.get("human_abort", false))
+
+	var green_pts := 0
+	if early_start:
+		green_pts = -2
+	elif green_start:
+		green_pts = 10
+
+	var entry_pts := 25 if entered else 0
+	var finished_in_time := (laps >= 3) and (finish_s >= 0.0) and (finish_s <= AUTO_STOP_S)
+	var finish_pts := 100 if finished_in_time else 0
+	var speed_bonus_pts := 30 if (finished_in_time and finish_s < BONUS_S) else 0
+	var parking_pts := 15 if parked else 0
+
+	var red_drop_pts := 0
+	var blue_pickup_pts := 0
+	var timed_exchange_pts := 0
+
+	if is_physical:
+		if red_loc == "assigned_box":
+			red_drop_pts = 25
+		elif red_loc == "other_box" or red_loc == "other_area":
+			red_drop_pts = 12
+
+		if not blue_revoked:
+			if blue_loc == "assigned_box":
+				blue_pickup_pts = 40
+			elif blue_loc == "other_box" or blue_loc == "other_area":
+				blue_pickup_pts = 20
+	else:
+		if exch_res == "done":
+			timed_exchange_pts = 65
+
+	var wall_clean_pts := 0
+	var vehicle_clean_pts := 0
+	for i in range(laps):
+		var wc := int(wall_arr[i]) if i < wall_arr.size() else 0
+		var vc := int(veh_arr[i]) if i < veh_arr.size() else 0
+		if wc == 0:
+			wall_clean_pts += 15
+		if vc == 0:
+			vehicle_clean_pts += 25
+
+	var flag_pts := 25 if (flag_up and laps >= 3) else 0
+	var total := (
+		green_pts
+		+ entry_pts
+		+ finish_pts
+		+ speed_bonus_pts
+		+ parking_pts
+		+ red_drop_pts
+		+ blue_pickup_pts
+		+ timed_exchange_pts
+		+ wall_clean_pts
+		+ vehicle_clean_pts
+		+ flag_pts
+	)
+
+	var wc_copy: Array[int] = [
+		int(wall_arr[0]) if wall_arr.size() > 0 else 0,
+		int(wall_arr[1]) if wall_arr.size() > 1 else 0,
+		int(wall_arr[2]) if wall_arr.size() > 2 else 0,
+	]
+	var vc_copy: Array[int] = [
+		int(veh_arr[0]) if veh_arr.size() > 0 else 0,
+		int(veh_arr[1]) if veh_arr.size() > 1 else 0,
+		int(veh_arr[2]) if veh_arr.size() > 2 else 0,
+	]
+
+	return {
+		"rule_set": "GM2-V3-2026-10-04",
+		"bonus_s": BONUS_S,
+		"auto_stop_s": AUTO_STOP_S,
+		"hard_cap_s": HARD_CAP_S,
+		"exchange_s": EXCHANGE_S,
+		"physical_exchange": is_physical,
+		"green_start_pts": green_pts,
+		"course_entry_pts": entry_pts,
+		"finish_3_laps_pts": finish_pts,
+		"speed_bonus_pts": speed_bonus_pts,
+		"final_parking_pts": parking_pts,
+		"red_drop_pts": red_drop_pts,
+		"blue_pickup_pts": blue_pickup_pts,
+		"timed_exchange_pts": timed_exchange_pts,
+		"wall_clean_pts": wall_clean_pts,
+		"vehicle_clean_pts": vehicle_clean_pts,
+		"final_lap_flag_pts": flag_pts,
+		"wall_contacts": wc_copy,
+		"vehicle_contacts": vc_copy,
+		"line_violations": line_viol,
+		"blue_revoked": blue_revoked,
+		"human_abort": h_abort,
+		"total_pts": total,
+	}
+
+
+func _load_catalog_policies() -> void:
+	_rl_v2_weights.clear()
+	_rl_v3_weights.clear()
+	if _catalog == null or not _catalog.is_valid():
+		return
+	var p2 := _catalog.get_policy("rl_v2")
+	if p2.has("weights") and (p2["weights"] is Array):
+		for w in p2["weights"]:
+			_rl_v2_weights.append(float(w))
+	var p3 := _catalog.get_policy("rl_v3_primary")
+	if p3.has("weights") and (p3["weights"] is Array):
+		for w in p3["weights"]:
+			_rl_v3_weights.append(float(w))
+
+
+func _build_routes() -> void:
+	var start_c := Vector2(19.479, 39.0)
+	if _world != null and _world.start_box_in.has("center_in"):
+		start_c = _world.start_box_in["center_in"]
+
+	var box := {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0, "center_in": Vector2(7.0, 9.0)}
+	if _world != null:
+		var found := _world.get_pit_box(_resolved_box)
+		if not found.is_empty():
+			box = found
+	var box_cy := 0.5 * (float(box["y0"]) + float(box["y1"]))
+	var bc := Vector2(float(box["x0"]) + 7.6, box_cy)
+
+	var high_exit := [
+		Vector2(31.0, 39.25),
+		Vector2(34.0, 36.5),
+		Vector2(35.8, 33.0),
+		Vector2(36.5, 29.0),
+		GATE,
+	]
+	var enter_pts := PackedVector2Array([start_c])
+	enter_pts.append_array(_polyline([start_c, Vector2(24.0, 39.25)] + high_exit))
+
+	var lane_x := 16.6
+	var approach: Array = [Vector2(lane_x, 9.0)]
+	if _resolved_box != 1:
+		approach.append(Vector2(lane_x, bc.y))
+	approach.append(bc)
+	var to_box_pts := PackedVector2Array([GATE])
+	to_box_pts.append_array(_polyline([GATE, Vector2(36.5, 16.0), Vector2(34.0, 11.0), Vector2(28.0, 9.0)] + approach))
+
+	var from_box_pts := _polyline(
+		[bc, Vector2(lane_x, bc.y), Vector2(lane_x, 39.25), Vector2(24.0, 39.25)] + high_exit
+	)
+
+	_routes["ENTER"] = RoutePath.new(enter_pts)
+	_routes["TO_PIT"] = RoutePath.new(to_box_pts)
+	_routes["EXIT_PIT"] = RoutePath.new(from_box_pts)
+	_routes["PARK"] = RoutePath.new(to_box_pts)
+
+	var init_obs := []
+	if controller_mode != "sensed_recovery" and _layout != null:
+		init_obs = _layout.get_plush_obstacles()
+		for h in _layout.get_human_discs():
+			var hx := float(h.get("cx_in", 0.0))
+			if hx >= 44.0 and hx <= 80.0:
+				init_obs.append(h)
+
+	_rebuild_lap_route(init_obs)
+
+
+func _rebuild_lap_route(obs_list: Array) -> void:
+	var direction := _world.direction if _world != null else "ccw"
+	var robot_w := 10.0
+	if _cfg != null:
+		robot_w = float(_cfg.evaluate_gates().get("overall_width_in", 10.0))
+
+	var low_obs: Array = []
+	var high_obs: Array = []
+	for obs in obs_list:
+		var side := str(obs.get("side", "low" if float(obs.get("cy_in", 0.0)) < 24.0 else "high"))
+		if side == "low":
+			low_obs.append(obs)
+		elif side == "high":
+			high_obs.append(obs)
+
+	var loop_pts := PackedVector2Array([GATE])
+	if direction == "cw":
+		var high_spans := _build_spans("high", high_obs, 44.0, 80.0, robot_w)
+		var low_spans := _build_spans("low", low_obs, 80.0, 44.0, robot_w)
+		loop_pts.append_array(_arc_pts(Vector2(44.0, 24.0), PI, 0.5 * PI))
+		loop_pts.append_array(_profile_straight(44.0, 80.0, HIGH_LANE, high_spans, HIGH_LANE))
+		loop_pts.append_array(_arc_pts(Vector2(80.0, 24.0), 0.5 * PI, -0.5 * PI))
+		loop_pts.append_array(_profile_straight(80.0, 44.0, LOW_LANE, low_spans, LOW_LANE))
+		loop_pts.append_array(_arc_pts(Vector2(44.0, 24.0), 1.5 * PI, PI))
+	else:
+		var low_spans := _build_spans("low", low_obs, 44.0, 80.0, robot_w)
+		var high_spans := _build_spans("high", high_obs, 80.0, 44.0, robot_w)
+		loop_pts.append_array(_arc_pts(Vector2(44.0, 24.0), PI, 1.5 * PI))
+		loop_pts.append_array(_profile_straight(44.0, 80.0, LOW_LANE, low_spans, LOW_LANE))
+		loop_pts.append_array(_arc_pts(Vector2(80.0, 24.0), -0.5 * PI, 0.5 * PI))
+		loop_pts.append_array(_profile_straight(80.0, 44.0, HIGH_LANE, high_spans, HIGH_LANE))
+		loop_pts.append_array(_arc_pts(Vector2(44.0, 24.0), 0.5 * PI, PI))
+
+	_routes["LAP"] = RoutePath.new(loop_pts)
+	_lap_length_in = (_routes["LAP"] as RoutePath).length
+
+
+func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: float) -> Array:
+	if obs_list.is_empty():
+		return []
+	var band := _world.corridor_y(side) if _world != null else (Vector2(1.0, 23.5) if side == "low" else Vector2(24.5, 47.0))
+	var default_y := LOW_LANE if side == "low" else HIGH_LANE
+	var half := 0.5 * robot_w + CORRIDOR_MARGIN_IN
+	var eastbound := x1 > x0
+
+	# In sensed_recovery, test widest_open_band first (matching recovery_sensed.py)
+	if controller_mode == "sensed_recovery":
+		var wide_y := _widest_open_band(band, obs_list, robot_w, CORRIDOR_MARGIN_IN)
+		if is_finite(wide_y):
+			return [{"x_near": x0, "x_far": x1, "y": wide_y}]
+
+	var entries: Array = []
+	for obs in obs_list:
+		var poly := SensorSuite.obstacle_to_polygon(obs)
+		if poly.size() < 3:
+			continue
+		var xs_min := INF
+		var xs_max := -INF
+		for p in poly:
+			xs_min = minf(xs_min, p.x)
+			xs_max = maxf(xs_max, p.x)
+		var x_near := (xs_min - half) if eastbound else (xs_max + half)
+		var x_far := (xs_max + half) if eastbound else (xs_min - half)
+		var lane_y := _pick_lane_y(band, poly, default_y, robot_w, CORRIDOR_MARGIN_IN)
+		entries.append({
+			"sort_key": xs_min if eastbound else -xs_min,
+			"x_near": x_near,
+			"x_far": x_far,
+			"y": lane_y,
+		})
+
+	entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["sort_key"]) < float(b["sort_key"]))
+	return entries
+
+
+static func _free_center_intervals(band: Vector2, poly: PackedVector2Array, robot_w: float, margin: float) -> Array[Vector2]:
+	var oy0 := INF
+	var oy1 := -INF
+	for p in poly:
+		oy0 = minf(oy0, p.y)
+		oy1 = maxf(oy1, p.y)
+	var half := 0.5 * robot_w + margin
+	var lo := band.x + half
+	var hi := band.y - half
+	var out: Array[Vector2] = []
+	if oy0 - half >= lo:
+		out.append(Vector2(lo, minf(hi, oy0 - half)))
+	if oy1 + half <= hi:
+		out.append(Vector2(maxf(lo, oy1 + half), hi))
+	var valid: Array[Vector2] = []
+	for iv in out:
+		if iv.x <= iv.y:
+			valid.append(iv)
+	return valid
+
+
+static func _pick_lane_y(band: Vector2, poly: PackedVector2Array, default_y: float, robot_w: float, margin: float) -> float:
+	var ivs := _free_center_intervals(band, poly, robot_w, margin)
+	var best_y := default_y
+	var best_dist := INF
+	for iv in ivs:
+		var y := clampf(default_y, iv.x, iv.y)
+		var d := absf(y - default_y)
+		if d < best_dist:
+			best_dist = d
+			best_y = y
+	return best_y
+
+
+static func _widest_open_band(band: Vector2, obs_list: Array, robot_w: float, margin: float) -> float:
+	var merged: Array[Vector2] = []
+	var has_merged := false
+	for obs in obs_list:
+		var poly := SensorSuite.obstacle_to_polygon(obs)
+		var ivs := _free_center_intervals(band, poly, robot_w, margin)
+		if ivs.is_empty():
+			return NAN
+		if not has_merged:
+			merged = ivs
+			has_merged = true
+		else:
+			var next_merged: Array[Vector2] = []
+			for a in merged:
+				for b in ivs:
+					var lo := maxf(a.x, b.x)
+					var hi := minf(a.y, b.y)
+					if lo <= hi:
+						next_merged.append(Vector2(lo, hi))
+			merged = next_merged
+			if merged.is_empty():
+				return NAN
+	if merged.is_empty():
+		return NAN
+	var best_iv := merged[0]
+	for iv in merged:
+		if (iv.y - iv.x) > (best_iv.y - best_iv.x):
+			best_iv = iv
+	return 0.5 * (best_iv.x + best_iv.y)
+
+
+static func _cosine_blend(t: float) -> float:
+	var u := clampf(t, 0.0, 1.0)
+	return 0.5 * (1.0 - cos(PI * u))
+
+
+static func _profile_straight(
+	x0: float,
+	x1: float,
+	y_start: float,
+	spans: Array,
+	y_end: float,
+	blend_in: float = 8.0,
+	min_blend_in: float = 2.0
+) -> PackedVector2Array:
+	var sign := 1.0 if x1 > x0 else -1.0
+	var total := absf(x1 - x0)
+	var n := maxi(1, int(roundf(total / ROUTE_STEP)))
+	var pts := PackedVector2Array()
+
+	if spans.is_empty():
+		for k in range(1, n + 1):
+			var d := total * float(k) / float(n)
+			pts.append(Vector2(x0 + sign * d, y_start))
+		return pts
+
+	var items: Array = []
+	for sp in spans:
+		var d_near := clampf((float(sp["x_near"]) - x0) * sign, 0.0, total)
+		var d_far := clampf((float(sp["x_far"]) - x0) * sign, d_near, total)
+		items.append({"near": d_near, "far": d_far, "y": float(sp["y"])})
+	items.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["near"]) < float(b["near"]))
+
+	var pieces: Array = []
+	var prev_d := 0.0
+	var prev_y := y_start
+	for it in items:
+		var near := float(it["near"])
+		var far := float(it["far"])
+		var target_y := float(it["y"])
+		if near - prev_d < min_blend_in:
+			if far > prev_d:
+				pieces.append([prev_d, far, prev_y, target_y])
+			prev_d = far
+			prev_y = target_y
+			continue
+		var bl := minf(blend_in, near - prev_d)
+		var bl_start := near - bl
+		if bl_start > prev_d:
+			pieces.append([prev_d, bl_start, prev_y, prev_y])
+		if near > bl_start:
+			pieces.append([bl_start, near, prev_y, target_y])
+		if far > near:
+			pieces.append([near, far, target_y, target_y])
+		prev_d = far
+		prev_y = target_y
+
+	if total > prev_d:
+		pieces.append([prev_d, total, prev_y, y_end])
+	if pieces.is_empty():
+		pieces.append([0.0, total, y_start, y_end])
+
+	for k in range(1, n + 1):
+		var d := total * float(k) / float(n)
+		var y_val := y_end
+		for pc in pieces:
+			if d >= float(pc[0]) - 1e-9 and d <= float(pc[1]) + 1e-9:
+				var span := maxf(1e-9, float(pc[1]) - float(pc[0]))
+				y_val = float(pc[2]) + (float(pc[3]) - float(pc[2])) * _cosine_blend((d - float(pc[0])) / span)
+				break
+		pts.append(Vector2(x0 + sign * d, y_val))
+
+	var exit_n := maxi(1, int(roundf(blend_in / ROUTE_STEP)))
+	if pts.size() > exit_n:
+		var anchor_y := pts[pts.size() - exit_n - 1].y
+		for j in range(exit_n):
+			var idx := pts.size() - exit_n + j
+			var t := float(j + 1) / float(exit_n)
+			pts[idx] = Vector2(pts[idx].x, anchor_y + (y_end - anchor_y) * _cosine_blend(t))
+
+	return pts
+
+
+static func _line_pts(p0: Vector2, p1: Vector2) -> PackedVector2Array:
+	var n := maxi(1, int(p0.distance_to(p1) / ROUTE_STEP))
+	var out := PackedVector2Array()
+	for k in range(1, n + 1):
+		out.append(p0.lerp(p1, float(k) / float(n)))
+	return out
+
+
+static func _polyline(waypoints: Array) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	for i in range(waypoints.size() - 1):
+		out.append_array(_line_pts(waypoints[i], waypoints[i + 1]))
+	return out
+
+
+static func _arc_pts(center: Vector2, a0: float, a1: float) -> PackedVector2Array:
+	var n := maxi(2, int(absf(a1 - a0) * R_TURN / ROUTE_STEP))
+	var out := PackedVector2Array()
+	for k in range(1, n + 1):
+		var a := a0 + (a1 - a0) * float(k) / float(n)
+		out.append(Vector2(center.x + R_TURN * cos(a), center.y + R_TURN * sin(a)))
+	return out
+
+
+func _set_route_for_phase(p: String) -> void:
+	var mapping := {
+		"ENTER": "ENTER",
+		"LAP": "LAP",
+		"TO_PIT": "TO_PIT",
+		"EXIT_PIT": "EXIT_PIT",
+		"PARK": "PARK",
+	}
+	if mapping.has(p):
+		var target_name := str(mapping[p])
+		if target_name != _route_name or p == "LAP":
+			_route_name = target_name
+			_route_index = 0
+			_route_done = false
+
+
+func _target_for_pose(pose_in: Vector3, lookahead: float = 4.0) -> Dictionary:
+	if _route_name.is_empty() or not _routes.has(_route_name):
+		return {"point": Vector2(pose_in.x, pose_in.y), "remaining": 0.0}
+	var r: RoutePath = _routes[_route_name]
+	if r.pts.is_empty():
+		return {"point": Vector2(pose_in.x, pose_in.y), "remaining": 0.0}
+	var idx := clampi(_route_index, 0, r.pts.size() - 1)
+	var s_cur := r.s[idx]
+	return {
+		"point": r.at(s_cur + lookahead),
+		"remaining": maxf(0.0, r.length - s_cur),
+	}
+
+
+func _advance_route_for_pose(pose_in: Vector3) -> void:
+	if _route_name.is_empty() or _route_done or not _routes.has(_route_name):
+		return
+	var r: RoutePath = _routes[_route_name]
+	if r.pts.is_empty():
+		return
+	_route_index = r.nearest(pose_in.x, pose_in.y, _route_index)
+	var end_pt := r.pts[r.pts.size() - 1]
+	if _route_index >= r.pts.size() - 2 and Vector2(pose_in.x, pose_in.y).distance_to(end_pt) < 1.25:
+		_route_done = true
+
+
+func _maybe_replan_sensed(pose_in: Vector3) -> void:
+	var vehs := _vmap.vehicles()
+	if vehs.size() <= _replanned_vehicle_count:
+		return
+	var side := "low" if pose_in.y < 24.0 else "high"
+	var direction := _world.direction if _world != null else "ccw"
+	var eastbound := (side == "low" and direction == "ccw") or (side == "high" and direction == "cw")
+	var ahead := false
+	for v in vehs:
+		if str(v.get("side", "")) != side:
+			continue
+		var dx := (float(v["cx_in"]) - pose_in.x) if eastbound else (pose_in.x - float(v["cx_in"]))
+		if dx > 0.0 and dx <= REPLAN_LOOKAHEAD_IN:
+			ahead = true
+			break
+	if not ahead:
+		return
+
+	_replanned_vehicle_count = vehs.size()
+	var old_s := 0.0
+	if _routes.has("LAP"):
+		var old_r: RoutePath = _routes["LAP"]
+		if not old_r.s.is_empty():
+			old_s = old_r.s[clampi(_route_index, 0, old_r.s.size() - 1)]
+	_rebuild_lap_route(vehs)
+	var new_r: RoutePath = _routes["LAP"]
+	if not new_r.s.is_empty():
+		var best_i := 0
+		var best_diff := INF
+		for i in range(new_r.s.size()):
+			var diff := absf(new_r.s[i] - old_s)
+			if diff < best_diff:
+				best_diff = diff
+				best_i = i
+		_route_index = best_i
+		_route_done = false
+	_replan_count += 1
+
+
+func _update_supervisor_and_exchange(
+	state: Dictionary,
+	pose_in: Vector3,
+	lift_m: float,
+	gate_open: float,
+	cam_read: Dictionary,
+	dt: float
+) -> void:
+	if _phase in ["DONE", "STOPPED"]:
+		return
+
+	var prev_phase := _phase
+	if _phase == "WAIT_START":
+		if bool(state.get("start_switch", false)):
+			_start_match("switch")
+			_phase = "SWITCH_HOLD"
+		elif bool(cam_read.get("flag_visible", false)):
+			var seen_up := bool(cam_read.get("flag_up", false))
+			if seen_up and _flag_armed:
+				_flag_up_frames += 1
+				_flag_up_s += dt
+				if _flag_up_frames >= 3 or _flag_up_s >= 0.12:
+					_start_match("flag")
+					_green_start = true
+					_events["green_start"] = _t
+					_phase = "ENTER"
+			else:
+				_flag_up_frames = 0
+				_flag_up_s = 0.0
+				if not seen_up:
+					_flag_down_frames += 1
+					_flag_down_s += dt
+					if not _flag_armed and (_flag_down_frames >= 10 or _flag_down_s >= 0.45):
+						_flag_armed = true
+		if controller_mode == "manual_teleop" and _world != null and not _world.start_box_in.is_empty():
+			var sb := _world.start_box_in
+			var in_start := (
+				pose_in.x >= float(sb["x0"]) and pose_in.x <= float(sb["x1"])
+				and pose_in.y >= float(sb["y0"]) and pose_in.y <= float(sb["y1"])
+			)
+			if not in_start and _t0 < 0.0:
+				_start_match("early_move")
+				_early_start = true
+				_events["early_start"] = _t
+				_phase = "ENTER"
+
+	elif _phase == "SWITCH_HOLD":
+		if _t0 >= 0.0 and (_t - _t0) >= 5.0:
+			_phase = "ENTER"
+
+	elif _phase == "ENTER":
+		if _route_done or bool(state.get("checker_crossing", false)):
+			_entered = true
+			_events["entered"] = _t
+			_lap_ref_odo_m = _odometry_m
+			_phase = "LAP"
+
+	elif _phase == "LAP":
+		var need_m := (1.0 - LAP_TOLERANCE) * (_lap_length_in * RobotConfig.IN_TO_M)
+		var cross := _route_done or (bool(state.get("checker_crossing", false)) and (_odometry_m - _lap_ref_odo_m) >= need_m)
+		if cross:
+			_laps += 1
+			_lap_ref_odo_m = _odometry_m
+			_events["lap_%d" % _laps] = _t
+			if _laps >= 3:
+				_finish_s = (_t - _t0) if _t0 >= 0.0 else _t
+				_phase = "PARK"
+			elif _laps == 2:
+				_flag_servo_up = true
+				var has_pickup := _cfg.has_pickup if _cfg != null else true
+				if has_pickup:
+					_resolve_box()
+					_phase = "TO_PIT"
+				else:
+					_exchange_result = "skipped"
+					_route_index = 0
+					_route_done = false
+
+	elif _phase == "TO_PIT":
+		if _route_done or bool(state.get("at_pit_box", false)):
+			if not _attempt_exchange or (_cfg != null and not _cfg.has_pickup):
+				_exchange_result = "skipped"
+				_phase = "EXIT_PIT"
+			else:
+				_exchange_attempt = 1
+				_exchange_started_s = _t
+				_exchange_subphase = "lower_lift" if physical_exchange else "timed_wait"
+				_subphase_t = 0.0
+				_exchange_drop_anchor_in = Vector2(pose_in.x, pose_in.y)
+				_phase = "EXCHANGE"
+
+	elif _phase == "EXCHANGE":
+		_step_exchange_machine(state, pose_in, lift_m, gate_open, dt)
+
+	elif _phase == "EXIT_PIT":
+		if _route_done or bool(state.get("checker_crossing", false)):
+			_lap_ref_odo_m = _odometry_m
+			if _laps == 2:
+				_flag_servo_up = true
+			_phase = "LAP"
+
+	elif _phase == "PARK":
+		var box := _world.get_pit_box(_resolved_box) if _world != null else {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0}
+		var robot_poly := _get_robot_footprint(pose_in)
+		var overlap := SensorSuite.overlap_fraction(robot_poly, box)
+		if _route_done or bool(state.get("in_assigned_box", false)):
+			_parked = (overlap >= 0.75) or bool(state.get("in_assigned_box", false))
+			if _parked:
+				_events["parked"] = _t
+				_phase = "DONE"
+
+	if _phase != prev_phase or _route_name.is_empty():
+		_set_route_for_phase(_phase)
+
+
+func _step_exchange_machine(state: Dictionary, pose_in: Vector3, lift_m: float, gate_open: float, dt: float) -> void:
+	if not physical_exchange:
+		if (_t - _exchange_started_s) >= EXCHANGE_S:
+			_exchange_result = "done" if _exchange_success_sim else "bailed out"
+			_events["exchange_done"] = _t
+			_exchange_subphase = "complete"
+			_phase = "EXIT_PIT"
+		return
+
+	_subphase_t += dt
+	var box := _world.get_pit_box(_resolved_box) if _world != null else {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0, "center_in": Vector2(7.0, 9.0)}
+	var box_c: Vector2 = box.get("center_in", Vector2(7.0, 9.0))
+	var blue_target: Vector2 = state.get("blue_tire_pos_in", Vector2(float(box["x0"]) + 4.5, box_c.y - 2.0))
+
+	if _exchange_subphase == "lower_lift":
+		if lift_m <= 0.008 or _subphase_t >= 0.45:
+			_exchange_subphase = "open_gate"
+			_subphase_t = 0.0
+	elif _exchange_subphase == "open_gate":
+		if gate_open >= 0.90 or _subphase_t >= 0.45:
+			_exchange_subphase = "back_off_red"
+			_exchange_drop_anchor_in = Vector2(pose_in.x, pose_in.y)
+			_subphase_t = 0.0
+	elif _exchange_subphase == "back_off_red":
+		var backed_dist := Vector2(pose_in.x, pose_in.y).distance_to(_exchange_drop_anchor_in)
+		var red_released := not bool(state["red_tire_carried"]) if state.has("red_tire_carried") else (backed_dist >= 2.5 or _subphase_t >= 0.65)
+		if red_released:
+			if not state.has("red_tire_carried"):
+				_red_tire_carried = false
+				_red_dropped = true
+				_red_tire_last_pos_in = _exchange_drop_anchor_in
+				_evaluate_red_drop_credit(_red_tire_last_pos_in, state)
+			_exchange_subphase = "align_blue"
+			_subphase_t = 0.0
+	elif _exchange_subphase == "align_blue":
+		var dist_to_blue := Vector2(pose_in.x, pose_in.y).distance_to(blue_target)
+		var in_intake := bool(state.get("blue_tire_in_intake", false))
+		if in_intake or dist_to_blue <= 2.2 or _subphase_t >= 2.5:
+			_exchange_subphase = "close_gate"
+			_subphase_t = 0.0
+	elif _exchange_subphase == "close_gate":
+		if gate_open <= 0.10 or _subphase_t >= 0.45:
+			_exchange_subphase = "lift_blue"
+			_subphase_t = 0.0
+	elif _exchange_subphase == "lift_blue":
+		if lift_m >= 0.035 or _subphase_t >= 0.50:
+			var acquired := bool(state.get("blue_tire_carried", _exchange_success_sim))
+			if acquired:
+				_blue_acquired = true
+				_blue_tire_carried = true
+				_blue_revoked = false
+				var src_box := int(state.get("blue_tire_source_box", _resolved_box))
+				_blue_source_location = "assigned_box" if src_box == _resolved_box else ("other_box" if src_box > 0 else "other_area")
+				_exchange_result = "done"
+				_events["exchange_done"] = _t
+				_exchange_subphase = "complete"
+				_phase = "EXIT_PIT"
+			elif _exchange_attempt < _max_exchange_attempts:
+				_exchange_attempt += 1
+				_exchange_subphase = "open_gate"
+				_subphase_t = 0.0
+			else:
+				_exchange_result = "bailed out"
+				_exchange_subphase = "bailed_out"
+				_phase = "EXIT_PIT"
+
+	if (_t - _exchange_started_s) >= EXCHANGE_BUDGET_S and _phase == "EXCHANGE":
+		_exchange_result = "bailed out"
+		_exchange_subphase = "bailed_out"
+		_phase = "EXIT_PIT"
+
+
+func _compute_command(
+	state: Dictionary,
+	pose_in: Vector3,
+	_cur_v_in_s: float,
+	_cur_w_rad_s: float,
+	_lift_m: float,
+	_gate_open: float,
+	_dt: float
+) -> Dictionary:
+	var lift_target_m := 0.045 if (_red_tire_carried or _blue_tire_carried) else 0.0
+	var gate_target_open := 0.0
+
+	if _phase in ["DONE", "STOPPED"]:
+		return {
+			"v_cmd": 0.0,
+			"w_cmd": 0.0,
+			"lift_target_m": lift_target_m,
+			"gate_target_open": gate_target_open,
+		}
+
+	if controller_mode == "manual_teleop":
+		var mv := clampf(float(state.get("manual_v", 0.0)), -1.0, 1.0)
+		var mw := clampf(float(state.get("manual_w", 0.0)), -1.0, 1.0)
+		var ml := float(state.get("manual_lift_target_m", lift_target_m))
+		var mg := clampf(float(state.get("manual_gate_open", gate_target_open)), 0.0, 1.0)
+		return {
+			"v_cmd": mv,
+			"w_cmd": mw,
+			"lift_target_m": ml,
+			"gate_target_open": mg,
+		}
+
+	if _phase in ["WAIT_START", "SWITCH_HOLD"]:
+		return {
+			"v_cmd": 0.0,
+			"w_cmd": 0.0,
+			"lift_target_m": lift_target_m,
+			"gate_target_open": gate_target_open,
+		}
+
+	if _phase == "EXCHANGE":
+		if not physical_exchange:
+			return {
+				"v_cmd": 0.0,
+				"w_cmd": 0.0,
+				"lift_target_m": lift_target_m,
+				"gate_target_open": 0.0,
+			}
+		return _exchange_subphase_command(state, pose_in)
+
+	if controller_mode in ["rl_v2_policy", "rl_v3_primary_policy", "custom_rl_policy"]:
+		var weights := _active_policy_weights()
+		if weights.size() == POLICY_WEIGHT_COUNT:
+			var obs := build_observation(state)
+			var act := _eval_linear_policy(weights, obs)
+			return {
+				"v_cmd": float(act.x),
+				"w_cmd": float(act.y),
+				"lift_target_m": lift_target_m,
+				"gate_target_open": gate_target_open,
+			}
+		return {
+			"v_cmd": 0.0,
+			"w_cmd": 0.0,
+			"lift_target_m": lift_target_m,
+			"gate_target_open": gate_target_open,
+		}
+
+	# Classical & sensed_recovery route follower
+	if _route_name.is_empty() or _route_done or not _routes.has(_route_name):
+		return {
+			"v_cmd": 0.0,
+			"w_cmd": 0.0,
+			"lift_target_m": lift_target_m,
+			"gate_target_open": gate_target_open,
+		}
+
+	var target_info := _target_for_pose(pose_in, 4.0)
+	var tp: Vector2 = target_info["point"]
+	var remaining := float(target_info["remaining"])
+	var alpha := SensorSuite.wrap_angle(atan2(tp.y - pose_in.y, tp.x - pose_in.x) - pose_in.z)
+	var v := _cruise_in_s * _speed_scale
+	v = minf(v, sqrt(2.0 * _a_max_in_s2 * 0.5 * maxf(0.0, remaining)) + 0.5)
+
+	var r: RoutePath = _routes[_route_name]
+	var s0 := r.s[clampi(_route_index, 0, r.s.size() - 1)]
+	var a0 := r.at(s0)
+	var a1 := r.at(s0 + 2.5)
+	var a2 := r.at(s0 + 5.0)
+	var turn := absf(SensorSuite.wrap_angle(atan2(a2.y - a1.y, a2.x - a1.x) - atan2(a1.y - a0.y, a1.x - a0.x)))
+	if turn > 0.45 or absf(alpha) > deg_to_rad(30.0):
+		v = minf(v, 0.4 * _cruise_in_s)
+	if _contact_cooldown_s > 0.0:
+		v *= 0.5
+	if absf(alpha) > deg_to_rad(60.0):
+		return {
+			"v_cmd": 0.0,
+			"w_cmd": 1.0 if alpha >= 0.0 else -1.0,
+			"lift_target_m": lift_target_m,
+			"gate_target_open": gate_target_open,
+		}
+	var w := 2.0 * v * sin(alpha) / 4.0
+	return {
+		"v_cmd": clampf(v / maxf(1e-6, _v_max_in_s), -1.0, 1.0),
+		"w_cmd": clampf(w / maxf(1e-6, _w_max_rad_s), -1.0, 1.0),
+		"lift_target_m": lift_target_m,
+		"gate_target_open": gate_target_open,
+	}
+
+
+func _exchange_subphase_command(state: Dictionary, pose_in: Vector3) -> Dictionary:
+	var box := _world.get_pit_box(_resolved_box) if _world != null else {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0, "center_in": Vector2(7.0, 9.0)}
+	var box_c: Vector2 = box.get("center_in", Vector2(7.0, 9.0))
+	var blue_target: Vector2 = state.get("blue_tire_pos_in", Vector2(float(box["x0"]) + 4.5, box_c.y - 2.0))
+
+	if _exchange_subphase == "lower_lift":
+		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.0, "gate_target_open": 0.0}
+	if _exchange_subphase == "open_gate":
+		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.0, "gate_target_open": 1.0}
+	if _exchange_subphase == "back_off_red":
+		return {"v_cmd": -0.35, "w_cmd": 0.0, "lift_target_m": 0.0, "gate_target_open": 1.0}
+	if _exchange_subphase == "align_blue":
+		var ang := SensorSuite.wrap_angle(atan2(blue_target.y - pose_in.y, blue_target.x - pose_in.x) - pose_in.z)
+		var v_cmd := 0.0 if absf(ang) > 0.35 else 0.30
+		var w_cmd := clampf(ang * 1.5, -0.8, 0.8)
+		return {"v_cmd": v_cmd, "w_cmd": w_cmd, "lift_target_m": 0.004, "gate_target_open": 1.0}
+	if _exchange_subphase == "close_gate":
+		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.004, "gate_target_open": 0.0}
+	if _exchange_subphase == "lift_blue":
+		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.050, "gate_target_open": 0.0}
+	return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.045, "gate_target_open": 0.0}
+
+
+func _active_policy_weights() -> Array[float]:
+	if controller_mode == "rl_v2_policy":
+		return _rl_v2_weights
+	if controller_mode == "rl_v3_primary_policy":
+		return _rl_v3_weights
+	if controller_mode == "custom_rl_policy":
+		return _custom_policy_weights
+	return []
+
+
+static func _eval_linear_policy(weights: Array[float], obs: Array[float]) -> Vector2:
+	var z_v := float(weights[OBS_LEN])
+	var z_w := float(weights[2 * OBS_LEN + 1])
+	for i in range(OBS_LEN):
+		var o := float(obs[i])
+		z_v += float(weights[i]) * o
+		z_w += float(weights[OBS_LEN + 1 + i]) * o
+	return Vector2(tanh(z_v), tanh(z_w))
+
+
+func _step_internal_kinematics(v_cmd: float, w_cmd: float, lift_target_m: float, gate_target_open: float, dt: float) -> void:
+	var tv := clampf(v_cmd, -1.0, 1.0) * _v_max_in_s
+	var tw := clampf(w_cmd, -1.0, 1.0) * _w_max_rad_s
+	_sim_v_in_s += clampf(tv - _sim_v_in_s, -_a_max_in_s2 * dt, _a_max_in_s2 * dt)
+	_sim_w_rad_s += clampf(tw - _sim_w_rad_s, -_alpha_max_rad_s2 * dt, _alpha_max_rad_s2 * dt)
+	var th_mid := _sim_pose_in.z + 0.5 * _sim_w_rad_s * dt
+	_sim_pose_in.x += _sim_v_in_s * cos(th_mid) * dt
+	_sim_pose_in.y += _sim_v_in_s * sin(th_mid) * dt
+	_sim_pose_in.z = SensorSuite.wrap_angle(_sim_pose_in.z + _sim_w_rad_s * dt)
+	_sim_lift_m = move_toward(_sim_lift_m, lift_target_m, 0.12 * dt)
+	_sim_gate_open = move_toward(_sim_gate_open, gate_target_open, 3.0 * dt)
+
+
+func _start_match(kind: String) -> void:
+	_t0 = _t
+	_start_kind = kind
+	_resolve_box()
+
+
+func _resolve_box() -> void:
+	if _box_source == "tag":
+		return
+	var best_id := 0
+	var best_votes := 0
+	var runner_up := 0
+	for tid in _tag_votes.keys():
+		var v := int(_tag_votes[tid])
+		if v > best_votes:
+			runner_up = best_votes
+			best_votes = v
+			best_id = int(tid)
+		elif v > runner_up:
+			runner_up = v
+	if best_votes >= 3 and best_votes > runner_up and best_id in [1, 2, 3]:
+		_resolved_box = best_id
+		_box_source = "tag"
+	elif _box_source.is_empty():
+		if controller_mode == "sensed_recovery":
+			_resolved_box = 2
+		else:
+			_resolved_box = _world.assigned_box if _world != null else 2
+		_box_source = "fallback"
+
+
+func _enter_stopped(reason: String) -> void:
+	_stop_reason = reason
+	_phase = "STOPPED"
+	_events["stopped_%s" % reason] = _t
+
+
+func _get_robot_footprint(pose_in: Vector3) -> PackedVector2Array:
+	var shape := _cfg.chassis_shape if _cfg != null else "square"
+	var w := _cfg.chassis_width_in if _cfg != null else 10.0
+	var l := _cfg.chassis_length_in if _cfg != null else 10.0
+	return SensorSuite.robot_footprint(pose_in, shape, w, l)
+
+
+func _record_wall_and_vehicle_contacts(state: Dictionary, robot_poly: PackedVector2Array, plush_obstacles: Array) -> void:
+	var lap_idx := clampi(_laps, 0, 2)
+	var wall_hit := bool(state.get("wall_contact", false))
+	if not state.has("wall_contact") and _world != null:
+		for b in _world.barriers_in:
+			if SensorSuite.polygon_separation(robot_poly, SensorSuite.barrier_to_polygon(b)) < 0.0:
+				wall_hit = true
+				break
+	if wall_hit:
+		_wall_contacts[lap_idx] += 1
+
+	var veh_hit := bool(state.get("vehicle_contact", false))
+	if not state.has("vehicle_contact"):
+		for obs in plush_obstacles:
+			if SensorSuite.polygon_separation(robot_poly, SensorSuite.obstacle_to_polygon(obs)) < 0.0:
+				veh_hit = true
+				break
+	if veh_hit:
+		_vehicle_contacts[lap_idx] += 1
+		_contact_cooldown_s = 1.5
+
+
+func _update_physical_tires(state: Dictionary, pose_in: Vector3) -> void:
+	if not physical_exchange:
+		return
+
+	if state.has("red_tire_carried"):
+		var red_now := bool(state["red_tire_carried"])
+		if not red_now:
+			_red_tire_carried = false
+			_red_dropped = true
+			var rpos: Vector2 = state.get("red_tire_pos_in", Vector2(pose_in.x, pose_in.y))
+			_red_tire_last_pos_in = rpos
+			_evaluate_red_drop_credit(rpos, state)
+
+	if state.has("blue_tire_carried"):
+		var blue_now := bool(state["blue_tire_carried"])
+		if blue_now and not _blue_acquired and not _blue_revoked:
+			_blue_acquired = true
+			_blue_tire_carried = true
+			var src_box := int(state.get("blue_tire_source_box", _pit_box_at_point(Vector2(pose_in.x, pose_in.y))))
+			if src_box <= 0:
+				src_box = _resolved_box
+			_blue_source_location = "assigned_box" if src_box == _resolved_box else "other_box"
+		elif not blue_now and _blue_acquired and _laps < 3:
+			_blue_tire_carried = false
+			if not _blue_revoked:
+				_blue_revoked = true
+				_events["blue_tire_dropped"] = _t
+
+
+func _evaluate_red_drop_credit(pos_in: Vector2, state: Dictionary) -> void:
+	var box_num := int(state.get("red_tire_in_box", _pit_box_at_point(pos_in)))
+	if box_num == _resolved_box:
+		_red_drop_location = "assigned_box"
+	elif box_num > 0:
+		_red_drop_location = "other_box"
+	else:
+		_red_drop_location = "other_area"
+
+
+func _pit_box_at_point(pos_in: Vector2) -> int:
+	if _world == null:
+		return 0
+	for b in _world.pit_boxes_in:
+		if pos_in.x >= float(b["x0"]) and pos_in.x <= float(b["x1"]) and pos_in.y >= float(b["y0"]) and pos_in.y <= float(b["y1"]):
+			return int(b["box"])
+	return 0
+
+
+func _check_straightaway_line_violation(prev_pose: Vector3, cur_pose: Vector3) -> void:
+	var outer: PackedVector2Array = _band_rings.get("outer", PackedVector2Array())
+	var inner: PackedVector2Array = _band_rings.get("inner", PackedVector2Array())
+	var on_straight := (cur_pose.x >= 44.0 and cur_pose.x <= 80.0) or (prev_pose.x >= 44.0 and prev_pose.x <= 80.0)
+	if not on_straight:
+		_was_on_straight_white = false
+		return
+
+	var now_white := false
+	if not outer.is_empty() and not inner.is_empty():
+		if SensorSuite.band_white(Vector2(cur_pose.x, cur_pose.y), outer, inner):
+			now_white = true
+		else:
+			for bit in SensorSuite.reflectance_read(cur_pose, outer, inner):
+				if bit:
+					now_white = true
+					break
+
+	# Detect direct crossing across the low (y=11.98) or high (y=36.02) white band even on coarse steps
+	var crossed_segment := false
+	var bands: Array[float] = [11.98, 36.02]
+	for band_y in bands:
+		var dy0 := prev_pose.y - band_y
+		var dy1 := cur_pose.y - band_y
+		if (dy0 < 0.0 and dy1 > 0.0) or (dy0 > 0.0 and dy1 < 0.0):
+			var t_hit := absf(dy0) / maxf(1e-9, absf(dy0) + absf(dy1))
+			var x_hit := lerpf(prev_pose.x, cur_pose.x, t_hit)
+			if x_hit >= 44.0 and x_hit <= 80.0:
+				crossed_segment = true
+				break
+
+	if crossed_segment or (now_white and not _was_on_straight_white):
+		_line_violations += 1
+		_events["line_violation_%d" % _line_violations] = _t
+
+	_was_on_straight_white = now_white
+
+
+func _compute_encoder_delta(v_in_s: float, w_rad_s: float, dt: float) -> Vector2:
+	var track_in := 202.0 / 25.4
+	var wr_in := 40.0 / 25.4
+	var cpr := 1120.0
+	if _cfg != null:
+		track_in = _cfg.track_mm * 0.001 * RobotConfig.M_TO_IN
+		wr_in = (_cfg.wheel_diameter_mm * 0.5) * 0.001 * RobotConfig.M_TO_IN
+		cpr = maxf(1.0, float(_cfg.motor_output_cpr) * 0.25)
+	_sim_wheel_travel_in.x += (v_in_s - 0.5 * track_in * w_rad_s) * dt
+	_sim_wheel_travel_in.y += (v_in_s + 0.5 * track_in * w_rad_s) * dt
+	var cnt_l := int(floor(_sim_wheel_travel_in.x / (TAU * wr_in) * cpr))
+	var cnt_r := int(floor(_sim_wheel_travel_in.y / (TAU * wr_in) * cpr))
+	var delta := Vector2(cnt_l - _sim_enc_counts.x, cnt_r - _sim_enc_counts.y)
+	_sim_enc_counts = Vector2i(cnt_l, cnt_r)
+	return delta
+
+
+func _update_ekf_lines(pose_in: Vector3) -> void:
+	var outer: PackedVector2Array = _band_rings.get("outer", PackedVector2Array())
+	var inner: PackedVector2Array = _band_rings.get("inner", PackedVector2Array())
+	if outer.is_empty() or inner.is_empty():
+		return
+	var bits := SensorSuite.reflectance_read(pose_in, outer, inner)
+	if _has_prev_white:
+		for k in range(bits.size()):
+			if bits[k] != _last_white_bits[k]:
+				_ekf.update_line_crossing(SensorSuite.REFLECTANCE_OFFSETS[k], bits[k], outer, inner)
+	_last_white_bits = bits
+	_has_prev_white = true
+
+
+func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary]) -> void:
+	if _cfg != null and _cfg.tof_ray_count <= 0:
+		return
+	if _world == null:
+		return
+	# Forward vehicle-ring ToF hits (vehicle-occluded hits are automatically gated out by EKF)
+	for h in tof_hits:
+		if bool(h.get("dropped", false)):
+			continue
+		var r := float(h.get("range_in", -1.0))
+		if r < 0.0:
+			continue
+		_ekf.update_range_wall(
+			h["origin_local_in"],
+			float(h["angle_local_rad"]),
+			r,
+			_world.barriers_in
+		)
+	# Wall-ring ToF rays (side +30/-30/+90/-90 deg)
+	var barriers_polys := SensorSuite.barriers_to_polygons(_world.barriers_in)
+	var obs_polys := SensorSuite.obstacles_to_polygons(_layout.get_plush_obstacles() if _layout != null else [])
+	var all_polys: Array[PackedVector2Array] = []
+	all_polys.append_array(barriers_polys)
+	all_polys.append_array(obs_polys)
+	for wr in SensorSuite.EKF_WALL_RAYS:
+		var local_orig := Vector2(float(wr["forward_in"]), float(wr["lateral_in"]))
+		var ang_local := float(wr["angle_rad"])
+		var world_orig := SensorSuite.to_world(pose_in, local_orig)
+		var d := SensorSuite.ray_cast_polygons(world_orig, pose_in.z + ang_local, all_polys, SensorSuite.MAX_RANGE_IN)
+		if d >= 0.0:
+			_ekf.update_range_wall(local_orig, ang_local, d, _world.barriers_in)
+
+
+static func _is_finite_number(val: Variant) -> bool:
+	var t := typeof(val)
+	if t != TYPE_FLOAT and t != TYPE_INT:
+		return false
+	return is_finite(float(val))
