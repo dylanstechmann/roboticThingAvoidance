@@ -70,7 +70,7 @@ Open **Soft Bench** to inspect elastomer and drivetrain contact phenomena in rea
 
 ## Parametric Modular RL Trainer (`arena_sim/tools/train_modular_rl.py`)
 
-Export `robot-config/1` JSON from the HUD, train a matched 18-observation / 38-weight linear `tanh` policy with deterministic domain-randomized CEM (disjoint train seeds `0..3`, eval seeds `100..119`), and optionally emit a self-contained MuJoCo `4.1.0` MJCF robot model:
+Export `robot-config/1` JSON from the HUD, train a matched 18-observation / 38-weight linear `tanh` policy with deterministic domain-randomized CEM (disjoint train seeds `0..3`, eval seeds `100..103`), and optionally emit a self-contained MuJoCo `4.1.0` MJCF robot model:
 
 ```bash
 uv run --no-project --python 3.12 python -B arena_sim/tools/train_modular_rl.py \

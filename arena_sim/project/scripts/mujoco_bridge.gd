@@ -105,15 +105,14 @@ func set_backend(mode: String) -> Dictionary:
 			"backend": adapter.backend_mode,
 		}
 	if norm == "analytical_fallback":
-		_bump_sidecar_epoch()
-		_pending_sidecar_req.clear()
-		_pending_reset_before_step = false
+		_reset_sidecar_queue()
 		_preferred_backend = "analytical_fallback"
 		adapter.backend_mode = "analytical_fallback"
 		status_message = FALLBACK_STATUS
 		backend_changed.emit(adapter.backend_mode)
 	elif norm == "local_sidecar":
 		if _is_web_runtime() or _is_headless() or not is_inside_tree():
+			_reset_sidecar_queue()
 			_preferred_backend = "analytical_fallback"
 			adapter.backend_mode = "analytical_fallback"
 			status_message = "Local sidecar unavailable here - analytical fallback active"
@@ -123,6 +122,7 @@ func set_backend(mode: String) -> Dictionary:
 			status_message = "Local Loopback Sidecar Selected (%s)" % adapter.sidecar_url
 		backend_changed.emit(adapter.backend_mode)
 	elif norm == "wasm_worker":
+		_reset_sidecar_queue()
 		if not _is_web_runtime():
 			_preferred_backend = "analytical_fallback"
 			adapter.backend_mode = "analytical_fallback"
@@ -259,7 +259,8 @@ func step_bench(cmd: Dictionary = {}, substeps: int = 25, reset_first: bool = fa
 	elif _can_use_local_sidecar():
 		if reset_first:
 			adapter.reset_bench()
-		var eff_reset := reset_first or _pending_reset_before_step
+		var queued_body := _pending_sidecar_req.get("body", {}) as Dictionary
+		var eff_reset := reset_first or _pending_reset_before_step or bool(queued_body.get("reset_first", false))
 		_bump_sidecar_epoch()
 		var posted := _request_sidecar_post("/step", {
 			"bench_id": target_id,
@@ -418,6 +419,12 @@ func _bump_sidecar_epoch() -> void:
 	_sidecar_epoch += 1
 
 
+func _reset_sidecar_queue() -> void:
+	_bump_sidecar_epoch()
+	_pending_sidecar_req.clear()
+	_pending_reset_before_step = false
+
+
 func _fallback_to_analytical(reason_msg: String) -> void:
 	if adapter == null:
 		return
@@ -552,15 +559,20 @@ func _request_sidecar_post(endpoint: String, body_dict: Dictionary) -> bool:
 	if not SoftContactSolverAdapter.is_loopback_url(adapter.sidecar_url):
 		return false
 	if _sidecar_busy:
-		_pending_sidecar_req = {
-			"endpoint": endpoint,
-			"body": body_dict.duplicate(true),
-			"epoch": _sidecar_epoch,
-		}
+		var queued_body := body_dict.duplicate(true)
+		var prev_queued_body := _pending_sidecar_req.get("body", {}) as Dictionary
+		var prev_reset := _pending_reset_before_step or bool(prev_queued_body.get("reset_first", false))
 		if endpoint == "/reset":
 			_pending_reset_before_step = true
 		elif endpoint == "/step":
-			_pending_reset_before_step = false
+			if prev_reset or bool(queued_body.get("reset_first", false)):
+				queued_body["reset_first"] = true
+				_pending_reset_before_step = true
+		_pending_sidecar_req = {
+			"endpoint": endpoint,
+			"body": queued_body,
+			"epoch": _sidecar_epoch,
+		}
 		return true
 
 	return _dispatch_sidecar_http(endpoint, body_dict, _sidecar_epoch)

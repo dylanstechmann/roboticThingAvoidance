@@ -305,6 +305,37 @@ func _test_mujoco_bridge_robot_config_propagation_and_snapshots(t: TestHarness) 
 	var atomic_bridge_nom := bridge.step_bench({"lift_force_n": 8.0, "gate_force_n": 4.0, "gate_stroke_mm": 54.0, "lateral_offset_mm": 0.0}, 450, true)
 	t.assert_eq((atomic_bridge_nom.get("active_hazards", ["x"]) as Array).size(), 0, "bridge.step_bench(..., reset_first=true) clears prior hazards atomically")
 	t.assert_lt(float(atomic_bridge_nom.get("peak_force_n", 99.0)), 15.0, "bridge.step_bench(..., reset_first=true) produces nominal peak force")
+
+	# Item 3a: set_backend("wasm_worker") desktop fallback bumps epoch & clears queued sidecar state
+	bridge._set_headless_override_for_test(0)
+	bridge.set_backend("local_sidecar")
+	var wasm_fb_epoch := bridge._sidecar_epoch
+	bridge._sidecar_busy = true
+	bridge._inflight_sidecar_epoch = wasm_fb_epoch
+	bridge._pending_sidecar_req = {"endpoint": "/step", "body": {"reset_first": true}, "epoch": wasm_fb_epoch}
+	bridge._pending_reset_before_step = true
+	var wasm_fb := bridge.set_backend("wasm_worker")
+	t.assert_eq(str(wasm_fb.get("backend", "")), "analytical_fallback", "desktop set_backend('wasm_worker') falls back to analytical_fallback")
+	t.assert_gt(bridge._sidecar_epoch, wasm_fb_epoch, "set_backend('wasm_worker') desktop fallback bumps _sidecar_epoch")
+	t.assert_true(bridge._pending_sidecar_req.is_empty(), "set_backend('wasm_worker') clears _pending_sidecar_req")
+	t.assert_false(bridge._pending_reset_before_step, "set_backend('wasm_worker') clears _pending_reset_before_step")
+	var stale_sidecar_bytes := JSON.stringify({"ok": true, "backend": "local_sidecar", "bench_id": "tire_acquisition_bench", "all_finite": true}).to_utf8_buffer()
+	bridge._on_sidecar_http_completed(HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), stale_sidecar_bytes)
+	t.assert_eq(str(bridge.get_state().get("backend", "")), "analytical_fallback", "stale local_sidecar completion cannot flip backend back after wasm_worker fallback")
+
+	# Item 3b: Multiple queued /step calls while _sidecar_busy preserve reset_first=true until dispatch
+	bridge.set_backend("local_sidecar")
+	bridge._sidecar_busy = true
+	bridge._inflight_sidecar_epoch = bridge._sidecar_epoch
+	bridge.step_bench({"lift_force_n": 8.0, "gate_force_n": 4.0}, 450, true)
+	t.assert_true(bool((bridge._pending_sidecar_req.get("body", {}) as Dictionary).get("reset_first", false)), "first queued /step records reset_first=true")
+	bridge.step_bench({"lift_force_n": 9.0, "gate_force_n": 4.0}, 200, false)
+	t.assert_true(bool((bridge._pending_sidecar_req.get("body", {}) as Dictionary).get("reset_first", false)), "second queued /step(reset_first=false) preserves pending reset_first=true")
+	t.assert_true(bridge._pending_reset_before_step, "_pending_reset_before_step stays true until actual HTTP dispatch")
+	bridge._pending_sidecar_req.clear()
+	bridge._pending_reset_before_step = false
+	bridge._sidecar_busy = false
+	bridge._set_headless_override_for_test(-1)
 	bridge.setup(cfg)
 
 	# Open drivetrain bench with default Pololu #4754 config
@@ -416,8 +447,43 @@ func _test_main_and_hud_soft_contact_integration(t: TestHarness) -> void:
 		if overload_btn != null and hazard_banner != null and reset_btn != null:
 			overload_btn.pressed.emit()
 			t.assert_true(hazard_banner.visible, "SoftBenchOverloadBtn triggers visible red hazard banner")
+			var scroll := hud.find_child("DrawerScroll", true, false) as ScrollContainer
+			if scroll != null:
+				await t.tree.process_frame
+				var sr := scroll.get_global_rect()
+				for abtn_v in [step_btn, overload_btn, reset_btn]:
+					var abtn := abtn_v as Button
+					var abr := abtn.get_global_rect()
+					t.assert_true(abr.position.y >= sr.position.y - 1.0 and abr.end.y <= sr.end.y + 1.0, "Soft Bench action button '%s' stays visible above fold even with hazard banner (btn_end=%.1f <= scroll_end=%.1f)" % [abtn.name, abr.end.y, sr.end.y])
 			reset_btn.pressed.emit()
 			t.assert_false(hazard_banner.visible, "SoftBenchResetBtn clears hazard banner")
+
+		# Item 2: surface_mu slider & spinbox sync cleanly after Main.apply_robot_patch() wheel swap
+		main.apply_robot_patch({"wheel_id": "80mm_rubber"})
+		main.open_soft_contact_bench("drivetrain_traction_curb_bench")
+		hud.refresh_from_diagnostics(main.get_diagnostics())
+		var mu_spin := hud.find_child("SoftBenchSpin_surface_mu", true, false) as SpinBox
+		var mu_slider := hud.find_child("SoftBenchSlider_surface_mu", true, false) as HSlider
+		var lift_spin := hud.find_child("SoftBenchSpin_lift_force_n", true, false) as SpinBox
+		t.assert_not_null(mu_spin, "SoftBenchSpin_surface_mu present in HUD")
+		t.assert_not_null(mu_slider, "SoftBenchSlider_surface_mu present in HUD")
+		if mu_spin != null and mu_slider != null:
+			t.assert_near(mu_spin.value, 0.35, 1e-4, "80mm_rubber sets SoftBenchSpin_surface_mu to 0.35")
+			t.assert_near(mu_slider.value, 0.35, 1e-4, "80mm_rubber sets SoftBenchSlider_surface_mu to 0.35")
+			main.apply_robot_patch({"wheel_id": "60mm_high_grip"})
+			hud.refresh_from_diagnostics(main.get_diagnostics())
+			t.assert_near(mu_spin.value, 0.55, 1e-4, "live 60mm_high_grip swap updates SoftBenchSpin_surface_mu to 0.55")
+			t.assert_near(mu_slider.value, 0.55, 1e-4, "live 60mm_high_grip swap updates SoftBenchSlider_surface_mu to 0.55")
+			# Manual user slider edits survive ordinary 10 Hz refreshes without clobbering
+			mu_spin.value = 0.45
+			if lift_spin != null:
+				lift_spin.value = 11.5
+			for _tick in range(4):
+				hud.refresh_from_diagnostics(main.get_diagnostics())
+				await t.tree.process_frame
+			t.assert_near(mu_spin.value, 0.45, 1e-4, "manual SoftBenchSpin_surface_mu edit survives 10 Hz refresh")
+			if lift_spin != null:
+				t.assert_near(lift_spin.value, 11.5, 1e-4, "manual SoftBenchSpin_lift_force_n edit survives 10 Hz refresh")
 
 		# Verify mobile portrait touch panels do not overlap horizontally at 430x932
 		hud.set_touch_controls_forced(true)

@@ -83,7 +83,7 @@ jobs:
       - name: Install Playwright Chromium for WebAssembly E2E verification
         run: |
           mkdir -p /tmp/arena-sim-pw
-          npm --prefix /tmp/arena-sim-pw install --no-save playwright-core
+          npm --prefix /tmp/arena-sim-pw install --no-save playwright-core@1.63.0
           npx --prefix /tmp/arena-sim-pw playwright-core install chromium --with-deps
 
       - name: Run 3-pass Playwright WebAssembly E2E verifier

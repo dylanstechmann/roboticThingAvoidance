@@ -148,6 +148,11 @@ if [[ "${MODE}" == "check" ]]; then
   exit 1
 fi
 
+if check_extracted; then
+  echo "${OUT_DIR}"
+  exit 0
+fi
+
 mkdir -p "${CACHE_DIR}" "${OUT_DIR}"
 
 TMP_TARBALL=""

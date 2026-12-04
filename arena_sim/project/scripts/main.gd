@@ -236,6 +236,10 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	Engine.time_scale = 1.0
 	Engine.max_physics_steps_per_frame = 8
+	if is_inside_tree():
+		var tree := get_tree()
+		if tree != null and tree.root != null:
+			tree.root.content_scale_factor = 1.0
 
 
 func _physics_process(delta: float) -> void:
@@ -267,6 +271,22 @@ func _process(delta: float) -> void:
 		if hud != null:
 			hud.refresh_from_diagnostics(get_diagnostics())
 		_push_js_bridge_state()
+
+
+func _input(event: InputEvent) -> void:
+	if not is_ready:
+		return
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if not mb.pressed:
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				_left_drag_active = false
+				if build_mode != null and build_mode.is_active():
+					build_mode.handle_pointer_release()
+			elif mb.button_index == MOUSE_BUTTON_MIDDLE:
+				_middle_drag_active = false
+			elif mb.button_index == MOUSE_BUTTON_RIGHT:
+				_right_drag_active = false
 
 
 func _unhandled_input(event: InputEvent) -> void:

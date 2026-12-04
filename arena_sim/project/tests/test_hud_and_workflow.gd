@@ -538,10 +538,34 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 		await t.tree.physics_frame
 	t.assert_false(main._mission._red_dropped, "resuming after mid-run Build edit does not trigger spurious red_dropped")
 
+	# Item 5: Mouse button release cleared in _input() even if HUD consumes _unhandled_input
+	for btn_idx in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
+		var press_ev := InputEventMouseButton.new()
+		press_ev.button_index = btn_idx
+		press_ev.pressed = true
+		press_ev.position = Vector2(200.0, 200.0)
+		main._unhandled_input(press_ev)
+	t.assert_true(main._left_drag_active, "LMB press activates _left_drag_active")
+	t.assert_true(main._right_drag_active, "RMB press activates _right_drag_active")
+	t.assert_true(main._middle_drag_active, "MMB press activates _middle_drag_active")
+	for btn_idx in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
+		var rel_ev := InputEventMouseButton.new()
+		rel_ev.button_index = btn_idx
+		rel_ev.pressed = false
+		rel_ev.position = Vector2(20.0, 20.0)
+		main._input(rel_ev)
+	t.assert_false(main._left_drag_active, "_input(LMB release) clears _left_drag_active")
+	t.assert_false(main._right_drag_active, "_input(RMB release) clears _right_drag_active")
+	t.assert_false(main._middle_drag_active, "_input(MMB release) clears _middle_drag_active")
+
 	t.tree.root.remove_child(main)
 	main.free()
 
-	# Finding #3: Narrow portrait mobile viewport (430x932) TopPitWallBar wrapping & zero overflow
+	# Finding #3 & Final Fix Wave #1: Responsive portrait scaling + 390x844 & 430x932 mobile bounds
+	t.assert_near(HudController.compute_responsive_content_scale(Vector2(1280.0, 720.0)), 1.0, 1e-4, "1280x720 desktop keeps content_scale_factor=1.0")
+	t.assert_near(HudController.compute_responsive_content_scale(Vector2(430.0, 932.0)), 1280.0 / 430.0, 1e-3, "430x932 portrait scales logical width to 430 CSS px")
+	t.assert_near(HudController.compute_responsive_content_scale(Vector2(390.0, 844.0)), 1280.0 / 390.0, 1e-3, "390x844 portrait scales logical width to 390 CSS px")
+
 	var cat := ArenaCatalog.load_default()
 	var sv := SubViewport.new()
 	sv.name = "MobilePortraitSubViewport"
@@ -553,41 +577,89 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 	sv.add_child(mob_hud)
 	mob_hud.setup(null, cat, null)
 	mob_hud.set_touch_controls_forced(true)
-	var is_port := mob_hud.apply_responsive_mobile_layout(Vector2(430.0, 932.0))
-	t.assert_true(is_port, "430x932 mobile HUD selects portrait layout")
-	for _lf in range(4):
-		await t.tree.process_frame
 
 	var top_bar := mob_hud.find_child("TopPitWallBar", true, false) as PanelContainer
 	var bottom_bar := mob_hud.find_child("BottomProvenanceBar", true, false) as PanelContainer
+	var dpad_panel := mob_hud.find_child("MobileDpadPanel", true, false) as PanelContainer
+	var act_panel := mob_hud.find_child("MobileActionPanel", true, false) as PanelContainer
+	var side_drawer := mob_hud.find_child("SideDrawer", true, false) as PanelContainer
 	t.assert_not_null(top_bar, "mobile HUD contains TopPitWallBar")
 	t.assert_not_null(bottom_bar, "mobile HUD contains BottomProvenanceBar")
-	if top_bar != null:
-		var tb_rect := top_bar.get_global_rect()
-		t.assert_true(tb_rect.position.x >= 0.0 and tb_rect.end.x <= 430.5, "TopPitWallBar fits horizontally within 430 px mobile width (end=%.1f)" % tb_rect.end.x)
-		t.assert_gt(tb_rect.size.y, 44.0, "TopPitWallBar wraps vertically on 430 px mobile viewport (h=%.1f)" % tb_rect.size.y)
-		for bname in [
-			"PresetBtn_run_match",
-			"PresetBtn_swap_parts",
-			"PresetBtn_exploded_assembly",
-			"PresetBtn_soft_contact_bench",
-			"PresetBtn_edit_arena",
-			"PresetBtn_drive_manually",
-			"TopPauseButton",
-			"TopResetButton",
-			"TopDrawerToggleButton",
-		]:
-			var tb_btn := mob_hud.find_child(bname, true, false) as Button
-			t.assert_not_null(tb_btn, "top bar button '%s' found" % bname)
-			if tb_btn != null:
-				var brect := tb_btn.get_global_rect()
-				t.assert_true(tb_btn.visible and brect.size.x > 10.0, "mobile top button '%s' rendered with non-zero width" % bname)
-				t.assert_true(brect.position.x >= 0.0 and brect.end.x <= 430.5, "mobile top button '%s' stays inside 430 px viewport (end=%.1f)" % [bname, brect.end.x])
-	if bottom_bar != null:
-		var bb_rect := bottom_bar.get_global_rect()
-		t.assert_true(bb_rect.end.x <= 430.5, "BottomProvenanceBar fits within 430 px mobile width (end=%.1f)" % bb_rect.end.x)
+	t.assert_not_null(dpad_panel, "mobile HUD contains MobileDpadPanel")
+	t.assert_not_null(act_panel, "mobile HUD contains MobileActionPanel")
+	t.assert_not_null(side_drawer, "SideDrawer present in HUD")
 
-	# Verify 1280x720 desktop layout keeps TopStatusLabel spacious & uncrushed
+	for port_sz in [Vector2(430.0, 932.0), Vector2(390.0, 844.0)]:
+		sv.size = Vector2i(int(port_sz.x), int(port_sz.y))
+		var is_port := mob_hud.apply_responsive_mobile_layout(port_sz)
+		t.assert_true(is_port, "%dx%d mobile HUD selects portrait layout" % [int(port_sz.x), int(port_sz.y)])
+		t.assert_true(mob_hud._compact_top_bar, "%dx%d mobile HUD activates compact top bar" % [int(port_sz.x), int(port_sz.y)])
+		t.assert_true(mob_hud.is_touch_controls_visible(), "%dx%d touch controls visible when drawer closed" % [int(port_sz.x), int(port_sz.y)])
+		for _lf in range(4):
+			await t.tree.process_frame
+
+		if top_bar != null:
+			var tb_rect := top_bar.get_global_rect()
+			t.assert_true(tb_rect.position.x >= 0.0 and tb_rect.end.x <= port_sz.x + 0.5, "TopPitWallBar fits horizontally within %d px (end=%.1f)" % [int(port_sz.x), tb_rect.end.x])
+			t.assert_gt(tb_rect.size.y, 44.0, "TopPitWallBar wraps vertically on %d px portrait viewport (h=%.1f)" % [int(port_sz.x), tb_rect.size.y])
+			for bname in [
+				"PresetBtn_run_match",
+				"PresetBtn_swap_parts",
+				"PresetBtn_exploded_assembly",
+				"PresetBtn_soft_contact_bench",
+				"PresetBtn_edit_arena",
+				"PresetBtn_drive_manually",
+				"TopPauseButton",
+				"TopResetButton",
+				"TopDrawerToggleButton",
+			]:
+				var tb_btn := mob_hud.find_child(bname, true, false) as Button
+				t.assert_not_null(tb_btn, "top bar button '%s' found" % bname)
+				if tb_btn != null:
+					var brect := tb_btn.get_global_rect()
+					t.assert_true(tb_btn.visible and brect.size.x > 10.0, "mobile top button '%s' rendered with non-zero width" % bname)
+					t.assert_true(brect.position.x >= 0.0 and brect.end.x <= port_sz.x + 0.5, "mobile top button '%s' stays inside %d px (end=%.1f)" % [bname, int(port_sz.x), brect.end.x])
+		if bottom_bar != null:
+			var bb_rect := bottom_bar.get_global_rect()
+			t.assert_true(bb_rect.end.x <= port_sz.x + 0.5, "BottomProvenanceBar fits within %d px (end=%.1f)" % [int(port_sz.x), bb_rect.end.x])
+		if dpad_panel != null and act_panel != null:
+			var d_rect := dpad_panel.get_global_rect()
+			var a_rect := act_panel.get_global_rect()
+			t.assert_true(d_rect.position.x >= 0.0 and a_rect.end.x <= port_sz.x + 0.5, "%dx%d touch panels stay inside horizontal bounds (d0=%.1f, a1=%.1f)" % [int(port_sz.x), int(port_sz.y), d_rect.position.x, a_rect.end.x])
+			t.assert_lt(d_rect.end.x + 8.0, a_rect.position.x, "%dx%d MobileDpadPanel & MobileActionPanel have zero overlap (d_end=%.1f < a_start=%.1f)" % [int(port_sz.x), int(port_sz.y), d_rect.end.x, a_rect.position.x])
+			if bottom_bar != null:
+				var bb_top := bottom_bar.get_global_rect().position.y
+				t.assert_lt(d_rect.end.y, bb_top + 0.5, "%dx%d Dpad stays above BottomProvenanceBar" % [int(port_sz.x), int(port_sz.y)])
+				t.assert_lt(a_rect.end.y, bb_top + 0.5, "%dx%d ActionPanel stays above BottomProvenanceBar" % [int(port_sz.x), int(port_sz.y)])
+		for tbtn_name in [
+			"TouchDir_up",
+			"TouchDir_down",
+			"TouchDir_left",
+			"TouchDir_right",
+			"TouchLiftUpBtn",
+			"TouchLiftDnBtn",
+			"TouchGateBtn",
+			"TouchCamBtn",
+			"TouchPauseBtn",
+		]:
+			var tbtn := mob_hud.find_child(tbtn_name, true, false) as Button
+			t.assert_not_null(tbtn, "touch button '%s' found" % tbtn_name)
+			if tbtn != null:
+				var tr := tbtn.get_global_rect()
+				t.assert_true(tr.size.x >= 44.0 and tr.size.y >= 44.0, "%dx%d touch button '%s' >= 44x44 logical px (got %.1fx%.1f)" % [int(port_sz.x), int(port_sz.y), tbtn_name, tr.size.x, tr.size.y])
+
+		# Opening SideDrawer hides bottom touch controls on narrow portrait viewports so there is zero collision
+		mob_hud.set_active_drawer("soft_contact")
+		await t.tree.process_frame
+		t.assert_false(mob_hud.is_touch_controls_visible(), "%dx%d touch controls hidden while SideDrawer is open" % [int(port_sz.x), int(port_sz.y)])
+		if side_drawer != null:
+			var sd_p_rect := side_drawer.get_global_rect()
+			t.assert_true(sd_p_rect.position.x >= 0.0 and sd_p_rect.end.x <= port_sz.x + 0.5, "%dx%d SideDrawer fits horizontally" % [int(port_sz.x), int(port_sz.y)])
+		mob_hud.set_active_drawer("")
+		await t.tree.process_frame
+		t.assert_true(mob_hud.is_touch_controls_visible(), "%dx%d touch controls restore after closing SideDrawer" % [int(port_sz.x), int(port_sz.y)])
+
+	# Verify 1280x720 desktop layout keeps TopStatusLabel spacious & uncrushed + Soft Bench buttons above fold
 	sv.size = Vector2i(1280, 720)
 	mob_hud.set_touch_controls_forced(false)
 	mob_hud.apply_responsive_mobile_layout(Vector2(1280.0, 720.0))
@@ -602,8 +674,6 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 			t.assert_gt(d_status.size.x, 500.0, "TopStatusLabel spans > 500 px cleanly on 1280x720 desktop")
 
 	# Verify every SideDrawer tab fits horizontally within SideDrawer without clipping
-	var side_drawer := mob_hud.find_child("SideDrawer", true, false) as PanelContainer
-	t.assert_not_null(side_drawer, "SideDrawer present in HUD")
 	if side_drawer != null:
 		for did in ["world", "parts", "assembly", "build", "soft_contact", "save_rl"]:
 			mob_hud.set_active_drawer(did)

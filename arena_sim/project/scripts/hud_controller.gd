@@ -134,6 +134,8 @@ var _touch_auto_enabled: bool = false
 var _touch_override: int = -1
 var _portrait_layout_active: bool = false
 var _layout_initialized: bool = false
+var _last_layout_sig: String = ""
+var _last_layout_vp: Vector2 = Vector2.ZERO
 var _compact_top_bar: bool = false
 var _compact_initialized: bool = false
 var _touch_dpad_held: Dictionary = {"up": false, "down": false, "left": false, "right": false}
@@ -253,6 +255,7 @@ var _soft_hazard_banner: PanelContainer = null
 var _soft_hazard_lbl: Label = null
 var _soft_readout_lbl: RichTextLabel = null
 var _last_synced_soft_bench_id: String = ""
+var _last_synced_soft_mu_sig: String = ""
 
 # Save / RL / Telemetry controls
 var _json_text_edit: TextEdit = null
@@ -278,6 +281,13 @@ func _ready() -> void:
 	_connect_viewport_resize()
 	_sync_touch_visibility()
 	apply_responsive_mobile_layout()
+
+
+func _exit_tree() -> void:
+	if is_inside_tree():
+		var tree := get_tree()
+		if tree != null and tree.root != null and get_viewport() == tree.root:
+			tree.root.content_scale_factor = 1.0
 
 
 func setup(
@@ -338,6 +348,7 @@ func set_active_drawer(drawer_id: String) -> void:
 			_style_chip_button(btn, COL_CYAN if active else COL_BORDER, active)
 	if _btn_top_drawer_toggle != null:
 		_btn_top_drawer_toggle.text = "Close Panel" if not _active_drawer.is_empty() else "Pit-Wall Panel"
+	_sync_touch_visibility()
 	if changed:
 		drawer_changed.emit(_active_drawer)
 
@@ -424,6 +435,8 @@ func set_soft_contact_slot_content(custom_panel: Control) -> void:
 	_soft_hazard_banner = null
 	_soft_hazard_lbl = null
 	_soft_readout_lbl = null
+	_last_synced_soft_bench_id = ""
+	_last_synced_soft_mu_sig = ""
 	if custom_panel != null:
 		_soft_contact_slot.add_child(custom_panel)
 
@@ -439,18 +452,73 @@ func show_toast(message: String, is_error: bool = false) -> void:
 	_status_toast_label.add_theme_color_override("font_color", Color(1.0, 0.85, 0.85) if is_error else Color(0.86, 1.0, 0.90))
 
 
+static func compute_responsive_content_scale(
+	css_size: Vector2,
+	base_size: Vector2 = Vector2(1280.0, 720.0)
+) -> float:
+	if css_size.x <= 0.0 or css_size.y <= 0.0 or base_size.x <= 0.0 or base_size.y <= 0.0:
+		return 1.0
+	var is_portrait := css_size.y > css_size.x
+	var is_narrow := css_size.x < 1024.0 or css_size.y < 600.0
+	if not is_portrait and not is_narrow:
+		return 1.0
+	var base_aspect := base_size.x / base_size.y
+	var win_aspect := css_size.x / css_size.y
+	var unscaled_w := (base_size.y * win_aspect) if (win_aspect >= base_aspect) else base_size.x
+	var target_w := maxf(css_size.x, 360.0)
+	return clampf(unscaled_w / target_w, 1.0, 4.0)
+
+
+func _query_css_viewport_size() -> Vector2:
+	if OS.has_feature("web"):
+		var w_val: Variant = JavaScriptBridge.eval(
+			"Number((document.getElementById('canvas') && document.getElementById('canvas').clientWidth) || window.innerWidth || 0)"
+		)
+		var h_val: Variant = JavaScriptBridge.eval(
+			"Number((document.getElementById('canvas') && document.getElementById('canvas').clientHeight) || window.innerHeight || 0)"
+		)
+		var cw := float(w_val) if (typeof(w_val) == TYPE_INT or typeof(w_val) == TYPE_FLOAT) else 0.0
+		var ch := float(h_val) if (typeof(h_val) == TYPE_INT or typeof(h_val) == TYPE_FLOAT) else 0.0
+		if cw > 0.0 and ch > 0.0:
+			return Vector2(cw, ch)
+	var win_sz := Vector2(DisplayServer.window_get_size())
+	var scr_scale := maxf(1.0, DisplayServer.screen_get_scale())
+	if win_sz.x > 0.0 and win_sz.y > 0.0:
+		return win_sz / scr_scale
+	return Vector2.ZERO
+
+
+func _sync_root_content_scale() -> void:
+	if not is_inside_tree():
+		return
+	var tree := get_tree()
+	if tree == null or tree.root == null:
+		return
+	if get_viewport() != tree.root:
+		return
+	var css_sz := _query_css_viewport_size()
+	if css_sz.x <= 0.0 or css_sz.y <= 0.0:
+		return
+	var target_scale := compute_responsive_content_scale(css_sz)
+	if absf(tree.root.content_scale_factor - target_scale) > 0.005:
+		tree.root.content_scale_factor = target_scale
+
+
 func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bool:
 	_ensure_ui_built()
 	var vp := viewport_size
 	if vp.x <= 0.0 or vp.y <= 0.0:
+		_sync_root_content_scale()
 		if is_inside_tree() and get_viewport() != null:
 			vp = get_viewport().get_visible_rect().size
 		else:
 			vp = Vector2(1280.0, 720.0)
+	_last_layout_vp = vp
 
-	var touch_vis := is_touch_controls_visible()
+	var touch_enabled := _is_touch_enabled()
+	_sync_touch_visibility(vp)
 	var portrait_or_narrow := (vp.y > vp.x) or (minf(vp.x, vp.y) > 0.0 and minf(vp.x, vp.y) < 700.0)
-	var use_portrait := touch_vis and portrait_or_narrow
+	var use_portrait := touch_enabled and portrait_or_narrow
 	var use_compact := vp.x < 760.0
 
 	if not _compact_initialized or use_compact != _compact_top_bar:
@@ -480,7 +548,7 @@ func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bo
 				_style_chip_button(tb, acc, fil)
 
 	if _bottom_keys_lbl != null:
-		_bottom_keys_lbl.visible = not (use_compact or touch_vis)
+		_bottom_keys_lbl.visible = not (use_compact or touch_enabled)
 
 	if _status_toast != null:
 		var toast_half := minf(260.0, maxf(120.0, (vp.x - 24.0) * 0.5))
@@ -492,48 +560,84 @@ func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bo
 		_side_drawer.offset_left = -drawer_w - 12.0
 		_side_drawer.offset_right = -12.0
 		if vp.y < 600.0:
-			_side_drawer.offset_bottom = -44.0
+			_side_drawer.offset_bottom = -42.0
 		else:
 			_side_drawer.offset_bottom = -46.0
 
 	_sync_top_bar_layout_bounds()
 
-	if _layout_initialized and use_portrait == _portrait_layout_active:
+	var layout_sig := "%s|%d|%d" % ["1" if use_portrait else "0", int(roundf(vp.x)), int(roundf(vp.y))]
+	if _layout_initialized and layout_sig == _last_layout_sig:
 		return _portrait_layout_active
 
 	_layout_initialized = true
+	_last_layout_sig = layout_sig
 	_portrait_layout_active = use_portrait
 
 	if use_portrait:
+		var margin_x := 10.0 if vp.x < 405.0 else 12.0
+		var panel_w := minf(176.0, floorf(vp.x * 0.44))
+		var panel_pad := 6 if vp.x < 410.0 else 7
+		var dpad_sep := 4
+		var dpad_cell := maxf(44.0, floorf((panel_w - 2.0 * float(panel_pad) - 2.0 * float(dpad_sep)) / 3.0))
+		var dpad_span := 3.0 * dpad_cell + 2.0 * float(dpad_sep) + 2.0 * float(panel_pad)
+		var eff_dpad_w := maxf(panel_w, dpad_span)
+		var panel_bottom := -44.0
+
 		if _mobile_dpad_panel != null:
-			_mobile_dpad_panel.offset_left = 12.0
-			_mobile_dpad_panel.offset_right = 192.0
-			_mobile_dpad_panel.offset_top = -236.0
-			_mobile_dpad_panel.offset_bottom = -52.0
+			_mobile_dpad_panel.add_theme_stylebox_override(
+				"panel",
+				_make_panel_style(Color(0.06, 0.09, 0.13, 0.72), COL_BORDER, 14, 1, panel_pad, panel_pad)
+			)
+			_mobile_dpad_panel.offset_left = margin_x
+			_mobile_dpad_panel.offset_right = margin_x + eff_dpad_w
+			_mobile_dpad_panel.offset_top = panel_bottom - dpad_span
+			_mobile_dpad_panel.offset_bottom = panel_bottom
 		if _mobile_dpad_grid != null:
-			_mobile_dpad_grid.add_theme_constant_override("h_separation", 4)
-			_mobile_dpad_grid.add_theme_constant_override("v_separation", 4)
+			_mobile_dpad_grid.add_theme_constant_override("h_separation", dpad_sep)
+			_mobile_dpad_grid.add_theme_constant_override("v_separation", dpad_sep)
 		for cell in _mobile_dpad_cells:
 			if cell != null:
-				cell.custom_minimum_size = Vector2(52.0, 52.0)
+				cell.custom_minimum_size = Vector2(dpad_cell, dpad_cell)
 		for dbtn in _mobile_dpad_buttons:
 			if dbtn != null:
+				dbtn.set_meta("chip_compact", true)
 				dbtn.add_theme_font_size_override("font_size", 18)
+				var d_acc: Color = dbtn.get_meta("chip_accent", COL_CYAN) as Color if dbtn.has_meta("chip_accent") else COL_CYAN
+				var d_fil: bool = bool(dbtn.get_meta("chip_filled", false)) if dbtn.has_meta("chip_filled") else false
+				_style_chip_button(dbtn, d_acc, d_fil)
 
+		var act_sep := 4
+		var act_btn_w := floorf((panel_w - 2.0 * float(panel_pad) - float(act_sep)) * 0.5)
+		var act_btn_h := clampf(floorf((dpad_span - 2.0 * float(panel_pad) - 2.0 * float(act_sep)) / 3.0), 44.0, 52.0)
+		var act_h := 3.0 * act_btn_h + 2.0 * float(act_sep) + 2.0 * float(panel_pad)
 		if _mobile_act_panel != null:
-			_mobile_act_panel.offset_left = -204.0
-			_mobile_act_panel.offset_right = -12.0
-			_mobile_act_panel.offset_top = -236.0
-			_mobile_act_panel.offset_bottom = -52.0
+			_mobile_act_panel.add_theme_stylebox_override(
+				"panel",
+				_make_panel_style(Color(0.06, 0.09, 0.13, 0.72), COL_BORDER, 14, 1, panel_pad, panel_pad)
+			)
+			_mobile_act_panel.offset_left = -margin_x - panel_w
+			_mobile_act_panel.offset_right = -margin_x
+			_mobile_act_panel.offset_top = panel_bottom - act_h
+			_mobile_act_panel.offset_bottom = panel_bottom
 		if _mobile_act_grid != null:
-			_mobile_act_grid.add_theme_constant_override("h_separation", 6)
-			_mobile_act_grid.add_theme_constant_override("v_separation", 6)
+			_mobile_act_grid.add_theme_constant_override("h_separation", act_sep)
+			_mobile_act_grid.add_theme_constant_override("v_separation", act_sep)
+		var act_font := 13 if vp.x < 405.0 else 14
 		for abtn in _mobile_act_buttons:
 			if abtn != null:
-				abtn.custom_minimum_size = Vector2(84.0, 52.0)
-				abtn.add_theme_font_size_override("font_size", 15)
+				abtn.set_meta("chip_compact", true)
+				abtn.custom_minimum_size = Vector2(act_btn_w, act_btn_h)
+				abtn.add_theme_font_size_override("font_size", act_font)
+				var a_acc: Color = abtn.get_meta("chip_accent", COL_BORDER) as Color if abtn.has_meta("chip_accent") else COL_BORDER
+				var a_fil: bool = bool(abtn.get_meta("chip_filled", false)) if abtn.has_meta("chip_filled") else false
+				_style_chip_button(abtn, a_acc, a_fil)
 	else:
 		if _mobile_dpad_panel != null:
+			_mobile_dpad_panel.add_theme_stylebox_override(
+				"panel",
+				_make_panel_style(Color(0.06, 0.09, 0.13, 0.72), COL_BORDER, 14, 1, 8, 8)
+			)
 			_mobile_dpad_panel.offset_left = 16.0
 			_mobile_dpad_panel.offset_right = 186.0
 			_mobile_dpad_panel.offset_top = -222.0
@@ -546,9 +650,17 @@ func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bo
 				cell.custom_minimum_size = Vector2(48.0, 48.0)
 		for dbtn in _mobile_dpad_buttons:
 			if dbtn != null:
+				dbtn.set_meta("chip_compact", false)
 				dbtn.add_theme_font_size_override("font_size", 16)
+				var d_acc: Color = dbtn.get_meta("chip_accent", COL_CYAN) as Color if dbtn.has_meta("chip_accent") else COL_CYAN
+				var d_fil: bool = bool(dbtn.get_meta("chip_filled", false)) if dbtn.has_meta("chip_filled") else false
+				_style_chip_button(dbtn, d_acc, d_fil)
 
 		if _mobile_act_panel != null:
+			_mobile_act_panel.add_theme_stylebox_override(
+				"panel",
+				_make_panel_style(Color(0.06, 0.09, 0.13, 0.72), COL_BORDER, 14, 1, 8, 8)
+			)
 			_mobile_act_panel.offset_left = -228.0
 			_mobile_act_panel.offset_right = -16.0
 			_mobile_act_panel.offset_top = -200.0
@@ -558,8 +670,12 @@ func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bo
 			_mobile_act_grid.add_theme_constant_override("v_separation", 6)
 		for abtn in _mobile_act_buttons:
 			if abtn != null:
+				abtn.set_meta("chip_compact", false)
 				abtn.custom_minimum_size = Vector2(96.0, 42.0)
 				abtn.add_theme_font_size_override("font_size", 13)
+				var a_acc: Color = abtn.get_meta("chip_accent", COL_BORDER) as Color if abtn.has_meta("chip_accent") else COL_BORDER
+				var a_fil: bool = bool(abtn.get_meta("chip_filled", false)) if abtn.has_meta("chip_filled") else false
+				_style_chip_button(abtn, a_acc, a_fil)
 
 	return _portrait_layout_active
 
@@ -1306,10 +1422,11 @@ func _build_soft_contact_tab(parent: Control) -> void:
 	_soft_contact_slot = VBoxContainer.new()
 	_soft_contact_slot.name = "SoftContactBenchSlot"
 	_soft_contact_slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_soft_contact_slot.add_theme_constant_override("separation", 8)
+	_soft_contact_slot.add_theme_constant_override("separation", 6)
 	page.add_child(_soft_contact_slot)
 
 	var cfg_card := _make_section_card(_soft_contact_slot, "MuJoCo 4.1.0 Soft-Contact Focus Benches")
+	cfg_card.add_theme_constant_override("separation", 4)
 	_soft_bench_opt = _add_labeled_option(cfg_card, "Focus Bench", "SoftBenchSelectOption")
 	for bdef in SOFT_BENCH_DEFS:
 		_soft_bench_opt.add_item(str(bdef["label"]))
@@ -1330,13 +1447,33 @@ func _build_soft_contact_tab(parent: Control) -> void:
 	_soft_sidecar_edit.name = "SoftBenchSidecarEdit"
 	_soft_sidecar_edit.text = SoftContactSolverAdapter.DEFAULT_SIDECAR_URL
 	_soft_sidecar_edit.placeholder_text = "http://127.0.0.1:8765"
-	_soft_sidecar_edit.custom_minimum_size = Vector2(60.0, 26.0)
+	_soft_sidecar_edit.custom_minimum_size = Vector2(60.0, 24.0)
 	_soft_sidecar_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_soft_sidecar_edit.add_theme_font_size_override("font_size", 11)
 	url_row.add_child(_soft_sidecar_edit)
 	_soft_sidecar_btn = _make_chip_button("Set URL", "SoftBenchSidecarBtn", COL_CYAN, false)
 	_soft_sidecar_btn.pressed.connect(_on_soft_sidecar_apply_pressed)
 	url_row.add_child(_soft_sidecar_btn)
+
+	# Pinned above hazard banner and parameter sliders so Step/Overload/Reset stay visible above the fold at 1280x720
+	var act_row := HFlowContainer.new()
+	act_row.name = "SoftBenchActionBar"
+	act_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	act_row.add_theme_constant_override("h_separation", 6)
+	act_row.add_theme_constant_override("v_separation", 4)
+	cfg_card.add_child(act_row)
+
+	_soft_step_btn = _make_chip_button("Step (200)", "SoftBenchStepBtn", COL_EMERALD, false)
+	_soft_step_btn.pressed.connect(_on_soft_step_pressed)
+	act_row.add_child(_soft_step_btn)
+
+	_soft_overload_btn = _make_chip_button("Overload Test", "SoftBenchOverloadBtn", COL_RED, false)
+	_soft_overload_btn.pressed.connect(_on_soft_overload_pressed)
+	act_row.add_child(_soft_overload_btn)
+
+	_soft_reset_btn = _make_chip_button("Reset", "SoftBenchResetBtn", COL_BORDER, false)
+	_soft_reset_btn.pressed.connect(_on_soft_reset_pressed)
+	act_row.add_child(_soft_reset_btn)
 
 	_soft_hazard_banner = PanelContainer.new()
 	_soft_hazard_banner.name = "SoftBenchHazardBanner"
@@ -1352,6 +1489,7 @@ func _build_soft_contact_tab(parent: Control) -> void:
 	_soft_hazard_banner.add_child(_soft_hazard_lbl)
 
 	var cmd_card := _make_section_card(_soft_contact_slot, "Unclamped Commands & Sweep Controls")
+	cmd_card.add_theme_constant_override("separation", 4)
 	_soft_cmd_sliders.clear()
 	_soft_cmd_spins.clear()
 	for pdef in SOFT_CMD_DEFS:
@@ -1377,7 +1515,7 @@ func _build_soft_contact_tab(parent: Control) -> void:
 		sb.allow_greater = true
 		if key == "lateral_offset_mm":
 			sb.allow_lesser = true
-		sb.custom_minimum_size = Vector2(72.0, 24.0)
+		sb.custom_minimum_size = Vector2(72.0, 22.0)
 		row.add_child(sb)
 
 		sl.value_changed.connect(func(v: float) -> void:
@@ -1403,23 +1541,6 @@ func _build_soft_contact_tab(parent: Control) -> void:
 	_soft_chk_max_torque.focus_mode = Control.FOCUS_NONE
 	_soft_chk_max_torque.add_theme_font_size_override("font_size", 11)
 	cmd_card.add_child(_soft_chk_max_torque)
-
-	var act_row := HFlowContainer.new()
-	act_row.add_theme_constant_override("h_separation", 6)
-	act_row.add_theme_constant_override("v_separation", 4)
-	cmd_card.add_child(act_row)
-
-	_soft_step_btn = _make_chip_button("Step (200)", "SoftBenchStepBtn", COL_EMERALD, false)
-	_soft_step_btn.pressed.connect(_on_soft_step_pressed)
-	act_row.add_child(_soft_step_btn)
-
-	_soft_overload_btn = _make_chip_button("Overload Test", "SoftBenchOverloadBtn", COL_RED, false)
-	_soft_overload_btn.pressed.connect(_on_soft_overload_pressed)
-	act_row.add_child(_soft_overload_btn)
-
-	_soft_reset_btn = _make_chip_button("Reset", "SoftBenchResetBtn", COL_BORDER, false)
-	_soft_reset_btn.pressed.connect(_on_soft_reset_pressed)
-	act_row.add_child(_soft_reset_btn)
 
 	var out_card := _make_section_card(_soft_contact_slot, "Live Soft-Contact Readouts & RobotConfig Projection")
 	_soft_readout_lbl = _make_rich_label("SoftBenchReadoutLabel", 98.0)
@@ -1997,10 +2118,16 @@ func _refresh_soft_contact_slot(diag: Dictionary) -> void:
 		if _soft_sidecar_edit.text != surl:
 			_soft_sidecar_edit.text = surl
 
+	var mu_sig := "%s|%.4f" % [str(diag.get("robot_config_sha256", "")), float(mp.get("surface_mu", 0.35))] if mp.has("surface_mu") else ""
+	var cmd_init: Dictionary = sc.get("current_cmd", {})
 	if bench_id != _last_synced_soft_bench_id:
 		_last_synced_soft_bench_id = bench_id
-		var cmd_init: Dictionary = sc.get("current_cmd", {})
+		_last_synced_soft_mu_sig = mu_sig
 		_apply_soft_cmd_to_controls(cmd_init)
+	elif not mu_sig.is_empty() and mu_sig != _last_synced_soft_mu_sig:
+		_last_synced_soft_mu_sig = mu_sig
+		if cmd_init.has("surface_mu"):
+			_apply_soft_cmd_to_controls({"surface_mu": float(cmd_init["surface_mu"])})
 
 	var hazards: Array = sc.get("active_hazards", [])
 	if _soft_hazard_banner != null and _soft_hazard_lbl != null:
@@ -2106,6 +2233,7 @@ func _on_soft_bench_selected(idx: int) -> void:
 		return
 	var bid := str(SOFT_BENCH_DEFS[idx]["id"])
 	_last_synced_soft_bench_id = ""
+	_last_synced_soft_mu_sig = ""
 	if _main != null and _main.has_method("open_soft_contact_bench"):
 		_main.call("open_soft_contact_bench", bid)
 
@@ -2160,6 +2288,7 @@ func _on_soft_reset_pressed() -> void:
 	if _main == null or not _main.has_method("reset_soft_contact_bench"):
 		return
 	_last_synced_soft_bench_id = ""
+	_last_synced_soft_mu_sig = ""
 	_main.call("reset_soft_contact_bench")
 
 
@@ -2400,15 +2529,43 @@ func _detect_touch_platform() -> void:
 	)
 
 
-func _sync_touch_visibility() -> void:
+func _is_touch_enabled() -> bool:
+	if _touch_override == 1:
+		return true
+	if _touch_override == 0:
+		return false
+	return _touch_auto_enabled
+
+
+func _should_hide_touch_for_drawer(vp: Vector2) -> bool:
+	if _active_drawer.is_empty():
+		return false
+	return (vp.y > vp.x) or (vp.x < 960.0)
+
+
+func _clear_touch_inputs() -> void:
+	for k in _touch_dpad_held.keys():
+		_touch_dpad_held[k] = false
+	_touch_joystick_vec = Vector2.ZERO
+	_touch_lift_dir = 0
+	_touch_gate_toggle_queued = false
+
+
+func _sync_touch_visibility(vp_override: Vector2 = Vector2.ZERO) -> void:
 	if _mobile_touch_hud == null:
 		return
-	if _touch_override == 1:
-		_mobile_touch_hud.visible = true
-	elif _touch_override == 0:
-		_mobile_touch_hud.visible = false
-	else:
-		_mobile_touch_hud.visible = _touch_auto_enabled
+	var vp := vp_override
+	if vp.x <= 0.0 or vp.y <= 0.0:
+		if _last_layout_vp.x > 0.0 and _last_layout_vp.y > 0.0:
+			vp = _last_layout_vp
+		elif is_inside_tree() and get_viewport() != null:
+			vp = get_viewport().get_visible_rect().size
+		else:
+			vp = Vector2(1280.0, 720.0)
+	var show_touch := _is_touch_enabled() and not _should_hide_touch_for_drawer(vp)
+	if _mobile_touch_hud.visible and not show_touch:
+		_clear_touch_inputs()
+	_mobile_touch_hud.visible = show_touch
 
 
 func _connect_viewport_resize() -> void:
