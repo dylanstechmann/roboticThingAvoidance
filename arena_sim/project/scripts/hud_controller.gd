@@ -737,11 +737,13 @@ func _build_side_drawer() -> void:
 	_root.add_child(_side_drawer)
 
 	var vbox := VBoxContainer.new()
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vbox.add_theme_constant_override("separation", 8)
 	_side_drawer.add_child(vbox)
 
 	var tab_row := HFlowContainer.new()
 	tab_row.name = "DrawerTabBar"
+	tab_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tab_row.add_theme_constant_override("h_separation", 4)
 	tab_row.add_theme_constant_override("v_separation", 4)
 	vbox.add_child(tab_row)
@@ -759,6 +761,7 @@ func _build_side_drawer() -> void:
 
 	_drawer_scroll = ScrollContainer.new()
 	_drawer_scroll.name = "DrawerScroll"
+	_drawer_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_drawer_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_drawer_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	vbox.add_child(_drawer_scroll)
@@ -800,6 +803,8 @@ func _build_world_tab(parent: Control) -> void:
 	_placeholder_label = Label.new()
 	_placeholder_label.name = "ExperimentalPlaceholderLabel"
 	_placeholder_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_placeholder_label.custom_minimum_size = Vector2(40.0, 0.0)
+	_placeholder_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_placeholder_label.text = "Experimental placeholder — not an organizer ruling"
 	_placeholder_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.72))
 	_placeholder_label.add_theme_font_size_override("font_size", 12)
@@ -858,6 +863,9 @@ func _build_world_tab(parent: Control) -> void:
 	_chk_physical_exchange = CheckButton.new()
 	_chk_physical_exchange.name = "PhysicalExchangeToggle"
 	_chk_physical_exchange.text = "Physical Jolt Tire Exchange (off = 8.0s Timed Parity)"
+	_chk_physical_exchange.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_chk_physical_exchange.custom_minimum_size = Vector2(40.0, 0.0)
+	_chk_physical_exchange.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_chk_physical_exchange.focus_mode = Control.FOCUS_NONE
 	_chk_physical_exchange.toggled.connect(func(on: bool) -> void:
 		if not _syncing_ui:
@@ -868,6 +876,9 @@ func _build_world_tab(parent: Control) -> void:
 	_chk_movable_plush = CheckButton.new()
 	_chk_movable_plush.name = "MovablePlushToggle"
 	_chk_movable_plush.text = "Movable Plush (0.20 kg) (off = Rigid Blocker)"
+	_chk_movable_plush.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_chk_movable_plush.custom_minimum_size = Vector2(40.0, 0.0)
+	_chk_movable_plush.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_chk_movable_plush.focus_mode = Control.FOCUS_NONE
 	_chk_movable_plush.toggled.connect(func(on: bool) -> void:
 		if not _syncing_ui:
@@ -1039,6 +1050,8 @@ func _build_parts_tab(parent: Control) -> void:
 	)
 	_lbl_motor_spec = _make_label("Pololu #4754: 12V | 150 RPM | 27 kg*cm | 37Dx70L mm", COL_MUTED, 11)
 	_lbl_motor_spec.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_lbl_motor_spec.custom_minimum_size = Vector2(40.0, 0.0)
+	_lbl_motor_spec.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	m_card.add_child(_lbl_motor_spec)
 
 	# Wheels & Track
@@ -1166,6 +1179,9 @@ func _build_assembly_tab(parent: Control) -> void:
 	_chk_assembly_sizing_box = CheckBox.new()
 	_chk_assembly_sizing_box.name = "AssemblySizingBoxChk"
 	_chk_assembly_sizing_box.text = "Show 10.0 in (0.254 m) Sizing Box Cage"
+	_chk_assembly_sizing_box.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_chk_assembly_sizing_box.custom_minimum_size = Vector2(40.0, 0.0)
+	_chk_assembly_sizing_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_chk_assembly_sizing_box.focus_mode = Control.FOCUS_NONE
 	_chk_assembly_sizing_box.toggled.connect(func(on: bool) -> void:
 		if not _syncing_ui:
@@ -1184,6 +1200,8 @@ func _build_assembly_tab(parent: Control) -> void:
 		cb.name = "CaliperCheck_%d" % i
 		cb.text = CALIPER_CHECKLIST_ITEMS[i]
 		cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		cb.custom_minimum_size = Vector2(40.0, 0.0)
+		cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		cb.focus_mode = Control.FOCUS_NONE
 		chk_card.add_child(cb)
 		_caliper_checks.append(cb)
@@ -1196,6 +1214,9 @@ func _build_build_tab(parent: Control) -> void:
 	_chk_build_active = CheckButton.new()
 	_chk_build_active.name = "BuildModeToggle"
 	_chk_build_active.text = "Build Mode Active (Click / Drag 3D Arena)"
+	_chk_build_active.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_chk_build_active.custom_minimum_size = Vector2(40.0, 0.0)
+	_chk_build_active.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_chk_build_active.focus_mode = Control.FOCUS_NONE
 	_chk_build_active.toggled.connect(func(on: bool) -> void:
 		if not _syncing_ui:
@@ -1309,6 +1330,7 @@ func _build_soft_contact_tab(parent: Control) -> void:
 	_soft_sidecar_edit.name = "SoftBenchSidecarEdit"
 	_soft_sidecar_edit.text = SoftContactSolverAdapter.DEFAULT_SIDECAR_URL
 	_soft_sidecar_edit.placeholder_text = "http://127.0.0.1:8765"
+	_soft_sidecar_edit.custom_minimum_size = Vector2(60.0, 26.0)
 	_soft_sidecar_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_soft_sidecar_edit.add_theme_font_size_override("font_size", 11)
 	url_row.add_child(_soft_sidecar_edit)
@@ -1318,12 +1340,15 @@ func _build_soft_contact_tab(parent: Control) -> void:
 
 	_soft_hazard_banner = PanelContainer.new()
 	_soft_hazard_banner.name = "SoftBenchHazardBanner"
+	_soft_hazard_banner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_soft_hazard_banner.visible = false
 	_soft_hazard_banner.add_theme_stylebox_override("panel", _make_panel_style(Color(0.32, 0.05, 0.06, 0.96), COL_RED, 6, 2, 8, 6))
 	_soft_contact_slot.add_child(_soft_hazard_banner)
 	_soft_hazard_lbl = _make_label("HAZARD DETECTED", Color(1.0, 0.85, 0.85), 12)
 	_soft_hazard_lbl.name = "SoftBenchHazardLabel"
 	_soft_hazard_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_soft_hazard_lbl.custom_minimum_size = Vector2(40.0, 0.0)
+	_soft_hazard_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_soft_hazard_banner.add_child(_soft_hazard_lbl)
 
 	var cmd_card := _make_section_card(_soft_contact_slot, "Unclamped Commands & Sweep Controls")
@@ -1372,6 +1397,9 @@ func _build_soft_contact_tab(parent: Control) -> void:
 	_soft_chk_max_torque = CheckBox.new()
 	_soft_chk_max_torque.name = "SoftBenchMaxTorqueCheck"
 	_soft_chk_max_torque.text = "Max Motor Torque Mode (Low-Traction Wheel Slip Test)"
+	_soft_chk_max_torque.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_soft_chk_max_torque.custom_minimum_size = Vector2(40.0, 0.0)
+	_soft_chk_max_torque.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_soft_chk_max_torque.focus_mode = Control.FOCUS_NONE
 	_soft_chk_max_torque.add_theme_font_size_override("font_size", 11)
 	cmd_card.add_child(_soft_chk_max_torque)
@@ -1432,17 +1460,22 @@ func _build_save_rl_tab(parent: Control) -> void:
 
 	_lbl_custom_policy_meta = _make_label("Custom RL: none loaded", COL_MUTED, 11)
 	_lbl_custom_policy_meta.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_lbl_custom_policy_meta.custom_minimum_size = Vector2(40.0, 0.0)
+	_lbl_custom_policy_meta.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	act_card.add_child(_lbl_custom_policy_meta)
 
 	_json_text_edit = TextEdit.new()
 	_json_text_edit.name = "SaveRlJsonTextEdit"
-	_json_text_edit.custom_minimum_size = Vector2(0.0, 200.0)
+	_json_text_edit.custom_minimum_size = Vector2(40.0, 200.0)
+	_json_text_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_json_text_edit.placeholder_text = "Paste arena-sim/save/1 or rl-policy/1 JSON here, or click Export..."
 	_json_text_edit.add_theme_font_size_override("font_size", 11)
 	act_card.add_child(_json_text_edit)
 
 	_lbl_save_status = _make_label("", COL_CYAN, 11)
 	_lbl_save_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_lbl_save_status.custom_minimum_size = Vector2(40.0, 0.0)
+	_lbl_save_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	act_card.add_child(_lbl_save_status)
 
 
@@ -2401,9 +2434,13 @@ func _make_section_card(parent: Control, title_text: String) -> VBoxContainer:
 	card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 8, 1, 10, 8))
 	parent.add_child(card)
 	var vb := VBoxContainer.new()
+	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vb.add_theme_constant_override("separation", 6)
 	card.add_child(vb)
 	var hdr := _make_label(title_text, COL_CYAN, 13)
+	hdr.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hdr.custom_minimum_size = Vector2(40.0, 0.0)
+	hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vb.add_child(hdr)
 	return vb
 
@@ -2422,7 +2459,8 @@ func _make_rich_label(node_name: String, min_h: float) -> RichTextLabel:
 	rtl.fit_content = true
 	rtl.scroll_active = false
 	rtl.selection_enabled = true
-	rtl.custom_minimum_size = Vector2(0.0, min_h)
+	rtl.custom_minimum_size = Vector2(40.0, min_h)
+	rtl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rtl.add_theme_font_size_override("normal_font_size", 12)
 	rtl.add_theme_color_override("default_color", COL_TEXT)
 	return rtl
@@ -2430,13 +2468,18 @@ func _make_rich_label(node_name: String, min_h: float) -> RichTextLabel:
 
 func _add_labeled_option(parent: Control, label_txt: String, opt_name: String) -> OptionButton:
 	var hb := HBoxContainer.new()
+	hb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hb.add_theme_constant_override("separation", 6)
 	parent.add_child(hb)
 	var lbl := _make_label("%s:" % label_txt, COL_MUTED, 12)
-	lbl.custom_minimum_size = Vector2(96.0, 0.0)
+	lbl.custom_minimum_size = Vector2(88.0, 0.0)
 	hb.add_child(lbl)
 	var opt := OptionButton.new()
 	opt.name = opt_name
+	opt.fit_to_longest_item = false
+	opt.clip_text = true
+	opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	opt.custom_minimum_size = Vector2(60.0, 0.0)
 	opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	opt.focus_mode = Control.FOCUS_NONE
 	opt.add_theme_font_size_override("font_size", 12)

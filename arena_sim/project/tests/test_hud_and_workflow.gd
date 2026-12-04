@@ -601,6 +601,32 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 		if d_status != null:
 			t.assert_gt(d_status.size.x, 500.0, "TopStatusLabel spans > 500 px cleanly on 1280x720 desktop")
 
+	# Verify every SideDrawer tab fits horizontally within SideDrawer without clipping
+	var side_drawer := mob_hud.find_child("SideDrawer", true, false) as PanelContainer
+	t.assert_not_null(side_drawer, "SideDrawer present in HUD")
+	if side_drawer != null:
+		for did in ["world", "parts", "assembly", "build", "soft_contact", "save_rl"]:
+			mob_hud.set_active_drawer(did)
+			await t.tree.process_frame
+			await t.tree.process_frame
+			var sd_rect := side_drawer.get_global_rect()
+			t.assert_true(sd_rect.end.x <= 1280.5, "SideDrawer '%s' stays within 1280 px" % did)
+			var stack: Array[Node] = [side_drawer]
+			var max_end_x := sd_rect.position.x
+			while not stack.is_empty():
+				var cur: Node = stack.pop_back()
+				if cur is Control and cur != side_drawer and (cur as Control).is_visible_in_tree():
+					var cr := (cur as Control).get_global_rect()
+					if cr.size.x > 0.0:
+						max_end_x = maxf(max_end_x, cr.end.x)
+				for ch in cur.get_children():
+					stack.append(ch)
+			t.assert_true(
+				max_end_x <= sd_rect.end.x + 1.0,
+				"SideDrawer '%s' contents fit inside drawer width (max_end=%.1f <= drawer_end=%.1f)" % [did, max_end_x, sd_rect.end.x]
+			)
+		mob_hud.set_active_drawer("")
+
 	t.tree.root.remove_child(sv)
 	sv.free()
 

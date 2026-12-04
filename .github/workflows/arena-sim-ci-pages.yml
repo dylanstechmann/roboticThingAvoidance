@@ -1,0 +1,148 @@
+name: Arena Sim CI & GitHub Pages
+
+on:
+  push:
+    branches: [arena-sim-godot, main]
+  pull_request:
+    branches: [arena-sim-godot, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: arena-sim-pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test-and-export:
+    name: Arena Sim Tests, Multi-Target Exports, Playwright E2E & Repo Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Verify synced arena catalog & Python unit suites
+        run: |
+          python3 -B arena_sim/tools/sync_repo_data.py --check --offline
+          python3 -B -m unittest arena_sim/tools/test_sync_repo_data.py -v
+          uv run --with "mujoco>=4.1,<5" python -B -m unittest arena_sim/tools/test_train_modular_rl.py -v
+
+      - name: Verify MuJoCo 4.1.0 soft-contact MJCF benches
+        run: uv run arena_sim/soft_contact/verify_mjcf.py --check
+
+      - name: Cache pinned Godot 4.7.2-stable binary and export templates
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/godot/4.7.2-stable
+          key: godot-4.7.2-stable-${{ hashFiles('arena_sim/project/tools.lock.json') }}
+
+      - name: Cache pinned @mujoco/mujoco 4.1.0 WASM tarball
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/arena-sim/mujoco-wasm
+          key: mujoco-wasm-4.1.0-${{ hashFiles('arena_sim/project/tools.lock.json') }}
+
+      - name: Install pinned Godot 4.7.2-stable & verify SHA-256 checksums
+        id: godot
+        run: |
+          GODOT_BIN="$(bash arena_sim/tools/install_godot.sh)"
+          echo "bin=${GODOT_BIN}" >> "$GITHUB_OUTPUT"
+
+      - name: Install pinned @mujoco/mujoco 4.1.0 WASM runtime & verify SHA-256
+        run: |
+          bash arena_sim/tools/install_mujoco_wasm.sh
+          bash arena_sim/tools/install_mujoco_wasm.sh --check
+
+      - name: Import Godot project & run headless test suites (9 suites)
+        run: |
+          "${{ steps.godot.outputs.bin }}" --headless --path ./arena_sim/project --import --quit
+          "${{ steps.godot.outputs.bin }}" --headless --path ./arena_sim/project --script res://tests/run_tests.gd
+
+      - name: Export Dual MT/ST WebAssembly and Native Desktop targets
+        run: bash arena_sim/tools/export_all.sh --target all --skip-import
+
+      - name: Smoke-test Linux native binary headlessly
+        run: ./arena_sim/dist/linux/arena-sim.x86_64 --headless --quit-after 3
+
+      - name: Install Playwright Chromium for WebAssembly E2E verification
+        run: |
+          mkdir -p /tmp/arena-sim-pw
+          npm --prefix /tmp/arena-sim-pw install --no-save playwright-core
+          npx --prefix /tmp/arena-sim-pw playwright-core install chromium --with-deps
+
+      - name: Run 3-pass Playwright WebAssembly E2E verifier
+        env:
+          PLAYWRIGHT_PATH: /tmp/arena-sim-pw/node_modules
+        run: node arena_sim/tools/verify_web.cjs --dist arena_sim/dist/web --shots-dir arena_sim/dist/web-verify-screenshots
+
+      - name: Run full repository gate (node tools/check-all.js)
+        run: node tools/check-all.js
+
+      - name: Upload Linux desktop build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arena-sim-linux-x86_64
+          path: arena_sim/dist/linux/
+          retention-days: 14
+
+      - name: Upload Windows desktop build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arena-sim-windows-x86_64
+          path: arena_sim/dist/windows/
+          retention-days: 14
+
+      - name: Upload macOS desktop build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arena-sim-macos-universal
+          path: arena_sim/dist/macos/
+          retention-days: 14
+
+      - name: Upload Playwright verification screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arena-sim-playwright-screenshots
+          path: arena_sim/dist/web-verify-screenshots/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Configure GitHub Pages
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/arena-sim-godot' || github.ref == 'refs/heads/main')
+        uses: actions/configure-pages@v5
+
+      - name: Upload static WebAssembly bundle for GitHub Pages
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/arena-sim-godot' || github.ref == 'refs/heads/main')
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: arena_sim/dist/web
+
+  deploy-pages:
+    name: Deploy Arena Sim WebAssembly Bundle to GitHub Pages
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/arena-sim-godot' || github.ref == 'refs/heads/main')
+    needs: test-and-export
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

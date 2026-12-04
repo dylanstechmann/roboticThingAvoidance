@@ -1,0 +1,123 @@
+# Arena Sim — 3D IEEE SoutheastCon 2027 Stock Car Race Simulator
+
+**Live WebAssembly Simulator:** <https://dylanstechmann.github.io/roboticThingAvoidance/>  
+**Historical Single-File Showcase (preserved untouched):** [`share/Showcase-v13.html`](../share/Showcase-v13.html)
+
+> **Personal Hobby, Learning & AI-Assisted Simulation Notice:**  
+> `arena_sim/` is an open-source 3D physics, controls, and soft-contact learning simulator for the owner's personal hobby project around the IEEE SoutheastCon 2027 Stock Car Race (hardware matches April 17, 2027). Most software, Blender assets, and verification harnesses were developed with AI assistance across many sessions; agent-run analyses are labeled as such. **Nothing here is physically measured hardware or a competition-qualified robot.** This project is independent of the FAU team's own work.
+
+## Stack & Architecture
+
+- **Engine & 3D Physics:** **Godot 4.7.2-stable** + **Jolt Physics** stepping at a fixed `120 Hz` (`1/120 s`), featuring a continuous-collision 6-DOF robot rig, 4-mode `CameraRig`, `ImmediateMesh` sensor/path/collider overlays, and physical tire acquisition (`AnimatableBody3D` lifting forks + continuous `54 mm` prismatic retention gate or compliant roller scoop — zero pickup welds).
+- **100% Open-Source Procedural PBR Assets (`arena_sim/assets_pipeline/`):** **Blender 4.0.2** (`bpy`, `bmesh`, `BVHTree`) generates 18 normalized Tier-1 `.glb` modules + 3 `tagStandard41h12` textures (`< 5 MB` combined) with 3 explicit LOD tiers and baked `COLOR_0` vertex ambient occlusion from `arena-catalog.json` and published Pololu `#4754` specs — **zero vendor STEP/STL/F3D imports**.
+- **Verified Soft-Contact Benches (`arena_sim/soft_contact/`):** **MuJoCo 4.1.0** runs three self-contained MJCF focus benches natively in the browser via a strictly lazy `@mujoco/mujoco@4.1.0` (Apache-2.0) WASM Web Worker (`workerStarted === false` at boot), via an optional loopback-only Python HTTP sidecar (`127.0.0.1` / `localhost` / `::1`), or via a calibrated Kelvin-Voigt analytical fallback.
+- **Zero External Runtime Calls:** Self-hosted WebAssembly (`Web_MT` + `Web_ST`), self-hosted `@mujoco/mujoco@4.1.0` WASM, and `coi-serviceworker.js` run cleanly offline/static with zero CDN requests.
+
+## Controls & Cameras
+
+| Input / Control | Action |
+| --- | --- |
+| `1` / `2` / `3` / `4` | Switch cameras: **Orbit** (LMB/RMB drag orbit, Shift+LMB or MMB pan, wheel zoom), **Chase**, **Onboard** (front camera mast), **Walk** (`WASD`, `Shift` sprint, `C` crouch, `V` 1P/3P toggle) |
+| Top Pit-Wall Presets | One-tap workflows: **Run Match**, **Swap Parts**, **Exploded**, **Soft Bench**, **Edit Arena**, **Drive** |
+| `W` / `A` / `S` / `D` or Arrows | Drive & steer in **Manual Teleop** (`Drive` preset), or walk in **Walk** camera |
+| `Q` / `E`, `F`, `Space` | Raise/lower fork lift (`Q`/`E`), toggle `54 mm` retention gate (`F`), brake / E-stop (`Space`) |
+| `B`, `[` / `]` / `R`, `Delete` | Toggle **Build Mode** (`B`), rotate selected item `±15°`, delete selected item |
+| `P` | Pause / Resume physics while keeping Orbit/Walk camera inspection responsive (`1x`) |
+| Mobile / iOS Touch HUD | Auto-enabled on touch devices and iOS Safari (`Web_ST` WASM-SIMD) with non-overlapping D-pad + Lift/Gate/Cam/Pause action pad |
+
+## 8 Ruleset Worlds & Arena Variants
+
+All worlds are synced read-only from `software/stockcar/worlds.json` and `derived/organizer-cad-v10/field-v10.json` into `arena_sim/project/data/arena-catalog.json`:
+
+| World ID | Ruleset & Geometry | Status |
+| --- | --- | --- |
+| `world-ccw-line-sq-adv-align` *(default)* | CCW oval, literal checkered lap line (QA06), square 10 in body, advisory lanes, aligned `8.55 × 8.2 × 5.5 in` guide plush | Baseline assumption |
+| `world-ccw-gate-sq-adv-align` | CCW oval, route-progress gate lap model, square 10 in body | Open-QA variant |
+| `world-ccw-line-rd-adv-align` | CCW oval, literal checkered lap line, round 10 in body (QA01) | Open-QA variant |
+| `world-ccw-gate-rd-adv-align` | CCW oval, gate lap model, round 10 in body | Open-QA variant |
+| `world-ccw-line-sq-adv-yaw` | CCW oval, random-yaw plush obstacles (QA03 worst-feasibility case) | Open-QA variant |
+| `world-cw-line-sq-adv-align` | Clockwise (CW) lap direction (QA06) | Open-QA variant |
+| `world-ccw-line-sq-enf-align` | Enforced straightaway white-line lane rule (QA04) | **Experimental Placeholder** (not an organizer ruling) |
+| `world-ccw-line-sq-adv-small` | Smaller `8.0 × 4.0 × 4.0 in` toy obstacle (QA03) | **Experimental Placeholder** (not an organizer ruling) |
+
+Additional live toggles in **World & Run**:
+- **Center Divider:** `cad_1x1` (`1.00 × 1.00 in`), `v3_1x2_on_edge_actual` (`0.75 × 1.50 in`), `v3_1x2_flat_actual` (`1.50 × 0.75 in`).
+- **Outer Walls:** `1.00 in` CAD nominal vs `0.75 in` actual `1×4` lumber.
+- **Tire Exchange & Plush Physics:** Physical Jolt exchange vs `8.0 s` Timed Parity; movable `0.20 kg` plush vs rigid blockers.
+- **Seed Split:** `0..3` training seeds, `100..119` evaluation seeds.
+- **Visuals & Overlays:** `Tier-1 PBR` vs `Tier-0 Block` geometry toggle (`low`/`medium`/`high` LOD presets), ToF rays, camera cone, EKF ghost, planned path, clearance gaps, 10 in sizing box, and Jolt colliders.
+
+## Modular Robot Configurator, Exploded Assembly & Pre-Build Checklist
+
+- **Swap Parts (`robot-config/1`):** Choose presets or custom dimensions for chassis (`square_10in`, `round_10in`, `custom`), dual gearmotors (`pololu_4754_70to1`, `high_speed_50to1`, `high_torque_100to1`, `custom`), wheels & track (`80mm_rubber`, `60mm_high_grip`, `90mm_wide`, `custom`), pickup mechanism (`fork_and_54mm_gate`, `compliant_roller_scoop`, `none_race_only`), and sensor suite (`tof_5ray_plus_cam`, `tof_9ray_wide_plus_cam`, `reflectance_and_cam_only`).
+- **Live Compliance Gate Badges:** Evaluates the `10.0 × 10.0 × 10.0 in` sizing box (`PASS`/`FAIL`) and the `>= 8.0 mm` inboard motor-body clearance (`PASS`/`FAIL` — default `190 mm` track measures `7.80 mm` and fails until track is widened to `>= 190.4 mm`, matching the Pololu `#4754` `37D × 70L mm` CAD check).
+- **Assembly & BOM:** Interactive Exploded Assembly slider (`0%–100%`) with animated play/assemble toggle, `10.0 in` sizing-box wireframe cage, dynamic open-source parametric BOM table, and pre-build caliper & bench polishing checklist.
+
+## Build Mode, Persistence & Run Telemetry
+
+- **Edit Arena (Build Mode):** Place, drag, rotate, resize, or delete `plush_guide`, `plush_small`, `human_disc` (`10 in` safety floor disc), `tag_post`, `flag_post`, and `pit_rail` items with live corridor squeeze warnings (`gap < robot_width_in`) and automatic route replanning.
+- **Save / Load & Telemetry (`Save & RL` tab):** Export and atomically import `arena-sim/save/1` scenarios, import `rl-policy/1` JSON policies (with atomic rollback on malformed or wrong-length weights), export `robot-config/1`, and download `arena-sim/telemetry/1` JSON containing GM2 V3 score breakdowns, EKF errors, and catalog/config SHA-256 hashes.
+
+## MuJoCo 4.1.0 Soft-Contact Focus Benches
+
+Open **Soft Bench** to inspect elastomer and drivetrain contact phenomena in real MuJoCo `4.1.0` WASM (or local sidecar / analytical fallback). Operator commands are intentionally unclamped so unsafe inputs trigger honest overload alarms:
+
+| Bench ID | Focus | Nominal | Overload Alarms |
+| --- | --- | --- | --- |
+| `tire_acquisition_bench` | Dual inner tines in `52 mm` pit rails + `54 mm` retention gate | `8 N` lift, `4 N` gate, `0 mm` offset → `+54.3 mm` lift | `mujoco_lift_stall`, `mujoco_gate_pinch_jam`, `mujoco_tire_drop` |
+| `plush_obstacle_contact_bench` | `10 in` bumper vs deformable `0.20 kg` plush in `22.5 in` corridor | `0.25 m/s` nudge → smooth deflection (`~2.0 N` peak) | `mujoco_plush_wedge_stall` (`~89 N` peak at `1.0 m/s`, `45 mm` offset) |
+| `drivetrain_traction_curb_bench` | 6-DOF Pololu `#4754` drivetrain + adjustable `1 in` divider curb | `0.30 m/s`, `mu = 0.35` → `slip <= 0.11`, `tip < 2 deg` | `mujoco_wheel_slip_limit`, `mujoco_chassis_tip_risk` |
+
+## Parametric Modular RL Trainer (`arena_sim/tools/train_modular_rl.py`)
+
+Export `robot-config/1` JSON from the HUD, train a matched 18-observation / 38-weight linear `tanh` policy with deterministic domain-randomized CEM (disjoint train seeds `0..3`, eval seeds `100..119`), and optionally emit a self-contained MuJoCo `4.1.0` MJCF robot model:
+
+```bash
+uv run --no-project --python 3.12 python -B arena_sim/tools/train_modular_rl.py \
+  --config robot-config.json --out policy.json \
+  --world world-ccw-line-sq-adv-align --generations 10 --seed 20261204 \
+  --emit-mjcf robot.xml
+```
+
+Import `policy.json` back into the **Save & RL** tab to run the trained weights inside the 3D Jolt arena.
+
+## Dual WebAssembly & Desktop Builds + Local Verification
+
+`arena_sim/tools/export_all.sh` uses SHA-256-pinned **Godot 4.7.2-stable** and **`@mujoco/mujoco@4.1.0`** (`arena_sim/project/tools.lock.json`) to export:
+- **Web (`arena_sim/dist/web/`):** Dual `Web_MT` (Multi-Threaded WASM via `coi-serviceworker.js` with `sessionStorage` 1-reload guard) + `Web_ST` (Single-Threaded WASM-SIMD for iOS/iPadOS Safari and storage-blocked browsers) + lazy self-hosted `@mujoco/mujoco@4.1.0` WASM worker.
+- **Desktop Native:** `dist/linux/arena-sim.x86_64`, `dist/windows/arena-sim.exe`, `dist/macos/arena-sim.zip`.
+
+Run the complete local verification stack from the repository root:
+
+```bash
+# 1. Synced catalog, MJCF benches, and RL trainer tests
+python3 -B arena_sim/tools/sync_repo_data.py --check --offline
+python3 -B -m unittest arena_sim/tools/test_sync_repo_data.py -v
+uv run --with "mujoco>=4.1,<5" python -B -m unittest arena_sim/tools/test_train_modular_rl.py -v
+uv run arena_sim/soft_contact/verify_mjcf.py --check
+
+# 2. Godot 4.7.2 headless import & all 9 GDScript test suites
+GODOT_BIN="$(bash arena_sim/tools/install_godot.sh)"
+bash arena_sim/tools/install_mujoco_wasm.sh
+"$GODOT_BIN" --headless --path ./arena_sim/project --import --quit
+"$GODOT_BIN" --headless --path ./arena_sim/project --script res://tests/run_tests.gd
+
+# 3. Export Web + Desktop targets and run 3-pass real-Chromium Playwright E2E verifier
+bash arena_sim/tools/export_all.sh --target all --skip-import
+./arena_sim/dist/linux/arena-sim.x86_64 --headless --quit-after 3
+node arena_sim/tools/verify_web.cjs --dist arena_sim/dist/web --shots-dir arena_sim/dist/web-verify-screenshots
+
+# 4. Full existing repository gate (Node + artifact verifiers + Python)
+node tools/check-all.js
+```
+
+## Open-Source Credits
+
+- **IEEE SoutheastCon 2027 Hardware Competition Organizers:** V3.0 manuals, June 2026 CAD clearances, and spare-tire specifications (`sources/`).
+- **Pololu Corporation:** Published `#4754` (`37D × 70L mm`, `12 V`, `150 RPM`, `27 kg·cm`) motor specifications (`docs/motor-dimensions-published.md`).
+- **Godot Engine `4.7.2-stable`** (MIT) & **Godot Jolt Physics** (MIT) — 3D simulation, rendering (`forward_plus` / `gl_compatibility`), and 120 Hz rigid-body physics.
+- **MuJoCo `4.1.0`** & **`@mujoco/mujoco@4.1.0` WASM** (Apache-2.0) — MJCF soft-contact elastomer & traction verification in Python and in-browser Web Worker.
+- **Blender `4.0.2`** (GPL) — headless procedural `.glb` asset generation, LODs, and vertex AO baking.
+- **AprilTag 3 (`tagStandard41h12`)** (BSD-2-Clause) — procedural pit-box fiducial textures (`IDs 1–3`).
+- **`coi-serviceworker`** (MIT, inspired by Guido Zuidhof) — Cross-Origin Isolation Service Worker for static GitHub Pages `SharedArrayBuffer` support.
+- **Playwright & Chromium, Python 3.12, `uv`, Node.js** — automated headless, native, and 3-pass WebAssembly verification.
