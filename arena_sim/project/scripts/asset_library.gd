@@ -2,10 +2,14 @@ class_name AssetLibrary
 extends RefCounted
 
 const DEFAULT_MANIFEST_PATH := "res://data/assets-manifest.json"
+const EXPECTED_MANIFEST_SCHEMA := "arena-sim/assets-manifest/1"
+const DEFAULT_LOD_DISTANCES: Array[float] = [0.0, 10.0, 22.0]
 const VALID_VISUAL_TIERS: Array[String] = ["tier1", "tier0"]
 const VALID_QUALITY_TIERS: Array[String] = ["low", "medium", "high"]
 
 var manifest_path: String = DEFAULT_MANIFEST_PATH
+var manifest_schema: String = ""
+var default_lod_distances_m: Array[float] = [0.0, 10.0, 22.0]
 var visual_tier: String = "tier1"
 
 var _manifest_assets: Dictionary = {}
@@ -47,12 +51,27 @@ func get_tier1_loaded_count() -> int:
 	return _scene_cache.size()
 
 
+func get_manifest_schema() -> String:
+	return manifest_schema
+
+
+func get_total_tier1_bytes() -> int:
+	var total := 0
+	for k in _manifest_assets.keys():
+		var entry: Variant = _manifest_assets[k]
+		if entry is Dictionary:
+			total += int((entry as Dictionary).get("tier1_bytes", 0))
+	return total
+
+
 func reload_manifest(p_manifest_path: String = "") -> int:
 	if not p_manifest_path.is_empty():
 		if p_manifest_path != manifest_path:
 			clear_cache()
 		manifest_path = p_manifest_path
 	_manifest_assets.clear()
+	manifest_schema = ""
+	default_lod_distances_m = DEFAULT_LOD_DISTANCES.duplicate()
 	if not FileAccess.file_exists(manifest_path):
 		return 0
 	var raw := FileAccess.get_file_as_string(manifest_path)
@@ -61,6 +80,12 @@ func reload_manifest(p_manifest_path: String = "") -> int:
 	var parsed: Variant = JSON.parse_string(raw)
 	if parsed is Dictionary:
 		var d: Dictionary = parsed
+		manifest_schema = str(d.get("schema", ""))
+		if not manifest_schema.is_empty() and manifest_schema != EXPECTED_MANIFEST_SCHEMA:
+			return 0
+		var parsed_dists := _parse_lod_distances(d.get("lod_distances_m", null))
+		if parsed_dists.size() == 3:
+			default_lod_distances_m = parsed_dists
 		if d.get("assets", null) is Dictionary:
 			_manifest_assets = (d["assets"] as Dictionary).duplicate(true)
 	return _manifest_assets.size()
@@ -131,19 +156,27 @@ func instantiate_visual(
 			if inst is Node3D:
 				var model_root := inst as Node3D
 				_strip_physics_nodes(model_root)
-				_apply_baked_vertex_ao(asset_id, model_root)
+				_apply_baked_vertex_ao(asset_id, model_root, fallback_color)
+
+				var entry: Dictionary = _manifest_assets.get(asset_id, {})
+				var lod_dists := _parse_lod_distances(entry.get("lod_distances_m", null))
+				if lod_dists.size() != 3:
+					lod_dists = default_lod_distances_m.duplicate()
 
 				var wrapper := Node3D.new()
 				wrapper.name = "Tier1Visual_%s" % asset_id
 				wrapper.set_meta("visual_tier", "tier1")
 				wrapper.set_meta("asset_id", asset_id)
+				wrapper.set_meta("tier1_visual_root", true)
+				wrapper.set_meta("lod_distances_m", lod_dists)
 
 				var fit_pivot := Node3D.new()
 				fit_pivot.name = "FitPivot"
 				wrapper.add_child(fit_pivot)
 				fit_pivot.add_child(model_root)
 
-				refit_visual(wrapper, safe_size)
+				var refit_target := Vector3.ZERO if fallback_size_m == Vector3.ZERO else safe_size
+				refit_visual(wrapper, refit_target)
 				apply_lod_tier_to_subtree(wrapper, quality_tier)
 				return wrapper
 			elif inst != null:
@@ -318,23 +351,28 @@ static func apply_lod_tier_to_subtree(root: Node, quality_tier: String) -> int:
 			var lod_slot := _resolve_lod_slot(str(cur.name))
 			if lod_slot >= 0:
 				var mi := cur as MeshInstance3D
+				var dists := _resolve_lod_distances_for_node(mi)
+				var d0: float = dists[0]
+				var d1: float = dists[1]
+				var d2: float = dists[2]
 				mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
 				mi.visibility_range_begin_margin = 0.0
 				mi.visibility_range_end_margin = 0.0
 				if norm_tier == "high":
 					if lod_slot == 0:
 						mi.visible = true
-						mi.visibility_range_begin = 0.0
-						mi.visibility_range_end = 10.0
+						mi.visibility_range_begin = d0
+						mi.visibility_range_end = d1
 					elif lod_slot == 1:
 						mi.visible = true
-						mi.visibility_range_begin = 10.0
-						mi.visibility_range_end = 22.0
+						mi.visibility_range_begin = d1
+						mi.visibility_range_end = d2
 					else:
 						mi.visible = true
-						mi.visibility_range_begin = 22.0
+						mi.visibility_range_begin = d2
 						mi.visibility_range_end = 100.0
 				elif norm_tier == "medium":
+					var med_split := maxf(d1 + 6.0, 16.0)
 					if lod_slot == 0:
 						mi.visible = false
 						mi.visibility_range_begin = 0.0
@@ -342,10 +380,10 @@ static func apply_lod_tier_to_subtree(root: Node, quality_tier: String) -> int:
 					elif lod_slot == 1:
 						mi.visible = true
 						mi.visibility_range_begin = 0.0
-						mi.visibility_range_end = 16.0
+						mi.visibility_range_end = med_split
 					else:
 						mi.visible = true
-						mi.visibility_range_begin = 16.0
+						mi.visibility_range_begin = med_split
 						mi.visibility_range_end = 80.0
 				else:
 					if lod_slot == 0 or lod_slot == 1:
@@ -362,6 +400,30 @@ static func apply_lod_tier_to_subtree(root: Node, quality_tier: String) -> int:
 	return updated
 
 
+static func _parse_lod_distances(raw: Variant) -> Array[float]:
+	var out: Array[float] = []
+	if not (raw is Array) or (raw as Array).size() != 3:
+		return out
+	var arr := raw as Array
+	var d0 := float(arr[0])
+	var d1 := float(arr[1])
+	var d2 := float(arr[2])
+	if is_finite(d0) and is_finite(d1) and is_finite(d2) and d0 >= 0.0 and d1 > d0 and d2 > d1:
+		out = [d0, d1, d2]
+	return out
+
+
+static func _resolve_lod_distances_for_node(node: Node) -> Array[float]:
+	var cur: Node = node
+	while cur != null:
+		if cur.has_meta("lod_distances_m"):
+			var parsed := _parse_lod_distances(cur.get_meta("lod_distances_m"))
+			if parsed.size() == 3:
+				return parsed
+		cur = cur.get_parent()
+	return DEFAULT_LOD_DISTANCES.duplicate()
+
+
 static func _resolve_lod_slot(node_name: String) -> int:
 	if node_name == "LOD0_High" or node_name.begins_with("LOD0_High"):
 		return 0
@@ -372,7 +434,7 @@ static func _resolve_lod_slot(node_name: String) -> int:
 	return -1
 
 
-func _apply_baked_vertex_ao(asset_id: String, root: Node) -> void:
+func _apply_baked_vertex_ao(asset_id: String, root: Node, tint_color: Color = Color.WHITE) -> void:
 	var stack: Array[Node] = [root]
 	while not stack.is_empty():
 		var cur: Node = stack.pop_back()
@@ -388,28 +450,39 @@ func _apply_baked_vertex_ao(asset_id: String, root: Node) -> void:
 						has_color = cols.size() > 0
 
 					var base_mat := mi.get_active_material(s_idx)
+					var is_tintable := base_mat != null and base_mat.resource_name.begins_with("PBR_tint")
 					var mat_id_str := str(base_mat.get_instance_id()) if base_mat != null else "null"
-					var cache_key := "%s|%s|%d" % [asset_id, mat_id_str, 1 if has_color else 0]
+					var tint_tag := tint_color.to_html(true) if is_tintable else "base"
+					var cache_key := "%s|%s|%d|%s" % [asset_id, mat_id_str, 1 if has_color else 0, tint_tag]
 					if has_color:
 						if _ao_material_cache.has(cache_key):
 							mi.set_surface_override_material(s_idx, _ao_material_cache[cache_key] as Material)
 						elif base_mat is StandardMaterial3D:
 							var dup := (base_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
 							dup.vertex_color_use_as_albedo = true
+							if is_tintable:
+								dup.albedo_color = tint_color
+							if asset_id == "apriltag_flag_post" and dup.albedo_texture != null:
+								dup.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
 							_ao_material_cache[cache_key] = dup
 							mi.set_surface_override_material(s_idx, dup)
 						elif base_mat == null:
 							var fallback := StandardMaterial3D.new()
 							fallback.vertex_color_use_as_albedo = true
+							if is_tintable:
+								fallback.albedo_color = tint_color
 							_ao_material_cache[cache_key] = fallback
 							mi.set_surface_override_material(s_idx, fallback)
 					else:
-						if base_mat is StandardMaterial3D and (base_mat as StandardMaterial3D).vertex_color_use_as_albedo:
+						# WebGL 2 guard: never leave vertex_color_use_as_albedo enabled without ARRAY_COLOR.
+						if base_mat is StandardMaterial3D and ((base_mat as StandardMaterial3D).vertex_color_use_as_albedo or is_tintable):
 							if _ao_material_cache.has(cache_key):
 								mi.set_surface_override_material(s_idx, _ao_material_cache[cache_key] as Material)
 							else:
 								var safe_dup := (base_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
 								safe_dup.vertex_color_use_as_albedo = false
+								if is_tintable:
+									safe_dup.albedo_color = tint_color
 								_ao_material_cache[cache_key] = safe_dup
 								mi.set_surface_override_material(s_idx, safe_dup)
 		for ch in cur.get_children():
