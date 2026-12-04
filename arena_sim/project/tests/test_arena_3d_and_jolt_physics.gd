@@ -13,6 +13,7 @@ func run(t: TestHarness) -> void:
 	await _test_jolt_physics_drive_contacts_and_tire_exchange(t)
 	await _test_front_divider_blocking_and_pit_rail_clearance(t)
 	await _test_main_scene_loads(t)
+	await _test_live_mission_progress_seed_100(t)
 
 
 func _test_coordinate_mapping(t: TestHarness) -> void:
@@ -665,6 +666,57 @@ func _test_main_scene_loads(t: TestHarness) -> void:
 			inst.free()
 			var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
 			t.assert_eq(int(end_orphans), int(base_orphans), "main.tscn cleanup leaks zero orphan nodes")
+
+
+func _test_live_mission_progress_seed_100(t: TestHarness) -> void:
+	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	t.assert_not_null(packed, "scenes/main.tscn loads for live regression")
+	if packed == null:
+		return
+	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	var inst := packed.instantiate()
+	t.assert_not_null(inst, "scenes/main.tscn instantiates for live regression")
+	if inst == null:
+		return
+	t.tree.root.add_child(inst)
+
+	var has_prev_sample := false
+	var last_sample_pos := Vector2.ZERO
+	var cur_still_s := 0.0
+	var longest_still_s := 0.0
+	for frame_idx in range(1, 3601):
+		await t.tree.physics_frame
+		if frame_idx % 120 == 0:
+			var cur_phase := str(inst._mission._phase)
+			if cur_phase in MissionController.DRIVE_PHASES:
+				var snap_s: Dictionary = inst.robot_rig.get_state_snapshot()
+				var pose_s: Vector3 = snap_s.get("pose_in", Vector3.ZERO)
+				var pos_s := Vector2(pose_s.x, pose_s.y)
+				if has_prev_sample:
+					if pos_s.distance_to(last_sample_pos) < 1.0:
+						cur_still_s += 1.0
+						if cur_still_s > longest_still_s:
+							longest_still_s = cur_still_s
+					else:
+						cur_still_s = 0.0
+				last_sample_pos = pos_s
+				has_prev_sample = true
+			else:
+				cur_still_s = 0.0
+				has_prev_sample = false
+
+	var phase := str(inst._mission._phase)
+	var stop_reason := str(inst._mission._stop_reason)
+	var odo_m := float(inst._mission._odometry_m)
+	t.assert_lt(longest_still_s, 10.0, "seed 100 live 30 s run does not freeze silently (longest_still_s=%.1f)" % longest_still_s)
+	if phase == "STOPPED":
+		t.assert_false(stop_reason.is_empty(), "if seed 100 enters STOPPED, stop_reason is non-empty")
+	t.assert_gt(odo_m, 3.0, "seed 100 live 30 s run accumulates > 3.0 m odometry (got %.2f m)" % odo_m)
+
+	t.tree.root.remove_child(inst)
+	inst.free()
+	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	t.assert_eq(int(end_orphans), int(base_orphans), "live regression main.tscn cleanup leaks zero orphan nodes")
 
 
 func _count_physics_nodes(root_node: Node) -> int:

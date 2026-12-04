@@ -372,6 +372,9 @@ func get_diagnostics() -> Dictionary:
 		"sim_time_s": snappedf(_sim_time_s, 0.0001),
 		"sim_ticks": _sim_ticks,
 		"phase": str(_last_mission_out.get("phase", "WAIT_START")),
+		"stop_reason": str(_last_mission_out.get("stop_reason", "")),
+		"stall_recoveries": int(_last_mission_out.get("stall_recoveries", 0)),
+		"recovery_phase": str(_last_mission_out.get("recovery_phase", "")),
 		"exchange_subphase": str(_last_mission_out.get("exchange_subphase", "none")),
 		"laps": int(_last_mission_out.get("laps", 0)),
 		"score_breakdown": score_bd,
@@ -911,6 +914,8 @@ func export_run_telemetry_json() -> String:
 		"sim_time_s": diag.get("sim_time_s", 0.0),
 		"sim_ticks": diag.get("sim_ticks", 0),
 		"phase": diag.get("phase", "WAIT_START"),
+		"stop_reason": diag.get("stop_reason", ""),
+		"stall_recoveries": diag.get("stall_recoveries", 0),
 		"laps": diag.get("laps", 0),
 		"pose_in": diag.get("pose_in", [0.0, 0.0, 0.0]),
 		"ekf_pose_in": diag.get("ekf_pose_in", [0.0, 0.0, 0.0]),
@@ -1051,6 +1056,7 @@ func _step_live_physics_tick(dt: float) -> void:
 		"pose_in": snap.get("pose_in", Vector3.ZERO),
 		"v_in_s": float(snap.get("v_in_s", 0.0)),
 		"w_rad_s": float(snap.get("w_rad_s", 0.0)),
+		"tilt_deg": float(snap.get("tilt_deg", 0.0)),
 		"lift_height_m": float(snap.get("lift_height_m", 0.0)),
 		"gate_open": float(snap.get("gate_open", 0.0)),
 		"wall_contact": bool(snap.get("wall_contact", false)),
@@ -1063,6 +1069,8 @@ func _step_live_physics_tick(dt: float) -> void:
 		"sim_time_s": _sim_time_s,
 		"flag_up": flag_up,
 	}
+	if arena_builder != null:
+		state_dict["plush_obstacles_live"] = arena_builder.get_live_plush_obstacles()
 
 	# Avoid false red_tire_dropped during Jolt contact settle after spawn/arena rebuild
 	if _tire_contact_settle_ticks > 0:
@@ -1128,6 +1136,8 @@ func _rebuild_simulation_state(
 		_mission.reset(_world, _robot_cfg, _layout, {
 			"controller_mode": _controller_mode,
 			"physical_exchange": _physical_exchange,
+			"contact_aware_lanes": true,
+			"pit_align_entry": true,
 			"catalog": _catalog,
 		})
 		_last_mission_out = _mission.step({
@@ -1389,6 +1399,8 @@ func _on_build_layout_changed(_warnings: Array[Dictionary]) -> void:
 		_mission.reset(_world, _robot_cfg, _layout, {
 			"controller_mode": _controller_mode,
 			"physical_exchange": _physical_exchange,
+			"contact_aware_lanes": true,
+			"pit_align_entry": true,
 			"catalog": _catalog,
 		})
 		_last_mission_out = _mission.step({
@@ -1461,6 +1473,9 @@ func _build_js_bridge_state() -> Dictionary:
 		"simTimeS": float(d.get("sim_time_s", 0.0)),
 		"simTicks": int(d.get("sim_ticks", 0)),
 		"phase": str(d.get("phase", "WAIT_START")),
+		"stopReason": str(d.get("stop_reason", "")),
+		"stallRecoveries": int(d.get("stall_recoveries", 0)),
+		"recoveryPhase": str(d.get("recovery_phase", "")),
 		"laps": int(d.get("laps", 0)),
 		"scoreTotal": int((d.get("score_breakdown", {}) as Dictionary).get("total_pts", 0)),
 		"scoreBreakdown": d.get("score_breakdown", {}),

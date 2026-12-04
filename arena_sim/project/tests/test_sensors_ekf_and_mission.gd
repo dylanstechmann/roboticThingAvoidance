@@ -7,6 +7,10 @@ func run(t: TestHarness) -> void:
 	_test_ekf_estimator_loop_and_outlier_rejection(t)
 	_test_arena_layout_model_and_atomic_save_v1(t)
 	_test_mission_controller_modes_observation_scoring_and_safety(t)
+	_test_least_contact_lane_and_crawl_fix(t)
+	_test_stall_watchdog_and_recovery(t)
+	_test_pit_entry_alignment(t)
+	_test_tipped_fail_fast(t)
 
 
 func _assert_all_finite_array(t: TestHarness, arr: Array, label: String) -> void:
@@ -678,3 +682,287 @@ func _test_mission_controller_modes_observation_scoring_and_safety(t: TestHarnes
 			t.assert_near(float(out_hm.get("v_cmd", 9.0)), 0.0, 1e-6, "headless human_abort zeroes v_cmd immediately")
 			break
 	t.assert_true(hit_human_headless, "headless mode triggers immediate human_abort on moving onto human disc")
+
+
+func _test_least_contact_lane_and_crawl_fix(t: TestHarness) -> void:
+	# 1. _least_contact_lane_y selects the wider-gap side and always stays within [band.x + half, band.y - half]
+	var low_band := Vector2(1.0, 23.5)
+	var low_poly := PackedVector2Array([
+		Vector2(60.0, 8.07),
+		Vector2(68.55, 8.07),
+		Vector2(68.55, 16.27),
+		Vector2(60.0, 16.27),
+	])
+	var low_y := MissionController._least_contact_lane_y(low_band, low_poly, 10.0, 0.25)
+	t.assert_near(low_y, 18.25, 1e-4, "_least_contact_lane_y returns 18.25 for low band plush y in [8.07, 16.27]")
+	t.assert_true(low_y >= low_band.x + 5.25 - 1e-6 and low_y <= low_band.y - 5.25 + 1e-6, "low band lane_y stays in [band.x + half, band.y - half]")
+	var low_y_flip := MissionController._least_contact_lane_y(low_band, low_poly, 10.0, 0.25, true)
+	t.assert_near(low_y_flip, 6.25, 1e-4, "_least_contact_lane_y(flip=true) returns 6.25 for low band")
+
+	var high_band := Vector2(24.5, 47.0)
+	var high_poly := PackedVector2Array([
+		Vector2(64.0, 33.73),
+		Vector2(72.2, 33.73),
+		Vector2(72.2, 42.28),
+		Vector2(64.0, 42.28),
+	])
+	var high_y := MissionController._least_contact_lane_y(high_band, high_poly, 10.0, 0.25)
+	t.assert_near(high_y, 29.75, 1e-4, "_least_contact_lane_y returns 29.75 for high band plush y in [33.73, 42.28]")
+	t.assert_true(high_y >= high_band.x + 5.25 - 1e-6 and high_y <= high_band.y - 5.25 + 1e-6, "high band lane_y stays in [band.x + half, band.y - half]")
+	var high_y_flip := MissionController._least_contact_lane_y(high_band, high_poly, 10.0, 0.25, true)
+	t.assert_near(high_y_flip, 41.75, 1e-4, "_least_contact_lane_y(flip=true) returns 41.75 for high band")
+
+	# 2. Route-end crawl fix: at last route index, 7 in away from endpoint facing it, v_cmd >= 0.12
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100)
+	var cfg := RobotConfig.default_config(catalog)
+	if world == null or cfg == null:
+		return
+	var layout := ArenaLayoutModel.from_world(world)
+
+	var mc := MissionController.new()
+	mc.reset(world, cfg, layout, {"controller_mode": "classical", "contact_aware_lanes": true, "catalog": catalog})
+	mc._phase = "TO_PIT"
+	mc._set_route_for_phase("TO_PIT")
+	var r: MissionController.RoutePath = mc._routes["TO_PIT"]
+	mc._route_index = r.pts.size() - 1
+	var end_pt: Vector2 = r.pts[r.pts.size() - 1]
+	var pose_away := Vector3(end_pt.x + 7.0, end_pt.y, PI)
+	var out := mc.step({
+		"pose_in": pose_away,
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"sim_time_s": 10.0,
+	}, 1.0 / 120.0)
+	t.assert_true(float(out.get("v_cmd", 0.0)) >= 0.12, "route-end crawl fix keeps v_cmd >= 0.12 when 7 in from TO_PIT endpoint (got %.4f)" % float(out.get("v_cmd", 0.0)))
+
+
+func _test_stall_watchdog_and_recovery(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100)
+	var cfg := RobotConfig.default_config(catalog)
+	if world == null or cfg == null:
+		return
+	var layout := ArenaLayoutModel.from_world(world)
+
+	var mc := MissionController.new()
+	mc.reset(world, cfg, layout, {"controller_mode": "classical", "contact_aware_lanes": true, "catalog": catalog})
+	mc._phase = "LAP"
+	mc._set_route_for_phase("LAP")
+	var r: MissionController.RoutePath = mc._routes["LAP"]
+	var idx := mini(20, r.pts.size() - 2)
+	mc._route_index = idx
+	var p0: Vector2 = r.pts[idx]
+	var p1: Vector2 = r.pts[idx + 1]
+	var fixed_pose := Vector3(p0.x, p0.y, atan2(p1.y - p0.y, p1.x - p0.x))
+
+	var dt := 1.0 / 120.0
+	var sim_t := 0.0
+	var out_2s := {}
+	for _i in range(240):
+		sim_t += dt
+		out_2s = mc.step({
+			"pose_in": fixed_pose,
+			"v_in_s": 0.0,
+			"w_rad_s": 0.0,
+			"sim_time_s": sim_t,
+		}, dt)
+
+	var has_recov_event := false
+	var evs: Dictionary = out_2s.get("events", {})
+	for k in evs.keys():
+		if str(k).begins_with("stall_recovery_"):
+			has_recov_event = true
+			break
+	t.assert_true(has_recov_event, "stall watchdog records stall_recovery_* event after 2.0 s frozen pose")
+	t.assert_eq(str(out_2s.get("recovery_phase", "")), "reverse", "stall watchdog enters reverse recovery after 2.0 s frozen pose")
+	t.assert_lt(float(out_2s.get("v_cmd", 0.0)), 0.0, "stall watchdog commands negative v_cmd during reverse recovery")
+
+	# Continue with frozen pose until STOPPED("stuck") after >6 recoveries and not before
+	var stopped_too_early := false
+	var stopped_stuck := false
+	var final_recov := 0
+	for _j in range(4800):
+		sim_t += dt
+		var out_k := mc.step({
+			"pose_in": fixed_pose,
+			"v_in_s": 0.0,
+			"w_rad_s": 0.0,
+			"sim_time_s": sim_t,
+		}, dt)
+		var ph := str(out_k.get("phase", ""))
+		var rc := int(out_k.get("stall_recoveries", 0))
+		if ph == "STOPPED":
+			if rc <= 6:
+				stopped_too_early = true
+			stopped_stuck = (str(out_k.get("stop_reason", "")) == "stuck")
+			final_recov = rc
+			break
+	t.assert_false(stopped_too_early, "stall watchdog does not enter STOPPED before >6 recoveries at one spot")
+	t.assert_true(stopped_stuck, "stall watchdog enters STOPPED with stop_reason == stuck after >6 recoveries")
+	t.assert_gt(final_recov, 6, "stall watchdog triggers stuck only after >6 recoveries (got %d)" % final_recov)
+
+	# Manual teleop never records stall_recovery_*
+	var mc_man := MissionController.new()
+	mc_man.reset(world, cfg, layout, {"controller_mode": "manual_teleop", "catalog": catalog})
+	mc_man._phase = "LAP"
+	mc_man._set_route_for_phase("LAP")
+	var man_t := 0.0
+	var out_man := {}
+	for _m in range(360):
+		man_t += dt
+		out_man = mc_man.step({
+			"pose_in": fixed_pose,
+			"v_in_s": 0.0,
+			"w_rad_s": 0.0,
+			"manual_v": 0.5,
+			"manual_w": 0.0,
+			"sim_time_s": man_t,
+		}, dt)
+	var man_has_recov := false
+	for mk in (out_man.get("events", {}) as Dictionary).keys():
+		if str(mk).begins_with("stall_recovery_"):
+			man_has_recov = true
+			break
+	t.assert_false(man_has_recov, "manual_teleop never records stall_recovery_* events")
+	t.assert_eq(int(out_man.get("stall_recoveries", -1)), 0, "manual_teleop keeps stall_recoveries == 0")
+
+
+func _test_pit_entry_alignment(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100)
+	var cfg := RobotConfig.default_config(catalog)
+	if world == null or cfg == null:
+		return
+	var layout := ArenaLayoutModel.from_world(world)
+
+	var mc := MissionController.new()
+	mc.reset(world, cfg, layout, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc._phase = "TO_PIT"
+	mc._set_route_for_phase("TO_PIT")
+	var cg := mc._pit_corner_and_goal()
+	var c_pt: Vector2 = cg[0]
+	var g_pt: Vector2 = cg[1]
+	var dt := 1.0 / 120.0
+
+	var out_corner := mc.step({
+		"pose_in": Vector3(c_pt.x, c_pt.y - 4.0, PI * 0.5),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"sim_time_s": 10.0,
+	}, dt)
+	t.assert_eq(str(mc._pit_stage), "to_corner", "pit alignment enters to_corner within 6 in of corner")
+	t.assert_gt(float(out_corner.get("v_cmd", 0.0)), 0.0, "pit alignment drives forward during to_corner")
+
+	var out_align := mc.step({
+		"pose_in": Vector3(c_pt.x, c_pt.y, PI * 0.5),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"sim_time_s": 10.0 + dt,
+	}, dt)
+	t.assert_eq(str(mc._pit_stage), "align", "pit alignment enters align at corner")
+	t.assert_lt(absf(float(out_align.get("v_cmd", 9.0))), 1e-6, "pit alignment zeroes v_cmd during in-place align")
+	t.assert_true(absf(float(out_align.get("w_cmd", 0.0))) >= 0.35, "pit alignment commands |w_cmd| >= 0.35 during align")
+
+	var h_enter := atan2(g_pt.y - c_pt.y, g_pt.x - c_pt.x)
+	var out_enter := mc.step({
+		"pose_in": Vector3(c_pt.x, c_pt.y, h_enter),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"sim_time_s": 10.0 + 2.0 * dt,
+	}, dt)
+	t.assert_eq(str(mc._pit_stage), "enter", "pit alignment enters enter once aligned toward pit goal")
+	t.assert_gt(float(out_enter.get("v_cmd", 0.0)), 0.0, "pit alignment drives forward during enter")
+
+	var mc_def := MissionController.new()
+	mc_def.reset(world, cfg, layout, {"controller_mode": "classical", "catalog": catalog})
+	mc_def._phase = "TO_PIT"
+	mc_def._set_route_for_phase("TO_PIT")
+	t.assert_eq(str(mc_def._pit_stage), "", "default controller without pit_align_entry keeps _pit_stage empty")
+
+
+func _test_tipped_fail_fast(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100)
+	var cfg := RobotConfig.default_config(catalog)
+	if world == null or cfg == null:
+		return
+	var layout := ArenaLayoutModel.from_world(world)
+	var dt := 1.0 / 120.0
+
+	# 1. Tilt 90 deg for 40 frames (0.33 s >= 0.25 s) -> STOPPED("tipped")
+	var mc_tip := MissionController.new()
+	mc_tip.reset(world, cfg, layout, {"controller_mode": "classical", "contact_aware_lanes": true, "catalog": catalog})
+	mc_tip._phase = "LAP"
+	mc_tip._set_route_for_phase("LAP")
+	var r: MissionController.RoutePath = mc_tip._routes["LAP"]
+	var idx := mini(20, r.pts.size() - 2)
+	mc_tip._route_index = idx
+	var p0: Vector2 = r.pts[idx]
+	var p1: Vector2 = r.pts[idx + 1]
+	var lap_pose := Vector3(p0.x, p0.y, atan2(p1.y - p0.y, p1.x - p0.x))
+	var sim_t := 0.0
+	var out_tip := {}
+	for _i in range(40):
+		sim_t += dt
+		out_tip = mc_tip.step({
+			"pose_in": lap_pose,
+			"v_in_s": 0.0,
+			"w_rad_s": 0.0,
+			"tilt_deg": 90.0,
+			"sim_time_s": sim_t,
+		}, dt)
+	t.assert_eq(str(out_tip.get("phase", "")), "STOPPED", "sustained 90 deg tilt stops the mission")
+	t.assert_eq(str(out_tip.get("stop_reason", "")), "tipped", "sustained 90 deg tilt sets stop_reason == tipped")
+	t.assert_near(float(out_tip.get("v_cmd", 9.0)), 0.0, 1e-6, "tipped fail-fast zeroes v_cmd")
+
+	# 2. Tilt 10 deg for 40 frames -> does NOT stop
+	var mc_ok := MissionController.new()
+	mc_ok.reset(world, cfg, layout, {"controller_mode": "classical", "contact_aware_lanes": true, "catalog": catalog})
+	mc_ok._phase = "LAP"
+	mc_ok._set_route_for_phase("LAP")
+	mc_ok._route_index = idx
+	sim_t = 0.0
+	var out_ok := {}
+	for _j in range(40):
+		sim_t += dt
+		out_ok = mc_ok.step({
+			"pose_in": lap_pose,
+			"v_in_s": 0.0,
+			"w_rad_s": 0.0,
+			"tilt_deg": 10.0,
+			"sim_time_s": sim_t,
+		}, dt)
+	t.assert_ne(str(out_ok.get("phase", "")), "STOPPED", "10 deg tilt does not trigger tipped stop")
+
+	# 3. Tilt 90 deg for 20 frames (~0.17 s < 0.25 s hold) -> not stopped yet
+	var mc_brief := MissionController.new()
+	mc_brief.reset(world, cfg, layout, {"controller_mode": "classical", "contact_aware_lanes": true, "catalog": catalog})
+	mc_brief._phase = "LAP"
+	mc_brief._set_route_for_phase("LAP")
+	mc_brief._route_index = idx
+	sim_t = 0.0
+	var out_brief := {}
+	for _k in range(20):
+		sim_t += dt
+		out_brief = mc_brief.step({
+			"pose_in": lap_pose,
+			"v_in_s": 0.0,
+			"w_rad_s": 0.0,
+			"tilt_deg": 90.0,
+			"sim_time_s": sim_t,
+		}, dt)
+	t.assert_ne(str(out_brief.get("phase", "")), "STOPPED", "brief 90 deg tilt (< 0.25 s) does not stop yet")

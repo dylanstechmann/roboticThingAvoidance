@@ -8,6 +8,7 @@ const EXCHANGE_S := 8.0
 
 const R_TURN := 7.5
 const GATE := Vector2(36.5, 24.0)
+const PIT_LANE_X := 16.6
 const LOW_LANE := 16.5
 const HIGH_LANE := 31.5
 const ROUTE_STEP := 0.5
@@ -18,6 +19,17 @@ const REPLAN_LOOKAHEAD_IN := 30.0
 const OBS_LEN := 18
 const POLICY_WEIGHT_COUNT := 38
 const RL_POLICY_SCHEMA := "rl-policy/1"
+const MIN_DRIVE_CMD := 0.12
+const STALL_WINDOW_S := 1.5
+const STALL_MIN_PROGRESS_IN := 0.75
+const STALL_MIN_TURN_RAD := 0.35
+const RECOVERY_REVERSE_S := 0.7
+const RECOVERY_REAIM_MAX_S := 1.0
+const STALL_SPOT_RADIUS_IN := 6.0
+const MAX_RECOVERIES_PER_SPOT := 6
+const TIPPED_TILT_DEG := 45.0
+const TIPPED_HOLD_S := 0.25
+const DRIVE_PHASES: Array[String] = ["ENTER", "LAP", "TO_PIT", "EXIT_PIT", "PARK"]
 
 const PHASE_ORDER: Array[String] = [
 	"WAIT_START",
@@ -112,6 +124,8 @@ var _layout: ArenaLayoutModel = null
 
 var controller_mode: String = "classical"
 var physical_exchange: bool = true
+var contact_aware_lanes: bool = false
+var pit_align_entry: bool = false
 var preset_id: String = "aggressive"
 var envelope_id: String = "nominal"
 
@@ -187,6 +201,19 @@ var _band_crossings: Array[Dictionary] = []
 var _replanned_vehicle_count: int = 0
 var _replan_count: int = 0
 
+var _stall_anchor_pos: Vector2 = Vector2.ZERO
+var _stall_anchor_heading: float = 0.0
+var _stall_anchor_t: float = 0.0
+var _recovery_phase: String = ""
+var _recovery_t: float = 0.0
+var _recovery_w: float = 0.0
+var _stall_recoveries: int = 0
+var _stall_spot: Vector2 = Vector2.ZERO
+var _stall_spot_count: int = 0
+var _lane_flip_ids: Dictionary = {}
+var _pit_stage: String = ""
+var _tipped_t: float = 0.0
+
 var _sim_pose_in: Vector3 = Vector3(19.479, 39.0, 0.0)
 var _prev_pose_in: Vector3 = Vector3(19.479, 39.0, 0.0)
 var _sim_v_in_s: float = 0.0
@@ -221,6 +248,8 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	var req_mode := str(options.get("controller_mode", controller_mode))
 	controller_mode = req_mode if (req_mode in VALID_MODES) else "classical"
 	physical_exchange = bool(options.get("physical_exchange", true))
+	contact_aware_lanes = bool(options.get("contact_aware_lanes", false))
+	pit_align_entry = bool(options.get("pit_align_entry", false))
 	preset_id = str(options.get("preset", "aggressive"))
 	if not PRESETS.has(preset_id):
 		preset_id = "aggressive"
@@ -332,6 +361,19 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_route_name = ""
 	_route_index = 0
 	_route_done = false
+
+	_stall_anchor_pos = Vector2(_sim_pose_in.x, _sim_pose_in.y)
+	_stall_anchor_heading = _sim_pose_in.z
+	_stall_anchor_t = _t
+	_recovery_phase = ""
+	_recovery_t = 0.0
+	_recovery_w = 0.0
+	_stall_recoveries = 0
+	_stall_spot = Vector2.ZERO
+	_stall_spot_count = 0
+	_lane_flip_ids.clear()
+	_pit_stage = ""
+	_tipped_t = 0.0
 
 	_build_routes()
 
@@ -447,6 +489,14 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 
 	_check_stop_conditions(state)
 
+	if using_external_pose and state.has("tilt_deg") and step_dt > 0.0 and not (_phase in ["WAIT_START", "SWITCH_HOLD", "DONE", "STOPPED"]):
+		if float(state["tilt_deg"]) > TIPPED_TILT_DEG:
+			_tipped_t += step_dt
+			if _tipped_t >= TIPPED_HOLD_S:
+				_enter_stopped("tipped")
+		else:
+			_tipped_t = 0.0
+
 	var plush_obstacles := _layout.get_plush_obstacles() if _layout != null else []
 	var cam_read := {}
 	var tof_hits: Array[Dictionary] = []
@@ -465,6 +515,20 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 			_maybe_replan_sensed(cur_pose)
 		var ctrl_pose := ekf_pose if controller_mode == "sensed_recovery" else cur_pose
 		cmd = _compute_command(state, ctrl_pose, cur_v_in_s, cur_w_rad_s, cur_lift_m, cur_gate_open, step_dt)
+		if step_dt > 0.0 and (controller_mode in ["classical", "sensed_recovery"]) and (_phase in DRIVE_PHASES):
+			var prev_rec := _recovery_phase
+			_update_stall_watchdog(state, cur_pose, cmd, step_dt)
+			if _phase in ["DONE", "STOPPED"]:
+				cmd["v_cmd"] = 0.0
+				cmd["w_cmd"] = 0.0
+			elif _recovery_phase != prev_rec:
+				cmd = _compute_command(state, ctrl_pose, cur_v_in_s, cur_w_rad_s, cur_lift_m, cur_gate_open, step_dt)
+		else:
+			_recovery_phase = ""
+			_recovery_t = 0.0
+			_stall_anchor_pos = Vector2(cur_pose.x, cur_pose.y)
+			_stall_anchor_heading = cur_pose.z
+			_stall_anchor_t = _t
 	else:
 		_check_human_contact(state, prev_pose)
 		if controller_mode == "sensed_recovery" and _phase == "LAP":
@@ -516,6 +580,8 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		"camera_read": cam_read,
 		"human_abort": _human_abort,
 		"stop_reason": _stop_reason,
+		"stall_recoveries": _stall_recoveries,
+		"recovery_phase": _recovery_phase,
 		"line_violations": _line_violations,
 		"laps": _laps,
 		"assigned_box": _resolved_box,
@@ -873,7 +939,7 @@ func _build_routes() -> void:
 	var enter_pts := PackedVector2Array([start_c])
 	enter_pts.append_array(_polyline([start_c, Vector2(24.0, 39.25)] + high_exit))
 
-	var lane_x := 16.6
+	var lane_x := PIT_LANE_X
 	var approach: Array = [Vector2(lane_x, 9.0)]
 	if _resolved_box != 1:
 		approach.append(Vector2(lane_x, bc.y))
@@ -965,6 +1031,9 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 		var x_near := (xs_min - half) if eastbound else (xs_max + half)
 		var x_far := (xs_max + half) if eastbound else (xs_min - half)
 		var lane_y := _pick_lane_y(band, poly, default_y, robot_w, CORRIDOR_MARGIN_IN)
+		if contact_aware_lanes and _free_center_intervals(band, poly, robot_w, CORRIDOR_MARGIN_IN).is_empty():
+			var flip := bool(_lane_flip_ids.get(str(obs.get("id", "")), false))
+			lane_y = _least_contact_lane_y(band, poly, robot_w, CORRIDOR_MARGIN_IN, flip)
 		entries.append({
 			"sort_key": xs_min if eastbound else -xs_min,
 			"x_near": x_near,
@@ -1008,6 +1077,25 @@ static func _pick_lane_y(band: Vector2, poly: PackedVector2Array, default_y: flo
 			best_dist = d
 			best_y = y
 	return best_y
+
+
+static func _least_contact_lane_y(band: Vector2, poly: PackedVector2Array, robot_w: float, margin: float, flip: bool = false) -> float:
+	var half := 0.5 * robot_w + margin
+	var lo := band.x + half
+	var hi := band.y - half
+	if lo > hi:
+		return 0.5 * (band.x + band.y)
+	var oy0 := INF
+	var oy1 := -INF
+	for p in poly:
+		oy0 = minf(oy0, p.y)
+		oy1 = maxf(oy1, p.y)
+	var gap_below := oy0 - band.x
+	var gap_above := band.y - oy1
+	var pick_lo := gap_below >= gap_above
+	if flip:
+		pick_lo = not pick_lo
+	return lo if pick_lo else hi
 
 
 static func _widest_open_band(band: Vector2, obs_list: Array, robot_w: float, margin: float) -> float:
@@ -1161,6 +1249,24 @@ func _set_route_for_phase(p: String) -> void:
 			_route_name = target_name
 			_route_index = 0
 			_route_done = false
+			if (p in ["TO_PIT", "PARK"]) and pit_align_entry:
+				_pit_stage = "approach"
+			else:
+				_pit_stage = ""
+	else:
+		_pit_stage = ""
+
+
+func _pit_corner_and_goal() -> Array:
+	var box := {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0, "center_in": Vector2(7.0, 9.0)}
+	if _world != null:
+		var found := _world.get_pit_box(_resolved_box)
+		if not found.is_empty():
+			box = found
+	var box_cy := 0.5 * (float(box["y0"]) + float(box["y1"]))
+	var goal := Vector2(float(box["x0"]) + 7.6, box_cy)
+	var corner := Vector2(PIT_LANE_X, box_cy)
+	return [corner, goal]
 
 
 func _target_for_pose(pose_in: Vector3, lookahead: float = 4.0) -> Dictionary:
@@ -1466,6 +1572,24 @@ func _compute_command(
 			}
 		return _exchange_subphase_command(state, pose_in)
 
+	if not _recovery_phase.is_empty():
+		if _recovery_phase == "reverse":
+			return {
+				"v_cmd": -0.35,
+				"w_cmd": _recovery_w,
+				"lift_target_m": lift_target_m,
+				"gate_target_open": gate_target_open,
+			}
+		elif _recovery_phase == "reaim":
+			var tp_rec: Vector2 = _target_for_pose(pose_in, 4.0)["point"]
+			var alpha_rec := SensorSuite.wrap_angle(atan2(tp_rec.y - pose_in.y, tp_rec.x - pose_in.x) - pose_in.z)
+			return {
+				"v_cmd": 0.0,
+				"w_cmd": 0.8 * signf(alpha_rec),
+				"lift_target_m": lift_target_m,
+				"gate_target_open": gate_target_open,
+			}
+
 	if controller_mode in ["rl_v2_policy", "rl_v3_primary_policy", "custom_rl_policy"]:
 		var weights := _active_policy_weights()
 		if weights.size() == POLICY_WEIGHT_COUNT:
@@ -1484,6 +1608,11 @@ func _compute_command(
 			"gate_target_open": gate_target_open,
 		}
 
+	if pit_align_entry and (_phase in ["TO_PIT", "PARK"]) and not _route_done and not _pit_stage.is_empty():
+		var pc := _pit_entry_command(pose_in, lift_target_m, gate_target_open)
+		if not pc.is_empty():
+			return pc
+
 	# Classical & sensed_recovery route follower
 	if _route_name.is_empty() or _route_done or not _routes.has(_route_name):
 		return {
@@ -1493,14 +1622,25 @@ func _compute_command(
 			"gate_target_open": gate_target_open,
 		}
 
+	var r: RoutePath = _routes[_route_name]
+	if r.pts.is_empty():
+		return {
+			"v_cmd": 0.0,
+			"w_cmd": 0.0,
+			"lift_target_m": lift_target_m,
+			"gate_target_open": gate_target_open,
+		}
+
 	var target_info := _target_for_pose(pose_in, 4.0)
 	var tp: Vector2 = target_info["point"]
-	var remaining := float(target_info["remaining"])
+	var remaining := maxf(
+		float(target_info["remaining"]),
+		Vector2(pose_in.x, pose_in.y).distance_to(r.pts[r.pts.size() - 1])
+	)
 	var alpha := SensorSuite.wrap_angle(atan2(tp.y - pose_in.y, tp.x - pose_in.x) - pose_in.z)
 	var v := _cruise_in_s * _speed_scale
 	v = minf(v, sqrt(2.0 * _a_max_in_s2 * 0.5 * maxf(0.0, remaining)) + 0.5)
 
-	var r: RoutePath = _routes[_route_name]
 	var s0 := r.s[clampi(_route_index, 0, r.s.size() - 1)]
 	var a0 := r.at(s0)
 	var a1 := r.at(s0 + 2.5)
@@ -1519,11 +1659,209 @@ func _compute_command(
 		}
 	var w := 2.0 * v * sin(alpha) / 4.0
 	return {
-		"v_cmd": clampf(v / maxf(1e-6, _v_max_in_s), -1.0, 1.0),
+		"v_cmd": maxf(MIN_DRIVE_CMD, clampf(v / maxf(1e-6, _v_max_in_s), -1.0, 1.0)),
 		"w_cmd": clampf(w / maxf(1e-6, _w_max_rad_s), -1.0, 1.0),
 		"lift_target_m": lift_target_m,
 		"gate_target_open": gate_target_open,
 	}
+
+
+func _drive_to_pit_corner(pose_in: Vector3, c_pt: Vector2, lift: float, gate: float) -> Dictionary:
+	var pos := Vector2(pose_in.x, pose_in.y)
+	var d := pos.distance_to(c_pt)
+	var alpha := SensorSuite.wrap_angle(atan2(c_pt.y - pose_in.y, c_pt.x - pose_in.x) - pose_in.z)
+	if absf(alpha) > deg_to_rad(60.0):
+		return {
+			"v_cmd": 0.0,
+			"w_cmd": 1.0 if alpha >= 0.0 else -1.0,
+			"lift_target_m": lift,
+			"gate_target_open": gate,
+		}
+	var v_in := minf(0.4 * _cruise_in_s, sqrt(2.0 * _a_max_in_s2 * 0.5 * d) + 0.5)
+	var v_cmd := maxf(MIN_DRIVE_CMD, clampf(v_in / maxf(1e-6, _v_max_in_s), -1.0, 1.0))
+	var w_cmd := clampf((2.0 * v_in * sin(alpha) / maxf(d, 1.5)) / maxf(1e-6, _w_max_rad_s), -1.0, 1.0)
+	return {
+		"v_cmd": v_cmd,
+		"w_cmd": w_cmd,
+		"lift_target_m": lift,
+		"gate_target_open": gate,
+	}
+
+
+func _pit_entry_command(pose_in: Vector3, lift: float, gate: float) -> Dictionary:
+	var pos := Vector2(pose_in.x, pose_in.y)
+	var hv := Vector2(cos(pose_in.z), sin(pose_in.z))
+	var cg := _pit_corner_and_goal()
+	var c_pt: Vector2 = cg[0]
+	var g_pt: Vector2 = cg[1]
+
+	if _pit_stage == "approach":
+		if pos.distance_to(c_pt) < 6.0:
+			_pit_stage = "to_corner"
+		else:
+			return {}
+
+	if _pit_stage == "to_corner":
+		var d := pos.distance_to(c_pt)
+		if d < 1.5 or (d < 3.0 and hv.dot(c_pt - pos) < 0.0):
+			_pit_stage = "align"
+		else:
+			return _drive_to_pit_corner(pose_in, c_pt, lift, gate)
+
+	if _pit_stage == "align":
+		var h := atan2(g_pt.y - c_pt.y, g_pt.x - c_pt.x)
+		var err := SensorSuite.wrap_angle(h - pose_in.z)
+		if absf(err) < 0.08:
+			_pit_stage = "enter"
+		else:
+			var w_align := signf(err) * clampf(2.0 * absf(err), 0.35, 0.8)
+			return {
+				"v_cmd": 0.0,
+				"w_cmd": w_align,
+				"lift_target_m": lift,
+				"gate_target_open": gate,
+			}
+
+	if _pit_stage == "enter":
+		var u := (g_pt - c_pt).normalized()
+		var along := (pos - c_pt).dot(u)
+		var lateral := absf((pos - c_pt).cross(u))
+		if lateral > 2.5:
+			_pit_stage = "to_corner"
+			return _drive_to_pit_corner(pose_in, c_pt, lift, gate)
+		var dist_g := pos.distance_to(g_pt)
+		if dist_g < 1.25:
+			_route_done = true
+			return {
+				"v_cmd": 0.0,
+				"w_cmd": 0.0,
+				"lift_target_m": lift,
+				"gate_target_open": gate,
+			}
+		var t_pt := c_pt + u * minf(along + 3.0, (g_pt - c_pt).length())
+		var alpha_e := SensorSuite.wrap_angle(atan2(t_pt.y - pose_in.y, t_pt.x - pose_in.x) - pose_in.z)
+		var v_in_e := minf(0.4 * _cruise_in_s, sqrt(2.0 * _a_max_in_s2 * 0.5 * dist_g) + 0.5)
+		var v_cmd_e := maxf(MIN_DRIVE_CMD, clampf(v_in_e / maxf(1e-6, _v_max_in_s), -1.0, 1.0))
+		var w_cmd_e := clampf((2.0 * v_in_e * sin(alpha_e) / 3.0) / maxf(1e-6, _w_max_rad_s), -1.0, 1.0)
+		return {
+			"v_cmd": v_cmd_e,
+			"w_cmd": w_cmd_e,
+			"lift_target_m": lift,
+			"gate_target_open": gate,
+		}
+
+	return {}
+
+
+func _update_stall_watchdog(state: Dictionary, pose_in: Vector3, cmd: Dictionary, dt: float) -> void:
+	var pos := Vector2(pose_in.x, pose_in.y)
+	if not _recovery_phase.is_empty():
+		_recovery_t += dt
+		if _recovery_phase == "reverse":
+			if _recovery_t >= RECOVERY_REVERSE_S:
+				_recovery_phase = "reaim"
+				_recovery_t = 0.0
+		elif _recovery_phase == "reaim":
+			var tp: Vector2 = _target_for_pose(pose_in, 4.0)["point"]
+			var alpha := SensorSuite.wrap_angle(atan2(tp.y - pose_in.y, tp.x - pose_in.x) - pose_in.z)
+			if absf(alpha) < 0.25 or _recovery_t >= RECOVERY_REAIM_MAX_S:
+				_recovery_phase = ""
+				_recovery_t = 0.0
+				_stall_anchor_pos = pos
+				_stall_anchor_heading = pose_in.z
+				_stall_anchor_t = _t
+		return
+
+	var commanding_motion := absf(float(cmd.get("v_cmd", 0.0))) >= 0.08 or absf(float(cmd.get("w_cmd", 0.0))) >= 0.3
+	if (
+		not commanding_motion
+		or pos.distance_to(_stall_anchor_pos) >= STALL_MIN_PROGRESS_IN
+		or absf(SensorSuite.wrap_angle(pose_in.z - _stall_anchor_heading)) >= STALL_MIN_TURN_RAD
+	):
+		_stall_anchor_pos = pos
+		_stall_anchor_heading = pose_in.z
+		_stall_anchor_t = _t
+		return
+
+	if (_t - _stall_anchor_t) >= STALL_WINDOW_S:
+		_stall_recoveries += 1
+		_events["stall_recovery_%d" % _stall_recoveries] = _t
+		if _stall_spot_count > 0 and pos.distance_to(_stall_spot) <= STALL_SPOT_RADIUS_IN:
+			_stall_spot_count += 1
+		else:
+			_stall_spot = pos
+			_stall_spot_count = 1
+
+		if _stall_spot_count > MAX_RECOVERIES_PER_SPOT:
+			_enter_stopped("stuck")
+			return
+
+		if pit_align_entry and (_phase in ["TO_PIT", "PARK"]):
+			var cg := _pit_corner_and_goal()
+			var c_pt: Vector2 = cg[0]
+			_pit_stage = "to_corner" if pos.distance_to(c_pt) < 10.0 else "approach"
+
+		var nearest_obs: Dictionary = {}
+		var nearest_dist := 14.0
+		var raw_live_obs: Variant = state.get("plush_obstacles_live", [])
+		if raw_live_obs is Array:
+			for obs_v in (raw_live_obs as Array):
+				if not (obs_v is Dictionary):
+					continue
+				var obs_d: Dictionary = obs_v
+				var oc := Vector2(float(obs_d.get("cx_in", 0.0)), float(obs_d.get("cy_in", 0.0)))
+				var od := pos.distance_to(oc)
+				if od <= nearest_dist:
+					nearest_dist = od
+					nearest_obs = obs_d
+
+		var hv := Vector2(cos(pose_in.z), sin(pose_in.z))
+		if not nearest_obs.is_empty():
+			var obs_c := Vector2(float(nearest_obs.get("cx_in", 0.0)), float(nearest_obs.get("cy_in", 0.0)))
+			var cross := hv.cross(obs_c - pos)
+			_recovery_w = -0.5 * signf(cross) if absf(cross) > 1e-9 else 0.5
+		else:
+			_recovery_w = 0.5 if (_stall_spot_count % 2 == 1) else -0.5
+
+		_recovery_phase = "reverse"
+		_recovery_t = 0.0
+
+		if _phase == "LAP" and state.has("plush_obstacles_live"):
+			if not nearest_obs.is_empty():
+				var obs_id := str(nearest_obs.get("id", ""))
+				if not obs_id.is_empty():
+					_lane_flip_ids[obs_id] = not bool(_lane_flip_ids.get(obs_id, false))
+			var old_s := 0.0
+			if _routes.has("LAP"):
+				var old_r: RoutePath = _routes["LAP"]
+				if not old_r.s.is_empty():
+					old_s = old_r.s[clampi(_route_index, 0, old_r.s.size() - 1)]
+			var live_obs: Array = []
+			var raw_live: Variant = state["plush_obstacles_live"]
+			if raw_live is Array:
+				live_obs = (raw_live as Array).duplicate()
+			var replan_obs: Array = live_obs
+			if controller_mode == "sensed_recovery" and _vmap != null:
+				var sensed := _vmap.vehicles()
+				if not sensed.is_empty():
+					replan_obs = sensed.duplicate()
+			if _layout != null:
+				for h in _layout.get_human_discs():
+					var hx := float(h.get("cx_in", 0.0))
+					if hx >= 44.0 and hx <= 80.0:
+						replan_obs.append(h)
+			_rebuild_lap_route(replan_obs)
+			var new_r: RoutePath = _routes["LAP"]
+			if not new_r.s.is_empty():
+				var best_i := 0
+				var best_diff := INF
+				for i in range(new_r.s.size()):
+					var diff := absf(new_r.s[i] - old_s)
+					if diff < best_diff:
+						best_diff = diff
+						best_i = i
+				_route_index = new_r.nearest(pose_in.x, pose_in.y, maxi(0, best_i - 20), 40)
+				_route_done = false
 
 
 func _exchange_subphase_command(state: Dictionary, pose_in: Vector3) -> Dictionary:

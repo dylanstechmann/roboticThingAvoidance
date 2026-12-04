@@ -111,6 +111,21 @@ node arena_sim/tools/verify_web.cjs --dist arena_sim/dist/web --shots-dir arena_
 node tools/check-all.js
 ```
 
+### Live-Physics Mission Sweep (Agent-Run, Synthetic)
+
+`arena_sim/tools/live_mission_sweep.gd` runs full headless Jolt (`120 Hz`) matches with live obstacle contact, drivetrain stiction, and stall-watchdog recovery across evaluation seeds (synthetic simulation only — not physical hardware validation):
+
+```bash
+GODOT_BIN="$(bash arena_sim/tools/install_godot.sh --print-bin)"
+SWEEP_SCRIPT="$(pwd)/arena_sim/tools/live_mission_sweep.gd"
+for s in 100 101 102 103 104 105 106 107; do
+  ("$GODOT_BIN" --headless --fixed-fps 120 --path ./arena_sim/project \
+    --script "$SWEEP_SCRIPT" -- --seed="$s" --world=world-ccw-line-sq-adv-align \
+    2>&1 | grep "^RESULT ") &
+done
+wait
+```
+
 ## Open-Source Credits
 
 - **IEEE SoutheastCon 2027 Hardware Competition Organizers:** V3.0 manuals, June 2026 CAD clearances, and spare-tire specifications (`sources/`).

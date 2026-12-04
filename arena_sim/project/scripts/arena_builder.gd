@@ -114,6 +114,53 @@ func get_plush_bodies() -> Array[RigidBody3D]:
 	return _plush_bodies.duplicate()
 
 
+func get_live_plush_obstacles() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var layout_by_id: Dictionary = {}
+	if _current_layout != null:
+		for obs in _current_layout.get_plush_obstacles():
+			layout_by_id[str(obs.get("id", ""))] = obs
+	var surf_y := get_arena_surface_y()
+	for body in _plush_bodies:
+		if body == null or not is_instance_valid(body) or not body.is_inside_tree():
+			continue
+		var p := world_to_arena_in(body.global_position, surf_y)
+		var b := body.global_basis
+		var yaw := atan2(-b.x.z, b.x.x)
+		var item_id := str(body.get_meta("item_id", body.name))
+		var kind := "plush_guide"
+		var len_in := 8.55
+		var wid_in := 8.2
+		var hgt_in := 5.5
+		if layout_by_id.has(item_id):
+			var src: Dictionary = layout_by_id[item_id]
+			kind = str(src.get("kind", kind))
+			len_in = float(src.get("length_in", len_in))
+			wid_in = float(src.get("width_in", wid_in))
+			hgt_in = float(src.get("height_in", hgt_in))
+		else:
+			for ch in body.get_children():
+				if ch is CollisionShape3D and (ch as CollisionShape3D).shape is BoxShape3D:
+					var sz := ((ch as CollisionShape3D).shape as BoxShape3D).size
+					len_in = sz.x * M_TO_IN
+					hgt_in = sz.y * M_TO_IN
+					wid_in = sz.z * M_TO_IN
+					break
+		out.append({
+			"id": item_id,
+			"kind": kind,
+			"cx_in": p.x,
+			"cy_in": p.y,
+			"yaw_rad": yaw,
+			"length_in": len_in,
+			"width_in": wid_in,
+			"height_in": hgt_in,
+			"radius_in": 0.0,
+			"side": "low" if p.y < 24.0 else "high",
+		})
+	return out
+
+
 func get_red_tire() -> RigidBody3D:
 	return _red_tire
 

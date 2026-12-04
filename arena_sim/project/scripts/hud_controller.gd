@@ -1762,6 +1762,8 @@ func _build_mobile_touch_hud() -> void:
 func _refresh_top_bar(diag: Dictionary) -> void:
 	var t_s := float(diag.get("sim_time_s", 0.0))
 	var phase := str(diag.get("phase", "WAIT_START"))
+	var stop_reason := str(diag.get("stop_reason", ""))
+	var phase_disp := "%s(%s)" % [phase, stop_reason] if (phase == "STOPPED" and not stop_reason.is_empty()) else phase
 	var laps := int(diag.get("laps", 0))
 	var score: Dictionary = diag.get("score_breakdown", {})
 	var total_pts := int(score.get("total_pts", 0))
@@ -1770,10 +1772,13 @@ func _refresh_top_bar(diag: Dictionary) -> void:
 	var wid := str(diag.get("world_id", ""))
 	var is_exp := bool(diag.get("experimental_placeholder", false))
 	var exp_tag := " [PLACEHOLDER]" if is_exp else ""
+	var recov_count := int(diag.get("stall_recoveries", 0))
+	var recov_tag := " | Recov %d" % recov_count if recov_count > 0 else ""
+	var recov_active_tag := " [RECOVERING]" if not str(diag.get("recovery_phase", "")).is_empty() else ""
 	var pause_tag := " [PAUSED]" if bool(diag.get("paused", false)) else ""
 	if _lbl_top_status != null:
-		_lbl_top_status.text = "%s%s | t=%.1fs | %s | L%d/3 | %d/390 pts | EKF %.2fin%s" % [
-			wid, exp_tag, t_s, phase, laps, total_pts, rms, pause_tag
+		_lbl_top_status.text = "%s%s | t=%.1fs | %s | L%d/3 | %d/390 pts | EKF %.2fin%s%s%s" % [
+			wid, exp_tag, t_s, phase_disp, laps, total_pts, rms, recov_tag, recov_active_tag, pause_tag
 		]
 	if _btn_top_pause != null:
 		var paused := bool(diag.get("paused", false))
