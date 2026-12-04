@@ -103,12 +103,17 @@ var _syncing_ui: bool = false
 var _active_drawer: String = ""
 var _active_preset: String = "run_match"
 var _last_diag: Dictionary = {}
+var _last_synced_robot_sig: String = ""
+var _last_synced_build_item_sig: String = ""
+var _last_synced_world_sig: String = ""
 
 # Touch control state (-1 = auto, 0 = forced off, 1 = forced on)
 var _touch_auto_enabled: bool = false
 var _touch_override: int = -1
 var _portrait_layout_active: bool = false
 var _layout_initialized: bool = false
+var _compact_top_bar: bool = false
+var _compact_initialized: bool = false
 var _touch_dpad_held: Dictionary = {"up": false, "down": false, "left": false, "right": false}
 var _touch_joystick_vec: Vector2 = Vector2.ZERO
 var _touch_lift_dir: int = 0
@@ -131,11 +136,15 @@ var _status_toast: PanelContainer = null
 var _status_toast_label: Label = null
 
 # Top bar live readouts
+var _top_title_lbl: Label = null
+var _top_action_flow: HFlowContainer = null
+var _top_bar_buttons: Array[Button] = []
 var _lbl_top_status: Label = null
 var _btn_top_pause: Button = null
 var _btn_top_drawer_toggle: Button = null
 var _lbl_gate_10in_top: Label = null
 var _lbl_gate_gap_top: Label = null
+var _bottom_keys_lbl: Label = null
 
 # World & Run controls
 var _world_opt: OptionButton = null
@@ -393,6 +402,41 @@ func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bo
 	var touch_vis := is_touch_controls_visible()
 	var portrait_or_narrow := (vp.y > vp.x) or (minf(vp.x, vp.y) > 0.0 and minf(vp.x, vp.y) < 700.0)
 	var use_portrait := touch_vis and portrait_or_narrow
+	var use_compact := vp.x < 760.0
+
+	if not _compact_initialized or use_compact != _compact_top_bar:
+		_compact_initialized = true
+		_compact_top_bar = use_compact
+		if _top_bar != null:
+			_top_bar.add_theme_stylebox_override(
+				"panel",
+				_make_panel_style(COL_BG_DARK, COL_BORDER, 8, 1, 6 if use_compact else 8, 4 if use_compact else 5)
+			)
+		if _top_action_flow != null:
+			_top_action_flow.add_theme_constant_override("h_separation", 4 if use_compact else 6)
+			_top_action_flow.add_theme_constant_override("v_separation", 3 if use_compact else 4)
+		if _top_title_lbl != null:
+			_top_title_lbl.add_theme_font_size_override("font_size", 12 if use_compact else 14)
+		if _lbl_top_status != null:
+			_lbl_top_status.add_theme_font_size_override("font_size", 11 if use_compact else 13)
+		for g_lbl in [_lbl_gate_10in_top, _lbl_gate_gap_top]:
+			if g_lbl != null:
+				(g_lbl as Label).add_theme_font_size_override("font_size", 11 if use_compact else 12)
+		for tb in _top_bar_buttons:
+			if tb != null:
+				tb.set_meta("chip_compact", use_compact)
+				tb.add_theme_font_size_override("font_size", 11 if use_compact else 12)
+				var acc: Color = tb.get_meta("chip_accent", COL_BORDER) as Color if tb.has_meta("chip_accent") else COL_BORDER
+				var fil: bool = bool(tb.get_meta("chip_filled", false)) if tb.has_meta("chip_filled") else false
+				_style_chip_button(tb, acc, fil)
+
+	if _bottom_keys_lbl != null:
+		_bottom_keys_lbl.visible = not (use_compact or touch_vis)
+
+	if _status_toast != null:
+		var toast_half := minf(260.0, maxf(120.0, (vp.x - 24.0) * 0.5))
+		_status_toast.offset_left = -toast_half
+		_status_toast.offset_right = toast_half
 
 	if _side_drawer != null:
 		var drawer_w := clampf(vp.x - 24.0, 280.0, 420.0)
@@ -402,6 +446,8 @@ func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bo
 			_side_drawer.offset_bottom = -44.0
 		else:
 			_side_drawer.offset_bottom = -46.0
+
+	_sync_top_bar_layout_bounds()
 
 	if _layout_initialized and use_portrait == _portrait_layout_active:
 		return _portrait_layout_active
@@ -536,60 +582,54 @@ func _build_top_bar() -> void:
 	_top_bar.offset_left = 8.0
 	_top_bar.offset_right = -8.0
 	_top_bar.offset_top = 6.0
-	_top_bar.offset_bottom = 50.0
+	_top_bar.offset_bottom = 72.0
 	_top_bar.mouse_filter = Control.MOUSE_FILTER_STOP
-	_top_bar.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_DARK, COL_BORDER, 8, 1, 10, 6))
+	_top_bar.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_DARK, COL_BORDER, 8, 1, 8, 5))
+	_top_bar.minimum_size_changed.connect(_sync_top_bar_layout_bounds)
 	_root.add_child(_top_bar)
 
-	var hbox := HBoxContainer.new()
-	hbox.add_theme_constant_override("separation", 8)
-	_top_bar.add_child(hbox)
+	var vbox := VBoxContainer.new()
+	vbox.name = "TopBarVBox"
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vbox.add_theme_constant_override("separation", 4)
+	_top_bar.add_child(vbox)
 
-	var title := Label.new()
-	title.name = "BrandLabel"
-	title.text = "ARENA SIM"
-	title.add_theme_font_size_override("font_size", 14)
-	title.add_theme_color_override("font_color", COL_CYAN)
-	hbox.add_child(title)
+	# Row 1: Wrapping action/preset flow so narrow mobile viewports (390-430 px) never clip buttons
+	_top_action_flow = HFlowContainer.new()
+	_top_action_flow.name = "TopActionFlow"
+	_top_action_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_top_action_flow.add_theme_constant_override("h_separation", 6)
+	_top_action_flow.add_theme_constant_override("v_separation", 4)
+	vbox.add_child(_top_action_flow)
 
-	_lbl_top_status = Label.new()
-	_lbl_top_status.name = "TopStatusLabel"
-	_lbl_top_status.text = "t=0.0s | WAIT_START | Laps 0/3 | 0/390 pts | EKF 0.00 in"
-	_lbl_top_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_lbl_top_status.clip_text = true
-	_lbl_top_status.add_theme_font_size_override("font_size", 13)
-	_lbl_top_status.add_theme_color_override("font_color", COL_TEXT)
-	hbox.add_child(_lbl_top_status)
+	_top_title_lbl = Label.new()
+	_top_title_lbl.name = "BrandLabel"
+	_top_title_lbl.text = "ARENA SIM"
+	_top_title_lbl.add_theme_font_size_override("font_size", 14)
+	_top_title_lbl.add_theme_color_override("font_color", COL_CYAN)
+	_top_action_flow.add_child(_top_title_lbl)
 
-	_lbl_gate_10in_top = Label.new()
-	_lbl_gate_10in_top.name = "TopGate10InBadge"
-	_lbl_gate_10in_top.text = "10in:PASS"
-	_lbl_gate_10in_top.add_theme_font_size_override("font_size", 12)
-	hbox.add_child(_lbl_gate_10in_top)
-
-	_lbl_gate_gap_top = Label.new()
-	_lbl_gate_gap_top.name = "TopGateMotorGapBadge"
-	_lbl_gate_gap_top.text = "Gap:FAIL"
-	_lbl_gate_gap_top.add_theme_font_size_override("font_size", 12)
-	hbox.add_child(_lbl_gate_gap_top)
-
+	_top_bar_buttons.clear()
 	for pdef in PRESET_DEFS:
 		var pid := str(pdef["id"])
 		var btn := _make_chip_button(str(pdef["label"]), "PresetBtn_%s" % pid, COL_BORDER, false)
 		btn.pressed.connect(_on_preset_pressed.bind(pid))
-		hbox.add_child(btn)
+		_top_action_flow.add_child(btn)
 		_preset_buttons[pid] = btn
+		_top_bar_buttons.append(btn)
 
 	_btn_top_pause = _make_chip_button("Pause", "TopPauseButton", COL_AMBER, false)
 	_btn_top_pause.pressed.connect(func() -> void:
 		var cur_p := bool(_last_diag.get("paused", false))
 		_call_main("set_paused", [not cur_p])
 	)
-	hbox.add_child(_btn_top_pause)
+	_top_action_flow.add_child(_btn_top_pause)
+	_top_bar_buttons.append(_btn_top_pause)
 
 	var reset_btn := _make_chip_button("Reset", "TopResetButton", COL_BORDER, false)
 	reset_btn.pressed.connect(func() -> void: _call_main("reset_match", []))
-	hbox.add_child(reset_btn)
+	_top_action_flow.add_child(reset_btn)
+	_top_bar_buttons.append(reset_btn)
 
 	_btn_top_drawer_toggle = _make_chip_button("Pit-Wall Panel", "TopDrawerToggleButton", COL_CYAN, false)
 	_btn_top_drawer_toggle.pressed.connect(func() -> void:
@@ -598,7 +638,37 @@ func _build_top_bar() -> void:
 		else:
 			_request_drawer("")
 	)
-	hbox.add_child(_btn_top_drawer_toggle)
+	_top_action_flow.add_child(_btn_top_drawer_toggle)
+	_top_bar_buttons.append(_btn_top_drawer_toggle)
+
+	# Row 2: Full-width clipped telemetry readout + compliance gate badges
+	var status_row := HBoxContainer.new()
+	status_row.name = "TopStatusRow"
+	status_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	status_row.add_theme_constant_override("separation", 8)
+	vbox.add_child(status_row)
+
+	_lbl_top_status = Label.new()
+	_lbl_top_status.name = "TopStatusLabel"
+	_lbl_top_status.text = "t=0.0s | WAIT_START | Laps 0/3 | 0/390 pts | EKF 0.00 in"
+	_lbl_top_status.custom_minimum_size = Vector2(40.0, 0.0)
+	_lbl_top_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_lbl_top_status.clip_text = true
+	_lbl_top_status.add_theme_font_size_override("font_size", 13)
+	_lbl_top_status.add_theme_color_override("font_color", COL_TEXT)
+	status_row.add_child(_lbl_top_status)
+
+	_lbl_gate_10in_top = Label.new()
+	_lbl_gate_10in_top.name = "TopGate10InBadge"
+	_lbl_gate_10in_top.text = "10in:PASS"
+	_lbl_gate_10in_top.add_theme_font_size_override("font_size", 12)
+	status_row.add_child(_lbl_gate_10in_top)
+
+	_lbl_gate_gap_top = Label.new()
+	_lbl_gate_gap_top.name = "TopGateMotorGapBadge"
+	_lbl_gate_gap_top.text = "Gap:FAIL"
+	_lbl_gate_gap_top.add_theme_font_size_override("font_size", 12)
+	status_row.add_child(_lbl_gate_gap_top)
 
 
 func _build_side_drawer() -> void:
@@ -879,6 +949,7 @@ func _build_parts_tab(parent: Control) -> void:
 			return
 		var cid := _chassis_ids[idx]
 		if cid != "custom":
+			_last_synced_robot_sig = ""
 			_call_main("apply_robot_patch", [{"chassis_id": cid}])
 	)
 	var ch_grid := GridContainer.new()
@@ -893,6 +964,7 @@ func _build_parts_tab(parent: Control) -> void:
 	apply_ch.pressed.connect(func() -> void:
 		for sb in [_chassis_w_spin, _chassis_l_spin, _chassis_mass_spin]:
 			sb.apply()
+		_last_synced_robot_sig = ""
 		_call_main("apply_robot_patch", [{
 			"chassis_id": "custom",
 			"chassis_width_in": _chassis_w_spin.value,
@@ -913,6 +985,7 @@ func _build_parts_tab(parent: Control) -> void:
 			return
 		var mid := _motor_ids[idx]
 		if mid != "custom":
+			_last_synced_robot_sig = ""
 			_call_main("apply_robot_patch", [{"motor_id": mid}])
 	)
 	_lbl_motor_spec = _make_label("Pololu #4754: 12V | 150 RPM | 27 kg*cm | 37Dx70L mm", COL_MUTED, 11)
@@ -930,6 +1003,7 @@ func _build_parts_tab(parent: Control) -> void:
 			return
 		var wid := _wheel_ids[idx]
 		if wid != "custom":
+			_last_synced_robot_sig = ""
 			_call_main("apply_robot_patch", [{"wheel_id": wid}])
 	)
 	var wh_grid := GridContainer.new()
@@ -944,6 +1018,7 @@ func _build_parts_tab(parent: Control) -> void:
 	apply_wh.pressed.connect(func() -> void:
 		for sb in [_wheel_d_spin, _track_spin, _mu_spin]:
 			sb.apply()
+		_last_synced_robot_sig = ""
 		_call_main("apply_robot_patch", [{
 			"wheel_diameter_mm": _wheel_d_spin.value,
 			"track_mm": _track_spin.value,
@@ -1147,6 +1222,7 @@ func _build_build_tab(parent: Control) -> void:
 	resz_btn.pressed.connect(func() -> void:
 		_build_size_l_spin.apply()
 		_build_size_w_spin.apply()
+		_last_synced_build_item_sig = ""
 		_call_main("resize_selected_build_item", [_build_size_l_spin.value, _build_size_w_spin.value])
 	)
 	sz_row.add_child(resz_btn)
@@ -1233,12 +1309,13 @@ func _build_bottom_strip() -> void:
 	_bottom_strip.add_child(hb)
 
 	var prov := _make_label(PROVENANCE_NOTICE, COL_MUTED, 11)
+	prov.custom_minimum_size = Vector2(40.0, 0.0)
 	prov.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	prov.clip_text = true
 	hb.add_child(prov)
 
-	var keys := _make_label("1-4 Cam | WASD Drive/Walk | Q/E Lift | F Gate | B Build | P Pause", COL_CYAN, 11)
-	hb.add_child(keys)
+	_bottom_keys_lbl = _make_label("1-4 Cam | WASD Drive/Walk | Q/E Lift | F Gate | B Build | P Pause", COL_CYAN, 11)
+	hb.add_child(_bottom_keys_lbl)
 
 
 func _build_status_toast() -> void:
@@ -1422,10 +1499,12 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 		_divider_opt.select(_divider_ids.find(dvar))
 	if _wall_opt != null:
 		_wall_opt.select(1 if absf(float(diag.get("wall_thickness_in", 1.0)) - 0.75) < 0.05 else 0)
-	if _seed_spin != null:
-		var s := float(diag.get("seed", 100))
-		if not is_equal_approx(_seed_spin.value, s):
-			_seed_spin.value = s
+	var world_sig := "%s|%d|%s|%.3f" % [wid, int(diag.get("seed", 100)), dvar, float(diag.get("wall_thickness_in", 1.0))]
+	if _seed_spin != null and world_sig != _last_synced_world_sig:
+		_last_synced_world_sig = world_sig
+		var seed_le := _seed_spin.get_line_edit()
+		if seed_le == null or not seed_le.has_focus():
+			_set_spin_if_diff(_seed_spin, float(diag.get("seed", 100)))
 	if _seed_split_lbl != null:
 		_seed_split_lbl.text = "Split: %s" % str(diag.get("seed_split", "eval"))
 
@@ -1544,12 +1623,25 @@ func _refresh_parts_tab(diag: Dictionary) -> void:
 		_apply_gate_badge_style(_badge_motor_gap, _lbl_motor_gap, gap_pass)
 		_lbl_motor_gap.text = "8 mm Motor Gap: %s\n%.2f mm (req >= 8.00 mm)" % ["PASS" if gap_pass else "FAIL", gap_mm]
 
-	_select_option_by_id(_chassis_opt, _chassis_ids, str(rc.get("chassis_id", "square_10in")))
-	_set_spin_if_diff(_chassis_w_spin, float(rc.get("chassis_width_in", 10.0)))
-	_set_spin_if_diff(_chassis_l_spin, float(rc.get("chassis_length_in", 10.0)))
-	_set_spin_if_diff(_chassis_mass_spin, float(rc.get("chassis_mass_kg", 0.32)))
+	var robot_sig := str(diag.get("robot_config_sha256", ""))
+	if robot_sig.is_empty():
+		robot_sig = JSON.stringify(rc)
+	if robot_sig != _last_synced_robot_sig:
+		_last_synced_robot_sig = robot_sig
+		_select_option_by_id(_chassis_opt, _chassis_ids, str(rc.get("chassis_id", "square_10in")))
+		_set_spin_if_diff(_chassis_w_spin, float(rc.get("chassis_width_in", 10.0)))
+		_set_spin_if_diff(_chassis_l_spin, float(rc.get("chassis_length_in", 10.0)))
+		_set_spin_if_diff(_chassis_mass_spin, float(rc.get("chassis_mass_kg", 0.32)))
 
-	_select_option_by_id(_motor_opt, _motor_ids, str(rc.get("motor_id", "pololu_4754_70to1")))
+		_select_option_by_id(_motor_opt, _motor_ids, str(rc.get("motor_id", "pololu_4754_70to1")))
+		_select_option_by_id(_wheel_opt, _wheel_ids, str(rc.get("wheel_id", "80mm_rubber")))
+		_set_spin_if_diff(_wheel_d_spin, float(rc.get("wheel_diameter_mm", 80.0)))
+		_set_spin_if_diff(_track_spin, float(rc.get("track_mm", 190.0)))
+		_set_spin_if_diff(_mu_spin, float(rc.get("surface_mu", 0.35)))
+
+		_select_option_by_id(_mech_opt, _mech_ids, str(rc.get("mechanism_id", "fork_and_54mm_gate")))
+		_select_option_by_id(_sensor_opt, _sensor_ids, str(rc.get("sensor_suite_id", "tof_5ray_plus_cam")))
+
 	if _lbl_motor_spec != null:
 		_lbl_motor_spec.text = "%s | %.0fV | %.0f RPM | %.1f kg*cm stall | %.0fg | %.0fDx%.0fL mm (%.0fx%.0fmm D-shaft, %d CPR)" % [
 			str(rc.get("motor_id", "")),
@@ -1563,14 +1655,6 @@ func _refresh_parts_tab(diag: Dictionary) -> void:
 			float(rc.get("motor_shaft_l_mm", 16.0)),
 			int(rc.get("motor_output_cpr", 4480)),
 		]
-
-	_select_option_by_id(_wheel_opt, _wheel_ids, str(rc.get("wheel_id", "80mm_rubber")))
-	_set_spin_if_diff(_wheel_d_spin, float(rc.get("wheel_diameter_mm", 80.0)))
-	_set_spin_if_diff(_track_spin, float(rc.get("track_mm", 190.0)))
-	_set_spin_if_diff(_mu_spin, float(rc.get("surface_mu", 0.35)))
-
-	_select_option_by_id(_mech_opt, _mech_ids, str(rc.get("mechanism_id", "fork_and_54mm_gate")))
-	_select_option_by_id(_sensor_opt, _sensor_ids, str(rc.get("sensor_suite_id", "tof_5ray_plus_cam")))
 
 	if _lbl_parts_envelope != null:
 		_lbl_parts_envelope.text = (
@@ -1665,18 +1749,25 @@ func _refresh_build_tab(diag: Dictionary) -> void:
 		var sel: Dictionary = _build_mode.get_selected_item() if _build_mode != null else {}
 		if sel.is_empty():
 			_lbl_build_selected.text = "Selected: none (click an arena item or place one above)"
+			_last_synced_build_item_sig = ""
 		else:
+			var sel_id := str(sel.get("id", ""))
+			var sel_len := float(sel.get("length_in", 0.0))
+			var sel_wid := float(sel.get("width_in", 0.0))
 			_lbl_build_selected.text = "Selected: %s [%s]\nCenter: (%.2f, %.2f) in | Yaw: %.1f deg | Size: %.2f x %.2f in" % [
-				str(sel.get("id", "")),
+				sel_id,
 				str(sel.get("kind", "")),
 				float(sel.get("cx_in", 0.0)),
 				float(sel.get("cy_in", 0.0)),
 				rad_to_deg(float(sel.get("yaw_rad", 0.0))),
-				float(sel.get("length_in", 0.0)),
-				float(sel.get("width_in", 0.0)),
+				sel_len,
+				sel_wid,
 			]
-			_set_spin_if_diff(_build_size_l_spin, float(sel.get("length_in", 8.55)))
-			_set_spin_if_diff(_build_size_w_spin, float(sel.get("width_in", 8.20)))
+			var build_sig := "%s|%.4f|%.4f" % [sel_id, sel_len, sel_wid]
+			if build_sig != _last_synced_build_item_sig:
+				_last_synced_build_item_sig = build_sig
+				_set_spin_if_diff(_build_size_l_spin, sel_len)
+				_set_spin_if_diff(_build_size_w_spin, sel_wid)
 
 	if _lbl_build_warnings != null:
 		var warns: Array = _build_mode.get_clearance_warnings() if _build_mode != null else diag.get("clearance_warnings", [])
@@ -2073,18 +2164,36 @@ func _apply_gate_badge_style(panel: PanelContainer, lbl: Label, pass_flag: bool)
 	panel.set_meta("gate_pass_state", pass_flag)
 
 
+func _sync_top_bar_layout_bounds() -> void:
+	if _top_bar == null:
+		return
+	var top_h := maxf(36.0, _top_bar.get_combined_minimum_size().y)
+	_top_bar.offset_bottom = _top_bar.offset_top + top_h
+	var below_y := _top_bar.offset_bottom + 6.0
+	if _side_drawer != null:
+		_side_drawer.offset_top = below_y
+	if _status_toast != null:
+		_status_toast.offset_top = below_y
+		_status_toast.offset_bottom = below_y + 34.0
+
+
 func _style_chip_button(btn: Button, accent: Color, filled: bool) -> void:
 	if btn == null:
 		return
-	var style_key := "%s|%s" % [accent.to_html(true), "1" if filled else "0"]
+	var compact := bool(btn.get_meta("chip_compact")) if btn.has_meta("chip_compact") else false
+	var style_key := "%s|%s|%s" % [accent.to_html(true), "1" if filled else "0", "1" if compact else "0"]
 	if btn.has_meta("chip_style_key") and str(btn.get_meta("chip_style_key")) == style_key:
 		return
 	btn.set_meta("chip_style_key", style_key)
+	btn.set_meta("chip_accent", accent)
+	btn.set_meta("chip_filled", filled)
+	var pad_x := 6 if compact else 8
+	var pad_y := 3 if compact else 4
 	var bg := Color(accent.r, accent.g, accent.b, 0.25) if filled else COL_BG_INPUT
 	var hover := Color(accent.r, accent.g, accent.b, 0.36)
-	btn.add_theme_stylebox_override("normal", _make_panel_style(bg, accent, 6, 1, 8, 4))
-	btn.add_theme_stylebox_override("hover", _make_panel_style(hover, accent, 6, 1, 8, 4))
-	btn.add_theme_stylebox_override("pressed", _make_panel_style(hover, accent, 6, 2, 8, 4))
+	btn.add_theme_stylebox_override("normal", _make_panel_style(bg, accent, 6, 1, pad_x, pad_y))
+	btn.add_theme_stylebox_override("hover", _make_panel_style(hover, accent, 6, 1, pad_x, pad_y))
+	btn.add_theme_stylebox_override("pressed", _make_panel_style(hover, accent, 6, 2, pad_x, pad_y))
 	btn.add_theme_color_override("font_color", COL_TEXT)
 
 

@@ -5,6 +5,7 @@ func run(t: TestHarness) -> void:
 	await _test_main_boot_presets_toggles_and_swaps(t)
 	await _test_save_roundtrip_telemetry_rl_and_mobile_touch(t)
 	await _test_badges_bom_build_sync_paused_walk_and_js_bridge(t)
+	await _test_fix_round_1_regressions(t)
 
 
 func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
@@ -58,9 +59,9 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 		"swap_parts": {"drawer": "parts", "cam": "orbit", "build": false, "exploded": 0.0},
 		"exploded_assembly": {"drawer": "assembly", "cam": "orbit", "build": false, "exploded": 1.0},
 		"soft_contact_bench": {"drawer": "soft_contact", "cam": "orbit", "build": false, "exploded": 0.0},
-		"edit_arena": {"drawer": "build", "cam": "orbit", "build": true, "exploded": 0.0},
-		"drive_manually": {"drawer": "", "cam": "chase", "build": false, "exploded": 0.0, "ctrl": "manual_teleop"},
-		"run_match": {"drawer": "", "cam": "orbit", "build": false, "exploded": 0.0, "ctrl": "classical"},
+		"edit_arena": {"drawer": "build", "cam": "orbit", "build": true, "exploded": 0.0, "paused": true},
+		"drive_manually": {"drawer": "", "cam": "chase", "build": false, "exploded": 0.0, "ctrl": "manual_teleop", "paused": false},
+		"run_match": {"drawer": "", "cam": "orbit", "build": false, "exploded": 0.0, "ctrl": "classical", "paused": false},
 	}
 	for pid in ["swap_parts", "exploded_assembly", "soft_contact_bench", "edit_arena", "drive_manually", "run_match"]:
 		var pres_res: Dictionary = main.apply_preset(pid)
@@ -73,6 +74,8 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 		t.assert_near(float(d.get("exploded_factor", -1.0)), float(exp["exploded"]), 1e-4, "preset '%s' sets exploded_factor" % pid)
 		if exp.has("ctrl"):
 			t.assert_eq(str(d.get("controller_mode", "")), str(exp["ctrl"]), "preset '%s' sets controller_mode" % pid)
+		if exp.has("paused"):
+			t.assert_eq(bool(d.get("paused", false)), bool(exp["paused"]), "preset '%s' sets paused" % pid)
 
 	var bad_preset: Dictionary = main.apply_preset("nonexistent_preset")
 	t.assert_false(bool(bad_preset.get("ok", true)), "unknown preset returns ok == false")
@@ -398,3 +401,206 @@ func _test_badges_bom_build_sync_paused_walk_and_js_bridge(t: TestHarness) -> vo
 	main.free()
 	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
 	t.assert_eq(int(end_orphans), int(base_orphans), "extended HUD/build/paused-walk/bridge workflow leaks zero orphan nodes")
+
+
+func _test_fix_round_1_regressions(t: TestHarness) -> void:
+	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	if packed == null:
+		return
+	var main := packed.instantiate()
+	t.tree.root.add_child(main)
+	await t.tree.physics_frame
+
+	var hud := main.get_node_or_null("HudLayer") as HudController
+	var bm := main.get_node_or_null("BuildModeController") as BuildModeController
+	var arena := main.get_node_or_null("ArenaBuilder") as ArenaBuilder
+	var robot := main.get_node_or_null("RobotRig3D") as RobotRig3D
+
+	# Finding #1: Pending Swap-Parts and Build-Resize edits survive 10 Hz HUD refreshes until Apply
+	main.apply_preset("swap_parts")
+	var ch_opt := hud.find_child("ChassisOption", true, false) as OptionButton
+	var ch_w := hud.find_child("ChassisWidthSpin", true, false) as SpinBox
+	var ch_l := hud.find_child("ChassisLengthSpin", true, false) as SpinBox
+	var ch_m := hud.find_child("ChassisMassSpin", true, false) as SpinBox
+	var wh_d := hud.find_child("WheelDiaSpin", true, false) as SpinBox
+	var trk := hud.find_child("TrackMmSpin", true, false) as SpinBox
+	var mu_sp := hud.find_child("SurfaceMuSpin", true, false) as SpinBox
+	var apply_ch := hud.find_child("ApplyChassisBtn", true, false) as Button
+	var apply_wh := hud.find_child("ApplyWheelsBtn", true, false) as Button
+	t.assert_not_null(ch_opt, "ChassisOption found")
+	t.assert_not_null(apply_ch, "ApplyChassisBtn found")
+	t.assert_not_null(apply_wh, "ApplyWheelsBtn found")
+
+	var custom_idx := -1
+	for i in range(ch_opt.item_count):
+		if ch_opt.get_item_text(i) == "custom":
+			custom_idx = i
+			break
+	t.assert_true(custom_idx >= 0, "ChassisOption includes 'custom'")
+	ch_opt.select(custom_idx)
+	ch_opt.item_selected.emit(custom_idx)
+	ch_w.value = 9.25
+	ch_l.value = 9.50
+	ch_m.value = 0.44
+	wh_d.value = 72.0
+	trk.value = 206.0
+	mu_sp.value = 0.48
+
+	for _r in range(5):
+		hud.refresh_from_diagnostics(main.get_diagnostics())
+		await t.tree.process_frame
+
+	t.assert_eq(ch_opt.selected, custom_idx, "pending 'custom' ChassisOption selection survives 10 Hz refreshes")
+	t.assert_near(ch_w.value, 9.25, 1e-4, "pending ChassisWidthSpin edit survives refreshes")
+	t.assert_near(ch_l.value, 9.50, 1e-4, "pending ChassisLengthSpin edit survives refreshes")
+	t.assert_near(ch_m.value, 0.44, 1e-4, "pending ChassisMassSpin edit survives refreshes")
+	t.assert_near(wh_d.value, 72.0, 1e-4, "pending WheelDiaSpin edit survives refreshes")
+	t.assert_near(trk.value, 206.0, 1e-4, "pending TrackMmSpin edit survives refreshes")
+	t.assert_near(mu_sp.value, 0.48, 1e-4, "pending SurfaceMuSpin edit survives refreshes")
+
+	apply_ch.pressed.emit()
+	apply_wh.pressed.emit()
+	var rc_applied: Dictionary = main.get_diagnostics().get("robot_config", {})
+	t.assert_eq(str(rc_applied.get("chassis_id", "")), "custom", "ApplyChassisBtn applies 'custom' chassis")
+	t.assert_near(float(rc_applied.get("chassis_width_in", 0.0)), 9.25, 1e-4, "ApplyChassisBtn applies width 9.25")
+	t.assert_near(float(rc_applied.get("track_mm", 0.0)), 206.0, 1e-4, "ApplyWheelsBtn applies track 206.0")
+
+	main.apply_preset("edit_arena")
+	var b_placed := bm.place_at_arena_in(Vector2(62.0, 13.0), 0.0)
+	t.assert_true(bool(b_placed.get("ok", false)), "placed Build Mode item for resize pending-edit test")
+	var sz_l := hud.find_child("BuildSizeLSpin", true, false) as SpinBox
+	var sz_w := hud.find_child("BuildSizeWSpin", true, false) as SpinBox
+	var resz_btn := hud.find_child("BuildResizeBtn", true, false) as Button
+	t.assert_not_null(sz_l, "BuildSizeLSpin found")
+	t.assert_not_null(resz_btn, "BuildResizeBtn found")
+	sz_l.value = 11.5
+	sz_w.value = 7.25
+	bm.rotate_selected(15.0)
+	for _r in range(5):
+		hud.refresh_from_diagnostics(main.get_diagnostics())
+		await t.tree.process_frame
+	t.assert_near(sz_l.value, 11.5, 1e-4, "pending BuildSizeLSpin edit survives rotate + refreshes")
+	t.assert_near(sz_w.value, 7.25, 1e-4, "pending BuildSizeWSpin edit survives rotate + refreshes")
+	resz_btn.pressed.emit()
+	var sel_after: Dictionary = bm.get_selected_item()
+	t.assert_near(float(sel_after.get("length_in", 0.0)), 11.5, 1e-4, "BuildResizeBtn commits pending length")
+	t.assert_near(float(sel_after.get("width_in", 0.0)), 7.25, 1e-4, "BuildResizeBtn commits pending width")
+
+	# Finding #2a: Under none_race_only, Build Mode edit stages RedSpareTire off-robot at (6.0, 40.0)
+	main.set_world("world-ccw-line-sq-adv-align", 100)
+	main.apply_robot_patch({"chassis_id": "square_10in", "mechanism_id": "none_race_only"})
+	main.apply_preset("edit_arena")
+	main.place_build_item("plush_guide", 58.0, 16.5, 0.0)
+	var red_none := arena.get_red_tire()
+	t.assert_not_null(red_none, "RedSpareTire exists under none_race_only physical exchange")
+	if red_none != null:
+		var r_in_none := ArenaBuilder.world_to_arena_in(red_none.global_position, arena.get_arena_surface_y())
+		t.assert_lt(Vector2(r_in_none.x, r_in_none.y).distance_to(Vector2(6.0, 40.0)), 1.0, "none_race_only Build edit keeps RedSpareTire staged at (6, 40)")
+
+	# Finding #2b: Mid-run Build Mode edit keeps carried RedSpareTire seated, refreshes routes, and resumes cleanly
+	main.set_world("world-ccw-line-sq-adv-align", 100)
+	main.apply_robot_patch({"chassis_id": "square_10in", "mechanism_id": "fork_and_54mm_gate"})
+	main.apply_preset("run_match")
+	for _s in range(25):
+		main.step_headless_ticks(60)
+		if str(main.get_diagnostics().get("phase", "")) == "LAP":
+			break
+	var d_lap: Dictionary = main.get_diagnostics()
+	t.assert_eq(str(d_lap.get("phase", "")), "LAP", "reached LAP phase cleanly before mid-run Build edit")
+	var path_before: PackedVector2Array = (main._last_mission_out.get("planned_path_in", PackedVector2Array()) as PackedVector2Array).duplicate()
+
+	main.apply_preset("edit_arena")
+	t.assert_true(bool(main.get_diagnostics().get("paused", false)), "edit_arena pauses simulation cleanly")
+	var mid_place: Dictionary = main.place_build_item("plush_guide", 62.0, 16.5, 0.0)
+	t.assert_true(bool(mid_place.get("ok", false)), "mid-run Build Mode item placement succeeds")
+
+	var red_mid := arena.get_red_tire()
+	t.assert_not_null(red_mid, "RedSpareTire exists after mid-run Build Mode edit")
+	if red_mid != null:
+		var pocket_origin := robot.get_tire_pocket_transform().origin
+		t.assert_lt(red_mid.global_position.distance_to(pocket_origin), 0.03, "mid-run Build edit keeps RedSpareTire seated in robot pocket")
+	t.assert_false(main._mission._red_dropped, "mid-run Build edit does not falsely trigger red_dropped")
+	var path_after: PackedVector2Array = main._last_mission_out.get("planned_path_in", PackedVector2Array()) as PackedVector2Array
+	t.assert_gt(path_after.size(), 20, "mid-run Build edit refreshes planned_path_in")
+	var path_changed := (path_before.size() != path_after.size())
+	if not path_changed:
+		for pi in range(path_after.size()):
+			if path_before[pi].distance_to(path_after[pi]) > 0.25:
+				path_changed = true
+				break
+	t.assert_true(path_changed, "mid-run Build edit replans LAP route around newly placed obstacle")
+
+	main.set_paused(false)
+	for _pf in range(6):
+		await t.tree.physics_frame
+	t.assert_false(main._mission._red_dropped, "resuming after mid-run Build edit does not trigger spurious red_dropped")
+
+	t.tree.root.remove_child(main)
+	main.free()
+
+	# Finding #3: Narrow portrait mobile viewport (430x932) TopPitWallBar wrapping & zero overflow
+	var cat := ArenaCatalog.load_default()
+	var sv := SubViewport.new()
+	sv.name = "MobilePortraitSubViewport"
+	sv.size = Vector2i(430, 932)
+	sv.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	t.tree.root.add_child(sv)
+
+	var mob_hud := HudController.new()
+	sv.add_child(mob_hud)
+	mob_hud.setup(null, cat, null)
+	mob_hud.set_touch_controls_forced(true)
+	var is_port := mob_hud.apply_responsive_mobile_layout(Vector2(430.0, 932.0))
+	t.assert_true(is_port, "430x932 mobile HUD selects portrait layout")
+	for _lf in range(4):
+		await t.tree.process_frame
+
+	var top_bar := mob_hud.find_child("TopPitWallBar", true, false) as PanelContainer
+	var bottom_bar := mob_hud.find_child("BottomProvenanceBar", true, false) as PanelContainer
+	t.assert_not_null(top_bar, "mobile HUD contains TopPitWallBar")
+	t.assert_not_null(bottom_bar, "mobile HUD contains BottomProvenanceBar")
+	if top_bar != null:
+		var tb_rect := top_bar.get_global_rect()
+		t.assert_true(tb_rect.position.x >= 0.0 and tb_rect.end.x <= 430.5, "TopPitWallBar fits horizontally within 430 px mobile width (end=%.1f)" % tb_rect.end.x)
+		t.assert_gt(tb_rect.size.y, 44.0, "TopPitWallBar wraps vertically on 430 px mobile viewport (h=%.1f)" % tb_rect.size.y)
+		for bname in [
+			"PresetBtn_run_match",
+			"PresetBtn_swap_parts",
+			"PresetBtn_exploded_assembly",
+			"PresetBtn_soft_contact_bench",
+			"PresetBtn_edit_arena",
+			"PresetBtn_drive_manually",
+			"TopPauseButton",
+			"TopResetButton",
+			"TopDrawerToggleButton",
+		]:
+			var tb_btn := mob_hud.find_child(bname, true, false) as Button
+			t.assert_not_null(tb_btn, "top bar button '%s' found" % bname)
+			if tb_btn != null:
+				var brect := tb_btn.get_global_rect()
+				t.assert_true(tb_btn.visible and brect.size.x > 10.0, "mobile top button '%s' rendered with non-zero width" % bname)
+				t.assert_true(brect.position.x >= 0.0 and brect.end.x <= 430.5, "mobile top button '%s' stays inside 430 px viewport (end=%.1f)" % [bname, brect.end.x])
+	if bottom_bar != null:
+		var bb_rect := bottom_bar.get_global_rect()
+		t.assert_true(bb_rect.end.x <= 430.5, "BottomProvenanceBar fits within 430 px mobile width (end=%.1f)" % bb_rect.end.x)
+
+	# Verify 1280x720 desktop layout keeps TopStatusLabel spacious & uncrushed
+	sv.size = Vector2i(1280, 720)
+	mob_hud.set_touch_controls_forced(false)
+	mob_hud.apply_responsive_mobile_layout(Vector2(1280.0, 720.0))
+	for _df in range(3):
+		await t.tree.process_frame
+	if top_bar != null:
+		var d_rect := top_bar.get_global_rect()
+		t.assert_true(d_rect.end.x <= 1280.5, "TopPitWallBar fits within 1280 px desktop width")
+		t.assert_lt(d_rect.size.y, 92.0, "TopPitWallBar stays slim (< 92 px) on 1280x720 desktop")
+		var d_status := mob_hud.find_child("TopStatusLabel", true, false) as Label
+		if d_status != null:
+			t.assert_gt(d_status.size.x, 500.0, "TopStatusLabel spans > 500 px cleanly on 1280x720 desktop")
+
+	t.tree.root.remove_child(sv)
+	sv.free()
+
+	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	t.assert_eq(int(end_orphans), int(base_orphans), "Fix Round 1 tests leak zero orphan nodes")

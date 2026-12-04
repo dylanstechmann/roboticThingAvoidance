@@ -154,6 +154,7 @@ var _sim_time_s: float = 0.0
 var _sim_ticks: int = 0
 var _sim_accum: float = 0.0
 var _headless_stepping: bool = false
+var _tire_contact_settle_ticks: int = 0
 var _manual_flag_override: int = -1 # -1 = auto, 0 = down, 1 = up
 
 var _manual_lift_target_m: float = RobotRig3D.FORK_CARRY_LIFT_M
@@ -416,6 +417,7 @@ func apply_preset(preset_id: String) -> Dictionary:
 			_active_preset = clean
 			set_exploded_factor(0.0)
 			set_camera_mode("orbit")
+			set_paused(true)
 			set_build_mode(true)
 			set_active_drawer("build")
 		"drive_manually":
@@ -557,6 +559,7 @@ func set_visual_tier(tier: String) -> Dictionary:
 		_asset_library.set_visual_tier(_visual_tier)
 	if arena_builder != null and _world != null and _layout != null:
 		arena_builder.rebuild_arena(_world, _layout, _movable_plush, _physical_exchange)
+		_tire_contact_settle_ticks = 4
 	var surf_y := arena_builder.get_arena_surface_y() if arena_builder != null else ArenaBuilder.ARENA_SURFACE_Y
 	if robot_rig != null and _robot_cfg != null:
 		var pose := robot_rig.get_pose_in()
@@ -564,7 +567,7 @@ func set_visual_tier(tier: String) -> Dictionary:
 		robot_rig.set_exploded_factor(_exploded_factor)
 		robot_rig.set_sizing_box_visible(_sizing_box_visible)
 		if _mission != null:
-			_sync_headless_tires(surf_y)
+			_sync_physical_tires(surf_y)
 	_apply_quality_and_overlay_bindings()
 	if _paused:
 		_apply_pause_physics_state(true)
@@ -866,7 +869,7 @@ func step_headless_ticks(n: int) -> Dictionary:
 		FIXED_DT
 	)
 	robot_rig._sync_mechanism_transforms(true)
-	_sync_headless_tires(surf_y)
+	_sync_physical_tires(surf_y)
 	robot_rig.update_ekf_ghost(_last_mission_out.get("ekf_pose_in", final_pose), _ekf_ghost_visible)
 	_headless_stepping = false
 
@@ -887,10 +890,10 @@ func _teleport_rigid_body(body: RigidBody3D, xf: Transform3D) -> void:
 		PhysicsServer3D.body_set_state(body.get_rid(), PhysicsServer3D.BODY_STATE_ANGULAR_VELOCITY, Vector3.ZERO)
 
 
-func _sync_headless_tires(surf_y: float) -> void:
+func _sync_physical_tires(surf_y: float) -> void:
 	if not _physical_exchange or arena_builder == null or robot_rig == null or _mission == null:
 		return
-	if _mission._red_tire_carried:
+	if _mission._red_tire_carried or not robot_rig.has_pickup():
 		arena_builder.seat_red_tire_on_robot(robot_rig)
 	elif _mission._red_dropped:
 		var red_b := arena_builder.get_red_tire()
@@ -904,6 +907,38 @@ func _sync_headless_tires(surf_y: float) -> void:
 	if _mission._blue_tire_carried and robot_rig.has_pickup():
 		var blue_b := arena_builder.get_blue_tire()
 		_teleport_rigid_body(blue_b, robot_rig.get_tire_pocket_transform())
+
+
+func _refresh_mission_routes_for_layout() -> void:
+	if _mission == null:
+		return
+	_mission._layout = _layout
+	var prev_route := _mission._route_name
+	var prev_done := _mission._route_done
+	var old_frac := 0.0
+	if not prev_route.is_empty() and _mission._routes.has(prev_route):
+		var old_r: MissionController.RoutePath = _mission._routes[prev_route]
+		if not old_r.s.is_empty() and old_r.length > 1e-6:
+			var clamped_i := clampi(_mission._route_index, 0, old_r.s.size() - 1)
+			old_frac = old_r.s[clamped_i] / old_r.length
+	var cur_pose: Vector3 = robot_rig.get_pose_in() if robot_rig != null else _mission._sim_pose_in
+
+	_mission._build_routes()
+	if _mission.controller_mode == "sensed_recovery" and _mission._vmap != null:
+		var seen := _mission._vmap.vehicles()
+		if not seen.is_empty():
+			_mission._rebuild_lap_route(seen)
+
+	if not prev_route.is_empty() and _mission._routes.has(prev_route):
+		_mission._route_name = prev_route
+		var r: MissionController.RoutePath = _mission._routes[prev_route]
+		if not r.pts.is_empty():
+			var est_idx := clampi(int(roundf(old_frac * float(r.pts.size() - 1))), 0, r.pts.size() - 1)
+			var win := maxi(40, int(ceilf(float(r.pts.size()) * 0.25)))
+			var search_start := maxi(0, est_idx - win / 2)
+			_mission._route_index = r.nearest(cur_pose.x, cur_pose.y, search_start, win)
+			_mission._route_done = prev_done
+			_last_mission_out["planned_path_in"] = r.pts
 
 
 # ==============================================================================
@@ -935,8 +970,10 @@ func _step_live_physics_tick(dt: float) -> void:
 		"flag_up": flag_up,
 	}
 
-	# Avoid false red_tire_dropped during initial 2-frame Jolt contact settle at WAIT_START
-	if _sim_ticks >= 3 and not (_mission._phase in ["WAIT_START", "SWITCH_HOLD"]):
+	# Avoid false red_tire_dropped during Jolt contact settle after spawn/arena rebuild
+	if _tire_contact_settle_ticks > 0:
+		_tire_contact_settle_ticks -= 1
+	if _tire_contact_settle_ticks <= 0 and not (_mission._phase in ["WAIT_START", "SWITCH_HOLD"]):
 		state_dict["red_tire_carried"] = bool(snap.get("red_tire_carried", false))
 		state_dict["blue_tire_carried"] = bool(snap.get("blue_tire_carried", false))
 
@@ -981,6 +1018,7 @@ func _rebuild_simulation_state(
 	if rebuild_arena_flag and arena_builder != null:
 		arena_builder.set_start_flag_up(false)
 		arena_builder.rebuild_arena(_world, _layout, _movable_plush, _physical_exchange)
+		_tire_contact_settle_ticks = 4
 
 	if rebuild_robot_flag and robot_rig != null:
 		robot_rig.set_arena_refs(arena_builder)
@@ -1045,12 +1083,16 @@ func _apply_pause_physics_state(paused_flag: bool) -> void:
 			bodies.append(bt)
 
 	if paused_flag:
+		var kept_vels: Dictionary = {}
 		for body in bodies:
 			var bid := body.get_instance_id()
-			if not _saved_body_velocities.has(bid):
-				_saved_body_velocities[bid] = [body.linear_velocity, body.angular_velocity]
+			if _saved_body_velocities.has(bid):
+				kept_vels[bid] = _saved_body_velocities[bid]
+			else:
+				kept_vels[bid] = [body.linear_velocity, body.angular_velocity]
 			body.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
 			body.freeze = true
+		_saved_body_velocities = kept_vels
 	else:
 		for body in bodies:
 			var bid := body.get_instance_id()
@@ -1244,6 +1286,8 @@ func _connect_signals() -> void:
 
 
 func _on_build_layout_changed(_warnings: Array[Dictionary]) -> void:
+	_tire_contact_settle_ticks = 4
+	var surf_y := arena_builder.get_arena_surface_y() if arena_builder != null else ArenaBuilder.ARENA_SURFACE_Y
 	if _sim_time_s < 0.001 and _mission != null:
 		_mission.reset(_world, _robot_cfg, _layout, {
 			"controller_mode": _controller_mode,
@@ -1255,6 +1299,9 @@ func _on_build_layout_changed(_warnings: Array[Dictionary]) -> void:
 			"pose_in": robot_rig.get_pose_in() if robot_rig != null else Vector3(19.479, 39.0, 0.0),
 			"flag_up": false,
 		}, 0.0)
+	elif _mission != null:
+		_refresh_mission_routes_for_layout()
+	_sync_physical_tires(surf_y)
 	_apply_quality_and_overlay_bindings()
 	if _paused:
 		_apply_pause_physics_state(true)
