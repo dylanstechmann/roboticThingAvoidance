@@ -28,6 +28,7 @@ var _sidecar_epoch: int = 0
 var _inflight_sidecar_epoch: int = 0
 var _pending_sidecar_req: Dictionary = {}
 var _pending_reset_before_step: bool = false
+var _worker_bench_id: String = ""
 
 
 func _init() -> void:
@@ -71,6 +72,7 @@ func setup(cfg: RobotConfig = null) -> void:
 	if cfg != null:
 		adapter.update_robot_params(_json_safe(cfg.to_mujoco_params()) as Dictionary)
 	worker_started = false
+	_worker_bench_id = ""
 	_web_worker_failed = false
 	_pending_sidecar_req.clear()
 	_pending_reset_before_step = false
@@ -184,6 +186,7 @@ func open_bench(bench_id: String, cfg: RobotConfig = null) -> Dictionary:
 			var loaded: Variant = mj_obj.loadBench(target_id, xml, spec_json)
 			if _js_call_succeeded(loaded):
 				worker_started = true
+				_worker_bench_id = target_id
 				adapter.worker_started = true
 				adapter.backend_mode = "wasm_worker"
 				_preferred_backend = "wasm_worker"
@@ -231,20 +234,20 @@ func step_bench(cmd: Dictionary = {}, substeps: int = 25, reset_first: bool = fa
 		var mj_obj: Variant = _get_web_mujoco_interface()
 		if _is_web_mujoco_available(mj_obj):
 			var ready_to_step := true
-			if not worker_started:
+			if not worker_started or _worker_bench_id != target_id:
 				var xml := adapter.get_bench_mjcf_xml(target_id)
 				var spec_json := build_bench_worker_spec_json(target_id)
 				var loaded: Variant = mj_obj.loadBench(target_id, xml, spec_json)
 				if _js_call_succeeded(loaded):
 					worker_started = true
+					_worker_bench_id = target_id
 					adapter.worker_started = true
 				else:
 					ready_to_step = false
 			elif reset_first:
 				adapter.reset_bench()
-				mj_obj.resetBench(target_id)
 			if ready_to_step:
-				var stepped: Variant = mj_obj.stepBench(target_id, JSON.stringify(merged_cmd), safe_steps)
+				var stepped: Variant = mj_obj.stepBench(target_id, JSON.stringify(merged_cmd), safe_steps, reset_first)
 				if _js_call_succeeded(stepped):
 					var pending := get_state()
 					pending["ok"] = true
@@ -419,6 +422,7 @@ func _fallback_to_analytical(reason_msg: String) -> void:
 	if adapter == null:
 		return
 	worker_started = false
+	_worker_bench_id = ""
 	adapter.worker_started = false
 	_pending_sidecar_req.clear()
 	_pending_reset_before_step = false

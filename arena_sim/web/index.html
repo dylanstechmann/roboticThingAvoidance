@@ -1,0 +1,865 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#0b111a">
+  <title>Arena Sim — IEEE SoutheastCon 2027</title>
+  <link rel="icon" href="data:,">
+  <style>
+    :root {
+      --bg-deep: #0b111a;
+      --bg-card: #121c29;
+      --border: #2a3e57;
+      --text-main: #edf4fc;
+      --text-muted: #93a6bc;
+      --accent-cyan: #38bdf8;
+      --accent-emerald: #22c55e;
+      --accent-amber: #f59e0b;
+      --accent-red: #ef4444;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body, #canvas {
+      margin: 0;
+      padding: 0;
+      border: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    body {
+      background-color: var(--bg-deep);
+      color: var(--text-main);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+      overflow: hidden;
+      touch-action: none;
+    }
+
+    #canvas {
+      display: block;
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      background-color: var(--bg-deep);
+    }
+
+    #canvas:focus {
+      outline: none;
+    }
+
+    #boot-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1.5rem;
+      background:
+        radial-gradient(circle at 20% 20%, rgba(56, 189, 248, 0.14), transparent 45%),
+        radial-gradient(circle at 80% 75%, rgba(34, 197, 94, 0.10), transparent 50%),
+        var(--bg-deep);
+      transition: opacity 0.25s ease;
+    }
+
+    #boot-overlay.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .boot-card {
+      width: min(540px, 100%);
+      padding: 1.75rem 2rem;
+      background: rgba(18, 28, 41, 0.94);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    }
+
+    .boot-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.5rem;
+    }
+
+    .boot-title {
+      margin: 0;
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+
+    .mode-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.25rem 0.65rem;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      background: rgba(56, 189, 248, 0.15);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      color: var(--accent-cyan);
+    }
+
+    .mode-badge.mt {
+      background: rgba(34, 197, 94, 0.15);
+      border-color: rgba(34, 197, 94, 0.45);
+      color: var(--accent-emerald);
+    }
+
+    .mode-badge.st {
+      background: rgba(245, 158, 11, 0.15);
+      border-color: rgba(245, 158, 11, 0.45);
+      color: var(--accent-amber);
+    }
+
+    .mode-badge.err {
+      background: rgba(239, 68, 68, 0.15);
+      border-color: rgba(239, 68, 68, 0.5);
+      color: #fecaca;
+    }
+
+    .boot-subtitle {
+      margin: 0 0 1.25rem;
+      font-size: 0.9rem;
+      line-height: 1.45;
+      color: var(--text-muted);
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 10px;
+      background: rgba(11, 17, 26, 0.95);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 0.65rem;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 6%;
+      background: linear-gradient(90deg, var(--accent-cyan), var(--accent-emerald));
+      border-radius: 999px;
+      transition: width 0.12s linear;
+    }
+
+    .progress-fill.indeterminate {
+      width: 38%;
+      animation: arena-slide 1.2s ease-in-out infinite;
+    }
+
+    @keyframes arena-slide {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(300%); }
+    }
+
+    #boot-status {
+      font-size: 0.85rem;
+      color: var(--text-muted);
+      min-height: 1.2rem;
+    }
+
+    #boot-error {
+      display: none;
+      margin-top: 1rem;
+      padding: 0.9rem 1rem;
+      border-radius: 8px;
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.5);
+      color: #fecaca;
+      font-size: 0.85rem;
+      line-height: 1.45;
+      white-space: pre-wrap;
+    }
+
+    .boot-footer {
+      margin-top: 1rem;
+      padding-top: 0.75rem;
+      border-top: 1px solid rgba(42, 62, 87, 0.55);
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      line-height: 1.4;
+    }
+
+    #runtime-mode-pill {
+      position: fixed;
+      right: 16px;
+      top: 14px;
+      z-index: 15;
+      pointer-events: none;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      background: rgba(11, 17, 26, 0.82);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: var(--text-muted);
+      opacity: 0;
+      transition: opacity 0.25s ease;
+    }
+
+    #runtime-mode-pill.visible {
+      opacity: 0.92;
+    }
+
+    @media (max-width: 1080px) {
+      #runtime-mode-pill {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas">Your browser does not support HTML5 canvas.</canvas>
+
+  <noscript>
+    <div style="padding: 2rem; color: #fecaca; font-family: sans-serif;">
+      JavaScript and WebGL 2 are required to run Arena Sim.
+    </div>
+  </noscript>
+
+  <div id="boot-overlay" role="status" aria-live="polite">
+    <div class="boot-card">
+      <div class="boot-header">
+        <h1 class="boot-title">Arena Sim</h1>
+        <span id="mode-badge" class="mode-badge">Checking Runtime…</span>
+      </div>
+      <p class="boot-subtitle">
+        IEEE SoutheastCon 2027 Stock Car Race &amp; Soft-Contact Physics Simulator
+        (Godot 4.7.2 + Jolt Physics + Lazy MuJoCo 4.1.0 WASM, WebGL 2).
+      </p>
+      <div class="progress-track">
+        <div id="progress-fill" class="progress-fill indeterminate"></div>
+      </div>
+      <div id="boot-status">Initializing WebAssembly launcher…</div>
+      <div id="boot-error" role="alert"></div>
+      <div class="boot-footer">
+        Personal hobby &amp; learning project (AI-assisted development; not competition-qualified hardware). Zero external network calls.
+      </div>
+    </div>
+  </div>
+
+  <div id="runtime-mode-pill" aria-hidden="true"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      const COI_ATTEMPT_KEY = 'arena_sim_coi_attempted';
+      const FORCE_ST_KEY = 'arena_sim_force_st';
+      const COI_WAIT_TIMEOUT_MS = 2500;
+      let runtimeScriptLoaded = false;
+
+      const overlayEl = document.getElementById('boot-overlay');
+      const badgeEl = document.getElementById('mode-badge');
+      const progressFillEl = document.getElementById('progress-fill');
+      const statusEl = document.getElementById('boot-status');
+      const errorEl = document.getElementById('boot-error');
+      const runtimePillEl = document.getElementById('runtime-mode-pill');
+      const canvasEl = document.getElementById('canvas');
+
+      const ua = navigator.userAgent || '';
+      const iosSafari =
+        /iPad|iPhone|iPod/.test(ua) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+      const params = new URLSearchParams(window.location.search);
+      const forcedModeRaw = (params.get('mode') || '').trim().toLowerCase();
+      const forcedMode = forcedModeRaw === 'st' || forcedModeRaw === 'mt' ? forcedModeRaw : null;
+
+      function detectWebGL2() {
+        try {
+          const probe = document.createElement('canvas');
+          const gl = probe.getContext('webgl2');
+          if (!gl) {
+            return false;
+          }
+          try {
+            const loseExt = gl.getExtension('WEBGL_lose_context');
+            if (loseExt && typeof loseExt.loseContext === 'function') {
+              loseExt.loseContext();
+            }
+          } catch (_) {
+            // Ignore cleanup errors on probe context.
+          }
+          return true;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      const webgl2Available = detectWebGL2();
+
+      const bootState = {
+        mode: null,
+        crossOriginIsolated: Boolean(window.crossOriginIsolated),
+        iosSafari,
+        reloadedOnce: false,
+        webgl2Available,
+        error: null,
+      };
+      window.__ARENA_SIM_BOOT__ = bootState;
+
+      // Strictly lazy-loaded client-side @mujoco/mujoco@4.1.0 WASM Web Worker bridge.
+      // NEVER spawns a Worker during page boot (workerStarted stays false until loadBench/stepBench).
+      let mujocoWorker = null;
+      let mujocoWorkerFailed = false;
+      let activeBenchId = '';
+
+      function safeMujocoCallback(cb) {
+        if (typeof cb !== 'function') {
+          return;
+        }
+        try {
+          const args = Array.prototype.slice.call(arguments, 1);
+          cb.apply(null, args);
+        } catch (_) {
+          // Guard JS -> Godot callbacks so no uncaught page error can escape.
+        }
+      }
+
+      function cloneState(obj) {
+        if (!obj || typeof obj !== 'object') {
+          return null;
+        }
+        try {
+          return structuredClone(obj);
+        } catch (_) {
+          return JSON.parse(JSON.stringify(obj));
+        }
+      }
+
+      const mujocoBridge = {
+        available: Boolean(typeof Worker !== 'undefined' && typeof WebAssembly === 'object'),
+        workerStarted: false,
+        backend: 'analytical_fallback',
+        backendMode: 'analytical_fallback',
+        mujocoVersion: '4.1.0',
+        lastState: null,
+        _onSnapshot: null,
+        _onBackendState: null,
+        _onError: null,
+
+        setCallbacks(onSnapshot, onBackendState, onError) {
+          this._onSnapshot = typeof onSnapshot === 'function' ? onSnapshot : null;
+          this._onBackendState = typeof onBackendState === 'function' ? onBackendState : null;
+          this._onError = typeof onError === 'function' ? onError : null;
+        },
+
+        getLastState() {
+          return cloneState(this.lastState);
+        },
+
+        _handleWorkerFailure(reason) {
+          mujocoWorkerFailed = true;
+          this.workerStarted = false;
+          this.backend = 'analytical_fallback';
+          this.backendMode = 'analytical_fallback';
+          if (mujocoWorker) {
+            try {
+              mujocoWorker.terminate();
+            } catch (_) {
+              // Ignore worker termination errors.
+            }
+            mujocoWorker = null;
+          }
+          safeMujocoCallback(
+            this._onError,
+            String(reason || 'mujoco_wasm_worker_error')
+          );
+        },
+
+        _ensureWorker() {
+          if (!this.available || mujocoWorkerFailed) {
+            return false;
+          }
+          if (mujocoWorker) {
+            return true;
+          }
+          try {
+            const worker = new Worker('./mujoco-worker.js', { type: 'module' });
+            worker.onmessage = (event) => {
+              if (mujocoWorker !== worker) return;
+              const msg = event ? event.data : null;
+              if (!msg || typeof msg !== 'object') return;
+              if (msg.type === 'snapshot' && msg.snapshot && typeof msg.snapshot === 'object') {
+                const mode = String(msg.snapshot.backend || msg.snapshot.backend_mode || 'wasm_worker');
+                this.backend = mode;
+                this.backendMode = mode;
+                if (msg.snapshot.mujoco_version) {
+                  this.mujocoVersion = String(msg.snapshot.mujoco_version);
+                }
+                this.lastState = cloneState(msg.snapshot);
+                safeMujocoCallback(this._onSnapshot, JSON.stringify(msg.snapshot));
+              } else if (msg.type === 'backendState') {
+                const mode = String(msg.backendMode || 'wasm_worker');
+                this.backend = mode;
+                this.backendMode = mode;
+                if (msg.mujocoVersion) {
+                  this.mujocoVersion = String(msg.mujocoVersion);
+                }
+                safeMujocoCallback(
+                  this._onBackendState,
+                  this.backend,
+                  String(msg.statusText || '')
+                );
+              } else if (msg.type === 'error') {
+                this._handleWorkerFailure(msg.message || 'mujoco_worker_error');
+              }
+            };
+            worker.onerror = (event) => {
+              if (mujocoWorker !== worker) return;
+              if (event && typeof event.preventDefault === 'function') {
+                event.preventDefault();
+              }
+              const errMsg =
+                event && event.message ? String(event.message) : 'mujoco_worker_script_error';
+              this._handleWorkerFailure(errMsg);
+            };
+            worker.onmessageerror = () => {
+              if (mujocoWorker !== worker) return;
+              this._handleWorkerFailure('mujoco_worker_message_error');
+            };
+            mujocoWorker = worker;
+            this.workerStarted = true;
+            this.backend = 'wasm_worker';
+            this.backendMode = 'wasm_worker';
+            return true;
+          } catch (err) {
+            const errMsg = err && err.message ? String(err.message) : String(err);
+            this._handleWorkerFailure(errMsg);
+            return false;
+          }
+        },
+
+        loadBench(benchIdOrSpec, xmlText, specJson) {
+          let cleanId = '';
+          let cleanXml = '';
+          let specPayload = '{}';
+
+          if (benchIdOrSpec && typeof benchIdOrSpec === 'object') {
+            cleanId = String(benchIdOrSpec.id || benchIdOrSpec.bench_id || benchIdOrSpec.benchId || '').trim();
+            cleanXml = String(benchIdOrSpec.mjcf_xml || benchIdOrSpec.xmlText || benchIdOrSpec.xml || '');
+            specPayload = JSON.stringify(benchIdOrSpec);
+          } else {
+            cleanId = String(benchIdOrSpec == null ? '' : benchIdOrSpec).trim();
+            cleanXml = String(xmlText == null ? '' : xmlText);
+            if (specJson && typeof specJson === 'object') {
+              specPayload = JSON.stringify(specJson);
+            } else {
+              specPayload = specJson == null ? '{}' : String(specJson);
+            }
+          }
+
+          if (!cleanId || !cleanXml) {
+            return false;
+          }
+          if (!this._ensureWorker()) {
+            return false;
+          }
+          try {
+            activeBenchId = cleanId;
+            mujocoWorker.postMessage({
+              type: 'loadBench',
+              benchId: cleanId,
+              xmlText: cleanXml,
+              specJson: specPayload,
+            });
+            return true;
+          } catch (err) {
+            this._handleWorkerFailure(err && err.message ? err.message : String(err));
+            return false;
+          }
+        },
+
+        stepBench(arg0, arg1, arg2, arg3) {
+          let benchId = activeBenchId;
+          let cmdPayload = {};
+          let substeps = 25;
+          let resetFirst = false;
+
+          const isCmdFirst =
+            (arg0 !== null && typeof arg0 === 'object') ||
+            (typeof arg0 === 'string' && arg0.trim().startsWith('{'));
+
+          if (isCmdFirst) {
+            cmdPayload = arg0;
+            if (arg1 !== undefined && arg1 !== null) {
+              substeps = Number(arg1);
+            }
+            if (arg2 !== undefined) {
+              resetFirst = Boolean(arg2);
+            }
+            if (arg0 && typeof arg0 === 'object' && typeof arg0.bench_id === 'string' && arg0.bench_id.trim()) {
+              benchId = arg0.bench_id.trim();
+            }
+          } else {
+            const candidateId = String(arg0 == null ? '' : arg0).trim();
+            if (candidateId) {
+              benchId = candidateId;
+            }
+            cmdPayload = arg1 !== undefined && arg1 !== null ? arg1 : {};
+            if (arg2 !== undefined && arg2 !== null) {
+              substeps = Number(arg2);
+            }
+            if (arg3 !== undefined) {
+              resetFirst = Boolean(arg3);
+            }
+          }
+
+          if (!benchId) {
+            return false;
+          }
+          if (!this._ensureWorker()) {
+            return false;
+          }
+          try {
+            mujocoWorker.postMessage({
+              type: 'stepBench',
+              benchId,
+              cmd: typeof cmdPayload === 'object' ? cmdPayload : undefined,
+              cmdJson: typeof cmdPayload === 'string' ? cmdPayload : undefined,
+              substeps: Number.isFinite(substeps) ? substeps : 25,
+              resetFirst,
+            });
+            return true;
+          } catch (err) {
+            this._handleWorkerFailure(err && err.message ? err.message : String(err));
+            return false;
+          }
+        },
+
+        resetBench(benchId) {
+          const cleanId = String(benchId == null ? activeBenchId : benchId).trim();
+          if (!mujocoWorker || mujocoWorkerFailed) {
+            return Boolean(this.available && !mujocoWorkerFailed);
+          }
+          try {
+            mujocoWorker.postMessage({
+              type: 'resetBench',
+              benchId: cleanId,
+            });
+            return true;
+          } catch (err) {
+            this._handleWorkerFailure(err && err.message ? err.message : String(err));
+            return false;
+          }
+        },
+
+        dispose() {
+          if (mujocoWorker) {
+            try {
+              mujocoWorker.postMessage({ type: 'dispose' });
+            } catch (_) {
+              // Ignore dispose post errors.
+            }
+            try {
+              mujocoWorker.terminate();
+            } catch (_) {
+              // Ignore worker termination errors.
+            }
+            mujocoWorker = null;
+          }
+          mujocoWorkerFailed = false;
+          activeBenchId = '';
+          this.workerStarted = false;
+          this.backend = 'analytical_fallback';
+          this.backendMode = 'analytical_fallback';
+          this.lastState = null;
+        },
+      };
+      window.__ARENA_SIM_MUJOCO__ = mujocoBridge;
+
+      window.addEventListener('pagehide', () => {
+        mujocoBridge.dispose();
+      });
+
+      function safeGetSession(key) {
+        try {
+          return window.sessionStorage.getItem(key);
+        } catch (_) {
+          return null;
+        }
+      }
+
+      function safeSetSession(key, value) {
+        try {
+          window.sessionStorage.setItem(key, value);
+          return window.sessionStorage.getItem(key) === value;
+        } catch (_) {
+          // Storage blocked or unwritable in hardened privacy modes.
+          return false;
+        }
+      }
+
+      function setModeBadge(mode, labelText) {
+        badgeEl.textContent = labelText;
+        badgeEl.classList.remove('mt', 'st', 'err');
+        if (mode === 'mt' || mode === 'st' || mode === 'err') {
+          badgeEl.classList.add(mode);
+        }
+        runtimePillEl.textContent = labelText;
+      }
+
+      function setStatus(text) {
+        statusEl.textContent = text;
+      }
+
+      function setProgress(current, total) {
+        if (current > 0 && total > 0) {
+          progressFillEl.classList.remove('indeterminate');
+          const pct = Math.max(2, Math.min(100, Math.round((current / total) * 100)));
+          progressFillEl.style.width = pct + '%';
+          const mbCur = (current / (1024 * 1024)).toFixed(1);
+          const mbTot = (total / (1024 * 1024)).toFixed(1);
+          setStatus('Streaming WebAssembly & arena assets (' + mbCur + ' / ' + mbTot + ' MB)…');
+        } else {
+          progressFillEl.classList.add('indeterminate');
+        }
+      }
+
+      function showFatalError(message, fallbackHref) {
+        bootState.error = String(message);
+        setModeBadge('err', 'Launch Blocked');
+        progressFillEl.classList.remove('indeterminate');
+        progressFillEl.style.width = '100%';
+        progressFillEl.style.background = 'var(--accent-red)';
+        errorEl.replaceChildren(document.createTextNode(String(message)));
+        if (fallbackHref) {
+          errorEl.appendChild(document.createElement('br'));
+          errorEl.appendChild(document.createElement('br'));
+          const link = document.createElement('a');
+          link.href = fallbackHref;
+          link.textContent = 'Launch Single-Threaded Fallback (?mode=st)';
+          link.style.color = '#38bdf8';
+          link.style.fontWeight = '600';
+          errorEl.appendChild(link);
+        }
+        errorEl.style.display = 'block';
+        setStatus('Launch halted.');
+      }
+
+      function loadScript(src) {
+        return new Promise((resolve, reject) => {
+          const script = document.createElement('script');
+          script.src = src;
+          script.async = false;
+          script.onload = () => resolve();
+          script.onerror = () => reject(new Error('Failed to load runtime script: ' + src));
+          document.head.appendChild(script);
+        });
+      }
+
+      async function fetchManifest() {
+        try {
+          const resp = await fetch('./build-manifest.json', { cache: 'no-cache' });
+          if (resp.ok) {
+            return await resp.json();
+          }
+        } catch (_) {
+          // Optional manifest — fall back cleanly when absent.
+        }
+        return null;
+      }
+
+      async function tryRegisterCoiServiceWorker() {
+        if (!('serviceWorker' in navigator) || !window.isSecureContext) {
+          return false;
+        }
+        try {
+          const reg = await navigator.serviceWorker.register('./coi-serviceworker.js', {
+            scope: './',
+          });
+          if (navigator.serviceWorker.controller) {
+            return true;
+          }
+          const ready = await Promise.race([
+            new Promise((resolve) => {
+              let settled = false;
+              const finish = (val) => {
+                if (!settled) {
+                  settled = true;
+                  navigator.serviceWorker.removeEventListener('controllerchange', onController);
+                  resolve(val);
+                }
+              };
+              const onController = () => finish(true);
+              navigator.serviceWorker.addEventListener('controllerchange', onController);
+              navigator.serviceWorker.ready
+                .then((activeReg) => {
+                  if (navigator.serviceWorker.controller || (activeReg && activeReg.active)) {
+                    setTimeout(() => finish(true), 60);
+                  }
+                })
+                .catch(() => finish(false));
+            }),
+            new Promise((resolve) => setTimeout(() => resolve(false), COI_WAIT_TIMEOUT_MS)),
+          ]);
+          return Boolean(ready || navigator.serviceWorker.controller || reg.active);
+        } catch (_) {
+          return false;
+        }
+      }
+
+      async function bootGodotMode(mode, labelText) {
+        if (runtimeScriptLoaded) {
+          throw new Error('Godot runtime script already loaded in this document; reload required to switch modes.');
+        }
+
+        bootState.mode = mode;
+        bootState.crossOriginIsolated = Boolean(window.crossOriginIsolated);
+        setModeBadge(mode, labelText);
+        setStatus('Loading Godot 4.7.2 (' + labelText + ')…');
+
+        const manifest = await fetchManifest();
+        const fileSizes =
+          manifest && manifest[mode] && manifest[mode].fileSizes
+            ? manifest[mode].fileSizes
+            : {};
+
+        runtimeScriptLoaded = true;
+        await loadScript('./' + mode + '/index.js');
+
+        if (typeof window.Engine !== 'function') {
+          throw new Error('Godot Web Engine constructor did not load from ./' + mode + '/index.js');
+        }
+
+        const threadsEnabled = mode === 'mt';
+        const missing = window.Engine.getMissingFeatures({ threads: threadsEnabled });
+        if (missing.length > 0) {
+          if (mode === 'mt' && forcedMode !== 'st') {
+            bootState.reloadedOnce = true;
+            if (safeGetSession(FORCE_ST_KEY) !== '1' && safeSetSession(FORCE_ST_KEY, '1')) {
+              const fallbackUrl = new URL(window.location.href);
+              fallbackUrl.searchParams.set('mode', 'st');
+              window.location.replace(fallbackUrl.toString());
+              return;
+            }
+            showFatalError(
+              'Multi-Threaded WASM features unavailable:\n- ' + missing.join('\n- '),
+              './?mode=st'
+            );
+            return;
+          }
+          throw new Error(
+            'Missing required browser features for ' + labelText + ':\n- ' + missing.join('\n- ')
+          );
+        }
+
+        const engine = new window.Engine({
+          args: [],
+          canvas: canvasEl,
+          canvasResizePolicy: 2,
+          emscriptenPoolSize: 8,
+          ensureCrossOriginIsolationHeaders: false,
+          executable: './' + mode + '/index',
+          experimentalVK: false,
+          fileSizes,
+          focusCanvas: true,
+          gdextensionLibs: [],
+          godotPoolSize: 4,
+        });
+
+        await engine.startGame({
+          onProgress: setProgress,
+        });
+
+        overlayEl.classList.add('hidden');
+        setTimeout(() => {
+          if (overlayEl.parentNode) {
+            overlayEl.remove();
+          }
+        }, 300);
+        runtimePillEl.classList.add('visible');
+      }
+
+      async function main() {
+        if (typeof WebAssembly !== 'object') {
+          showFatalError(
+            'WebAssembly is not available in this browser context.\n' +
+              'Use a modern WebAssembly-capable browser or download the native desktop build.'
+          );
+          return;
+        }
+
+        if (!webgl2Available) {
+          showFatalError(
+            'WebGL 2 is unavailable in this browser context.\n' +
+              'Enable hardware acceleration / WebGL 2 in browser settings, or run the native Linux/Windows/macOS build.'
+          );
+          return;
+        }
+
+        const canRunMT =
+          Boolean(window.isSecureContext) &&
+          Boolean(window.crossOriginIsolated) &&
+          typeof SharedArrayBuffer !== 'undefined' &&
+          typeof Atomics !== 'undefined';
+
+        const alreadyAttempted = safeGetSession(COI_ATTEMPT_KEY) === '1';
+        const forcedFallbackST = safeGetSession(FORCE_ST_KEY) === '1';
+        bootState.reloadedOnce = alreadyAttempted || forcedFallbackST;
+
+        // 1. iOS / iPadOS Safari OR explicit ?mode=st OR prior MT fallback:
+        //    Never enter a Service Worker reload loop — boot Single-Threaded WASM-SIMD immediately.
+        if (forcedMode === 'st' || iosSafari || (forcedFallbackST && forcedMode !== 'mt')) {
+          const label = iosSafari
+            ? 'Single-Threaded WASM-SIMD (iOS)'
+            : forcedFallbackST
+              ? 'Single-Threaded Fallback'
+              : 'Single-Threaded WASM-SIMD';
+          await bootGodotMode('st', label);
+          return;
+        }
+
+        // 2. Cross-Origin Isolated desktop browser with SharedArrayBuffer + Atomics: boot Multi-Threaded WASM.
+        if (canRunMT) {
+          await bootGodotMode('mt', 'Multi-Threaded WASM');
+          return;
+        }
+
+        // 3. Static hosting on desktop browser: attempt COI Service Worker ONCE (1-reload guard).
+        //    Only register & reload when sessionStorage persists the guard flag; if storage is blocked
+        //    or unwritable, boot ST immediately so an infinite reload loop is impossible.
+        if (!alreadyAttempted && 'serviceWorker' in navigator && window.isSecureContext) {
+          if (safeSetSession(COI_ATTEMPT_KEY, '1')) {
+            setModeBadge('mt', 'Enabling Cross-Origin Isolation…');
+            setStatus('Activating local Cross-Origin Isolation Service Worker (one-time reload)…');
+            const activated = await tryRegisterCoiServiceWorker();
+            if (activated) {
+              bootState.reloadedOnce = true;
+              window.location.reload();
+              return;
+            }
+          }
+          await bootGodotMode('st', 'Single-Threaded Fallback');
+          return;
+        }
+
+        // 4. 1-Reload Guard already tripped (or SW unavailable / insecure context): boot ST immediately.
+        await bootGodotMode('st', 'Single-Threaded Fallback');
+      }
+
+      main().catch((err) => {
+        const msg = err && err.message ? err.message : String(err);
+        showFatalError(msg);
+      });
+    })();
+  </script>
+</body>
+</html>
