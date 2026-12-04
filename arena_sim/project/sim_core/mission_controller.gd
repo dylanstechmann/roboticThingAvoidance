@@ -21,7 +21,7 @@ const POLICY_WEIGHT_COUNT := 38
 const RL_POLICY_SCHEMA := "rl-policy/1"
 const MIN_DRIVE_CMD := 0.12
 const STALL_WINDOW_S := 1.5
-const STALL_MIN_PROGRESS_IN := 0.75
+const STALL_MIN_PROGRESS_IN := 1.25
 const STALL_MIN_TURN_RAD := 0.35
 const RECOVERY_REVERSE_S := 0.7
 const RECOVERY_REAIM_MAX_S := 1.0
@@ -29,6 +29,8 @@ const STALL_SPOT_RADIUS_IN := 6.0
 const MAX_RECOVERIES_PER_SPOT := 6
 const TIPPED_TILT_DEG := 45.0
 const TIPPED_HOLD_S := 0.25
+const EXCHANGE_TILT_ABORT_DEG := 8.0
+const BLUE_BACKOFF_S := 0.6
 const DRIVE_PHASES: Array[String] = ["ENTER", "LAP", "TO_PIT", "EXIT_PIT", "PARK"]
 
 const PHASE_ORDER: Array[String] = [
@@ -180,6 +182,7 @@ var _was_on_straight_white: bool = false
 
 var _exchange_started_s: float = -1.0
 var _exchange_attempt: int = 0
+var _align_retries: int = 0
 var _exchange_result: String = ""
 var _exchange_success_sim: bool = true
 var _exchange_subphase: String = "none"
@@ -338,6 +341,7 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 
 	_exchange_started_s = -1.0
 	_exchange_attempt = 0
+	_align_retries = 0
 	_exchange_result = ""
 	_exchange_subphase = "none"
 	_subphase_t = 0.0
@@ -982,23 +986,29 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 		elif side == "high":
 			high_obs.append(obs)
 
+	var r_east := R_TURN
+	var r_west := R_TURN
+	if contact_aware_lanes:
+		r_east = _choose_arc_radius(Vector2(80.0, 24.0), true, obs_list, robot_w)
+		r_west = _choose_arc_radius(Vector2(44.0, 24.0), false, obs_list, robot_w)
+
 	var loop_pts := PackedVector2Array([GATE])
 	if direction == "cw":
 		var high_spans := _build_spans("high", high_obs, 44.0, 80.0, robot_w)
 		var low_spans := _build_spans("low", low_obs, 80.0, 44.0, robot_w)
-		loop_pts.append_array(_arc_pts(Vector2(44.0, 24.0), PI, 0.5 * PI))
+		loop_pts.append_array(_arc_pts_r(Vector2(44.0, 24.0), PI, 0.5 * PI, r_west))
 		loop_pts.append_array(_profile_straight(44.0, 80.0, HIGH_LANE, high_spans, HIGH_LANE))
-		loop_pts.append_array(_arc_pts(Vector2(80.0, 24.0), 0.5 * PI, -0.5 * PI))
+		loop_pts.append_array(_arc_pts_r(Vector2(80.0, 24.0), 0.5 * PI, -0.5 * PI, r_east))
 		loop_pts.append_array(_profile_straight(80.0, 44.0, LOW_LANE, low_spans, LOW_LANE))
-		loop_pts.append_array(_arc_pts(Vector2(44.0, 24.0), 1.5 * PI, PI))
+		loop_pts.append_array(_arc_pts_r(Vector2(44.0, 24.0), 1.5 * PI, PI, r_west))
 	else:
 		var low_spans := _build_spans("low", low_obs, 44.0, 80.0, robot_w)
 		var high_spans := _build_spans("high", high_obs, 80.0, 44.0, robot_w)
-		loop_pts.append_array(_arc_pts(Vector2(44.0, 24.0), PI, 1.5 * PI))
+		loop_pts.append_array(_arc_pts_r(Vector2(44.0, 24.0), PI, 1.5 * PI, r_west))
 		loop_pts.append_array(_profile_straight(44.0, 80.0, LOW_LANE, low_spans, LOW_LANE))
-		loop_pts.append_array(_arc_pts(Vector2(80.0, 24.0), -0.5 * PI, 0.5 * PI))
+		loop_pts.append_array(_arc_pts_r(Vector2(80.0, 24.0), -0.5 * PI, 0.5 * PI, r_east))
 		loop_pts.append_array(_profile_straight(80.0, 44.0, HIGH_LANE, high_spans, HIGH_LANE))
-		loop_pts.append_array(_arc_pts(Vector2(44.0, 24.0), 0.5 * PI, PI))
+		loop_pts.append_array(_arc_pts_r(Vector2(44.0, 24.0), 0.5 * PI, PI, r_west))
 
 	_routes["LAP"] = RoutePath.new(loop_pts)
 	_lap_length_in = (_routes["LAP"] as RoutePath).length
@@ -1235,6 +1245,65 @@ static func _arc_pts(center: Vector2, a0: float, a1: float) -> PackedVector2Arra
 	return out
 
 
+static func _arc_pts_r(center: Vector2, a0: float, a1: float, radius: float) -> PackedVector2Array:
+	var n := maxi(2, int(absf(a1 - a0) * radius / ROUTE_STEP))
+	var out := PackedVector2Array()
+	for k in range(1, n + 1):
+		var a := a0 + (a1 - a0) * float(k) / float(n)
+		out.append(Vector2(center.x + radius * cos(a), center.y + radius * sin(a)))
+	return out
+
+
+static func _choose_arc_radius(center: Vector2, east: bool, obs_list: Array, robot_w: float) -> float:
+	var candidates: Array[float] = [7.5, 6.0, 8.75]
+	if not east:
+		candidates = [7.5, 6.0]
+	var h := 0.5 * robot_w + CORRIDOR_MARGIN_IN
+	var zone_intervals: Array[Vector2] = []
+	for obs in obs_list:
+		var poly := SensorSuite.obstacle_to_polygon(obs)
+		if poly.size() < 3:
+			continue
+		var in_zone := false
+		for p in poly:
+			if (p.x > center.x) if east else (p.x < center.x):
+				in_zone = true
+				break
+		if not in_zone:
+			continue
+		var samples: Array[Vector2] = []
+		var c_sum := Vector2.ZERO
+		var n := poly.size()
+		for i in range(n):
+			var vi := poly[i]
+			var vj := poly[(i + 1) % n]
+			samples.append(vi)
+			samples.append(0.5 * (vi + vj))
+			c_sum += vi
+		samples.append(c_sum / float(n))
+		var dmin := INF
+		var dmax := -INF
+		for sp in samples:
+			if (sp.x > center.x) if east else (sp.x < center.x):
+				var d := sp.distance_to(center)
+				dmin = minf(dmin, d)
+				dmax = maxf(dmax, d)
+		if dmin <= dmax:
+			zone_intervals.append(Vector2(dmin, dmax))
+	if zone_intervals.is_empty():
+		return R_TURN
+	var best_r := candidates[0]
+	var best_cost := INF
+	for cand_r in candidates:
+		var cost := 0.0
+		for iv in zone_intervals:
+			cost += maxf(0.0, minf(cand_r + h, iv.y) - maxf(cand_r - h, iv.x))
+		if cost < best_cost:
+			best_cost = cost
+			best_r = cand_r
+	return best_r
+
+
 func _set_route_for_phase(p: String) -> void:
 	var mapping := {
 		"ENTER": "ENTER",
@@ -1420,6 +1489,7 @@ func _update_supervisor_and_exchange(
 				_phase = "EXIT_PIT"
 			else:
 				_exchange_attempt = 1
+				_align_retries = 0
 				_exchange_started_s = _t
 				_exchange_subphase = "lower_lift" if physical_exchange else "timed_wait"
 				_subphase_t = 0.0
@@ -1440,11 +1510,19 @@ func _update_supervisor_and_exchange(
 		var box := _world.get_pit_box(_resolved_box) if _world != null else {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0}
 		var robot_poly := _get_robot_footprint(pose_in)
 		var overlap := SensorSuite.overlap_fraction(robot_poly, box)
-		if _route_done or bool(state.get("in_assigned_box", false)):
-			_parked = (overlap >= 0.75) or bool(state.get("in_assigned_box", false))
-			if _parked:
+		if pit_align_entry:
+			var cg_park := _pit_corner_and_goal()
+			var g_park: Vector2 = cg_park[1]
+			if overlap >= 0.75 and Vector2(pose_in.x, pose_in.y).distance_to(g_park) < 3.0:
+				_parked = true
 				_events["parked"] = _t
 				_phase = "DONE"
+		if _phase == "PARK":
+			if _route_done or bool(state.get("in_assigned_box", false)):
+				_parked = (overlap >= 0.75) or bool(state.get("in_assigned_box", false))
+				if _parked:
+					_events["parked"] = _t
+					_phase = "DONE"
 
 	if _phase != prev_phase or _route_name.is_empty():
 		_set_route_for_phase(_phase)
@@ -1460,6 +1538,7 @@ func _step_exchange_machine(state: Dictionary, pose_in: Vector3, lift_m: float, 
 		return
 
 	_subphase_t += dt
+	var live_tire := state.has("blue_tire_in_intake")
 	var box := _world.get_pit_box(_resolved_box) if _world != null else {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0, "center_in": Vector2(7.0, 9.0)}
 	var box_c: Vector2 = box.get("center_in", Vector2(7.0, 9.0))
 	var blue_target: Vector2 = state.get("blue_tire_pos_in", Vector2(float(box["x0"]) + 4.5, box_c.y - 2.0))
@@ -1487,15 +1566,44 @@ func _step_exchange_machine(state: Dictionary, pose_in: Vector3, lift_m: float, 
 	elif _exchange_subphase == "align_blue":
 		var dist_to_blue := Vector2(pose_in.x, pose_in.y).distance_to(blue_target)
 		var in_intake := bool(state.get("blue_tire_in_intake", false))
-		if in_intake or dist_to_blue <= 2.2 or _subphase_t >= 2.5:
-			_exchange_subphase = "close_gate"
+		if live_tire:
+			if in_intake:
+				_exchange_subphase = "close_gate"
+				_subphase_t = 0.0
+			elif _subphase_t >= 2.5:
+				if _align_retries < 2:
+					_align_retries += 1
+					_exchange_subphase = "back_off_blue"
+				else:
+					_exchange_result = "bailed out"
+					_exchange_subphase = "back_off_blue_bail"
+				_subphase_t = 0.0
+		else:
+			if in_intake or dist_to_blue <= 2.2 or _subphase_t >= 2.5:
+				_exchange_subphase = "close_gate"
+				_subphase_t = 0.0
+	elif _exchange_subphase == "back_off_blue":
+		if _subphase_t >= BLUE_BACKOFF_S:
+			_exchange_subphase = "align_blue"
 			_subphase_t = 0.0
+	elif _exchange_subphase == "back_off_blue_bail":
+		if _subphase_t >= BLUE_BACKOFF_S:
+			_exchange_subphase = "bailed_out"
+			_phase = "EXIT_PIT"
 	elif _exchange_subphase == "close_gate":
-		if gate_open <= 0.10 or _subphase_t >= 0.45:
+		if live_tire and float(state.get("tilt_deg", 0.0)) > EXCHANGE_TILT_ABORT_DEG:
+			_exchange_result = "bailed out"
+			_exchange_subphase = "back_off_blue_bail"
+			_subphase_t = 0.0
+		elif gate_open <= 0.10 or _subphase_t >= 0.45:
 			_exchange_subphase = "lift_blue"
 			_subphase_t = 0.0
 	elif _exchange_subphase == "lift_blue":
-		if lift_m >= 0.035 or _subphase_t >= 0.50:
+		if live_tire and float(state.get("tilt_deg", 0.0)) > EXCHANGE_TILT_ABORT_DEG:
+			_exchange_result = "bailed out"
+			_exchange_subphase = "back_off_blue_bail"
+			_subphase_t = 0.0
+		elif lift_m >= 0.035 or _subphase_t >= 0.50:
 			var acquired := bool(state.get("blue_tire_carried", _exchange_success_sim))
 			if acquired:
 				_blue_acquired = true
@@ -1875,6 +1983,8 @@ func _exchange_subphase_command(state: Dictionary, pose_in: Vector3) -> Dictiona
 		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.0, "gate_target_open": 1.0}
 	if _exchange_subphase == "back_off_red":
 		return {"v_cmd": -0.35, "w_cmd": 0.0, "lift_target_m": 0.0, "gate_target_open": 1.0}
+	if _exchange_subphase == "back_off_blue" or _exchange_subphase == "back_off_blue_bail":
+		return {"v_cmd": -0.30, "w_cmd": 0.0, "lift_target_m": 0.0, "gate_target_open": 1.0}
 	if _exchange_subphase == "align_blue":
 		var ang := SensorSuite.wrap_angle(atan2(blue_target.y - pose_in.y, blue_target.x - pose_in.x) - pose_in.z)
 		var v_cmd := 0.0 if absf(ang) > 0.35 else 0.30

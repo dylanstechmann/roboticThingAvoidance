@@ -11,6 +11,9 @@ func run(t: TestHarness) -> void:
 	_test_stall_watchdog_and_recovery(t)
 	_test_pit_entry_alignment(t)
 	_test_tipped_fail_fast(t)
+	_test_park_acceptance_near_goal(t)
+	_test_exchange_live_align_timeout_and_tilt_abort(t)
+	_test_choose_arc_radius(t)
 
 
 func _assert_all_finite_array(t: TestHarness, arr: Array, label: String) -> void:
@@ -966,3 +969,214 @@ func _test_tipped_fail_fast(t: TestHarness) -> void:
 			"sim_time_s": sim_t,
 		}, dt)
 	t.assert_ne(str(out_brief.get("phase", "")), "STOPPED", "brief 90 deg tilt (< 0.25 s) does not stop yet")
+
+
+func _test_park_acceptance_near_goal(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100)
+	var cfg := RobotConfig.default_config(catalog)
+	if world == null or cfg == null:
+		return
+	var layout := ArenaLayoutModel.from_world(world)
+	var dt := 1.0 / 120.0
+
+	var mc := MissionController.new()
+	mc.reset(world, cfg, layout, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc._resolved_box = 3
+	mc._box_source = "tag"
+	mc._phase = "PARK"
+	mc._set_route_for_phase("PARK")
+	var cg := mc._pit_corner_and_goal()
+	var g_pt: Vector2 = cg[1]
+
+	var near_pose := Vector3(g_pt.x + 1.45, g_pt.y + 1.2, -2.64)
+	var out_near := mc.step({
+		"pose_in": near_pose,
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"sim_time_s": 70.0,
+	}, dt)
+	t.assert_eq(str(out_near.get("phase", "")), "DONE", "near-goal Box 3 park pose with >= 75%% overlap completes to DONE")
+	t.assert_true(mc._parked, "near-goal Box 3 park sets _parked = true")
+
+	var mc_far := MissionController.new()
+	mc_far.reset(world, cfg, layout, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc_far._resolved_box = 3
+	mc_far._box_source = "tag"
+	mc_far._phase = "PARK"
+	mc_far._set_route_for_phase("PARK")
+	var out_far := mc_far.step({
+		"pose_in": Vector3(g_pt.x + 6.0, g_pt.y, PI),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"sim_time_s": 70.0,
+	}, dt)
+	t.assert_ne(str(out_far.get("phase", "")), "DONE", "pose 6 in from Box 3 goal does not complete PARK")
+
+	var mc_nopit := MissionController.new()
+	mc_nopit.reset(world, cfg, layout, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": false,
+		"catalog": catalog,
+	})
+	mc_nopit._resolved_box = 3
+	mc_nopit._box_source = "tag"
+	mc_nopit._phase = "PARK"
+	mc_nopit._set_route_for_phase("PARK")
+	var out_nopit := mc_nopit.step({
+		"pose_in": near_pose,
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"sim_time_s": 70.0,
+	}, dt)
+	t.assert_ne(str(out_nopit.get("phase", "")), "DONE", "controller without pit_align_entry does not auto-complete PARK before _route_done")
+
+
+func _test_exchange_live_align_timeout_and_tilt_abort(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100)
+	var cfg := RobotConfig.default_config(catalog)
+	if world == null or cfg == null:
+		return
+	var layout := ArenaLayoutModel.from_world(world)
+	var dt := 1.0 / 120.0
+
+	var mc := MissionController.new()
+	mc.reset(world, cfg, layout, {
+		"controller_mode": "classical",
+		"physical_exchange": true,
+		"catalog": catalog,
+	})
+	mc._phase = "EXCHANGE"
+	mc._exchange_subphase = "align_blue"
+	mc._exchange_started_s = 0.0
+	mc._subphase_t = 0.0
+	mc._align_retries = 0
+
+	var fixed_pose := Vector3(10.0, 9.0, PI)
+	var blue_pos := Vector2(5.0, 9.0)
+	var sim_t := 0.0
+	var saw_close_gate := false
+	var out_26 := {}
+	for _i in range(312):
+		sim_t += dt
+		out_26 = mc.step({
+			"pose_in": fixed_pose,
+			"v_in_s": 0.0,
+			"w_rad_s": 0.0,
+			"blue_tire_in_intake": false,
+			"blue_tire_pos_in": blue_pos,
+			"tilt_deg": 0.0,
+			"sim_time_s": sim_t,
+		}, dt)
+		if str(out_26.get("exchange_subphase", "")) == "close_gate":
+			saw_close_gate = true
+	t.assert_eq(str(out_26.get("exchange_subphase", "")), "back_off_blue", "live align_blue timeout backs off instead of closing gate")
+	t.assert_lt(float(out_26.get("v_cmd", 0.0)), 0.0, "back_off_blue commands negative v_cmd")
+	t.assert_near(float(out_26.get("gate_target_open", 0.0)), 1.0, 1e-6, "back_off_blue keeps gate open (1.0)")
+
+	var saw_bail := false
+	var out_bail := {}
+	for _j in range(1200):
+		sim_t += dt
+		out_bail = mc.step({
+			"pose_in": fixed_pose,
+			"v_in_s": 0.0,
+			"w_rad_s": 0.0,
+			"blue_tire_in_intake": false,
+			"blue_tire_pos_in": blue_pos,
+			"tilt_deg": 0.0,
+			"sim_time_s": sim_t,
+		}, dt)
+		var sub := str(out_bail.get("exchange_subphase", ""))
+		if sub == "close_gate":
+			saw_close_gate = true
+		if sub == "back_off_blue_bail":
+			saw_bail = true
+		if str(out_bail.get("phase", "")) == "EXIT_PIT":
+			break
+	t.assert_true(saw_bail, "third live align_blue timeout enters back_off_blue_bail")
+	t.assert_eq(str(out_bail.get("phase", "")), "EXIT_PIT", "back_off_blue_bail transitions to EXIT_PIT")
+	t.assert_eq(mc._exchange_result, "bailed out", "exhausted align_blue retries record bailed out")
+	t.assert_false(saw_close_gate, "live align_blue timeouts never enter close_gate")
+
+	# blue_tire_in_intake == true during align_blue enters close_gate
+	var mc_in := MissionController.new()
+	mc_in.reset(world, cfg, layout, {"controller_mode": "classical", "physical_exchange": true, "catalog": catalog})
+	mc_in._phase = "EXCHANGE"
+	mc_in._exchange_subphase = "align_blue"
+	mc_in._exchange_started_s = 0.0
+	mc_in._subphase_t = 0.0
+	var out_in := mc_in.step({
+		"pose_in": fixed_pose,
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"blue_tire_in_intake": true,
+		"blue_tire_pos_in": blue_pos,
+		"tilt_deg": 0.0,
+		"sim_time_s": dt,
+	}, dt)
+	t.assert_eq(str(out_in.get("exchange_subphase", "")), "close_gate", "blue_tire_in_intake=true enters close_gate")
+
+	# lift_blue with tilt_deg = 15.0 (live) aborts to back_off_blue_bail
+	var mc_tilt := MissionController.new()
+	mc_tilt.reset(world, cfg, layout, {"controller_mode": "classical", "physical_exchange": true, "catalog": catalog})
+	mc_tilt._phase = "EXCHANGE"
+	mc_tilt._exchange_subphase = "lift_blue"
+	mc_tilt._exchange_started_s = 0.0
+	mc_tilt._subphase_t = 0.0
+	var out_tilt := mc_tilt.step({
+		"pose_in": fixed_pose,
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"blue_tire_in_intake": true,
+		"tilt_deg": 15.0,
+		"sim_time_s": dt,
+	}, dt)
+	t.assert_eq(str(out_tilt.get("exchange_subphase", "")), "back_off_blue_bail", "lift_blue with tilt_deg=15.0 aborts to back_off_blue_bail")
+
+
+func _test_choose_arc_radius(t: TestHarness) -> void:
+	t.assert_near(MissionController._choose_arc_radius(Vector2(80.0, 24.0), true, [], 10.0), 7.5, 1e-6, "empty east arc returns 7.5")
+	t.assert_near(MissionController._choose_arc_radius(Vector2(44.0, 24.0), false, [], 10.0), 7.5, 1e-6, "empty west arc returns 7.5")
+
+	var east_plush := [{
+		"id": "p",
+		"kind": "plush_guide",
+		"cx_in": 90.9,
+		"cy_in": 12.35,
+		"yaw_rad": 0.0,
+		"length_in": 8.55,
+		"width_in": 8.2,
+	}]
+	t.assert_near(
+		MissionController._choose_arc_radius(Vector2(80.0, 24.0), true, east_plush, 10.0),
+		6.0,
+		1e-6,
+		"east arc with plush at (90.9, 12.35) selects inner radius 6.0"
+	)
+
+	var pts_ref := MissionController._arc_pts(Vector2(80.0, 24.0), -0.5 * PI, 0.5 * PI)
+	var pts_r := MissionController._arc_pts_r(Vector2(80.0, 24.0), -0.5 * PI, 0.5 * PI, 7.5)
+	t.assert_eq(pts_r.size(), pts_ref.size(), "_arc_pts_r at 7.5 matches _arc_pts point count")
+	var all_equal := (pts_r.size() == pts_ref.size())
+	for i in range(mini(pts_r.size(), pts_ref.size())):
+		if pts_r[i].distance_to(pts_ref[i]) > 1e-9:
+			all_equal = false
+			break
+	t.assert_true(all_equal, "_arc_pts_r at 7.5 matches _arc_pts point by point")
