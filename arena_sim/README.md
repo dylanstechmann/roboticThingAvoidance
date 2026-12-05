@@ -51,7 +51,7 @@ Additional live toggles in **World & Run**:
 - **Obstacle Scale:** `Single Plush Car (~5.0 × 4.2 in, GM2 photo est.)`, `Build Guide p.11 Literal (8.55 × 8.2 in, 4-pack box)`, or `World Catalog Default`.
 - **Center Divider & Outer Walls:** `cad_1x1` (`1.00 × 1.00 in`), `v3_1x2_on_edge_actual` (`0.75 × 1.50 in`), `v3_1x2_flat_actual` (`1.50 × 0.75 in`); `1.00 in` CAD nominal vs `0.75 in` actual `1×4` lumber outer walls.
 - **Controllers:** `Classical Planner`, `Sensed Recovery (ToF + Cam)` (4-state EKF + online `VehicleMap` with ToF ray-clearing & occlusion filtering), `RL CEM (Single Plush 3D-Safe, Synthetic)` (`res://data/rl_single_plush_cem.json`), legacy catalog policies (`rl_v2_policy`, `rl_v3_primary_policy`), `Custom rl-policy/1`, and `Manual Teleop`.
-- **Tire Exchange, Plush Physics & Seeds:** Physical Jolt exchange vs `8.0 s` Timed Parity; movable `0.20 kg` plush vs rigid blockers; `0..3` training seeds, `100..119` evaluation seeds with one-tap **Next Seed** stepping.
+- **Tire Exchange, Plush Physics, Seeds & Splits:** Physical Jolt exchange vs `8.0 s` Timed Parity; movable `0.20 kg` plush vs rigid blockers; `0..3` training seeds, `100..119` evaluation seeds with one-tap **Prev Seed** / **Next Seed** stepping, and live lap-split timing (`L1`, `L2`, `Exch`, `L3`, `<165 s` bonus headroom) in the score breakdown.
 - **Visuals & Overlays:** `Tier-1 PBR` vs `Tier-0 Block` geometry toggle (`low`/`medium`/`high` LOD presets), ToF rays, camera cone, EKF ghost, planned path, clearance gaps, 10 in sizing box, and Jolt colliders.
 
 ## Modular Robot Configurator, Exploded Assembly & Pre-Build Checklist

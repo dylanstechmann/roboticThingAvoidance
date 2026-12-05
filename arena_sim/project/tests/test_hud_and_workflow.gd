@@ -198,6 +198,15 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 
 	# Wave 12 UX: NextSeedBtn eval-seed stepping, RunSinglePlushRlBtn one-tap activation, ScoreBreakdown mode/preset, and R reset hotkey
 	main.set_world("world-ccw-line-sq-adv-align", 100)
+	var prev_seed_btn := hud.find_child("PrevSeedBtn", true, false) as Button
+	t.assert_not_null(prev_seed_btn, "PrevSeedBtn present in World & Run tab")
+	if prev_seed_btn != null:
+		prev_seed_btn.pressed.emit()
+		t.assert_eq(int(main.get_diagnostics().get("seed", -1)), 119, "PrevSeedBtn wraps eval seed 100 -> 119")
+		prev_seed_btn.pressed.emit()
+		t.assert_eq(int(main.get_diagnostics().get("seed", -1)), 118, "PrevSeedBtn steps eval seed 119 -> 118")
+		main.set_world("world-ccw-line-sq-adv-align", 100)
+
 	var next_seed_btn := hud.find_child("NextSeedBtn", true, false) as Button
 	t.assert_not_null(next_seed_btn, "NextSeedBtn present in World & Run tab")
 	if next_seed_btn != null:
@@ -206,6 +215,26 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 		main.set_world("world-ccw-line-sq-adv-align", 119)
 		next_seed_btn.pressed.emit()
 		t.assert_eq(int(main.get_diagnostics().get("seed", -1)), 100, "NextSeedBtn wraps eval seed 119 -> 100")
+
+	var cal_chk := hud.find_child("CaliperCheck_0", true, false) as CheckBox
+	t.assert_not_null(cal_chk, "CaliperCheck_0 present in Assembly & BOM tab")
+	if cal_chk != null:
+		t.assert_eq(cal_chk.get_theme_font_size("font_size"), 12, "CaliperCheck_0 uses normalized 12px font size")
+
+	var d_init: Dictionary = main.get_diagnostics()
+	t.assert_true(d_init.has("events") and (d_init["events"] is Dictionary), "get_diagnostics exposes mission events dictionary")
+	var lbl_sc_init := hud.find_child("ScoreBreakdownLabel", true, false) as RichTextLabel
+	if lbl_sc_init != null:
+		t.assert_contains(lbl_sc_init.text, "Splits: L1 -- | L2 -- | Exch -- | L3 --", "ScoreBreakdownLabel renders initial lap-split timing")
+		t.assert_contains(lbl_sc_init.text, "<165s:", "ScoreBreakdownLabel renders <165s speed-bonus headroom")
+		var d_splits := d_init.duplicate(true)
+		d_splits["sim_time_s"] = 64.5
+		d_splits["events"] = {"lap_1": 16.2, "lap_2": 32.8, "exchange_done": 48.1, "lap_3": 61.2}
+		var sc_copy: Dictionary = (d_splits.get("score_breakdown", {}) as Dictionary).duplicate(true)
+		sc_copy["speed_bonus_pts"] = 30
+		d_splits["score_breakdown"] = sc_copy
+		hud.refresh_from_diagnostics(d_splits)
+		t.assert_contains(lbl_sc_init.text, "Splits: L1 16.2s | L2 32.8s | Exch 48.1s | L3 61.2s | <165s: LOCKED (61.2s)", "ScoreBreakdownLabel renders completed lap splits and LOCKED speed bonus")
 
 	var run_rl_btn := hud.find_child("RunSinglePlushRlBtn", true, false) as Button
 	t.assert_not_null(run_rl_btn, "RunSinglePlushRlBtn present in Save & RL tab")
@@ -703,6 +732,14 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 		mob_hud.set_active_drawer("")
 		await t.tree.process_frame
 		t.assert_true(mob_hud.is_touch_controls_visible(), "%dx%d touch controls restore after closing SideDrawer" % [int(port_sz.x), int(port_sz.y)])
+		var m_prov := mob_hud.find_child("BottomProvenanceLabel", true, false) as Label
+		t.assert_not_null(m_prov, "%dx%d BottomProvenanceLabel present" % [int(port_sz.x), int(port_sz.y)])
+		if m_prov != null:
+			t.assert_eq(m_prov.text, HudController.PROVENANCE_NOTICE_COMPACT, "%dx%d uses compact non-clipping provenance notice" % [int(port_sz.x), int(port_sz.y)])
+		var m_status := mob_hud.find_child("TopStatusLabel", true, false) as Label
+		if m_status != null:
+			mob_hud.refresh_from_diagnostics({"world_id": "world-ccw-line-sq-adv-align", "sim_time_s": 1.6, "phase": "ENTER", "laps": 0, "score_breakdown": {"total_pts": 10}})
+			t.assert_contains(m_status.text, "ccw-line-sq | 1.6s | ENTER | L0 | 10/390", "%dx%d TopStatusLabel uses compact non-clipping telemetry format" % [int(port_sz.x), int(port_sz.y)])
 
 	# Verify 1280x720 desktop layout keeps TopStatusLabel spacious & uncrushed + Soft Bench buttons above fold
 	sv.size = Vector2i(1280, 720)
@@ -710,6 +747,9 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 	mob_hud.apply_responsive_mobile_layout(Vector2(1280.0, 720.0))
 	for _df in range(3):
 		await t.tree.process_frame
+	var d_prov := mob_hud.find_child("BottomProvenanceLabel", true, false) as Label
+	if d_prov != null:
+		t.assert_eq(d_prov.text, HudController.PROVENANCE_NOTICE, "1280x720 desktop restores full provenance notice")
 	if top_bar != null:
 		var d_rect := top_bar.get_global_rect()
 		t.assert_true(d_rect.end.x <= 1280.5, "TopPitWallBar fits within 1280 px desktop width")

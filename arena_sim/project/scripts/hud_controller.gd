@@ -12,6 +12,7 @@ const PROVENANCE_NOTICE := (
 	"AI-assisted digital simulation for personal hobby/learning project — "
 	+ "not a physically measured or competition-qualified robot."
 )
+const PROVENANCE_NOTICE_COMPACT := "AI-assisted hobby sim — synthetic, not physical hardware."
 
 const PRESET_DEFS: Array[Dictionary] = [
 	{"id": "run_match", "label": "Run Match"},
@@ -177,6 +178,7 @@ var _btn_top_pause: Button = null
 var _btn_top_drawer_toggle: Button = null
 var _lbl_gate_10in_top: Label = null
 var _lbl_gate_gap_top: Label = null
+var _bottom_prov_lbl: Label = null
 var _bottom_keys_lbl: Label = null
 
 # World & Run controls
@@ -558,6 +560,11 @@ func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bo
 				var acc: Color = tb.get_meta("chip_accent", COL_BORDER) as Color if tb.has_meta("chip_accent") else COL_BORDER
 				var fil: bool = bool(tb.get_meta("chip_filled", false)) if tb.has_meta("chip_filled") else false
 				_style_chip_button(tb, acc, fil)
+		if _bottom_prov_lbl != null:
+			_bottom_prov_lbl.text = PROVENANCE_NOTICE_COMPACT if use_compact else PROVENANCE_NOTICE
+			_bottom_prov_lbl.add_theme_font_size_override("font_size", 10 if use_compact else 11)
+		if not _last_diag.is_empty():
+			_refresh_top_bar(_last_diag)
 
 	if _bottom_keys_lbl != null:
 		_bottom_keys_lbl.visible = not (use_compact or touch_enabled)
@@ -993,6 +1000,14 @@ func _build_world_tab(parent: Control) -> void:
 		_call_main("set_world", [wid, int(roundf(val))])
 	)
 	seed_row.add_child(_seed_spin)
+	var prev_seed_btn := _make_chip_button("Prev Seed", "PrevSeedBtn", COL_BORDER, false)
+	prev_seed_btn.pressed.connect(func() -> void:
+		var wid := str(_last_diag.get("world_id", "world-ccw-line-sq-adv-align"))
+		var cur_seed := int(_last_diag.get("seed", int(roundf(_seed_spin.value))))
+		var prv := 119 if (cur_seed <= 100 or cur_seed > 119) else (cur_seed - 1)
+		_call_main("set_world", [wid, prv])
+	)
+	seed_row.add_child(prev_seed_btn)
 	var next_seed_btn := _make_chip_button("Next Seed", "NextSeedBtn", COL_CYAN, false)
 	next_seed_btn.pressed.connect(func() -> void:
 		var wid := str(_last_diag.get("world_id", "world-ccw-line-sq-adv-align"))
@@ -1121,7 +1136,7 @@ func _build_world_tab(parent: Control) -> void:
 
 	# Live GM2 V3 Score & EKF Errors
 	var score_card := _make_section_card(page, "Live GM2 V3 Score & 4-State EKF")
-	_lbl_score_breakdown = _make_rich_label("ScoreBreakdownLabel", 140.0)
+	_lbl_score_breakdown = _make_rich_label("ScoreBreakdownLabel", 158.0)
 	score_card.add_child(_lbl_score_breakdown)
 	_lbl_ekf_errors = _make_rich_label("EkfErrorsLabel", 72.0)
 	score_card.add_child(_lbl_ekf_errors)
@@ -1358,6 +1373,7 @@ func _build_assembly_tab(parent: Control) -> void:
 		cb.custom_minimum_size = Vector2(40.0, 0.0)
 		cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		cb.focus_mode = Control.FOCUS_NONE
+		cb.add_theme_font_size_override("font_size", 12)
 		chk_card.add_child(cb)
 		_caliper_checks.append(cb)
 
@@ -1678,11 +1694,12 @@ func _build_bottom_strip() -> void:
 	hb.add_theme_constant_override("separation", 12)
 	_bottom_strip.add_child(hb)
 
-	var prov := _make_label(PROVENANCE_NOTICE, COL_MUTED, 11)
-	prov.custom_minimum_size = Vector2(40.0, 0.0)
-	prov.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	prov.clip_text = true
-	hb.add_child(prov)
+	_bottom_prov_lbl = _make_label(PROVENANCE_NOTICE, COL_MUTED, 11)
+	_bottom_prov_lbl.name = "BottomProvenanceLabel"
+	_bottom_prov_lbl.custom_minimum_size = Vector2(40.0, 0.0)
+	_bottom_prov_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_bottom_prov_lbl.clip_text = true
+	hb.add_child(_bottom_prov_lbl)
 
 	_bottom_keys_lbl = _make_label("1-4 Cam | WASD Drive/Walk | Q/E Lift | F Gate | B Build | R Reset | P Pause", COL_CYAN, 11)
 	hb.add_child(_bottom_keys_lbl)
@@ -1849,9 +1866,16 @@ func _refresh_top_bar(diag: Dictionary) -> void:
 	var recov_active_tag := " [RECOVERING]" if not str(diag.get("recovery_phase", "")).is_empty() else ""
 	var pause_tag := " [PAUSED]" if bool(diag.get("paused", false)) else ""
 	if _lbl_top_status != null:
-		_lbl_top_status.text = "%s%s (%s) | t=%.1fs | %s | L%d/3 | Box #%d | %d/390 pts | W:%d V:%d | EKF %.2fin%s%s%s" % [
-			wid, exp_tag, preset_short, t_s, phase_disp, laps, box_num, total_pts, w_laps, v_laps, rms, recov_tag, recov_active_tag, pause_tag
-		]
+		if _compact_top_bar:
+			var short_wid := wid.trim_prefix("world-").replace("-adv-align", "").replace("-adv-", "-").replace("-align", "")
+			var short_phase := phase_disp.replace("WAIT_START", "READY")
+			_lbl_top_status.text = "%s | %.1fs | %s | L%d | %d/390%s" % [
+				short_wid, t_s, short_phase, laps, total_pts, " [P]" if bool(diag.get("paused", false)) else ""
+			]
+		else:
+			_lbl_top_status.text = "%s%s (%s) | t=%.1fs | %s | L%d/3 | Box #%d | %d/390 pts | W:%d V:%d | EKF %.2fin%s%s%s" % [
+				wid, exp_tag, preset_short, t_s, phase_disp, laps, box_num, total_pts, w_laps, v_laps, rms, recov_tag, recov_active_tag, pause_tag
+			]
 	if phase != _last_hud_phase:
 		if phase == "DONE" and not _last_hud_phase.is_empty():
 			show_toast(
@@ -1965,12 +1989,23 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 			if bool(sc.get("physical_exchange", true))
 			else "Timed Exchange (8.0s): +%d" % int(sc.get("timed_exchange_pts", 0))
 		)
+		var evs: Dictionary = diag.get("events", {}) if (diag.get("events", {}) is Dictionary) else {}
+		var sim_t := float(diag.get("sim_time_s", 0.0))
+		var s_l1 := "%.1fs" % float(evs["lap_1"]) if evs.has("lap_1") else "--"
+		var s_l2 := "%.1fs" % float(evs["lap_2"]) if evs.has("lap_2") else "--"
+		var s_ex := "%.1fs" % float(evs["exchange_done"]) if evs.has("exchange_done") else "--"
+		var s_l3 := "%.1fs" % float(evs["lap_3"]) if evs.has("lap_3") else "--"
+		var bonus_str := "%.1fs left" % maxf(0.0, 165.0 - sim_t)
+		if evs.has("lap_3"):
+			var l3_t := float(evs["lap_3"])
+			bonus_str = ("LOCKED (%.1fs)" % l3_t) if int(sc.get("speed_bonus_pts", 0)) > 0 else ("MISSED (%.1fs)" % l3_t)
 		_lbl_score_breakdown.text = (
 			"Total: %d / 390 pts (Box #%d) | Laps: %d/3 | Phase: %s (%s)\n"
 			+ "Mode: %s | Obstacles: %s\n"
 			+ "Start: %+d | Entry: +%d | Finish: +%d | Speed(<165s): +%d | Park: +%d\n"
 			+ "%s | Flag: +%d\n"
-			+ "Wall Clean: +%d %s | Veh Clean: +%d %s | Line Viol: %d"
+			+ "Wall Clean: +%d %s | Veh Clean: +%d %s | Line Viol: %d\n"
+			+ "Splits: L1 %s | L2 %s | Exch %s | L3 %s | <165s: %s"
 		) % [
 			int(sc.get("total_pts", 0)),
 			int(diag.get("assigned_box", 1)),
@@ -1991,6 +2026,11 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 			int(sc.get("vehicle_clean_pts", 0)),
 			str(sc.get("vehicle_contacts", [0, 0, 0])),
 			int(sc.get("line_violations", 0)),
+			s_l1,
+			s_l2,
+			s_ex,
+			s_l3,
+			bonus_str,
 		]
 
 	if _lbl_ekf_errors != null:

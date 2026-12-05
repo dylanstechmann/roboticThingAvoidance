@@ -381,6 +381,7 @@ func get_diagnostics() -> Dictionary:
 		"recovery_phase": str(_last_mission_out.get("recovery_phase", "")),
 		"exchange_subphase": str(_last_mission_out.get("exchange_subphase", "none")),
 		"laps": int(_last_mission_out.get("laps", 0)),
+		"events": (_last_mission_out.get("events", {}) as Dictionary).duplicate() if (_last_mission_out.get("events", {}) is Dictionary) else {},
 		"score_breakdown": score_bd,
 		"ekf_errors": ekf_errs,
 		"pose_in": [pose_v.x, pose_v.y, pose_v.z],
