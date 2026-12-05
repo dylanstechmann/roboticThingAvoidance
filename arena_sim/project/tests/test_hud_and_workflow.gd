@@ -298,6 +298,14 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 		hud.refresh_from_diagnostics(d_hist)
 		t.assert_contains(lbl_hist.text, "#1 | ccw-line-sq #100", "RunHistoryLabel renders logged run summary row")
 		t.assert_contains(lbl_hist.text, "390/390", "RunHistoryLabel renders logged score")
+		# Wave 22: Second run shows delta vs #1 and [BEST] marker on highest-scoring run
+		main._run_recorded_this_match = false
+		main._sim_time_s = 61.4
+		main._last_mission_out["score_breakdown"] = {"total_pts": 320, "wall_contacts": [0, 0, 0], "vehicle_contacts": [1, 0, 0], "line_violations": 0}
+		main._maybe_record_run_history()
+		hud.refresh_from_diagnostics(main.get_diagnostics())
+		t.assert_contains(lbl_hist.text, "(-70, -6.4s)", "Session Run Ledger displays score & time delta vs Run #1")
+		t.assert_contains(lbl_hist.text, "390/390 [BEST]", "Session Run Ledger tags highest-scoring run [BEST]")
 		var telem_j: Variant = JSON.parse_string(main.export_run_telemetry_json())
 		t.assert_true(telem_j is Dictionary and (telem_j as Dictionary).has("session_run_history"), "telemetry export includes session_run_history")
 		clr_hist.pressed.emit()
@@ -507,9 +515,16 @@ func _test_badges_bom_build_sync_paused_walk_and_js_bridge(t: TestHarness) -> vo
 	t.assert_not_null(lbl_gap, "PartsMotorGapBadgeLabel present in HUD")
 	t.assert_not_null(lbl_bom, "BomTableLabel present in HUD")
 
-	# Default track 190 mm fails 8 mm motor gap (7.80 mm), widening to 200 mm passes
+	# Default track 190 mm fails 8 mm motor gap (7.80 mm), one-tap AutoFixMotorGapBtn widens to 202 mm (PASS) and hides itself
+	var fix_gap_btn := hud.find_child("AutoFixMotorGapBtn", true, false) as Button
+	t.assert_not_null(fix_gap_btn, "AutoFixMotorGapBtn present in Swap Parts tab")
 	t.assert_contains(lbl_gap.text, "FAIL", "190 mm track fails 8 mm motor gap in HUD badge")
 	t.assert_contains(lbl_top_gap.text, "FAIL", "top bar motor gap badge reports FAIL at 190 mm track")
+	if fix_gap_btn != null:
+		t.assert_true(fix_gap_btn.visible, "AutoFixMotorGapBtn visible when motor_gap_pass is false")
+		fix_gap_btn.pressed.emit()
+		t.assert_near(float((main.get_diagnostics().get("robot_config", {}) as Dictionary).get("track_mm", 0.0)), 202.0, 1e-4, "AutoFixMotorGapBtn widens track to 202.0 mm")
+		t.assert_false(fix_gap_btn.visible, "AutoFixMotorGapBtn hides automatically once motor_gap_pass is true")
 	main.apply_robot_patch({"track_mm": 200.0})
 	t.assert_contains(lbl_gap.text, "PASS", "200 mm track flips 8 mm motor gap badge to PASS")
 	t.assert_contains(lbl_top_gap.text, "PASS", "top bar motor gap badge reports PASS at 200 mm track")

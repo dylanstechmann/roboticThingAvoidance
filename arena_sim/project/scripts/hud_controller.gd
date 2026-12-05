@@ -234,6 +234,7 @@ var _badge_sizing_box: PanelContainer = null
 var _lbl_sizing_box: Label = null
 var _badge_motor_gap: PanelContainer = null
 var _lbl_motor_gap: Label = null
+var _btn_auto_fix_motor_gap: Button = null
 var _lbl_parts_envelope: RichTextLabel = null
 
 # Assembly & BOM controls
@@ -1193,6 +1194,19 @@ func _build_parts_tab(parent: Control) -> void:
 	_lbl_motor_gap.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_badge_motor_gap.add_child(_lbl_motor_gap)
 
+	_btn_auto_fix_motor_gap = _make_chip_button(
+		"Auto-Fix Motor Gap: Widen Track -> 202 mm (PASS)",
+		"AutoFixMotorGapBtn",
+		COL_EMERALD,
+		true
+	)
+	_btn_auto_fix_motor_gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_auto_fix_motor_gap.pressed.connect(func() -> void:
+		_last_synced_robot_sig = ""
+		_call_main("apply_robot_patch", [{"track_mm": 202.0}])
+	)
+	page.add_child(_btn_auto_fix_motor_gap)
+
 	# Chassis
 	var ch_card := _make_section_card(page, "Chassis Base")
 	_chassis_opt = _add_labeled_option(ch_card, "Preset", "ChassisOption")
@@ -2096,6 +2110,13 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 		if hist.is_empty():
 			_lbl_run_history.text = "Complete or stop a match to log runs here for side-by-side comparison across controllers, parts, and seeds."
 		else:
+			var best_pts := -1
+			for raw_h in hist:
+				if raw_h is Dictionary:
+					best_pts = maxi(best_pts, int((raw_h as Dictionary).get("total_pts", 0)))
+			var base_dict: Dictionary = (hist[0] as Dictionary) if (hist[0] is Dictionary) else {}
+			var base_pts := int(base_dict.get("total_pts", 0))
+			var base_t := float(base_dict.get("sim_time_s", 0.0))
 			var rows: Array[String] = []
 			for i in range(hist.size() - 1, -1, -1):
 				var item: Variant = hist[i]
@@ -2108,16 +2129,26 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 				var ph := str(r.get("phase", "DONE"))
 				var sr := str(r.get("stop_reason", ""))
 				var status_s := "%s(%s)" % [ph, sr] if (ph == "STOPPED" and not sr.is_empty()) else ph
+				var cur_pts := int(r.get("total_pts", 0))
+				var cur_t := float(r.get("sim_time_s", 0.0))
+				var delta_s := ""
+				if hist.size() >= 2 and i > 0:
+					var d_pts := cur_pts - base_pts
+					var d_t := cur_t - base_t
+					delta_s = " (%+d, %+.1fs)" % [d_pts, d_t]
+				var best_tag := " [BEST]" if (hist.size() >= 2 and cur_pts == best_pts) else ""
 				rows.append(
-					"#%d | %s #%d | %s · %s | %s %.1fs | %d/390 | W:%d V:%d" % [
+					"#%d | %s #%d | %s · %s | %s %.1fs | %d/390%s%s | W:%d V:%d" % [
 						int(r.get("run_num", i + 1)),
 						swid,
 						int(r.get("seed", 100)),
 						cm,
 						ch,
 						status_s,
-						float(r.get("sim_time_s", 0.0)),
-						int(r.get("total_pts", 0)),
+						cur_t,
+						cur_pts,
+						delta_s,
+						best_tag,
 						int(r.get("wall_contact_laps", 0)),
 						int(r.get("vehicle_contact_laps", 0)),
 					]
@@ -2144,6 +2175,8 @@ func _refresh_parts_tab(diag: Dictionary) -> void:
 	if _badge_motor_gap != null and _lbl_motor_gap != null:
 		_apply_gate_badge_style(_badge_motor_gap, _lbl_motor_gap, gap_pass)
 		_lbl_motor_gap.text = "8 mm Motor Gap: %s\n%.2f mm (req >= 8.00 mm)" % ["PASS" if gap_pass else "FAIL", gap_mm]
+	if _btn_auto_fix_motor_gap != null:
+		_btn_auto_fix_motor_gap.visible = not gap_pass
 
 	var robot_sig := str(diag.get("robot_config_sha256", ""))
 	if robot_sig.is_empty():

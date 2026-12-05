@@ -193,6 +193,30 @@ func _test_rulebook_visuals_wheel_containment_and_victory_flag(t: TestHarness) -
 					t.assert_null(accent, "unassigned PitBox_%d omits ActivePitAccentBar" % bnum)
 					t.assert_null(bezel, "unassigned PitWallAprilTag_%d omits ActiveTagBezel" % bnum)
 	arena.rebuild_arena(w_single, layout, true, true)
+	# Wave 22: Active Pit Box transitions cyan (TARGET #N) -> emerald (PARKED #N) on >75% parking lock and resets cleanly
+	var abox0 := arena.get_assigned_pit_box()
+	var active_pbox := arena.find_child("PitBox_%d" % abox0, true, false) as Node3D
+	t.assert_not_null(active_pbox, "assigned PitBox_%d found for park-glow test" % abox0)
+	if active_pbox != null:
+		var zlbl := active_pbox.find_child("ZoneLabel", true, false) as Label3D
+		var accent_mi := active_pbox.find_child("ActivePitAccentBar", true, false) as MeshInstance3D
+		t.assert_false(arena.is_active_pit_box_parked(), "assigned Pit Box starts unparked (TARGET)")
+		if zlbl != null:
+			t.assert_eq(zlbl.text, "TARGET #%d" % abox0, "unparked Pit Box label says TARGET #N")
+		arena.set_active_pit_box_parked(true)
+		t.assert_true(arena.is_active_pit_box_parked(), "set_active_pit_box_parked(true) marks box parked")
+		if zlbl != null:
+			t.assert_eq(zlbl.text, "PARKED #%d" % abox0, "parked Pit Box label transitions to PARKED #N")
+		if accent_mi != null and accent_mi.material_override is StandardMaterial3D:
+			var am := accent_mi.material_override as StandardMaterial3D
+			t.assert_gt(am.emission.g, am.emission.b, "parked Pit Box accent glows emerald (g > b)")
+		arena.set_active_pit_box_parked(false)
+		t.assert_false(arena.is_active_pit_box_parked(), "set_active_pit_box_parked(false) restores unparked state")
+		if zlbl != null:
+			t.assert_eq(zlbl.text, "TARGET #%d" % abox0, "unparked Pit Box label restores TARGET #N")
+		if accent_mi != null and accent_mi.material_override is StandardMaterial3D:
+			var am2 := accent_mi.material_override as StandardMaterial3D
+			t.assert_gt(am2.emission.b, am2.emission.g, "restored Pit Box accent glows cyan (b > g)")
 	var plush_bodies := arena.get_plush_bodies()
 	t.assert_eq(plush_bodies.size(), 3, "single_plush spawns 3 RigidBody3D obstacles")
 	if not plush_bodies.is_empty():

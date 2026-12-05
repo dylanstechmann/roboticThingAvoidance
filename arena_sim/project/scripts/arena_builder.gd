@@ -65,6 +65,10 @@ var _red_tire: RigidBody3D = null
 var _blue_tire: RigidBody3D = null
 var _blue_tire_source_box: int = 1
 var _assigned_pit_box: int = 1
+var _active_pit_parked: bool = false
+var _active_pit_border_mats: Array[StandardMaterial3D] = []
+var _active_pit_accent_mats: Array[StandardMaterial3D] = []
+var _active_pit_label: Label3D = null
 
 var _mat_cache: Dictionary = {}
 
@@ -249,6 +253,33 @@ func is_start_flag_up() -> bool:
 	return _flag_up
 
 
+func is_active_pit_box_parked() -> bool:
+	return _active_pit_parked
+
+
+func set_active_pit_box_parked(parked: bool) -> void:
+	if _active_pit_parked == parked:
+		return
+	_active_pit_parked = parked
+	var border_col := Color.html("#10b981") if parked else Color.html("#0ea5e9")
+	var accent_col := Color.html("#34d399") if parked else Color.html("#38bdf8")
+	var border_energy := 0.95 if parked else 0.75
+	var accent_energy := 1.15 if parked else 0.95
+	for mat in _active_pit_border_mats:
+		if mat != null:
+			mat.albedo_color = border_col
+			mat.emission = border_col
+			mat.emission_energy_multiplier = border_energy
+	for mat in _active_pit_accent_mats:
+		if mat != null:
+			mat.albedo_color = border_col
+			mat.emission = accent_col
+			mat.emission_energy_multiplier = accent_energy
+	if _active_pit_label != null and is_instance_valid(_active_pit_label):
+		_active_pit_label.text = ("PARKED #%d" % _assigned_pit_box) if parked else ("TARGET #%d" % _assigned_pit_box)
+		_active_pit_label.modulate = Color.html("#059669") if parked else Color.html("#0ea5e9")
+
+
 func set_movable_plush(movable: bool) -> void:
 	_movable_plush = movable
 	for pb in _plush_bodies:
@@ -335,6 +366,10 @@ func _clear_arena() -> void:
 	_red_tire = null
 	_blue_tire = null
 	_assigned_pit_box = 1
+	_active_pit_parked = false
+	_active_pit_border_mats.clear()
+	_active_pit_accent_mats.clear()
+	_active_pit_label = null
 
 	for ch in get_children():
 		remove_child(ch)
@@ -864,9 +899,37 @@ func _build_pit_boxes_and_rails(world: RulesetWorld, layout: ArenaLayoutModel) -
 		)
 		marker.set_meta("assigned_target", is_assigned)
 		if is_assigned:
+			# Dedicated uncached material for dynamic cyan (TARGET) -> emerald (PARKED >75%) glow
+			var border_dyn := StandardMaterial3D.new()
+			border_dyn.albedo_color = col
+			border_dyn.roughness = 0.38
+			border_dyn.metallic = 0.0
+			border_dyn.vertex_color_use_as_albedo = false
+			border_dyn.emission_enabled = true
+			border_dyn.emission = col
+			border_dyn.emission_energy_multiplier = 0.75
+			_active_pit_border_mats.append(border_dyn)
+			for ch in marker.get_children():
+				if ch is MeshInstance3D:
+					var mi := ch as MeshInstance3D
+					var em := mi.material_override as StandardMaterial3D
+					if em != null and em.emission_enabled:
+						mi.material_override = border_dyn
+				elif ch is Label3D and ch.name == "ZoneLabel":
+					_active_pit_label = ch as Label3D
+
 			# Visual-only glowing inner corner accents on assigned Pit Box floor pad
 			var w_m := (float(b["x1"]) - float(b["x0"])) * IN_TO_M
 			var d_m := (float(b["y1"]) - float(b["y0"])) * IN_TO_M
+			var accent_dyn := StandardMaterial3D.new()
+			accent_dyn.albedo_color = Color.html("#38bdf8")
+			accent_dyn.roughness = 0.30
+			accent_dyn.metallic = 0.0
+			accent_dyn.vertex_color_use_as_albedo = false
+			accent_dyn.emission_enabled = true
+			accent_dyn.emission = Color.html("#38bdf8")
+			accent_dyn.emission_energy_multiplier = 0.95
+			_active_pit_accent_mats.append(accent_dyn)
 			var halo := _make_box_mesh(
 				Vector3(w_m - 0.028, 0.0008, 0.008),
 				Color.html("#38bdf8"),
@@ -876,6 +939,7 @@ func _build_pit_boxes_and_rails(world: RulesetWorld, layout: ArenaLayoutModel) -
 				0.95
 			)
 			halo.name = "ActivePitAccentBar"
+			halo.material_override = accent_dyn
 			halo.position = Vector3(0.0, 0.0012, -0.5 * d_m + 0.016)
 			marker.add_child(halo)
 		_pit_box_markers[box_num] = marker
@@ -1011,6 +1075,15 @@ func _build_wall_apriltag_plaque(
 	root_n.set_meta("assigned_target", is_assigned)
 
 	if is_assigned:
+		var bezel_dyn := StandardMaterial3D.new()
+		bezel_dyn.albedo_color = Color.html("#0ea5e9")
+		bezel_dyn.roughness = 0.30
+		bezel_dyn.metallic = 0.05
+		bezel_dyn.vertex_color_use_as_albedo = false
+		bezel_dyn.emission_enabled = true
+		bezel_dyn.emission = Color.html("#38bdf8")
+		bezel_dyn.emission_energy_multiplier = 1.10
+		_active_pit_accent_mats.append(bezel_dyn)
 		var bezel := _make_box_mesh(
 			Vector3(0.002, 0.082, 0.082),
 			Color.html("#0ea5e9"),
@@ -1020,6 +1093,7 @@ func _build_wall_apriltag_plaque(
 			1.10
 		)
 		bezel.name = "ActiveTagBezel"
+		bezel.material_override = bezel_dyn
 		bezel.position = Vector3(-0.0014, 0.0, 0.0)
 		root_n.add_child(bezel)
 

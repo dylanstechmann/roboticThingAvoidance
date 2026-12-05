@@ -1011,6 +1011,8 @@ func step_headless_ticks(n: int) -> Dictionary:
 		FIXED_DT
 	)
 	robot_rig.set_victory_flag_up(bool(_mission._flag_servo_up) if _mission != null else false)
+	if arena_builder != null:
+		arena_builder.set_active_pit_box_parked(bool(_mission._parked) if _mission != null else false)
 	robot_rig._sync_mechanism_transforms(true)
 	_sync_physical_tires(surf_y)
 	robot_rig.update_ekf_ghost(_last_mission_out.get("ekf_pose_in", final_pose), _ekf_ghost_visible)
@@ -1145,6 +1147,8 @@ func _step_live_physics_tick(dt: float) -> void:
 		dt
 	)
 	robot_rig.set_victory_flag_up(bool(_mission._flag_servo_up) if _mission != null else false)
+	if arena_builder != null:
+		arena_builder.set_active_pit_box_parked(bool(_mission._parked) if _mission != null else false)
 	robot_rig.update_ekf_ghost(
 		_last_mission_out.get("ekf_pose_in", snap.get("pose_in", Vector3.ZERO)),
 		_ekf_ghost_visible
