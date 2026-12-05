@@ -1039,35 +1039,45 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 			loop_pts.append_array(_profile_straight(80.0, 44.0, HIGH_LANE, high_spans, HIGH_LANE))
 			loop_pts.append_array(_arc_pts(Vector2(44.0, 24.0), 0.5 * PI, PI))
 	elif direction == "cw":
-		var high_spans := _build_spans("high", high_obs, 44.0, 80.0, robot_w)
-		var low_spans := _build_spans("low", low_obs, 80.0, 44.0, robot_w)
-		var high_pts := _profile_straight(44.0, 80.0, 24.0 + r_west, high_spans, 24.0 + r_east, 12.0, 2.0, true)
-		var low_pts := _profile_straight(80.0, 44.0, 24.0 - r_east, low_spans, 24.0 - r_west, 12.0, 2.0, true)
+		var x_east := 80.0
+		var r_east_eff := r_east
+		if _needs_tight_east_exit(obs_list, robot_w):
+			x_east = 81.5
+			r_east_eff = minf(r_east, 6.25)
+		var high_spans := _build_spans("high", high_obs, 44.0, x_east, robot_w)
+		var low_spans := _build_spans("low", low_obs, x_east, 44.0, robot_w)
+		var high_pts := _profile_straight(44.0, x_east, 24.0 + r_west, high_spans, 24.0 + r_east_eff, 12.0, 2.0, true)
+		var low_pts := _profile_straight(x_east, 44.0, 24.0 - r_east_eff, low_spans, 24.0 - r_west, 12.0, 2.0, true)
 		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_west)
-		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_east)
-		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_east)
+		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_east_eff)
+		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_east_eff)
 		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_west)
 		var min_ry_west := 6.75 if r_west < 6.5 else 5.75
 		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), PI, 0.5 * PI, r_west, maxf(min_ry_west, high_y0 - 24.0)))
 		loop_pts.append_array(high_pts)
-		loop_pts.append_array(_quarter_ellipse_pts(Vector2(80.0, 24.0), 0.5 * PI, 0.0, r_east, maxf(5.75, high_y1 - 24.0)))
-		loop_pts.append_array(_quarter_ellipse_pts(Vector2(80.0, 24.0), 0.0, -0.5 * PI, r_east, maxf(5.75, 24.0 - low_y0)))
+		loop_pts.append_array(_quarter_ellipse_pts(Vector2(x_east, 24.0), 0.5 * PI, 0.0, r_east_eff, maxf(5.75, high_y1 - 24.0)))
+		loop_pts.append_array(_quarter_ellipse_pts(Vector2(x_east, 24.0), 0.0, -0.5 * PI, r_east_eff, maxf(5.75, 24.0 - low_y0)))
 		loop_pts.append_array(low_pts)
 		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), 1.5 * PI, PI, r_west, maxf(min_ry_west, 24.0 - low_y1)))
 	else:
-		var low_spans := _build_spans("low", low_obs, 44.0, 80.0, robot_w)
-		var high_spans := _build_spans("high", high_obs, 80.0, 44.0, robot_w)
-		var low_pts := _profile_straight(44.0, 80.0, 24.0 - r_west, low_spans, 24.0 - r_east, 12.0, 2.0, true)
-		var high_pts := _profile_straight(80.0, 44.0, 24.0 + r_east, high_spans, 24.0 + r_west, 12.0, 2.0, true)
+		var x_east := 80.0
+		var r_east_eff := r_east
+		if _needs_tight_east_exit(obs_list, robot_w):
+			x_east = 81.5
+			r_east_eff = minf(r_east, 6.25)
+		var low_spans := _build_spans("low", low_obs, 44.0, x_east, robot_w)
+		var high_spans := _build_spans("high", high_obs, x_east, 44.0, robot_w)
+		var low_pts := _profile_straight(44.0, x_east, 24.0 - r_west, low_spans, 24.0 - r_east_eff, 12.0, 2.0, true)
+		var high_pts := _profile_straight(x_east, 44.0, 24.0 + r_east_eff, high_spans, 24.0 + r_west, 12.0, 2.0, true)
 		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_west)
-		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_east)
-		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_east)
+		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_east_eff)
+		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_east_eff)
 		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_west)
 		var min_ry_west := 6.75 if r_west < 6.5 else 5.75
 		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), PI, 1.5 * PI, r_west, maxf(min_ry_west, 24.0 - low_y0)))
 		loop_pts.append_array(low_pts)
-		loop_pts.append_array(_quarter_ellipse_pts(Vector2(80.0, 24.0), -0.5 * PI, 0.0, r_east, maxf(5.75, 24.0 - low_y1)))
-		loop_pts.append_array(_quarter_ellipse_pts(Vector2(80.0, 24.0), 0.0, 0.5 * PI, r_east, maxf(5.75, high_y0 - 24.0)))
+		loop_pts.append_array(_quarter_ellipse_pts(Vector2(x_east, 24.0), -0.5 * PI, 0.0, r_east_eff, maxf(5.75, 24.0 - low_y1)))
+		loop_pts.append_array(_quarter_ellipse_pts(Vector2(x_east, 24.0), 0.0, 0.5 * PI, r_east_eff, maxf(5.75, high_y0 - 24.0)))
 		loop_pts.append_array(high_pts)
 		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), 0.5 * PI, PI, r_west, maxf(min_ry_west, high_y1 - 24.0)))
 
@@ -1300,6 +1310,30 @@ func _rebuild_to_pit_route_for_live_obstacles(phase_name: String, pose_in: Vecto
 		_route_done = false
 
 
+func _needs_tight_east_exit(obs_list: Array, robot_w: float) -> bool:
+	# Shift east hairpin (x_east=81.5, r_east<=6.25 -> max corner x=93.81 < 95.0 east wall)
+	# only when an east-quadrant obstacle ends past x=75.5 AND leaves a tight (<11.2 in) slot.
+	for obs in obs_list:
+		var poly := SensorSuite.obstacle_to_polygon(obs)
+		if poly.size() < 3:
+			continue
+		var xs_max := -INF
+		var oy0 := INF
+		var oy1 := -INF
+		for p in poly:
+			xs_max = maxf(xs_max, p.x)
+			oy0 = minf(oy0, p.y)
+			oy1 = maxf(oy1, p.y)
+		if xs_max <= 75.5:
+			continue
+		var side := str(obs.get("side", "low" if 0.5 * (oy0 + oy1) < 24.0 else "high"))
+		var band := _world.corridor_y(side) if _world != null else (Vector2(1.0, 23.5) if side == "low" else Vector2(24.5, 47.0))
+		var best_gap := maxf(oy0 - band.x, band.y - oy1)
+		if best_gap >= robot_w and best_gap < robot_w + 1.2:
+			return true
+	return false
+
+
 func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: float) -> Array:
 	if obs_list.is_empty():
 		return []
@@ -1311,7 +1345,7 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 	# In offline sensed_recovery (contact_aware_lanes == false), keep legacy full-straight widest_open_band.
 	# In live contact_aware_lanes (both classical and sensed_recovery), collapse >= 2 obstacles to a shared
 	# straight lane whenever it stays clear of the OUTER wall (which wraps around the hairpins; the inner
-	# center divider stops at x=44/x=80 so inner shared lanes stay straight without swerving into the divider),
+	# center divider stops at x=44/x=80 so straight inner shared lanes stay at 0 deg without swerving),
 	# and bound the span to the actual obstacle X-extent so hairpin turn joins aren't dragged onto outer walls.
 	if controller_mode == "sensed_recovery" and not contact_aware_lanes:
 		var wide_y := _widest_open_band(band, obs_list, robot_w, CORRIDOR_MARGIN_IN)
@@ -1319,10 +1353,12 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 			return [{"x_near": x0, "x_far": x1, "y": wide_y}]
 	elif contact_aware_lanes and obs_list.size() >= 2:
 		var wide_iv := _widest_open_band_interval(band, obs_list, robot_w, CORRIDOR_MARGIN_IN)
+		if wide_iv.x > wide_iv.y:
+			wide_iv = _widest_open_band_interval(band, obs_list, robot_w, 0.05)
 		if wide_iv.x <= wide_iv.y:
 			var safe_y := _wall_safe_interval_center(band, wide_iv, robot_w)
-			var wall_lo := band.x + 0.5 * robot_w + (1.5 if side == "low" else 0.7)
-			var wall_hi := band.y - 0.5 * robot_w - (0.7 if side == "low" else 1.5)
+			var wall_lo := band.x + 0.5 * robot_w + (1.5 if side == "low" else 0.15)
+			var wall_hi := band.y - 0.5 * robot_w - (0.15 if side == "low" else 1.5)
 			if safe_y >= wall_lo and safe_y <= wall_hi:
 				var all_xmin := INF
 				var all_xmax := -INF
@@ -1350,6 +1386,8 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 		var lane_y := _pick_lane_y(band, poly, default_y, robot_w, CORRIDOR_MARGIN_IN)
 		if contact_aware_lanes:
 			var free_ivs := _free_center_intervals(band, poly, robot_w, CORRIDOR_MARGIN_IN)
+			if free_ivs.is_empty():
+				free_ivs = _free_center_intervals(band, poly, robot_w, 0.05)
 			if free_ivs.is_empty():
 				var flip := bool(_lane_flip_ids.get(str(obs.get("id", "")), false))
 				lane_y = _least_contact_lane_y(band, poly, robot_w, CORRIDOR_MARGIN_IN, flip)
@@ -1409,9 +1447,12 @@ static func _widest_interval_center(ivs: Array[Vector2]) -> float:
 
 
 static func _wall_safe_interval_center(band: Vector2, iv: Vector2, robot_w: float) -> float:
-	# Bias off solid arena walls/divider (+0.75 in on wide corridors, +0.50 in on tight gaps) so
-	# steering yaw on a 10 in square chassis doesn't swing corners into barriers or crowd obstacles.
-	var wall_pad := 0.75 if (iv.y - iv.x) >= 1.4 else 0.50
+	# On narrow tight-slot intervals (< 0.60 in slack), center dead-even between wall and obstacle
+	# so neither side is squeezed to 0.05 in. On wider corridors, bias off solid walls/divider.
+	var span := iv.y - iv.x
+	if span < 0.60:
+		return 0.5 * (iv.x + iv.y)
+	var wall_pad := 0.75 if span >= 1.4 else 0.50
 	var pref_lo := band.x + 0.5 * robot_w + wall_pad
 	var pref_hi := band.y - 0.5 * robot_w - wall_pad
 	var lo := maxf(iv.x, pref_lo)
@@ -1929,6 +1970,10 @@ func _update_supervisor_and_exchange(
 				else:
 					_exchange_result = "skipped"
 			if _phase == "LAP":
+				# Replan next lap from live displaced plush positions in live classical runs so
+				# cars bumped aside on Lap 1 are cleanly bypassed on Laps 2-3.
+				if contact_aware_lanes and controller_mode == "classical" and state.has("plush_obstacles_live"):
+					_rebuild_lap_route(state["plush_obstacles_live"] as Array)
 				_route_index = 0
 				_route_done = false
 
@@ -1954,6 +1999,8 @@ func _update_supervisor_and_exchange(
 			_lap_ref_odo_m = _odometry_m
 			if _laps == 2:
 				_flag_servo_up = true
+			if contact_aware_lanes and controller_mode == "classical" and state.has("plush_obstacles_live"):
+				_rebuild_lap_route(state["plush_obstacles_live"] as Array)
 			_phase = "LAP"
 
 	elif _phase == "PARK":
@@ -2241,6 +2288,8 @@ func _compute_command(
 	var turn := absf(SensorSuite.wrap_angle(atan2(a2.y - a1.y, a2.x - a1.x) - atan2(a1.y - a0.y, a1.x - a0.x)))
 	if turn > 0.45 or absf(alpha) > deg_to_rad(30.0):
 		v = minf(v, 0.4 * _cruise_in_s)
+	elif contact_aware_lanes and _phase == "LAP" and (turn > 0.20 or absf(alpha) > deg_to_rad(15.0)):
+		v = minf(v, 0.65 * _cruise_in_s)
 	if _contact_cooldown_s > 0.0:
 		v *= 0.5
 	if absf(alpha) > deg_to_rad(60.0):

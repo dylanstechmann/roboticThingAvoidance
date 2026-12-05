@@ -1568,3 +1568,17 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 	mc_clean._set_route_for_phase("EXIT_PIT")
 	var exit_cmd := mc_clean._compute_command({}, Vector3(8.7, 22.0, PI), 0.0, 0.0, 0.045, 0.0, 1.0 / 120.0)
 	t.assert_lt(float(exit_cmd.get("v_cmd", 0.0)), -0.2, "EXIT_PIT reverses straight out of pit box and off rails before turning")
+
+	# 6. Tight 10.2 in corridor centers via 0.05 in fallback instead of crowding obstacle + inner shared 18.25 in lane kept straight
+	var tight_obs := [{"id": "obs_tight", "kind": "plush_single", "cx_in": 47.8, "cy_in": 13.3, "yaw_rad": 0.0, "length_in": 5.0, "width_in": 4.2}]
+	var spans_tight := mc_clean._build_spans("low", tight_obs, 44.0, 80.0, 10.0)
+	t.assert_eq(spans_tight.size(), 1, "tight 10.2 in gap builds 1 centered span")
+	t.assert_near(float(spans_tight[0]["y"]), 6.1, 0.06, "tight 10.2 in corridor centers in [6.05, 6.15] via 0.05 in fallback (not pinned into plush)")
+
+	var pair_112 := [
+		{"id": "obs_lw", "kind": "plush_single", "cx_in": 50.0, "cy_in": 5.5, "yaw_rad": 0.0, "length_in": 5.0, "width_in": 4.2},
+		{"id": "obs_le", "kind": "plush_single", "cx_in": 70.9, "cy_in": 10.9, "yaw_rad": 0.0, "length_in": 5.0, "width_in": 4.2},
+	]
+	var spans_112 := mc_clean._build_spans("low", pair_112, 44.0, 80.0, 10.0)
+	t.assert_eq(spans_112.size(), 1, "shared 18.25 in inner-divider lane collapses into 1 flat span (no unnecessary swerve)")
+	t.assert_near(float(spans_112[0]["y"]), 18.25, 1e-4, "shared 18.25 in inner-divider lane stays flat at 18.25 in")

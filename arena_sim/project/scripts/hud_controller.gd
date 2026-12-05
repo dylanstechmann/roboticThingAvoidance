@@ -1798,6 +1798,19 @@ func _refresh_top_bar(diag: Dictionary) -> void:
 	var ekf_err: Dictionary = diag.get("ekf_errors", {})
 	var rms := float(ekf_err.get("rms_position_error_in", 0.0))
 	var wid := str(diag.get("world_id", ""))
+	var opreset := str(diag.get("obstacle_preset", "single_plush"))
+	var preset_short := "Single Plush" if opreset == "single_plush" else ("4-Pack Box" if opreset == "guide_4pack" else "Catalog")
+	var box_num := int(diag.get("assigned_box", 1))
+	var wc_arr: Array = score.get("wall_contacts", [0, 0, 0])
+	var vc_arr: Array = score.get("vehicle_contacts", [0, 0, 0])
+	var w_laps := 0
+	var v_laps := 0
+	for c in wc_arr:
+		if int(c) > 0:
+			w_laps += 1
+	for c in vc_arr:
+		if int(c) > 0:
+			v_laps += 1
 	var is_exp := bool(diag.get("experimental_placeholder", false))
 	var exp_tag := " [PLACEHOLDER]" if is_exp else ""
 	var recov_count := int(diag.get("stall_recoveries", 0))
@@ -1805,8 +1818,8 @@ func _refresh_top_bar(diag: Dictionary) -> void:
 	var recov_active_tag := " [RECOVERING]" if not str(diag.get("recovery_phase", "")).is_empty() else ""
 	var pause_tag := " [PAUSED]" if bool(diag.get("paused", false)) else ""
 	if _lbl_top_status != null:
-		_lbl_top_status.text = "%s%s | t=%.1fs | %s | L%d/3 | %d/390 pts | EKF %.2fin%s%s%s" % [
-			wid, exp_tag, t_s, phase_disp, laps, total_pts, rms, recov_tag, recov_active_tag, pause_tag
+		_lbl_top_status.text = "%s%s (%s) | t=%.1fs | %s | L%d/3 | Box #%d | %d/390 pts | W:%d V:%d | EKF %.2fin%s%s%s" % [
+			wid, exp_tag, preset_short, t_s, phase_disp, laps, box_num, total_pts, w_laps, v_laps, rms, recov_tag, recov_active_tag, pause_tag
 		]
 	if _btn_top_pause != null:
 		var paused := bool(diag.get("paused", false))

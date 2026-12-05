@@ -430,7 +430,7 @@ func _build_workshop_room() -> void:
 		fixture.add_to_group("quality_detail_prop")
 		room.add_child(fixture)
 
-	# Workshop detail props (tool chest & bench along north lab wall)
+	# Workshop detail props (butcher-block robotics workbench + tool chest along north lab wall)
 	var workbench := StaticBody3D.new()
 	workbench.name = "Detail_LabWorkbench"
 	workbench.collision_layer = LAYER_WORLD
@@ -442,7 +442,28 @@ func _build_workshop_room() -> void:
 	bbox.size = Vector3(2.2, 0.9, 0.7)
 	bcs.shape = bbox
 	workbench.add_child(bcs)
-	workbench.add_child(_make_box_mesh(Vector3(2.2, 0.9, 0.7), Color.html("#5a4636"), 0.72, 0.08))
+
+	# Warm oak butcher-block tabletop
+	var bench_top := _make_box_mesh(Vector3(2.2, 0.055, 0.72), Color.html("#8c6a4a"), 0.62, 0.05)
+	bench_top.position = Vector3(0.0, 0.422, 0.0)
+	workbench.add_child(bench_top)
+	# Charcoal tubular steel legs + lower shelf
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			var bleg := _make_box_mesh(Vector3(0.055, 0.84, 0.055), Color.html("#272d36"), 0.45, 0.55)
+			bleg.position = Vector3(sx * 1.02, -0.02, sz * 0.29)
+			workbench.add_child(bleg)
+	var lower_shelf := _make_box_mesh(Vector3(2.04, 0.03, 0.58), Color.html("#343c47"), 0.65, 0.35)
+	lower_shelf.position = Vector3(0.0, -0.26, 0.0)
+	workbench.add_child(lower_shelf)
+	# Matte crimson rolling tool chest tucked under right half of bench + silver drawer pulls
+	var chest := _make_box_mesh(Vector3(0.76, 0.58, 0.58), Color.html("#8f242c"), 0.46, 0.28)
+	chest.position = Vector3(0.58, 0.08, 0.02)
+	workbench.add_child(chest)
+	for dy in [-0.14, 0.0, 0.14, 0.26]:
+		var pull := _make_box_mesh(Vector3(0.56, 0.02, 0.02), Color.html("#cbd5e1"), 0.32, 0.75)
+		pull.position = Vector3(0.58, dy, 0.315)
+		workbench.add_child(pull)
 	room.add_child(workbench)
 
 
