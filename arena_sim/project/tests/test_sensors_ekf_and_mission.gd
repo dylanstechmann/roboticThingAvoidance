@@ -1604,3 +1604,73 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 	var after_c := ekf_c.get_pose_in()
 	t.assert_false(ok_c, "EKF rejects corner-grazing finite-difference Jacobian discontinuity")
 	t.assert_lt(Vector2(after_c.x - before_c.x, after_c.y - before_c.y).length(), 1e-6, "EKF pose unchanged on rejected corner ray")
+
+	# 8. Wave 10 regressions: hairpin X-extent filter, enforced-lane white-band avoidance,
+	#    pit-divider-pinned exit_gate shift, stall-spot reset after travel, and EKF contact P cap.
+	var hairpin_displaced := [
+		{"id": "obs_west_hp", "kind": "plush_guide", "cx_in": 31.2, "cy_in": 35.6, "yaw_rad": 0.0, "length_in": 8.55, "width_in": 8.2},
+		{"id": "obs_east_hp", "kind": "plush_guide", "cx_in": 90.8, "cy_in": 11.4, "yaw_rad": 0.0, "length_in": 8.55, "width_in": 8.2},
+	]
+	t.assert_eq(mc_clean._build_spans("high", [hairpin_displaced[0]], 80.0, 44.0, 10.0).size(), 0, "hairpin obstacle west of x=38.75 does not create phantom straightaway span")
+	t.assert_eq(mc_clean._build_spans("low", [hairpin_displaced[1]], 44.0, 80.0, 10.0).size(), 0, "hairpin obstacle east of x=85.25 does not create phantom straightaway span")
+
+	# Enforced lane_rule holds a single full-straight lane clear of y=11.98 (low) / y=36.02 (high)
+	var w_enf := RulesetWorld.build(catalog, "world-ccw-line-sq-enf-align", "cad_1x1", 1.0, 100, "single_plush")
+	var l_enf := ArenaLayoutModel.from_world(w_enf)
+	var mc_enf := MissionController.new()
+	mc_enf.reset(w_enf, cfg, l_enf, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	var enf_obs := [{"id": "obs_le", "kind": "plush_single", "cx_in": 70.9, "cy_in": 17.5, "yaw_rad": 0.0, "length_in": 5.0, "width_in": 4.2}]
+	var enf_spans := mc_enf._build_spans("low", enf_obs, 44.0, 80.0, 10.0)
+	t.assert_eq(enf_spans.size(), 1, "enforced lane_rule produces 1 full-straight span for single low obstacle")
+	t.assert_near(float(enf_spans[0]["x_near"]), 44.0, 1e-4, "enforced single-lane span begins at x=44.0 (transitions in west hairpin)")
+	t.assert_near(float(enf_spans[0]["x_far"]), 80.0, 1e-4, "enforced single-lane span holds to x=80.0 (no mid-straight white-line crossing)")
+	t.assert_lt(float(enf_spans[0]["y"]), 11.15, "enforced low outer lane stays strictly south of y=11.98 white band")
+
+	# Pit-divider-pinned obstacle directly west of GATE shifts EXIT_PIT exit_gate east into open channel
+	var mc_gate := MissionController.new()
+	mc_gate.reset(w_single, cfg, l_single, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc_gate._resolved_box = 3
+	mc_gate._phase = "EXIT_PIT"
+	mc_gate._set_route_for_phase("EXIT_PIT")
+	var gate_blocker := [{"id": "obs_hw", "kind": "plush_small", "cx_in": 30.0, "cy_in": 25.5, "yaw_rad": -PI * 0.5, "length_in": 8.0, "width_in": 4.0}]
+	mc_gate._rebuild_exit_pit_route_for_live_obstacles(Vector3(16.6, 9.0, 0.0), gate_blocker)
+	var r_shifted: MissionController.RoutePath = mc_gate._routes["EXIT_PIT"]
+	var end_shifted: Vector2 = r_shifted.pts[r_shifted.pts.size() - 1]
+	t.assert_gt(end_shifted.x, MissionController.GATE.x + 0.5, "pit-divider obstacle spanning GATE.y shifts EXIT_PIT goal east into open channel (x=%.2f)" % end_shifted.x)
+	t.assert_lt(end_shifted.x, 38.8, "shifted EXIT_PIT goal stays clear of center divider x=44.0 (x=%.2f)" % end_shifted.x)
+
+	# Stall-spot counter resets once robot drives cleanly away from the previous stall location
+	mc_gate._phase = "LAP"
+	mc_gate._stall_spot = Vector2(38.1, 24.0)
+	mc_gate._stall_spot_count = 6
+	mc_gate._last_rev_stuck = true
+	mc_gate._recovery_phase = ""
+	mc_gate._update_stall_watchdog({}, Vector3(60.0, 16.0, 0.0), {"v_cmd": 0.5, "w_cmd": 0.0}, 1.0 / 120.0)
+	t.assert_eq(mc_gate._stall_spot_count, 0, "driving > 12.5 in away from stall spot resets _stall_spot_count")
+	t.assert_false(mc_gate._last_rev_stuck, "driving away resets _last_rev_stuck")
+
+	# Sensed-recovery online VehicleMap occlusion filter blocks plush-occluded wall rays from spoofing EKF y
+	var mc_occ := MissionController.new()
+	mc_occ.reset(w_single, cfg, l_single, {
+		"controller_mode": "sensed_recovery",
+		"contact_aware_lanes": true,
+		"catalog": catalog,
+	})
+	mc_occ._ekf.init_pose(Vector3(65.0, 31.0, PI))
+	mc_occ._ekf.inflate_contact_uncertainty(2.0)
+	mc_occ._vmap = SensorSuite.VehicleMap.new(1, 5.0, 8.55, 8.2)
+	mc_occ._vmap.add([{"is_vehicle": true, "dropped": false, "world_xy": Vector2(65.0, 41.0)}], Vector3(65.0, 31.0, PI))
+	var occ_plush := [{"id": "obs_he", "kind": "plush_guide", "cx_in": 65.0, "cy_in": 41.0, "yaw_rad": 0.0, "length_in": 8.55, "width_in": 8.2}]
+	var before_occ_y := mc_occ._ekf.get_pose_in().y
+	mc_occ._update_ekf_ranges(Vector3(65.0, 31.0, PI), [], occ_plush)
+	t.assert_lt(absf(mc_occ._ekf.get_pose_in().y - before_occ_y), 1.5, "online VehicleMap occlusion filter prevents north-wall plush from pulling EKF y into wall")

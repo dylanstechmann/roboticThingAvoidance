@@ -103,7 +103,7 @@ func _physics_process(_delta: float) -> bool:
 	if m._phase in ["DONE", "STOPPED"] or _main._sim_time_s >= 185.0:
 		var sc: Dictionary = m.compute_score()
 		print(
-			"RESULT seed=%d t=%.1f phase=%s stop=%s laps=%d exch=%s parked=%s recoveries=%d longest_still_s=%.1f pts=%d/390 wc=%s vc=%s preset=%s"
+			"RESULT seed=%d t=%.1f phase=%s stop=%s laps=%d exch=%s parked=%s recoveries=%d longest_still_s=%.1f lv=%d pts=%d/390 wc=%s vc=%s preset=%s"
 			% [
 				_seed,
 				float(_main._sim_time_s),
@@ -114,6 +114,7 @@ func _physics_process(_delta: float) -> bool:
 				str(m._parked),
 				int(m._stall_recoveries),
 				_longest_still_s,
+				int(m._line_violations),
 				int(sc.get("total_pts", 0)),
 				str(sc.get("wall_contacts", [])),
 				str(sc.get("vehicle_contacts", [])),

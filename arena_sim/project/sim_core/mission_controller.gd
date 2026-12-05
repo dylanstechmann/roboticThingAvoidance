@@ -213,7 +213,11 @@ var _trans_stall_anchor_pos: Vector2 = Vector2.ZERO
 var _trans_stall_t: float = 0.0
 var _recovery_phase: String = ""
 var _recovery_t: float = 0.0
+var _recovery_v: float = -0.35
 var _recovery_w: float = 0.0
+var _last_rev_stuck: bool = false
+var _rev_stuck_streak: int = 0
+var _last_recovery_w_sign: float = 1.0
 var _stall_recoveries: int = 0
 var _stall_spot: Vector2 = Vector2.ZERO
 var _stall_spot_count: int = 0
@@ -382,7 +386,11 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_trans_stall_t = _t
 	_recovery_phase = ""
 	_recovery_t = 0.0
+	_recovery_v = -0.35
 	_recovery_w = 0.0
+	_last_rev_stuck = false
+	_rev_stuck_streak = 0
+	_last_recovery_w_sign = 1.0
 	_stall_recoveries = 0
 	_stall_spot = Vector2.ZERO
 	_stall_spot_count = 0
@@ -1062,10 +1070,11 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_east_eff)
 		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_west)
 		var min_ry_west := 6.75 if r_west < 6.5 else 5.75
+		var min_ry_east := 6.75 if r_east_eff < 6.5 else 5.75
 		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), PI, 0.5 * PI, r_west, maxf(min_ry_west, high_y0 - 24.0)))
 		loop_pts.append_array(high_pts)
-		loop_pts.append_array(_quarter_ellipse_pts(Vector2(x_east, 24.0), 0.5 * PI, 0.0, r_east_eff, maxf(5.75, high_y1 - 24.0)))
-		loop_pts.append_array(_quarter_ellipse_pts(Vector2(x_east, 24.0), 0.0, -0.5 * PI, r_east_eff, maxf(5.75, 24.0 - low_y0)))
+		loop_pts.append_array(_quarter_ellipse_pts(Vector2(x_east, 24.0), 0.5 * PI, 0.0, r_east_eff, maxf(min_ry_east, high_y1 - 24.0)))
+		loop_pts.append_array(_quarter_ellipse_pts(Vector2(x_east, 24.0), 0.0, -0.5 * PI, r_east_eff, maxf(min_ry_east, 24.0 - low_y0)))
 		loop_pts.append_array(low_pts)
 		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), 1.5 * PI, PI, r_west, maxf(min_ry_west, 24.0 - low_y1)))
 	else:
@@ -1083,10 +1092,11 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_east_eff)
 		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_west)
 		var min_ry_west := 6.75 if r_west < 6.5 else 5.75
+		var min_ry_east := 6.75 if r_east_eff < 6.5 else 5.75
 		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), PI, 1.5 * PI, r_west, maxf(min_ry_west, 24.0 - low_y0)))
 		loop_pts.append_array(low_pts)
-		loop_pts.append_array(_quarter_ellipse_pts(Vector2(x_east, 24.0), -0.5 * PI, 0.0, r_east_eff, maxf(5.75, 24.0 - low_y1)))
-		loop_pts.append_array(_quarter_ellipse_pts(Vector2(x_east, 24.0), 0.0, 0.5 * PI, r_east_eff, maxf(5.75, high_y0 - 24.0)))
+		loop_pts.append_array(_quarter_ellipse_pts(Vector2(x_east, 24.0), -0.5 * PI, 0.0, r_east_eff, maxf(min_ry_east, 24.0 - low_y1)))
+		loop_pts.append_array(_quarter_ellipse_pts(Vector2(x_east, 24.0), 0.0, 0.5 * PI, r_east_eff, maxf(min_ry_east, high_y0 - 24.0)))
 		loop_pts.append_array(high_pts)
 		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), 0.5 * PI, PI, r_west, maxf(min_ry_west, high_y1 - 24.0)))
 
@@ -1175,19 +1185,48 @@ func _rebuild_exit_pit_route_for_live_obstacles(pose_in: Vector3, live_obs: Arra
 						break
 			use_south_exit = south_clear
 
+	var robot_w := 10.0
+	if _cfg != null:
+		robot_w = float(_cfg.evaluate_gates().get("overall_width_in", 10.0))
+	var exit_gate := GATE
+	var gate_blocker_xmax := -INF
+	for obs_v in live_obs:
+		if not (obs_v is Dictionary):
+			continue
+		var poly := SensorSuite.obstacle_to_polygon(obs_v as Dictionary)
+		if poly.size() < 3:
+			continue
+		if SensorSuite.circle_polygon_distance(GATE.x, GATE.y, 0.0, poly) < 0.5 * robot_w + 0.25:
+			var ox_min := INF
+			var ox_max := -INF
+			var oy_min := INF
+			var oy_max := -INF
+			for p in poly:
+				ox_min = minf(ox_min, p.x)
+				ox_max = maxf(ox_max, p.x)
+				oy_min = minf(oy_min, p.y)
+				oy_max = maxf(oy_max, p.y)
+			# Only shift exit_gate east when an obstacle is pinned directly west of GATE against
+			# the pit divider (x <= 30) spanning GATE.y, not when a north-channel blocker sits above.
+			if ox_min < 30.0 and oy_min < GATE.y + 1.5 and oy_max > GATE.y - 1.5:
+				gate_blocker_xmax = maxf(gate_blocker_xmax, ox_max)
+	if is_finite(gate_blocker_xmax):
+		var max_gate_x := 44.0 - 0.5 * robot_w - 0.25
+		exit_gate = Vector2(clampf(gate_blocker_xmax + 0.5 * robot_w + 0.35, GATE.x, max_gate_x), GATE.y)
+
 	var merge_pts: Array = [
 		Vector2(31.0, 39.25),
 		Vector2(34.0, 36.5),
 		Vector2(35.8, 33.0),
-		Vector2(36.5, 29.0),
-		GATE,
+		Vector2(exit_gate.x, 29.0),
+		exit_gate,
 	]
 	if merge_blocked:
 		merge_pts = [
 			Vector2(30.5, 39.25),
 			Vector2(33.3, 36.5),
 			Vector2(33.3, 25.5),
-			GATE,
+			exit_gate,
 		]
 
 	var waypoints: Array = []
@@ -1201,8 +1240,8 @@ func _rebuild_exit_pit_route_for_live_obstacles(pose_in: Vector3, live_obs: Arra
 		waypoints.append(Vector2(PIT_LANE_X, 9.0))
 		waypoints.append(Vector2(28.0, 9.0))
 		waypoints.append(Vector2(34.0, 11.0))
-		waypoints.append(Vector2(36.5, 16.0))
-		waypoints.append(GATE)
+		waypoints.append(Vector2(exit_gate.x, 16.0))
+		waypoints.append(exit_gate)
 	else:
 		waypoints.append(Vector2(PIT_LANE_X, 39.25))
 		waypoints.append(Vector2(24.0, 39.25))
@@ -1218,6 +1257,46 @@ func _rebuild_exit_pit_route_for_live_obstacles(pose_in: Vector3, live_obs: Arra
 
 func _rebuild_to_pit_route_for_live_obstacles(phase_name: String, pose_in: Vector3, live_obs: Array) -> void:
 	if pose_in.x < 26.0:
+		# Inside the pit lane, shift the vertical transit x eastward up to 20.8 in if a displaced
+		# plush car protrudes from a pit box across PIT_LANE_X (16.6 in).
+		var cg_in := _pit_corner_and_goal()
+		var c_in: Vector2 = cg_in[0]
+		var g_in: Vector2 = cg_in[1]
+		var y_lo := minf(pose_in.y, c_in.y) - 2.0
+		var y_hi := maxf(pose_in.y, c_in.y) + 2.0
+		var max_obs_x := -INF
+		for obs_v in live_obs:
+			if not (obs_v is Dictionary):
+				continue
+			var poly := SensorSuite.obstacle_to_polygon(obs_v as Dictionary)
+			if poly.size() < 3:
+				continue
+			var ox0 := INF
+			var ox1 := -INF
+			var oy0 := INF
+			var oy1 := -INF
+			for p in poly:
+				ox0 = minf(ox0, p.x)
+				ox1 = maxf(ox1, p.x)
+				oy0 = minf(oy0, p.y)
+				oy1 = maxf(oy1, p.y)
+			if ox0 < PIT_LANE_X and oy1 >= y_lo and oy0 <= y_hi and ox1 > PIT_LANE_X - 5.5:
+				max_obs_x = maxf(max_obs_x, ox1)
+		if is_finite(max_obs_x):
+			var shift_x := clampf(max_obs_x + 5.6, PIT_LANE_X, 20.8)
+			if shift_x > PIT_LANE_X + 0.4:
+				var pit_pts := _polyline([
+					Vector2(pose_in.x, pose_in.y),
+					Vector2(shift_x, pose_in.y),
+					Vector2(shift_x, c_in.y),
+					c_in,
+					g_in,
+				])
+				var pit_r := RoutePath.new(pit_pts)
+				_routes[phase_name] = pit_r
+				if _route_name == phase_name:
+					_route_index = pit_r.nearest(pose_in.x, pose_in.y, 0, pit_r.pts.size())
+					_route_done = false
 		return
 	var south_probes: Array[Vector2] = [
 		Vector2(35.5, 14.0),
@@ -1350,20 +1429,64 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 	var default_y := LOW_LANE if side == "low" else HIGH_LANE
 	var half := 0.5 * robot_w + CORRIDOR_MARGIN_IN
 	var eastbound := x1 > x0
+	var sx_lo := minf(x0, x1) - half
+	var sx_hi := maxf(x0, x1) + half
+
+	# In live contact_aware_lanes, ignore obstacles that were displaced completely out of the
+	# straightaway into the east/west hairpins; _choose_arc_radius handles hairpin obstacles,
+	# whereas keeping them here creates phantom clamped endpoint spans that yank the hairpin arc.
+	var active_obs: Array = obs_list
+	if contact_aware_lanes:
+		active_obs = []
+		for obs in obs_list:
+			var poly := SensorSuite.obstacle_to_polygon(obs)
+			if poly.size() < 3:
+				continue
+			var ox_min := INF
+			var ox_max := -INF
+			for p in poly:
+				ox_min = minf(ox_min, p.x)
+				ox_max = maxf(ox_max, p.x)
+			if ox_max >= sx_lo and ox_min <= sx_hi:
+				active_obs.append(obs)
+		if active_obs.is_empty():
+			return []
 
 	# In offline sensed_recovery (contact_aware_lanes == false), keep legacy full-straight widest_open_band.
-	# In live contact_aware_lanes (both classical and sensed_recovery), collapse >= 2 obstacles to a shared
-	# straight lane whenever it stays clear of the OUTER wall (which wraps around the hairpins; the inner
-	# center divider stops at x=44/x=80 so straight inner shared lanes stay at 0 deg without swerving),
-	# and bound the span to the actual obstacle X-extent so hairpin turn joins aren't dragged onto outer walls.
+	# In live contact_aware_lanes + enforced lane_rule, prefer a full-straight single lane that never
+	# crosses the straightaway white band (y=11.98 low / y=36.02 high) inside x in [44, 80].
+	# In live advisory contact_aware_lanes, collapse >= 2 obstacles to a shared straight lane whenever
+	# it stays clear of the outer wall, bounding the span to the obstacle X-extent.
+	var enforced_lanes := contact_aware_lanes and _world != null and _world.lane_rule == "enforced"
 	if controller_mode == "sensed_recovery" and not contact_aware_lanes:
-		var wide_y := _widest_open_band(band, obs_list, robot_w, CORRIDOR_MARGIN_IN)
+		var wide_y := _widest_open_band(band, active_obs, robot_w, CORRIDOR_MARGIN_IN)
 		if is_finite(wide_y):
 			return [{"x_near": x0, "x_far": x1, "y": wide_y}]
-	elif contact_aware_lanes and obs_list.size() >= 2:
-		var wide_iv := _widest_open_band_interval(band, obs_list, robot_w, CORRIDOR_MARGIN_IN)
+	elif enforced_lanes:
+		var sub_bands: Array[Vector2] = []
+		if side == "low":
+			sub_bands.append(Vector2(12.9, band.y))
+			sub_bands.append(Vector2(band.x, 11.1))
+		else:
+			sub_bands.append(Vector2(band.x, 35.1))
+			sub_bands.append(Vector2(36.9, band.y))
+		var best_enf_y := NAN
+		var best_enf_span := -1.0
+		for sb in sub_bands:
+			var iv := _widest_open_band_interval_in_lane(band, sb, active_obs, robot_w, CORRIDOR_MARGIN_IN)
+			if iv.x > iv.y:
+				iv = _widest_open_band_interval_in_lane(band, sb, active_obs, robot_w, 0.05)
+			if iv.x <= iv.y:
+				var span_w := iv.y - iv.x
+				if span_w > best_enf_span:
+					best_enf_span = span_w
+					best_enf_y = _wall_safe_interval_center(band, iv, robot_w)
+		if is_finite(best_enf_y):
+			return [{"x_near": x0, "x_far": x1, "y": best_enf_y}]
+	elif contact_aware_lanes and active_obs.size() >= 2:
+		var wide_iv := _widest_open_band_interval(band, active_obs, robot_w, CORRIDOR_MARGIN_IN)
 		if wide_iv.x > wide_iv.y:
-			wide_iv = _widest_open_band_interval(band, obs_list, robot_w, 0.05)
+			wide_iv = _widest_open_band_interval(band, active_obs, robot_w, 0.05)
 		if wide_iv.x <= wide_iv.y:
 			var safe_y := _wall_safe_interval_center(band, wide_iv, robot_w)
 			var wall_lo := band.x + 0.5 * robot_w + (1.5 if side == "low" else 0.15)
@@ -1371,7 +1494,7 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 			if safe_y >= wall_lo and safe_y <= wall_hi:
 				var all_xmin := INF
 				var all_xmax := -INF
-				for obs in obs_list:
+				for obs in active_obs:
 					for p in SensorSuite.obstacle_to_polygon(obs):
 						all_xmin = minf(all_xmin, p.x)
 						all_xmax = maxf(all_xmax, p.x)
@@ -1381,7 +1504,7 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 					return [{"x_near": span_near, "x_far": span_far, "y": safe_y}]
 
 	var entries: Array = []
-	for obs in obs_list:
+	for obs in active_obs:
 		var poly := SensorSuite.obstacle_to_polygon(obs)
 		if poly.size() < 3:
 			continue
@@ -1411,6 +1534,41 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 
 	entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["sort_key"]) < float(b["sort_key"]))
 	return entries
+
+
+static func _widest_open_band_interval_in_lane(
+	band: Vector2,
+	lane_center_bounds: Vector2,
+	obs_list: Array,
+	robot_w: float,
+	margin: float
+) -> Vector2:
+	var half := 0.5 * robot_w + margin
+	var lo_lim := maxf(band.x + half, lane_center_bounds.x)
+	var hi_lim := minf(band.y - half, lane_center_bounds.y)
+	if lo_lim > hi_lim:
+		return Vector2(1.0, -1.0)
+	var merged: Array[Vector2] = [Vector2(lo_lim, hi_lim)]
+	for obs in obs_list:
+		var poly := SensorSuite.obstacle_to_polygon(obs)
+		var ivs := _free_center_intervals(band, poly, robot_w, margin)
+		if ivs.is_empty():
+			return Vector2(1.0, -1.0)
+		var next_merged: Array[Vector2] = []
+		for a in merged:
+			for b in ivs:
+				var lo := maxf(a.x, b.x)
+				var hi := minf(a.y, b.y)
+				if lo <= hi:
+					next_merged.append(Vector2(lo, hi))
+		merged = next_merged
+		if merged.is_empty():
+			return Vector2(1.0, -1.0)
+	var best_iv := merged[0]
+	for iv in merged:
+		if (iv.y - iv.x) > (best_iv.y - best_iv.x):
+			best_iv = iv
+	return best_iv
 
 
 static func _free_center_intervals(band: Vector2, poly: PackedVector2Array, robot_w: float, margin: float) -> Array[Vector2]:
@@ -2222,7 +2380,7 @@ func _compute_command(
 	if not _recovery_phase.is_empty():
 		if _recovery_phase == "reverse":
 			return {
-				"v_cmd": -0.35,
+				"v_cmd": _recovery_v,
 				"w_cmd": _recovery_w,
 				"lift_target_m": lift_target_m,
 				"gate_target_open": gate_target_open,
@@ -2422,10 +2580,15 @@ func _update_stall_watchdog(state: Dictionary, pose_in: Vector3, cmd: Dictionary
 		if _recovery_phase == "reverse":
 			if _recovery_t >= RECOVERY_REVERSE_S:
 				if state.has("plush_obstacles_live") and pos.distance_to(_stall_anchor_pos) < 0.35:
+					_last_rev_stuck = true
+					_rev_stuck_streak += 1
 					_stall_spot_count += 1
 					if _stall_spot_count > MAX_RECOVERIES_PER_SPOT:
 						_enter_stopped("stuck")
 						return
+				else:
+					_last_rev_stuck = false
+					_rev_stuck_streak = 0
 				_recovery_phase = "reaim"
 				_recovery_t = 0.0
 		elif _recovery_phase == "reaim":
@@ -2440,6 +2603,11 @@ func _update_stall_watchdog(state: Dictionary, pose_in: Vector3, cmd: Dictionary
 				_trans_stall_anchor_pos = pos
 				_trans_stall_t = _t
 		return
+
+	if _stall_spot_count > 0 and pos.distance_to(_stall_spot) > STALL_SPOT_RADIUS_IN * 2.5:
+		_stall_spot_count = 0
+		_last_rev_stuck = false
+		_rev_stuck_streak = 0
 
 	var commanding_motion := absf(float(cmd.get("v_cmd", 0.0))) >= 0.08 or absf(float(cmd.get("w_cmd", 0.0))) >= 0.3
 	if not commanding_motion or pos.distance_to(_trans_stall_anchor_pos) >= STALL_MIN_PROGRESS_IN:
@@ -2494,12 +2662,24 @@ func _update_stall_watchdog(state: Dictionary, pose_in: Vector3, cmd: Dictionary
 					nearest_obs = obs_d
 
 		var hv := Vector2(cos(pose_in.z), sin(pose_in.z))
-		if not nearest_obs.is_empty():
-			var obs_c := Vector2(float(nearest_obs.get("cx_in", 0.0)), float(nearest_obs.get("cy_in", 0.0)))
-			var cross := hv.cross(obs_c - pos)
-			_recovery_w = -0.5 * signf(cross) if absf(cross) > 1e-9 else 0.5
+		if _last_rev_stuck:
+			# Corner-wedged square chassis: first try straight-back unjam (w=0), then opposite-yaw unjam.
+			_recovery_v = -0.55
+			if _rev_stuck_streak % 2 == 1:
+				_recovery_w = 0.0
+			else:
+				_recovery_w = -0.65 * _last_recovery_w_sign
+				_last_recovery_w_sign = -_last_recovery_w_sign
 		else:
-			_recovery_w = 0.5 if (_stall_spot_count % 2 == 1) else -0.5
+			_recovery_v = -0.35
+			if not nearest_obs.is_empty():
+				var obs_c := Vector2(float(nearest_obs.get("cx_in", 0.0)), float(nearest_obs.get("cy_in", 0.0)))
+				var cross := hv.cross(obs_c - pos)
+				_recovery_w = -0.5 * signf(cross) if absf(cross) > 1e-9 else 0.5
+			else:
+				_recovery_w = 0.5 if (_stall_spot_count % 2 == 1) else -0.5
+			if absf(_recovery_w) > 1e-6:
+				_last_recovery_w_sign = signf(_recovery_w)
 
 		_recovery_phase = "reverse"
 		_recovery_t = 0.0
@@ -2507,13 +2687,16 @@ func _update_stall_watchdog(state: Dictionary, pose_in: Vector3, cmd: Dictionary
 		if _phase == "LAP" and state.has("plush_obstacles_live"):
 			if not nearest_obs.is_empty():
 				var obs_id := str(nearest_obs.get("id", ""))
-				if not obs_id.is_empty():
+				var obs_cx := float(nearest_obs.get("cx_in", 0.0))
+				if not obs_id.is_empty() and obs_cx >= 40.0 and obs_cx <= 84.0:
 					_lane_flip_ids[obs_id] = not bool(_lane_flip_ids.get(obs_id, false))
 			var old_s := 0.0
+			var old_len := 1.0
 			if _routes.has("LAP"):
 				var old_r: RoutePath = _routes["LAP"]
 				if not old_r.s.is_empty():
 					old_s = old_r.s[clampi(_route_index, 0, old_r.s.size() - 1)]
+					old_len = maxf(1.0, old_r.length)
 			var live_obs: Array = []
 			var raw_live: Variant = state["plush_obstacles_live"]
 			if raw_live is Array:
@@ -2555,14 +2738,48 @@ func _update_stall_watchdog(state: Dictionary, pose_in: Vector3, cmd: Dictionary
 			_rebuild_lap_route(replan_obs)
 			var new_r: RoutePath = _routes["LAP"]
 			if not new_r.s.is_empty():
-				var best_i := 0
+				var target_s := (old_s / old_len) * new_r.length
+				var est_i := 0
 				var best_diff := INF
 				for i in range(new_r.s.size()):
-					var diff := absf(new_r.s[i] - old_s)
+					var diff := absf(new_r.s[i] - target_s)
 					if diff < best_diff:
 						best_diff = diff
-						best_i = i
-				_route_index = new_r.nearest(pose_in.x, pose_in.y, maxi(0, best_i - 20), 40)
+						est_i = i
+				# Stay on the robot's current side of the center divider when re-indexing so a route
+				# length change cannot teleport the target across y=24 into the divider.
+				var on_divider_x := pose_in.x >= 42.0 and pose_in.x <= 82.0
+				var lo_i := maxi(0, est_i - 35)
+				var hi_i := mini(new_r.pts.size() - 1, est_i + 35)
+				var best_idx := -1
+				var best_d2 := INF
+				for i in range(lo_i, hi_i + 1):
+					var pt := new_r.pts[i]
+					if on_divider_x and (pt.y - 24.0) * (pose_in.y - 24.0) < -1.0:
+						continue
+					var d2 := (pt.x - pose_in.x) * (pt.x - pose_in.x) + (pt.y - pose_in.y) * (pt.y - pose_in.y)
+					if d2 < best_d2:
+						best_d2 = d2
+						best_idx = i
+				_route_index = best_idx if best_idx >= 0 else new_r.nearest(pose_in.x, pose_in.y, maxi(0, est_i - 20), 40)
+				# On repeated stalls at the exact same hairpin/corner spot, advance target index
+				# forward along the arc so pure pursuit threads the diagonal opening instead of
+				# repeatedly flattening back into the same pinned blocker — never jumping across y=24
+				# back onto the opposite side of the center divider.
+				if _stall_spot_count >= 2 and new_r.pts.size() > 20 and _route_index < new_r.pts.size() - 18:
+					var max_skip := 10 * mini(_stall_spot_count - 1, 2)
+					var lim := mini(_route_index + max_skip, new_r.pts.size() - 12)
+					var cur_side := signf(pose_in.y - 24.0)
+					var adv := _route_index
+					while adv < lim:
+						var nxt := new_r.pts[adv + 1]
+						if on_divider_x and (nxt.y - 24.0) * cur_side < 0.0:
+							break
+						var la_pt := new_r.at(new_r.s[adv + 1] + 4.0)
+						if (la_pt.y - 24.0) * cur_side < 0.0 and (on_divider_x or (la_pt.x >= 41.0 and la_pt.x <= 84.5)):
+							break
+						adv += 1
+					_route_index = adv
 				_route_done = false
 		elif _phase == "EXIT_PIT" and (contact_aware_lanes or pit_align_entry) and state.has("plush_obstacles_live"):
 			var raw_exit_live: Variant = state["plush_obstacles_live"]
@@ -2853,21 +3070,36 @@ func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obs
 		return
 	if _world == null:
 		return
-	# Forward vehicle-ring ToF hits (vehicle-occluded hits are automatically gated out by EKF)
+	var barriers_polys := SensorSuite.barriers_to_polygons(_world.barriers_in)
+	var sensed_polys: Array[PackedVector2Array] = []
+	var filter_sensed_occlusion := contact_aware_lanes and controller_mode == "sensed_recovery" and _vmap != null
+	if filter_sensed_occlusion:
+		sensed_polys = SensorSuite.obstacles_to_polygons(_vmap.vehicles())
+	var ekf_pose_cur := _ekf.get_pose_in()
+
+	# Forward vehicle-ring ToF hits (vehicle-occluded hits are gated out by EKF and online sensed map)
 	for h in tof_hits:
 		if bool(h.get("dropped", false)):
 			continue
 		var r := float(h.get("range_in", -1.0))
 		if r < 0.0:
 			continue
+		var orig_local: Vector2 = h["origin_local_in"]
+		var ang_local := float(h["angle_local_rad"])
+		if filter_sensed_occlusion and not sensed_polys.is_empty():
+			var ro_w := SensorSuite.to_world(ekf_pose_cur, orig_local)
+			var ra_w := ekf_pose_cur.z + ang_local
+			var d_sensed := SensorSuite.ray_cast_polygons(ro_w, ra_w, sensed_polys, SensorSuite.MAX_RANGE_IN)
+			var d_wall := SensorSuite.ray_cast_polygons(ro_w, ra_w, barriers_polys, SensorSuite.MAX_RANGE_IN)
+			if d_sensed >= 0.0 and d_wall >= 0.0 and d_sensed < d_wall - 1.5 and d_sensed <= r + 2.5:
+				continue
 		_ekf.update_range_wall(
-			h["origin_local_in"],
-			float(h["angle_local_rad"]),
+			orig_local,
+			ang_local,
 			r,
 			_world.barriers_in
 		)
 	# Wall-ring ToF rays (side +30/-30/+90/-90 deg)
-	var barriers_polys := SensorSuite.barriers_to_polygons(_world.barriers_in)
 	var eff_obs: Array = plush_obstacles if not plush_obstacles.is_empty() else (_layout.get_plush_obstacles() if _layout != null else [])
 	var obs_polys := SensorSuite.obstacles_to_polygons(eff_obs)
 	var all_polys: Array[PackedVector2Array] = []
@@ -2879,6 +3111,13 @@ func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obs
 		var world_orig := SensorSuite.to_world(pose_in, local_orig)
 		var d := SensorSuite.ray_cast_polygons(world_orig, pose_in.z + ang_local, all_polys, SensorSuite.MAX_RANGE_IN)
 		if d >= 0.0:
+			if filter_sensed_occlusion and not sensed_polys.is_empty():
+				var ro_ww := SensorSuite.to_world(ekf_pose_cur, local_orig)
+				var ra_ww := ekf_pose_cur.z + ang_local
+				var d_sensed_w := SensorSuite.ray_cast_polygons(ro_ww, ra_ww, sensed_polys, SensorSuite.MAX_RANGE_IN)
+				var d_wall_w := SensorSuite.ray_cast_polygons(ro_ww, ra_ww, barriers_polys, SensorSuite.MAX_RANGE_IN)
+				if d_sensed_w >= 0.0 and d_wall_w >= 0.0 and d_sensed_w < d_wall_w - 1.5 and d_sensed_w <= d + 2.5:
+					continue
 			_ekf.update_range_wall(local_orig, ang_local, d, _world.barriers_in)
 
 
