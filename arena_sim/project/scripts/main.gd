@@ -1274,6 +1274,7 @@ func _update_overlays() -> void:
 	var snap := robot_rig.get_state_snapshot() if robot_rig != null else {}
 	snap["sensor_height_in"] = _robot_cfg.sensor_height_in if _robot_cfg != null else 4.5
 	snap["has_camera"] = _robot_cfg.has_camera if _robot_cfg != null else true
+	snap["camera_mode"] = camera_rig.get_mode() if camera_rig != null else "orbit"
 	snap["layout"] = _layout
 	var warnings := build_mode.get_clearance_warnings() if build_mode != null else []
 	var surf_y := arena_builder.get_arena_surface_y() if arena_builder != null else ArenaBuilder.ARENA_SURFACE_Y

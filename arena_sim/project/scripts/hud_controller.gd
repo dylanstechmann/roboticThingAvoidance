@@ -750,6 +750,7 @@ func _ensure_ui_built() -> void:
 	_root.name = "HudRoot"
 	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.theme = _build_hud_theme()
 	add_child(_root)
 
 	_build_top_bar()
@@ -1479,8 +1480,8 @@ func _build_build_tab(parent: Control) -> void:
 	sz_row.add_theme_constant_override("separation", 6)
 	sel_card.add_child(sz_row)
 	sz_row.add_child(_make_label("L/W (in):", COL_MUTED, 11))
-	_build_size_l_spin = _make_spinbox(1.0, 36.0, 0.25, 8.55, "BuildSizeLSpin")
-	_build_size_w_spin = _make_spinbox(1.0, 36.0, 0.25, 8.20, "BuildSizeWSpin")
+	_build_size_l_spin = _make_spinbox(1.0, 36.0, 0.05, 8.55, "BuildSizeLSpin")
+	_build_size_w_spin = _make_spinbox(1.0, 36.0, 0.05, 8.20, "BuildSizeWSpin")
 	sz_row.add_child(_build_size_l_spin)
 	sz_row.add_child(_build_size_w_spin)
 	var resz_btn := _make_chip_button("Resize", "BuildResizeBtn", COL_CYAN, false)
@@ -1863,9 +1864,14 @@ func _refresh_top_bar(diag: Dictionary) -> void:
 	var t_s := float(diag.get("sim_time_s", 0.0))
 	var phase := str(diag.get("phase", "WAIT_START"))
 	var stop_reason := str(diag.get("stop_reason", ""))
-	var phase_disp := "%s(%s)" % [phase, stop_reason] if (phase == "STOPPED" and not stop_reason.is_empty()) else phase
-	var laps := int(diag.get("laps", 0))
 	var score: Dictionary = diag.get("score_breakdown", {})
+	var park_ov := float(score.get("park_overlap_frac", 0.0))
+	var phase_disp := phase
+	if phase == "STOPPED" and not stop_reason.is_empty():
+		phase_disp = "%s(%s)" % [phase, stop_reason]
+	elif phase == "PARK" and park_ov > 0.005:
+		phase_disp = "PARK (%d%%)" % int(roundf(park_ov * 100.0))
+	var laps := int(diag.get("laps", 0))
 	var total_pts := int(score.get("total_pts", 0))
 	var ekf_err: Dictionary = diag.get("ekf_errors", {})
 	var rms := float(ekf_err.get("rms_position_error_in", 0.0))
@@ -2918,6 +2924,57 @@ func _style_chip_button(btn: Button, accent: Color, filled: bool) -> void:
 	btn.add_theme_stylebox_override("hover", _make_panel_style(hover, accent, 6, 1, pad_x, pad_y))
 	btn.add_theme_stylebox_override("pressed", _make_panel_style(hover, accent, 6, 2, pad_x, pad_y))
 	btn.add_theme_color_override("font_color", COL_TEXT)
+
+
+func _make_checkbox_icon(checked: bool, disabled: bool = false) -> ImageTexture:
+	var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.0, 0.0, 0.0, 0.0))
+	var alpha := 0.50 if disabled else 1.0
+	var border_col := Color(COL_CYAN.r, COL_CYAN.g, COL_CYAN.b, alpha) if checked else Color(0.58, 0.66, 0.76, alpha)
+	var fill_col := Color(0.09, 0.36, 0.50, alpha) if checked else Color(0.07, 0.10, 0.16, 0.96 * alpha)
+	for y in range(1, 15):
+		for x in range(1, 15):
+			var is_corner := (x == 1 or x == 14) and (y == 1 or y == 14)
+			if is_corner:
+				continue
+			var is_edge := (x == 1 or x == 14 or y == 1 or y == 14)
+			img.set_pixel(x, y, border_col if is_edge else fill_col)
+	if checked:
+		var mark_col := Color(0.97, 0.99, 1.0, alpha)
+		var pts: Array[Vector2i] = [
+			Vector2i(3, 8), Vector2i(4, 9), Vector2i(5, 10), Vector2i(6, 11),
+			Vector2i(4, 8), Vector2i(5, 9), Vector2i(6, 10),
+			Vector2i(7, 10), Vector2i(8, 9), Vector2i(9, 8), Vector2i(10, 7), Vector2i(11, 6), Vector2i(12, 5),
+			Vector2i(7, 9), Vector2i(8, 8), Vector2i(9, 7), Vector2i(10, 6), Vector2i(11, 5),
+		]
+		for pt in pts:
+			img.set_pixel(pt.x, pt.y, mark_col)
+	return ImageTexture.create_from_image(img)
+
+
+func _build_hud_theme() -> Theme:
+	var th := Theme.new()
+	var tex_off := _make_checkbox_icon(false, false)
+	var tex_on := _make_checkbox_icon(true, false)
+	var tex_off_dis := _make_checkbox_icon(false, true)
+	var tex_on_dis := _make_checkbox_icon(true, true)
+	th.set_icon("unchecked", "CheckBox", tex_off)
+	th.set_icon("checked", "CheckBox", tex_on)
+	th.set_icon("unchecked_disabled", "CheckBox", tex_off_dis)
+	th.set_icon("checked_disabled", "CheckBox", tex_on_dis)
+	th.set_constant("h_separation", "CheckBox", 6)
+	th.set_font_size("font_size", "CheckBox", 12)
+	th.set_color("font_color", "CheckBox", COL_TEXT)
+	th.set_color("font_hover_color", "CheckBox", Color(1.0, 1.0, 1.0, 1.0))
+	th.set_color("font_pressed_color", "CheckBox", COL_TEXT)
+	th.set_color("font_hover_pressed_color", "CheckBox", Color(1.0, 1.0, 1.0, 1.0))
+	th.set_color("font_focus_color", "CheckBox", COL_TEXT)
+	th.set_font_size("font_size", "CheckButton", 12)
+	th.set_color("font_color", "CheckButton", COL_TEXT)
+	th.set_color("font_hover_color", "CheckButton", Color(1.0, 1.0, 1.0, 1.0))
+	th.set_color("font_pressed_color", "CheckButton", COL_TEXT)
+	th.set_color("font_hover_pressed_color", "CheckButton", Color(1.0, 1.0, 1.0, 1.0))
+	return th
 
 
 func _make_panel_style(

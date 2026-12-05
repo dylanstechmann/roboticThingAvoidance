@@ -272,6 +272,8 @@ func _update_camera_cone(
 		return
 	if robot_state.has("has_camera") and not bool(robot_state["has_camera"]):
 		return
+	if str(robot_state.get("camera_mode", "")) == "onboard":
+		return
 
 	var pose_in: Vector3 = _resolve_pose(robot_state, mission_out)
 	var sensor_z_in := float(robot_state.get("sensor_height_in", 4.5))

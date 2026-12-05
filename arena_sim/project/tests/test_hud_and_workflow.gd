@@ -329,6 +329,36 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	var b_clr: Variant = main.invoke_bridge_method("clearRunHistory", [])
 	t.assert_true(bool((b_clr as Dictionary).get("ok", false)), "bridge clearRunHistory succeeds")
 
+	# Wave 20 UX: High-contrast procedural CheckBox theme icons, 0.05 in BuildSize precision, and live PARK (XX%) top bar readout
+	var hud_root := hud.find_child("HudRoot", true, false) as Control
+	t.assert_not_null(hud_root, "HudRoot control present")
+	if hud_root != null:
+		t.assert_not_null(hud_root.theme, "HudRoot has procedural HUD Theme attached")
+		if hud_root.theme != null:
+			var ic_off := hud_root.theme.get_icon("unchecked", "CheckBox")
+			var ic_on := hud_root.theme.get_icon("checked", "CheckBox")
+			t.assert_not_null(ic_off, "HUD Theme defines crisp CheckBox unchecked icon")
+			t.assert_not_null(ic_on, "HUD Theme defines crisp CheckBox checked icon")
+			if ic_off != null and ic_on != null:
+				t.assert_eq(ic_off.get_size(), Vector2(16.0, 16.0), "CheckBox unchecked icon is 16x16")
+				t.assert_eq(ic_on.get_size(), Vector2(16.0, 16.0), "CheckBox checked icon is 16x16")
+	var b_sz_l := hud.find_child("BuildSizeLSpin", true, false) as SpinBox
+	var b_sz_w := hud.find_child("BuildSizeWSpin", true, false) as SpinBox
+	t.assert_not_null(b_sz_l, "BuildSizeLSpin found")
+	t.assert_not_null(b_sz_w, "BuildSizeWSpin found")
+	if b_sz_l != null and b_sz_w != null:
+		t.assert_near(b_sz_l.step, 0.05, 1e-6, "BuildSizeLSpin uses 0.05 in precision (displays 8.55 cleanly)")
+		t.assert_near(b_sz_w.step, 0.05, 1e-6, "BuildSizeWSpin uses 0.05 in precision")
+	var top_st_lbl := hud.find_child("TopStatusLabel", true, false) as Label
+	if top_st_lbl != null:
+		var d_park: Dictionary = main.get_diagnostics().duplicate(true)
+		d_park["phase"] = "PARK"
+		var sc_p: Dictionary = (d_park.get("score_breakdown", {}) as Dictionary).duplicate(true)
+		sc_p["park_overlap_frac"] = 0.88
+		d_park["score_breakdown"] = sc_p
+		hud.refresh_from_diagnostics(d_park)
+		t.assert_contains(top_st_lbl.text, "PARK (88%)", "TopStatusLabel displays live GM2 V3.1 pit-box overlap during PARK phase")
+
 	t.tree.root.remove_child(inst)
 	inst.free()
 	t.assert_near(Engine.time_scale, 1.0, 1e-6, "Engine.time_scale restored to 1.0 on exit")

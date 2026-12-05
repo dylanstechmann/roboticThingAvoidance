@@ -288,6 +288,16 @@ func _test_sensor_overlay_3d_five_layers(t: TestHarness) -> void:
 	t.assert_eq(overlay.get_trail_point_count(), 0, "clear_driven_trail resets trail samples")
 	t.assert_eq(overlay.get_contact_pin_count(), 0, "clear_driven_trail resets contact pins")
 
+	# Onboard FPV camera hides robot's own camera_cone frustum wireframe without mutating overlay flags
+	var onboard_state := robot_state.duplicate(true)
+	onboard_state["camera_mode"] = "onboard"
+	overlay.update_overlays(onboard_state, mission_out, warnings, world, arena.get_arena_surface_y())
+	t.assert_eq(overlay.get_layer_vertex_count("camera_cone"), 0, "onboard camera hides own camera_cone frustum wireframe")
+	t.assert_true(bool(overlay.get_flags().get("camera_cone", false)), "onboard camera preserves camera_cone overlay flag")
+	onboard_state["camera_mode"] = "orbit"
+	overlay.update_overlays(onboard_state, mission_out, warnings, world, arena.get_arena_surface_y())
+	t.assert_gt(overlay.get_layer_vertex_count("camera_cone"), 0, "returning to orbit restores camera_cone frustum wireframe")
+
 	var chevrons := arena.find_child("TrackDirectionChevrons", true, false) as MeshInstance3D
 	t.assert_not_null(chevrons, "ArenaBuilder builds TrackDirectionChevrons floor markings")
 	if chevrons != null:
