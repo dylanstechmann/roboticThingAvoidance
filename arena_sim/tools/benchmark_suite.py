@@ -51,9 +51,9 @@ _RESULT_RE = re.compile(
     r"seed=(?P<seed>-?\d+)\s+"
     r"t=(?P<t>[0-9.]+)\s+"
     r"phase=(?P<phase>\S+)\s+"
-    r"stop=(?P<stop>\S*)\s+"
+    r"stop=(?P<stop>.*?)\s+"
     r"laps=(?P<laps>-?\d+)\s+"
-    r"exch=(?P<exch>\S*)\s+"
+    r"exch=(?P<exch>.*?)\s+"
     r"parked=(?P<parked>true|false)\s+"
     r"(?:park_ov=(?P<park_ov>-?\d+)%\s+)?"
     r"recoveries=(?P<recoveries>-?\d+)\s+"
@@ -448,7 +448,11 @@ def _run_one_godot_episode(godot_bin: str, spec: SuiteSpec, seed: int, timeout_s
     if proc.returncode != 0:
         tail = "\n".join(combined.strip().splitlines()[-10:])
         raise RuntimeError(f"Sweep failed for {spec.label} seed={seed} (rc={proc.returncode}):\n{tail}")
-    return parse_sweep_output(combined)
+    try:
+        return parse_sweep_output(combined)
+    except ValueError as exc:
+        tail = "\n".join(combined.strip().splitlines()[-10:])
+        raise ValueError(f"{exc} (suite={spec.label}, seed={seed}):\n{tail}") from exc
 
 
 def run_suites(

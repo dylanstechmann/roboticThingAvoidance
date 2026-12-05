@@ -58,7 +58,7 @@ Additional live toggles in **World & Run**:
 
 - **Swap Parts (`robot-config/1`):** Choose one-tap **Quick Build Profiles** (`Baseline 190mm (CAD)`, `Mule Square 202mm`, `Round + Scoop 202mm`) or custom dimensions for chassis (`square_10in`, `round_10in`, `custom`), dual gearmotors (`pololu_4754_70to1`, `high_speed_50to1`, `high_torque_100to1`, `custom`), wheels & track (`80mm_rubber`, `60mm_high_grip`, `90mm_wide`, `custom`), pickup mechanism (`fork_and_54mm_gate`, `compliant_roller_scoop`, `none_race_only`), and sensor suite (`tof_5ray_plus_cam`, `tof_9ray_wide_plus_cam`, `reflectance_and_cam_only`).
 - **Live Compliance Gate Badges:** Evaluates the `10.0 × 10.0 × 10.0 in` sizing box (`PASS`/`FAIL`) and the `>= 8.0 mm` inboard motor-body clearance (`PASS`/`FAIL` — default `190 mm` track measures `7.80 mm` and fails until widened to `>= 190.4 mm`, matching the Pololu `#4754` `37D × 70L mm` CAD check, with a one-tap **Auto-Fix Motor Gap → 202 mm** button when failing).
-- **Assembly & BOM:** Interactive Exploded Assembly slider (`0%–100%`) with animated play/assemble toggle, `10.0 in` sizing-box wireframe cage, dynamic open-source parametric BOM table, and pre-build caliper & bench polishing checklist.
+- **Assembly & BOM:** Interactive Exploded Assembly slider (`0%–100%`) with animated play/assemble toggle, `10.0 in` sizing-box wireframe cage, dynamic open-source parametric BOM table, pre-build caliper & bench polishing checklist, and one-click **Export Build Sheet (`.md`)** download.
 
 ## Build Mode, Persistence & Run Telemetry
 

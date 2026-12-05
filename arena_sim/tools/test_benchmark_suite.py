@@ -63,6 +63,18 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertEqual(ep_legacy.park_overlap_pct, 0)
         self.assertEqual(ep_legacy.total_pts, 390)
 
+        # Multi-word exchange_result ("bailed out") & multi-word stop_reason ("human contact")
+        multi_word_out = (
+            "RESULT seed=100 t=84.8 phase=STOPPED stop=human contact laps=3 exch=bailed out "
+            "parked=true park_ov=82% recoveries=0 longest_still_s=6.0 lv=0 pts=300/390 "
+            "wc=[0, 0, 65] vc=[80, 30, 25] preset=single_plush\n"
+        )
+        ep_mw = bs.parse_sweep_output(multi_word_out)
+        self.assertEqual(ep_mw.stop_reason, "human contact")
+        self.assertEqual(ep_mw.exchange_result, "bailed out")
+        self.assertEqual(ep_mw.park_overlap_pct, 82)
+        self.assertEqual(ep_mw.total_pts, 300)
+
         with self.assertRaises(ValueError):
             bs.parse_sweep_output("no result here\n")
 

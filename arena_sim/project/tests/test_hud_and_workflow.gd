@@ -578,6 +578,23 @@ func _test_badges_bom_build_sync_paused_walk_and_js_bridge(t: TestHarness) -> vo
 		t.assert_near(float((d_bs.get("robot_config", {}) as Dictionary).get("track_mm", 0.0)), 190.0, 1e-4, "Baseline 190mm restores 190 mm track")
 		t.assert_false(bool((d_bs.get("gates", {}) as Dictionary).get("motor_gap_pass", true)), "Baseline 190mm restores motor_gap_pass=false")
 
+	# Wave 25: Markdown Build Sheet & Pre-Build Caliper Checklist export in Assembly & BOM
+	var exp_md_btn := hud.find_child("ExportBuildSheetBtn", true, false) as Button
+	var chk0 := hud.find_child("CaliperCheck_0", true, false) as CheckBox
+	t.assert_not_null(exp_md_btn, "ExportBuildSheetBtn present in Assembly & BOM tab")
+	t.assert_not_null(chk0, "CaliperCheck_0 present in Assembly & BOM tab")
+	if exp_md_btn != null and chk0 != null:
+		chk0.button_pressed = true
+		exp_md_btn.pressed.emit()
+		var md_sheet: String = hud.build_markdown_build_sheet()
+		t.assert_contains(md_sheet, "# Arena Sim Robot Build Sheet", "build sheet has Markdown title")
+		t.assert_contains(md_sheet, "- [x] ", "build sheet marks checked caliper checklist items [x]")
+		t.assert_contains(md_sheet, "- [ ] ", "build sheet marks unchecked caliper checklist items [ ]")
+		t.assert_contains(md_sheet, "10 in Sizing Box", "build sheet includes 10 in Sizing Box compliance gate")
+		t.assert_contains(md_sheet, "Motor Gap", "build sheet includes 8 mm Motor Gap compliance gate")
+		t.assert_contains(md_sheet.to_lower(), "not a physically measured", "build sheet includes non-qualification notice")
+		chk0.button_pressed = false
+
 	# Oversize chassis 11.0 in fails 10 in sizing box badge
 	main.apply_robot_patch({"chassis_id": "custom", "chassis_width_in": 11.0, "chassis_length_in": 10.0})
 	t.assert_contains(lbl_box.text, "FAIL", "11.0 in chassis flips 10 in Sizing Box badge to FAIL")

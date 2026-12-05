@@ -1475,6 +1475,10 @@ func _build_assembly_tab(parent: Control) -> void:
 		chk_card.add_child(cb)
 		_caliper_checks.append(cb)
 
+	var exp_md_btn := _make_chip_button("Export Build Sheet (.md)", "ExportBuildSheetBtn", COL_CYAN, false)
+	exp_md_btn.pressed.connect(_on_export_build_sheet_pressed)
+	chk_card.add_child(exp_md_btn)
+
 
 func _build_build_tab(parent: Control) -> void:
 	var page := _make_drawer_page(parent, "build")
@@ -2757,6 +2761,66 @@ func _request_drawer(drawer_id: String) -> void:
 		_main.call("set_active_drawer", drawer_id)
 	else:
 		set_active_drawer(drawer_id)
+
+
+func build_markdown_build_sheet() -> String:
+	var rc: Dictionary = _last_diag.get("robot_config", {})
+	var gates: Dictionary = _last_diag.get("gates", {})
+	var box_pass := bool(gates.get("sizing_box_pass", true))
+	var gap_pass := bool(gates.get("motor_gap_pass", false))
+	var gap_mm := float(gates.get("motor_gap_mm", 0.0))
+	var checked_cnt := 0
+	var chk_lines: Array[String] = []
+	for i in range(_caliper_checks.size()):
+		var cb := _caliper_checks[i]
+		var on := cb != null and cb.button_pressed
+		if on:
+			checked_cnt += 1
+		var txt := cb.text if cb != null else CALIPER_CHECKLIST_ITEMS[i]
+		chk_lines.append("- [%s] %s" % ["x" if on else " ", txt])
+	var bom_txt := _lbl_bom_table.text if _lbl_bom_table != null else ""
+	var lines: Array[String] = [
+		"# Arena Sim Robot Build Sheet & Pre-Build Caliper Checklist",
+		"",
+		"> %s" % PROVENANCE_NOTICE,
+		"",
+		"## Compliance Gates & Selected Configuration",
+		"- **Chassis:** `%s` (`%.2f x %.2f x %.2f in`) — 10 in Sizing Box: **%s**" % [
+			str(rc.get("chassis_id", "square_10in")),
+			float(gates.get("overall_width_in", 10.0)),
+			float(gates.get("overall_length_in", 10.0)),
+			float(gates.get("overall_height_in", 8.2)),
+			"PASS" if box_pass else "FAIL",
+		],
+		"- **Drivetrain:** `%s` + `%s` (`track %.1f mm`, `mu=%.2f`) — >= 8 mm Motor Gap: **%s** (`%.2f mm`)" % [
+			str(rc.get("motor_id", "pololu_4754_70to1")),
+			str(rc.get("wheel_id", "80mm_rubber")),
+			float(rc.get("track_mm", 190.0)),
+			float(rc.get("surface_mu", 0.35)),
+			"PASS" if gap_pass else "FAIL",
+			gap_mm,
+		],
+		"- **Pickup & Sensors:** `%s` | `%s`" % [
+			str(rc.get("mechanism_id", "fork_and_54mm_gate")),
+			str(rc.get("sensor_suite_id", "tof_5ray_plus_cam")),
+		],
+		"- **Config SHA-256:** `%s`" % str(_last_diag.get("robot_config_sha256", "")),
+		"",
+		"## Open-Source Parametric BOM (Zero Vendor CAD)",
+		bom_txt,
+		"",
+		"## Pre-Build Caliper & Bench Polishing Checklist (%d/%d)" % [checked_cnt, _caliper_checks.size()],
+		"\n".join(chk_lines),
+	]
+	return "\n".join(lines) + "\n"
+
+
+func _on_export_build_sheet_pressed() -> void:
+	var md := build_markdown_build_sheet()
+	if _json_text_edit != null:
+		_json_text_edit.text = md
+	_trigger_download_or_clipboard("arena-sim-build-sheet.md", md)
+	show_toast("Exported Markdown build sheet (%d bytes)." % md.length(), false)
 
 
 func _on_export_robot_config_pressed() -> void:
