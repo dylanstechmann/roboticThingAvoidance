@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import csv
+import io
 import json
 import os
 import re
@@ -542,6 +544,89 @@ def format_markdown_report(
     return "\n".join(lines)
 
 
+def format_csv_report(report: dict[str, Any]) -> str:
+    """Format per-episode benchmark outcomes as RFC 4180 CSV aligned with the HUD Run Ledger."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(
+        [
+            "suite",
+            "seed",
+            "world_id",
+            "obstacle_preset",
+            "controller_mode",
+            "chassis_id",
+            "mechanism_id",
+            "track_mm",
+            "phase",
+            "stop_reason",
+            "sim_time_s",
+            "laps",
+            "total_pts",
+            "park_overlap_pct",
+            "exchange_result",
+            "wall_contact_laps",
+            "vehicle_contact_laps",
+            "line_violations",
+            "stall_recoveries",
+            "longest_still_s",
+            "provenance",
+        ]
+    )
+    for suite in report.get("suites", []):
+        spec = suite.get("spec", {})
+        label = str(suite.get("label", ""))
+        world_id = str(spec.get("world_id", ""))
+        preset = str(spec.get("obstacle_preset", ""))
+        ctrl = str(spec.get("policy_path", "") or spec.get("mode", ""))
+        chassis = str(spec.get("chassis_id", "") or "square_10in")
+        mech = str(spec.get("mechanism_id", "") or "fork_and_54mm_gate")
+        track_mm = float(spec.get("track_mm", -1.0))
+        track_str = f"{track_mm:.1f}" if track_mm > 0.0 else "190.0"
+        for ep in suite.get("episodes", []):
+            wc_laps = sum(1 for c in ep.get("wall_contacts", []) if int(c) > 0)
+            vc_laps = sum(1 for c in ep.get("vehicle_contacts", []) if int(c) > 0)
+            writer.writerow(
+                [
+                    label,
+                    int(ep.get("seed", 0)),
+                    world_id,
+                    str(ep.get("obstacle_preset", "") or preset),
+                    ctrl,
+                    chassis,
+                    mech,
+                    track_str,
+                    str(ep.get("phase", "")),
+                    str(ep.get("stop_reason", "")),
+                    f"{float(ep.get('sim_time_s', 0.0)):.1f}",
+                    int(ep.get("laps", 0)),
+                    int(ep.get("total_pts", 0)),
+                    int(ep.get("park_overlap_pct", 0)),
+                    str(ep.get("exchange_result", "")),
+                    wc_laps,
+                    vc_laps,
+                    int(ep.get("line_violations", 0)),
+                    int(ep.get("recoveries", 0)),
+                    f"{float(ep.get('longest_still_s', 0.0)):.1f}",
+                    "synthetic_120hz_jolt_not_hardware",
+                ]
+            )
+    return buf.getvalue()
+
+
+def write_csv_atomic(path: Path, report: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".bench_", suffix=".csv.tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(format_csv_report(report))
+        os.replace(tmp_name, path)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
 def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".bench_", suffix=".tmp", dir=str(path.parent))
@@ -579,6 +664,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout-s", type=float, default=240.0, help="Per-seed timeout in seconds")
     p.add_argument("--godot-bin", default="", help="Explicit path to Godot 4.7.2-stable binary")
     p.add_argument("--json-out", default="", help="Optional path to write full JSON benchmark report")
+    p.add_argument("--csv-out", default="", help="Optional path to write per-episode RFC 4180 CSV report")
     p.add_argument("--compare", default="", help="Optional baseline JSON report for paired CRN comparison")
     return p
 
@@ -624,6 +710,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.json_out:
         write_json_atomic(Path(args.json_out), report)
+    if args.csv_out:
+        write_csv_atomic(Path(args.csv_out), report)
 
     print(format_markdown_report(report, crn_rows=crn_rows))
     return 0

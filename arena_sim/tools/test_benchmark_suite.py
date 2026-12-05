@@ -171,6 +171,14 @@ class BenchmarkSuiteTests(unittest.TestCase):
             self.assertEqual(loaded["provenance"]["schema"], "arena-sim/benchmark-report/1")
             self.assertEqual(len(loaded["suites"][0]["episodes"]), 3)
 
+            csv_p = Path(td) / "sub" / "report.csv"
+            bs.write_csv_atomic(csv_p, cand_rep)
+            csv_lines = csv_p.read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(csv_lines), 4)
+            self.assertTrue(csv_lines[0].startswith("suite,seed,world_id,obstacle_preset,controller_mode,"))
+            self.assertTrue(csv_lines[1].endswith(",synthetic_120hz_jolt_not_hardware"))
+            self.assertIn(",365,96,done,", csv_lines[1])
+
 
 if __name__ == "__main__":
     unittest.main()

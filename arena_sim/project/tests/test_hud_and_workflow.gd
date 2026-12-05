@@ -478,6 +478,30 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	var b_csv: Variant = main.invoke_bridge_method("exportRunLedgerCsv", [])
 	t.assert_contains(str(b_csv), "run_num,world_id,", "Wave 32: bridge exportRunLedgerCsv returns CSV header")
 
+	# Wave 33 UX: Real-Jolt frame-by-frame pause stepping (. / Shift+. / WorldStepBtn / stepPausedTicks)
+	var step_btn := hud.find_child("WorldStepBtn", true, false) as Button
+	t.assert_not_null(step_btn, "Wave 33: WorldStepBtn present in World & Run simulation controls")
+	main.set_paused(true)
+	var ticks_before := int(main.get_diagnostics().get("sim_ticks", 0))
+	var sp_res: Dictionary = main.step_paused_ticks(4)
+	t.assert_true(bool(sp_res.get("ok", false)) and int(sp_res.get("queued_ticks", 0)) == 4, "Wave 33: step_paused_ticks(4) queues 4 Jolt ticks")
+	for _pf in range(6):
+		await t.tree.physics_frame
+	var d_after_step: Dictionary = main.get_diagnostics()
+	t.assert_eq(int(d_after_step.get("sim_ticks", 0)), ticks_before + 4, "Wave 33: step_paused_ticks(4) advances exactly 4 real Jolt ticks")
+	t.assert_true(bool(d_after_step.get("paused", false)), "Wave 33: simulation remains paused after queued ticks complete")
+	var dot_ev := InputEventKey.new()
+	dot_ev.keycode = KEY_PERIOD
+	dot_ev.shift_pressed = true
+	dot_ev.pressed = true
+	t.assert_true(bool(main._handle_hotkey(dot_ev)), "Wave 33: Shift+. hotkey queues single Jolt tick while paused")
+	await t.tree.physics_frame
+	await t.tree.physics_frame
+	t.assert_eq(int(main.get_diagnostics().get("sim_ticks", 0)), ticks_before + 5, "Wave 33: Shift+. advances exactly 1 real Jolt tick")
+	var b_sp: Variant = main.invoke_bridge_method("stepPausedTicks", [2])
+	t.assert_true(bool((b_sp as Dictionary).get("ok", false)), "Wave 33: bridge stepPausedTicks succeeds")
+	main.set_paused(false)
+
 	# Wave 24 UX: LiveModePill cockpit telemetry auto-shows in Manual Drive & Walk Camera, hides in Autonomous Orbit and Mobile Touch
 	var mode_pill := hud.find_child("LiveModePill", true, false) as PanelContainer
 	var mode_pill_lbl := hud.find_child("LiveModePillLabel", true, false) as Label

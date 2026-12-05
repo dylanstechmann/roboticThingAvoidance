@@ -1119,6 +1119,11 @@ func _build_world_tab(parent: Control) -> void:
 	)
 	spd_row.add_child(_btn_pause_world)
 
+	var step_btn := _make_chip_button("Step +0.1s", "WorldStepBtn", COL_CYAN, false)
+	step_btn.tooltip_text = "Step real 120 Hz Jolt physics forward +0.10 s (12 ticks) while paused (key . or Shift+. for 1 tick)"
+	step_btn.pressed.connect(func() -> void: _call_main("step_paused_ticks", [12]))
+	spd_row.add_child(step_btn)
+
 	for sp in SPEED_PRESETS:
 		var lbl := "%.1fx" % sp if sp < 1.0 else "%dx" % int(sp)
 		var sbtn := _make_chip_button(lbl, "SpeedBtn_%s" % lbl, COL_BORDER, false)
@@ -2018,7 +2023,7 @@ func _build_help_modal() -> void:
 		+ "• [b]1[/b] Pit-Wall Orbit   [b]2[/b] Chase   [b]3[/b] Onboard FPV (+4.5 in, 90 deg FOV, AprilTag lock)   [b]4[/b] Workshop Walk\n"
 		+ "• Drag to orbit/pan, scroll to zoom, [b]0 / Home[/b] re-center camera; in Walk use [b]WASD[/b], [b]Shift[/b] sprint, [b]C[/b] crouch, [b]V[/b] 1P/3P.\n\n"
 		+ "[color=#38bdf8][b]Match, Speed & Seed Shortcuts[/b][/color]\n"
-		+ "• [b]P[/b] Pause/Resume   [b]R[/b] Reset match   [b]+ / -[/b] Sim speed (0.5x-8x)   [b][ / ][/b] Eval seed (100-119)   [b]? / H[/b] Toggle help\n\n"
+		+ "• [b]P[/b] Pause/Resume   [b]. / Shift+.[/b] Step +0.1s / 1 tick   [b]R[/b] Reset   [b]+ / -[/b] Speed (0.5x-8x)   [b][ / ][/b] Eval seed   [b]? / H[/b] Help\n\n"
 		+ "[color=#38bdf8][b]Manual Drive & Build Mode[/b][/color]\n"
 		+ "• Drive ([b]Drive[/b] preset): [b]WASD[/b] / Arrows steer, [b]Q / E[/b] fork lift, [b]F[/b] 54 mm retention gate, [b]Space[/b] brake.\n"
 		+ "• Build Mode ([b]B[/b]): Click to place/select, drag to move, [b][ / ][/b] or [b]R[/b] rotate 15 deg, [b]Del[/b] remove.\n\n"

@@ -126,6 +126,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     exportRunTelemetryJson: function() { return this._call("exportRunTelemetryJson", []); },
     exportRunLedgerCsv: function() { return this._call("exportRunLedgerCsv", []); },
     stepTicks: function(n) { return this._call("stepTicks", [n]); },
+    stepPausedTicks: function(n) { return this._call("stepPausedTicks", [n !== undefined ? n : 12]); },
     openSoftContactBench: function(benchId) { return this._call("openSoftContactBench", benchId !== undefined ? [benchId] : []); },
     stepSoftContactBench: function(cmdObj, substeps, resetFirst) {
       if (arguments.length >= 3) return this._call("stepSoftContactBench", [cmdObj || {}, substeps, Boolean(resetFirst)]);
@@ -172,6 +173,7 @@ var _active_preset: String = "run_match"
 var _active_drawer: String = ""
 
 var _paused: bool = false
+var _pause_step_ticks_remaining: int = 0
 var _sim_speed: float = 1.0
 var _sim_time_s: float = 0.0
 var _sim_ticks: int = 0
@@ -262,7 +264,17 @@ func _exit_tree() -> void:
 
 
 func _physics_process(delta: float) -> void:
-	if not is_ready or _paused or _headless_stepping or _mission == null or robot_rig == null:
+	if not is_ready or _headless_stepping or _mission == null or robot_rig == null:
+		return
+	if _paused:
+		if _pause_step_ticks_remaining <= 0:
+			return
+		_step_live_physics_tick(FIXED_DT)
+		_pause_step_ticks_remaining -= 1
+		_hud_dirty = true
+		if _pause_step_ticks_remaining <= 0:
+			_apply_pause_physics_state(true)
+			_refresh_overlays_and_hud(true)
 		return
 	var safe_dt := clampf(delta, 0.0, 0.1)
 	_sim_accum += safe_dt
@@ -991,7 +1003,10 @@ func reset_build_layout() -> Dictionary:
 
 
 func set_paused(paused_flag: bool) -> Dictionary:
+	_pause_step_ticks_remaining = 0
 	if _paused == paused_flag:
+		if _paused:
+			_apply_pause_physics_state(true)
 		return {"ok": true, "paused": _paused}
 	_paused = paused_flag
 	_apply_pause_physics_state(_paused)
@@ -1003,6 +1018,18 @@ func set_paused(paused_flag: bool) -> Dictionary:
 		Engine.max_physics_steps_per_frame = 8
 	_refresh_overlays_and_hud(true)
 	return {"ok": true, "paused": _paused}
+
+
+func step_paused_ticks(n: int = 12) -> Dictionary:
+	var ticks := clampi(n, 1, 240)
+	_paused = true
+	_pause_step_ticks_remaining = ticks
+	_sim_accum = 0.0
+	Engine.time_scale = 1.0
+	Engine.max_physics_steps_per_frame = 8
+	_apply_pause_physics_state(false)
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "paused": true, "queued_ticks": ticks}
 
 
 func set_sim_speed(speed: float) -> Dictionary:
@@ -1652,6 +1679,9 @@ func _handle_hotkey(ke: InputEventKey) -> bool:
 	if ke.is_action_pressed("toggle_pause"):
 		set_paused(not _paused)
 		return true
+	if ke.keycode == KEY_PERIOD and not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed:
+		step_paused_ticks(1 if ke.shift_pressed else 12)
+		return true
 	if ke.is_action_pressed("toggle_gate") and _controller_mode == "manual_teleop":
 		_manual_gate_open = 0.0 if _manual_gate_open >= 0.5 else 1.0
 		return true
@@ -2048,6 +2078,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_run_ledger_csv()
 		"stepTicks":
 			result = step_headless_ticks(_arg_int(args, 0, 1))
+		"stepPausedTicks":
+			result = step_paused_ticks(_arg_int(args, 0, 12))
 		"openSoftContactBench":
 			result = open_soft_contact_bench(_arg_str(args, 0, ""))
 		"stepSoftContactBench":

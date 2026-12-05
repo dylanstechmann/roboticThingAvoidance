@@ -1473,6 +1473,11 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         ledgerCsv.includes(',provenance'),
       `Pass 3: Wave 32 exportRunLedgerCsv invalid: ${String(ledgerCsv).slice(0, 120)}`
     );
+    const spRes = await page.evaluate(() => window.__ARENA_SIM__.stepPausedTicks(6));
+    assert(
+      spRes && spRes.ok === true && spRes.paused === true && Number(spRes.queued_ticks) === 6,
+      `Pass 3: Wave 33 stepPausedTicks failed: ${JSON.stringify(spRes)}`
+    );
     assert(
       parsedTelem &&
         parsedTelem.schema === 'arena-sim/telemetry/1' &&
