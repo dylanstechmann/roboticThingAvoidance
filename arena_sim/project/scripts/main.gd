@@ -1348,6 +1348,9 @@ func _handle_hotkey(ke: InputEventKey) -> bool:
 		if ke.keycode == KEY_DELETE or ke.keycode == KEY_BACKSPACE:
 			delete_selected_build_item()
 			return true
+	elif ke.keycode == KEY_R and not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed:
+		reset_match()
+		return true
 	return false
 
 

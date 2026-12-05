@@ -93,7 +93,7 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_false(bool(bad_preset.get("ok", true)), "unknown preset returns ok == false")
 
 	# 2. Review Focus #3: Step 60 ticks in each autonomous mode, then swap parts mid-run
-	for auto_mode in ["classical", "sensed_recovery", "rl_v2_policy", "rl_v3_primary_policy"]:
+	for auto_mode in ["classical", "sensed_recovery", "rl_single_plush_policy", "rl_v2_policy", "rl_v3_primary_policy"]:
 		main.set_world("world-ccw-line-sq-adv-align", 100)
 		var ctrl_res: Dictionary = main.set_controller(auto_mode)
 		t.assert_true(bool(ctrl_res.get("ok", false)), "set_controller('%s') succeeds" % auto_mode)
@@ -195,6 +195,41 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	main.set_sim_speed(4.0)
 	t.assert_near(float(main.get_diagnostics().get("sim_speed", 1.0)), 4.0, 1e-4, "sim_speed switches to 4.0x")
 	main.set_sim_speed(1.0)
+
+	# Wave 12 UX: NextSeedBtn eval-seed stepping, RunSinglePlushRlBtn one-tap activation, ScoreBreakdown mode/preset, and R reset hotkey
+	main.set_world("world-ccw-line-sq-adv-align", 100)
+	var next_seed_btn := hud.find_child("NextSeedBtn", true, false) as Button
+	t.assert_not_null(next_seed_btn, "NextSeedBtn present in World & Run tab")
+	if next_seed_btn != null:
+		next_seed_btn.pressed.emit()
+		t.assert_eq(int(main.get_diagnostics().get("seed", -1)), 101, "NextSeedBtn advances seed 100 -> 101")
+		main.set_world("world-ccw-line-sq-adv-align", 119)
+		next_seed_btn.pressed.emit()
+		t.assert_eq(int(main.get_diagnostics().get("seed", -1)), 100, "NextSeedBtn wraps eval seed 119 -> 100")
+
+	var run_rl_btn := hud.find_child("RunSinglePlushRlBtn", true, false) as Button
+	t.assert_not_null(run_rl_btn, "RunSinglePlushRlBtn present in Save & RL tab")
+	if run_rl_btn != null:
+		main.set_obstacle_preset("guide_4pack")
+		main.set_controller("classical")
+		run_rl_btn.pressed.emit()
+		var d_rl: Dictionary = main.get_diagnostics()
+		t.assert_eq(str(d_rl.get("obstacle_preset", "")), "single_plush", "RunSinglePlushRlBtn switches obstacle_preset to single_plush")
+		t.assert_eq(str(d_rl.get("controller_mode", "")), "rl_single_plush_policy", "RunSinglePlushRlBtn activates rl_single_plush_policy")
+		var lbl_sc := hud.find_child("ScoreBreakdownLabel", true, false) as RichTextLabel
+		t.assert_not_null(lbl_sc, "ScoreBreakdownLabel present")
+		if lbl_sc != null:
+			t.assert_contains(lbl_sc.text, "rl_single_plush_policy", "ScoreBreakdownLabel shows active controller mode")
+			t.assert_contains(lbl_sc.text, "single_plush", "ScoreBreakdownLabel shows active obstacle preset")
+
+	main.set_build_mode(false)
+	main.step_headless_ticks(30)
+	t.assert_eq(int(main.get_diagnostics().get("sim_ticks", 0)), 30, "stepped 30 ticks before R reset hotkey")
+	var r_ev := InputEventKey.new()
+	r_ev.keycode = KEY_R
+	r_ev.pressed = true
+	t.assert_true(bool(main._handle_hotkey(r_ev)), "KEY_R handled outside Build Mode")
+	t.assert_eq(int(main.get_diagnostics().get("sim_ticks", -1)), 0, "KEY_R outside Build Mode resets sim_ticks to 0")
 
 	t.tree.root.remove_child(inst)
 	inst.free()

@@ -169,6 +169,30 @@ func _test_rulebook_visuals_wheel_containment_and_victory_flag(t: TestHarness) -
 	for box_num in [1, 2, 3]:
 		t.assert_not_null(arena.find_child("PitWallAprilTag_%d" % box_num, true, false), "west pit-wall AprilTag #%d present" % box_num)
 	t.assert_eq(arena.get_barrier_bodies().size(), 6, "wall paint split preserves exact 6 barrier bodies")
+	# Active assigned Pit Box floor highlight + west-wall AprilTag bezel match assigned_box across seeds 100..102 (zero extra colliders)
+	for test_seed in [100, 101, 102]:
+		var w_box := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, test_seed, "single_plush")
+		var l_box := ArenaLayoutModel.from_world(w_box)
+		arena.rebuild_arena(w_box, l_box, true, true)
+		var abox := w_box.assigned_box
+		t.assert_eq(arena.get_assigned_pit_box(), abox, "ArenaBuilder tracks assigned Pit Box #%d (seed %d)" % [abox, test_seed])
+		for bnum in [1, 2, 3]:
+			var pbox := arena.find_child("PitBox_%d" % bnum, true, false) as Node3D
+			var plaque := arena.find_child("PitWallAprilTag_%d" % bnum, true, false) as Node3D
+			t.assert_not_null(pbox, "PitBox_%d exists (seed %d)" % [bnum, test_seed])
+			t.assert_not_null(plaque, "PitWallAprilTag_%d exists (seed %d)" % [bnum, test_seed])
+			if pbox != null and plaque != null:
+				var accent := pbox.find_child("ActivePitAccentBar", true, false)
+				var bezel := plaque.find_child("ActiveTagBezel", true, false)
+				if bnum == abox:
+					t.assert_not_null(accent, "assigned PitBox_%d has glowing ActivePitAccentBar" % bnum)
+					t.assert_not_null(bezel, "assigned PitWallAprilTag_%d has glowing ActiveTagBezel" % bnum)
+					t.assert_eq(_count_physics_nodes(pbox), 0, "PitBox_%d highlight is visual-only" % bnum)
+					t.assert_eq(_count_physics_nodes(plaque), 0, "PitWallAprilTag_%d bezel is visual-only" % bnum)
+				else:
+					t.assert_null(accent, "unassigned PitBox_%d omits ActivePitAccentBar" % bnum)
+					t.assert_null(bezel, "unassigned PitWallAprilTag_%d omits ActiveTagBezel" % bnum)
+	arena.rebuild_arena(w_single, layout, true, true)
 	var plush_bodies := arena.get_plush_bodies()
 	t.assert_eq(plush_bodies.size(), 3, "single_plush spawns 3 RigidBody3D obstacles")
 	if not plush_bodies.is_empty():

@@ -64,6 +64,7 @@ var _flag_arm_node: Node3D = null
 var _red_tire: RigidBody3D = null
 var _blue_tire: RigidBody3D = null
 var _blue_tire_source_box: int = 1
+var _assigned_pit_box: int = 1
 
 var _mat_cache: Dictionary = {}
 
@@ -204,6 +205,10 @@ func get_pit_box_markers() -> Dictionary:
 	return _pit_box_markers.duplicate()
 
 
+func get_assigned_pit_box() -> int:
+	return _assigned_pit_box
+
+
 func get_tag_post_nodes() -> Array[Node3D]:
 	return _tag_post_nodes.duplicate()
 
@@ -329,6 +334,7 @@ func _clear_arena() -> void:
 	_flag_arm_node = null
 	_red_tire = null
 	_blue_tire = null
+	_assigned_pit_box = 1
 
 	for ch in get_children():
 		remove_child(ch)
@@ -660,7 +666,9 @@ func _build_zone_outline(
 	rect_dict: Dictionary,
 	color: Color,
 	label_text: String,
-	white_fill: bool = false
+	white_fill: bool = false,
+	glow_energy: float = 0.0,
+	strip_width_m: float = 0.012
 ) -> Node3D:
 	var x0 := float(rect_dict.get("x0", 0.0))
 	var y0 := float(rect_dict.get("y0", 0.0))
@@ -670,7 +678,7 @@ func _build_zone_outline(
 	var cy := 0.5 * (y0 + y1)
 	var w_m := (x1 - x0) * IN_TO_M
 	var d_m := (y1 - y0) * IN_TO_M
-	var strip := 0.012
+	var strip := maxf(0.004, strip_width_m)
 
 	var root_n := Node3D.new()
 	root_n.name = node_name
@@ -694,8 +702,10 @@ func _build_zone_outline(
 		[Vector3(-0.5 * w_m, 0.0009, 0.0), Vector3(strip, 0.0011, d_m)],
 		[Vector3(0.5 * w_m, 0.0009, 0.0), Vector3(strip, 0.0011, d_m)],
 	]
+	var edge_rough := 0.38 if glow_energy > 0.0 else 0.65
+	var edge_emit := color if glow_energy > 0.0 else Color.BLACK
 	for e in edges:
-		var bar := _make_box_mesh(e[1], color, 0.65, 0.0)
+		var bar := _make_box_mesh(e[1], color, edge_rough, 0.0, edge_emit, glow_energy)
 		bar.position = e[0]
 		root_n.add_child(bar)
 
@@ -704,10 +714,10 @@ func _build_zone_outline(
 		lbl.name = "ZoneLabel"
 		lbl.text = label_text
 		lbl.font_size = 24
-		lbl.pixel_size = 0.0022
+		lbl.pixel_size = 0.0019 if (glow_energy > 0.0 and label_text.length() > 6) else 0.0022
 		lbl.modulate = (color if white_fill and color.b > color.r + 0.2 else Color.html("#1e293b")) if white_fill else color
 		lbl.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
-		var lbl_z := (-0.32 * d_m) if (white_fill and node_name.begins_with("PitBox_")) else 0.0
+		var lbl_z := ((-0.27 * d_m) if glow_energy > 0.0 else (-0.32 * d_m)) if (white_fill and node_name.begins_with("PitBox_")) else 0.0
 		lbl.position = Vector3(0.0, 0.0024, lbl_z)
 		root_n.add_child(lbl)
 
@@ -787,11 +797,38 @@ func _build_pit_boxes_and_rails(world: RulesetWorld, layout: ArenaLayoutModel) -
 	pit_root.name = "PitBoxesAndRails"
 	add_child(pit_root)
 
+	_assigned_pit_box = world.assigned_box
 	for b in world.pit_boxes_in:
 		var box_num := int(b.get("box", 0))
 		var is_assigned := (box_num == world.assigned_box)
-		var col := Color.html("#2563eb") if is_assigned else Color.html("#94a3b8")
-		var marker := _build_zone_outline(pit_root, "PitBox_%d" % box_num, b, col, "BOX %d" % box_num, true)
+		var col := Color.html("#0ea5e9") if is_assigned else Color.html("#94a3b8")
+		var box_lbl := "TARGET #%d" % box_num if is_assigned else "BOX %d" % box_num
+		var marker := _build_zone_outline(
+			pit_root,
+			"PitBox_%d" % box_num,
+			b,
+			col,
+			box_lbl,
+			true,
+			0.75 if is_assigned else 0.0,
+			0.018 if is_assigned else 0.012
+		)
+		marker.set_meta("assigned_target", is_assigned)
+		if is_assigned:
+			# Visual-only glowing inner corner accents on assigned Pit Box floor pad
+			var w_m := (float(b["x1"]) - float(b["x0"])) * IN_TO_M
+			var d_m := (float(b["y1"]) - float(b["y0"])) * IN_TO_M
+			var halo := _make_box_mesh(
+				Vector3(w_m - 0.028, 0.0008, 0.008),
+				Color.html("#38bdf8"),
+				0.30,
+				0.0,
+				Color.html("#38bdf8"),
+				0.95
+			)
+			halo.name = "ActivePitAccentBar"
+			halo.position = Vector3(0.0, 0.0012, -0.5 * d_m + 0.016)
+			marker.add_child(halo)
 		_pit_box_markers[box_num] = marker
 
 		# Proposed pit-box rails positioned at nominal blue tire target inside each box
@@ -903,13 +940,39 @@ func _build_tags_and_flag(world: RulesetWorld, layout: ArenaLayoutModel) -> void
 			if box_num < 1 or box_num > 3:
 				continue
 			var box_cy := 0.5 * (float(b["y0"]) + float(b["y1"]))
-			_build_wall_apriltag_plaque(fixtures, "PitWallAprilTag_%d" % box_num, Vector2(west_inner_x, box_cy), box_num)
+			_build_wall_apriltag_plaque(
+				fixtures,
+				"PitWallAprilTag_%d" % box_num,
+				Vector2(west_inner_x, box_cy),
+				box_num,
+				box_num == assigned_box
+			)
 
 
-func _build_wall_apriltag_plaque(parent: Node3D, node_name: String, pos_in: Vector2, tag_id: int) -> void:
+func _build_wall_apriltag_plaque(
+	parent: Node3D,
+	node_name: String,
+	pos_in: Vector2,
+	tag_id: int,
+	is_assigned: bool = false
+) -> void:
 	var root_n := Node3D.new()
 	root_n.name = node_name
 	root_n.position = arena_in_to_world(pos_in.x, pos_in.y, 2.0)
+	root_n.set_meta("assigned_target", is_assigned)
+
+	if is_assigned:
+		var bezel := _make_box_mesh(
+			Vector3(0.002, 0.082, 0.082),
+			Color.html("#0ea5e9"),
+			0.30,
+			0.05,
+			Color.html("#38bdf8"),
+			1.10
+		)
+		bezel.name = "ActiveTagBezel"
+		bezel.position = Vector3(-0.0014, 0.0, 0.0)
+		root_n.add_child(bezel)
 
 	var plaque := MeshInstance3D.new()
 	var qm := QuadMesh.new()

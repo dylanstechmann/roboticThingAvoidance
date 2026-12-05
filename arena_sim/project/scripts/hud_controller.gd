@@ -980,8 +980,9 @@ func _build_world_tab(parent: Control) -> void:
 	_lbl_obstacle_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	w_card.add_child(_lbl_obstacle_note)
 
-	var seed_row := HBoxContainer.new()
-	seed_row.add_theme_constant_override("separation", 6)
+	var seed_row := HFlowContainer.new()
+	seed_row.add_theme_constant_override("h_separation", 6)
+	seed_row.add_theme_constant_override("v_separation", 4)
 	w_card.add_child(seed_row)
 	seed_row.add_child(_make_label("Seed (0..119):", COL_MUTED, 12))
 	_seed_spin = _make_spinbox(0.0, 999.0, 1.0, 100.0, "SeedSpin")
@@ -992,6 +993,14 @@ func _build_world_tab(parent: Control) -> void:
 		_call_main("set_world", [wid, int(roundf(val))])
 	)
 	seed_row.add_child(_seed_spin)
+	var next_seed_btn := _make_chip_button("Next Seed", "NextSeedBtn", COL_CYAN, false)
+	next_seed_btn.pressed.connect(func() -> void:
+		var wid := str(_last_diag.get("world_id", "world-ccw-line-sq-adv-align"))
+		var cur_seed := int(_last_diag.get("seed", int(roundf(_seed_spin.value))))
+		var nxt := 100 if (cur_seed < 100 or cur_seed >= 119) else (cur_seed + 1)
+		_call_main("set_world", [wid, nxt])
+	)
+	seed_row.add_child(next_seed_btn)
 	_seed_split_lbl = _make_label("Split: eval (100-119)", COL_CYAN, 12)
 	seed_row.add_child(_seed_split_lbl)
 
@@ -1601,6 +1610,15 @@ func _build_save_rl_tab(parent: Control) -> void:
 	imp_rl.pressed.connect(_on_import_rl_pressed)
 	btn_row.add_child(imp_rl)
 
+	var run_single_rl := _make_chip_button("Run Single-Plush RL CEM", "RunSinglePlushRlBtn", COL_CYAN, false)
+	run_single_rl.pressed.connect(func() -> void:
+		_call_main("set_obstacle_preset", ["single_plush"])
+		_call_main("set_controller", ["rl_single_plush_policy"])
+		_call_main("set_paused", [false])
+		show_toast("Activated synthetic 3D-safe single_plush RL CEM policy.", false)
+	)
+	btn_row.add_child(run_single_rl)
+
 	var exp_cfg := _make_chip_button("Export robot-config/1", "ExportCfgSaveTabBtn", COL_BORDER, false)
 	exp_cfg.pressed.connect(_on_export_robot_config_pressed)
 	btn_row.add_child(exp_cfg)
@@ -1614,6 +1632,17 @@ func _build_save_rl_tab(parent: Control) -> void:
 	_lbl_custom_policy_meta.custom_minimum_size = Vector2(40.0, 0.0)
 	_lbl_custom_policy_meta.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	act_card.add_child(_lbl_custom_policy_meta)
+
+	var rl_hint := _make_label(
+		"Built-in rl_single_plush_cem.json: 20/20 DONE (mean 315.2/390) in agent-run synthetic 120 Hz Jolt eval (seeds 100-119, disjoint from train seeds 0-5). Train custom configs via arena_sim/tools/train_modular_rl.py --obstacle-preset single_plush.",
+		COL_MUTED,
+		11
+	)
+	rl_hint.name = "RlTrainerHintLabel"
+	rl_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rl_hint.custom_minimum_size = Vector2(40.0, 0.0)
+	rl_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	act_card.add_child(rl_hint)
 
 	_json_text_edit = TextEdit.new()
 	_json_text_edit.name = "SaveRlJsonTextEdit"
@@ -1655,7 +1684,7 @@ func _build_bottom_strip() -> void:
 	prov.clip_text = true
 	hb.add_child(prov)
 
-	_bottom_keys_lbl = _make_label("1-4 Cam | WASD Drive/Walk | Q/E Lift | F Gate | B Build | P Pause", COL_CYAN, 11)
+	_bottom_keys_lbl = _make_label("1-4 Cam | WASD Drive/Walk | Q/E Lift | F Gate | B Build | R Reset | P Pause", COL_CYAN, 11)
 	hb.add_child(_bottom_keys_lbl)
 
 
@@ -1938,6 +1967,7 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 		)
 		_lbl_score_breakdown.text = (
 			"Total: %d / 390 pts (Box #%d) | Laps: %d/3 | Phase: %s (%s)\n"
+			+ "Mode: %s | Obstacles: %s\n"
 			+ "Start: %+d | Entry: +%d | Finish: +%d | Speed(<165s): +%d | Park: +%d\n"
 			+ "%s | Flag: +%d\n"
 			+ "Wall Clean: +%d %s | Veh Clean: +%d %s | Line Viol: %d"
@@ -1947,6 +1977,8 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 			int(diag.get("laps", 0)),
 			str(diag.get("phase", "WAIT_START")),
 			str(diag.get("exchange_subphase", "none")),
+			str(diag.get("controller_mode", "classical")),
+			str(diag.get("obstacle_preset", "single_plush")),
 			int(sc.get("green_start_pts", 0)),
 			int(sc.get("course_entry_pts", 0)),
 			int(sc.get("finish_3_laps_pts", 0)),
