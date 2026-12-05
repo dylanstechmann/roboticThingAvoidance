@@ -124,6 +124,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     exportSaveJson: function() { return this._call("exportSaveJson", []); },
     importSaveJson: function(text) { return this._call("importSaveJson", [text]); },
     exportRunTelemetryJson: function() { return this._call("exportRunTelemetryJson", []); },
+    exportRunLedgerCsv: function() { return this._call("exportRunLedgerCsv", []); },
     stepTicks: function(n) { return this._call("stepTicks", [n]); },
     openSoftContactBench: function(benchId) { return this._call("openSoftContactBench", benchId !== undefined ? [benchId] : []); },
     stepSoftContactBench: function(cmdObj, substeps, resetFirst) {
@@ -461,6 +462,49 @@ func clear_run_history() -> Dictionary:
 	_run_history.clear()
 	_refresh_overlays_and_hud(true)
 	return {"ok": true, "run_history_count": 0}
+
+
+static func _csv_escape(raw: String) -> String:
+	if raw.find(",") >= 0 or raw.find("\"") >= 0 or raw.find("\n") >= 0 or raw.find("\r") >= 0:
+		return "\"" + raw.replace("\"", "\"\"") + "\""
+	return raw
+
+
+static func format_run_ledger_csv(history: Array) -> String:
+	var lines: PackedStringArray = PackedStringArray([
+		"run_num,world_id,obstacle_preset,seed,controller_mode,chassis_id,mechanism_id,track_mm,phase,stop_reason,sim_time_s,laps,total_pts,park_overlap_pct,wall_contact_laps,vehicle_contact_laps,line_violations,stall_recoveries,provenance"
+	])
+	for item in history:
+		if not (item is Dictionary):
+			continue
+		var r: Dictionary = item as Dictionary
+		var row: PackedStringArray = PackedStringArray([
+			str(int(r.get("run_num", 0))),
+			_csv_escape(str(r.get("world_id", ""))),
+			_csv_escape(str(r.get("obstacle_preset", ""))),
+			str(int(r.get("seed", 0))),
+			_csv_escape(str(r.get("controller_mode", ""))),
+			_csv_escape(str(r.get("chassis_id", ""))),
+			_csv_escape(str(r.get("mechanism_id", ""))),
+			"%.1f" % float(r.get("track_mm", 190.0)),
+			_csv_escape(str(r.get("phase", ""))),
+			_csv_escape(str(r.get("stop_reason", ""))),
+			"%.1f" % float(r.get("sim_time_s", 0.0)),
+			str(int(r.get("laps", 0))),
+			str(int(r.get("total_pts", 0))),
+			str(int(r.get("park_overlap_pct", 0))),
+			str(int(r.get("wall_contact_laps", 0))),
+			str(int(r.get("vehicle_contact_laps", 0))),
+			str(int(r.get("line_violations", 0))),
+			str(int(r.get("stall_recoveries", 0))),
+			"synthetic_120hz_jolt_not_hardware",
+		])
+		lines.append(",".join(row))
+	return "\n".join(lines) + "\n"
+
+
+func export_run_ledger_csv() -> String:
+	return format_run_ledger_csv(_run_history)
 
 
 static func parse_query_string(query: String) -> Dictionary:
@@ -1684,11 +1728,13 @@ func _maybe_record_run_history() -> void:
 		"controller_mode": _controller_mode,
 		"chassis_id": _robot_cfg.chassis_id if _robot_cfg != null else "square_10in",
 		"mechanism_id": _robot_cfg.mechanism_id if _robot_cfg != null else "fork_and_54mm_gate",
+		"track_mm": snappedf(_robot_cfg.track_mm, 0.1) if _robot_cfg != null else 190.0,
 		"phase": ph,
 		"stop_reason": str(_last_mission_out.get("stop_reason", "")),
 		"sim_time_s": snappedf(_sim_time_s, 0.1),
 		"laps": int(_last_mission_out.get("laps", 0)),
 		"total_pts": int(sc.get("total_pts", 0)),
+		"park_overlap_pct": int(roundf(float(sc.get("park_overlap_frac", 0.0)) * 100.0)),
 		"wall_contact_laps": w_laps,
 		"vehicle_contact_laps": v_laps,
 		"line_violations": int(sc.get("line_violations", 0)),
@@ -1998,6 +2044,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = import_save_json(_arg_str(args, 0, ""))
 		"exportRunTelemetryJson":
 			result = export_run_telemetry_json()
+		"exportRunLedgerCsv":
+			result = export_run_ledger_csv()
 		"stepTicks":
 			result = step_headless_ticks(_arg_int(args, 0, 1))
 		"openSoftContactBench":

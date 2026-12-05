@@ -1465,7 +1465,14 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
     );
 
     const telemJson = await page.evaluate(() => window.__ARENA_SIM__.exportRunTelemetryJson());
+    const ledgerCsv = await page.evaluate(() => window.__ARENA_SIM__.exportRunLedgerCsv());
     const parsedTelem = JSON.parse(telemJson);
+    assert(
+      typeof ledgerCsv === 'string' &&
+        ledgerCsv.startsWith('run_num,world_id,obstacle_preset,seed,controller_mode,') &&
+        ledgerCsv.includes(',provenance'),
+      `Pass 3: Wave 32 exportRunLedgerCsv invalid: ${String(ledgerCsv).slice(0, 120)}`
+    );
     assert(
       parsedTelem &&
         parsedTelem.schema === 'arena-sim/telemetry/1' &&

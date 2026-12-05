@@ -444,6 +444,40 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_true(bool((b_rlay as Dictionary).get("ok", false)), "Wave 31: bridge resetBuildLayout succeeds")
 	main.apply_preset("run_match")
 
+	# Wave 32 UX: Session Run Ledger RFC 4180 CSV export + ExportLedgerCsvBtn + bridge exportRunLedgerCsv
+	var sample_csv: String = Main.format_run_ledger_csv([
+		{
+			"run_num": 1,
+			"world_id": "world-ccw-line-sq-adv-align",
+			"obstacle_preset": "single_plush",
+			"seed": 102,
+			"controller_mode": "rl_single_plush_policy",
+			"chassis_id": "round_10in",
+			"mechanism_id": "compliant_roller_scoop",
+			"track_mm": 202.0,
+			"phase": "DONE",
+			"stop_reason": "clean, quoted",
+			"sim_time_s": 56.9,
+			"laps": 3,
+			"total_pts": 390,
+			"park_overlap_pct": 82,
+			"wall_contact_laps": 0,
+			"vehicle_contact_laps": 0,
+			"line_violations": 0,
+			"stall_recoveries": 0,
+		}
+	])
+	t.assert_contains(sample_csv, "run_num,world_id,obstacle_preset,seed,controller_mode", "Wave 32: CSV has standard header row")
+	t.assert_contains(sample_csv, "\"clean, quoted\"", "Wave 32: CSV escapes commas per RFC 4180")
+	t.assert_contains(sample_csv, "202.0,DONE", "Wave 32: CSV includes track_mm and phase")
+	t.assert_contains(sample_csv, "synthetic_120hz_jolt_not_hardware", "Wave 32: CSV includes honest non-hardware provenance column")
+	var exp_csv_btn := hud.find_child("ExportLedgerCsvBtn", true, false) as Button
+	t.assert_not_null(exp_csv_btn, "Wave 32: ExportLedgerCsvBtn present in World & Run Session Run Ledger")
+	if exp_csv_btn != null:
+		exp_csv_btn.pressed.emit()
+	var b_csv: Variant = main.invoke_bridge_method("exportRunLedgerCsv", [])
+	t.assert_contains(str(b_csv), "run_num,world_id,", "Wave 32: bridge exportRunLedgerCsv returns CSV header")
+
 	# Wave 24 UX: LiveModePill cockpit telemetry auto-shows in Manual Drive & Walk Camera, hides in Autonomous Orbit and Mobile Touch
 	var mode_pill := hud.find_child("LiveModePill", true, false) as PanelContainer
 	var mode_pill_lbl := hud.find_child("LiveModePillLabel", true, false) as Label

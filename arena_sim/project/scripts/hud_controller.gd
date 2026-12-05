@@ -1196,9 +1196,17 @@ func _build_world_tab(parent: Control) -> void:
 	var hist_card := _make_section_card(page, "Session Run Ledger (A/B Compare)")
 	_lbl_run_history = _make_rich_label("RunHistoryLabel", 84.0)
 	hist_card.add_child(_lbl_run_history)
+	var hist_row := HFlowContainer.new()
+	hist_row.add_theme_constant_override("h_separation", 6)
+	hist_row.add_theme_constant_override("v_separation", 4)
+	hist_card.add_child(hist_row)
+	var exp_csv_btn := _make_chip_button("Export CSV", "ExportLedgerCsvBtn", COL_CYAN, false)
+	exp_csv_btn.tooltip_text = "Download Session Run Ledger as RFC 4180 CSV for spreadsheets or pandas"
+	exp_csv_btn.pressed.connect(_on_export_ledger_csv_pressed)
+	hist_row.add_child(exp_csv_btn)
 	var clr_hist_btn := _make_chip_button("Clear Ledger", "ClearLedgerBtn", COL_BORDER, false)
 	clr_hist_btn.pressed.connect(func() -> void: _call_main("clear_run_history", []))
-	hist_card.add_child(clr_hist_btn)
+	hist_row.add_child(clr_hist_btn)
 
 
 func _build_parts_tab(parent: Control) -> void:
@@ -3095,6 +3103,18 @@ func _on_copy_share_link_pressed() -> void:
 	else:
 		DisplayServer.clipboard_set(url)
 	show_toast("Copied shareable scenario link.", false)
+
+
+func _on_export_ledger_csv_pressed() -> void:
+	if _main == null or not _main.has_method("export_run_ledger_csv"):
+		return
+	var csv_str := str(_main.call("export_run_ledger_csv"))
+	_trigger_download_or_clipboard("arena-sim-run-ledger.csv", csv_str)
+	var run_cnt := maxi(0, csv_str.strip_edges().split("\n", false).size() - 1)
+	if run_cnt > 0:
+		show_toast("Exported Session Run Ledger CSV (%d run%s)." % [run_cnt, "" if run_cnt == 1 else "s"], false)
+	else:
+		show_toast("Exported empty Run Ledger CSV header (complete a match to log rows).", false)
 
 
 func _trigger_download_or_clipboard(filename: String, content: String) -> void:
