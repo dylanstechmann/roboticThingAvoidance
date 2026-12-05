@@ -422,6 +422,28 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	# Restore clean default state
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})
 
+	# Wave 31 UX: 0/Home camera reset hotkey + BuildResetLayoutBtn + bridge parity
+	var zero_ev := InputEventKey.new()
+	zero_ev.keycode = KEY_0
+	zero_ev.pressed = true
+	t.assert_true(bool(main._handle_hotkey(zero_ev)), "Wave 31: KEY_0 handled to re-center active camera")
+	var b_rcam: Variant = main.invoke_bridge_method("resetCamera", [])
+	t.assert_true(bool((b_rcam as Dictionary).get("ok", false)), "Wave 31: bridge resetCamera succeeds")
+	var base_items := int(main.get_diagnostics().get("build_item_count", 0))
+	main.apply_preset("edit_arena")
+	main.place_build_item("plush_guide", 62.0, 16.5, 0.0)
+	t.assert_eq(int(main.get_diagnostics().get("build_item_count", 0)), base_items + 1, "Wave 31: custom item added in Build Mode")
+	var rst_layout_btn := hud.find_child("BuildResetLayoutBtn", true, false) as Button
+	t.assert_not_null(rst_layout_btn, "Wave 31: BuildResetLayoutBtn present in Edit Arena tab")
+	if rst_layout_btn != null:
+		rst_layout_btn.pressed.emit()
+		var d_rst: Dictionary = main.get_diagnostics()
+		t.assert_eq(int(d_rst.get("build_item_count", -1)), base_items, "Wave 31: BuildResetLayoutBtn restores baseline item count")
+		t.assert_true(bool(d_rst.get("build_mode_active", false)), "Wave 31: BuildResetLayoutBtn keeps Build Mode active")
+	var b_rlay: Variant = main.invoke_bridge_method("resetBuildLayout", [])
+	t.assert_true(bool((b_rlay as Dictionary).get("ok", false)), "Wave 31: bridge resetBuildLayout succeeds")
+	main.apply_preset("run_match")
+
 	# Wave 24 UX: LiveModePill cockpit telemetry auto-shows in Manual Drive & Walk Camera, hides in Autonomous Orbit and Mobile Touch
 	var mode_pill := hud.find_child("LiveModePill", true, false) as PanelContainer
 	var mode_pill_lbl := hud.find_child("LiveModePillLabel", true, false) as Label

@@ -134,7 +134,9 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     setSoftContactBackend: function(mode) { return this._call("setSoftContactBackend", [mode]); },
     setSoftContactSidecarUrl: function(url) { return this._call("setSoftContactSidecarUrl", [url]); },
     applyUrlParams: function(paramsObj) { return this._call("applyUrlParams", [paramsObj || {}]); },
-    getShareQuery: function() { return this._call("getShareQuery", []); }
+    getShareQuery: function() { return this._call("getShareQuery", []); },
+    resetCamera: function() { return this._call("resetCamera", []); },
+    resetBuildLayout: function() { return this._call("resetBuildLayout", []); }
   };
 })();
 """
@@ -912,6 +914,38 @@ func delete_selected_build_item() -> Dictionary:
 	return {"ok": ok}
 
 
+func reset_camera() -> Dictionary:
+	if camera_rig == null:
+		return {"ok": false, "error": "CameraRig unavailable"}
+	var cmode := camera_rig.reset_active_camera()
+	if robot_rig != null:
+		camera_rig.step_camera(0.0, robot_rig, {})
+	if hud != null:
+		var lbl := "Orbit" if cmode == "orbit" else ("Chase" if cmode == "chase" else ("Workshop Walk" if cmode == "walk" else "Onboard FPV"))
+		hud.show_toast("Re-centered %s camera." % lbl, false)
+	return {"ok": true, "camera_mode": cmode}
+
+
+func reset_build_layout() -> Dictionary:
+	if _world == null:
+		return {"ok": false, "error": "World not initialized"}
+	var was_build := build_mode != null and build_mode.is_active()
+	var was_paused := _paused
+	_layout = ArenaLayoutModel.from_world(_world)
+	if build_mode != null:
+		build_mode.select_item("")
+		build_mode.set_layout_model(_layout)
+		build_mode.set_active(was_build)
+	if arena_builder != null:
+		arena_builder.rebuild_arena(_world, _layout, _physical_exchange, _movable_plush)
+	_on_build_layout_changed(_layout.corridor_clearance_warnings(_robot_cfg) if _robot_cfg != null else [])
+	if was_paused:
+		set_paused(true)
+	if hud != null:
+		hud.show_toast("Restored baseline arena layout (seed %d)." % _world.seed, false)
+	return {"ok": true, "build_item_count": _layout.get_items().size(), "build_mode_active": was_build}
+
+
 func set_paused(paused_flag: bool) -> Dictionary:
 	if _paused == paused_flag:
 		return {"ok": true, "paused": _paused}
@@ -1562,6 +1596,9 @@ func _handle_hotkey(ke: InputEventKey) -> bool:
 	if ke.is_action_pressed("camera_4"):
 		set_camera_mode("walk")
 		return true
+	if (ke.keycode == KEY_0 or ke.keycode == KEY_KP_0 or ke.keycode == KEY_HOME) and not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed:
+		reset_camera()
+		return true
 	if ke.is_action_pressed("toggle_camera") and camera_rig != null and camera_rig.get_mode() == "walk":
 		toggle_walk_perspective()
 		return true
@@ -1985,6 +2022,10 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 				result = apply_url_params(u_dict as Dictionary)
 		"getShareQuery":
 			result = build_share_query()
+		"resetCamera":
+			result = reset_camera()
+		"resetBuildLayout":
+			result = reset_build_layout()
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}
 

@@ -177,6 +177,28 @@ func reset_walk() -> void:
 	_apply_walk_transforms()
 
 
+func reset_chase() -> void:
+	_chase_yaw_offset = 0.0
+	_chase_pitch_rad = CHASE_DEFAULT_PITCH
+	_chase_dist = CHASE_DEFAULT_DISTANCE
+	_chase_needs_snap = true
+	if _chase_spring != null:
+		_chase_spring.spring_length = _chase_dist
+	if _last_robot != null and is_instance_valid(_last_robot):
+		_step_chase(0.0, _last_robot)
+
+
+func reset_active_camera() -> String:
+	match _mode:
+		"chase":
+			reset_chase()
+		"walk":
+			reset_walk()
+		"orbit":
+			reset_orbit()
+	return _mode
+
+
 func orbit_drag(delta_px: Vector2) -> void:
 	if not is_finite(delta_px.x) or not is_finite(delta_px.y):
 		return

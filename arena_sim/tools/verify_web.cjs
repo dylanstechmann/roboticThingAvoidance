@@ -964,6 +964,19 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass 3: expected all 18 Tier-1 PBR GLBs cached after part/world/build coverage, got ${diagBuild.tier1_loaded_count}`
     );
     const buildShot = await captureAndVerify(page, opts.shotsDir, '05-build-mode-swap.png');
+    const rstBuildRes = await page.evaluate(() => ({
+      rstLayout: window.__ARENA_SIM__.resetBuildLayout(),
+      rstCam: window.__ARENA_SIM__.resetCamera(),
+    }));
+    assert(
+      rstBuildRes &&
+        rstBuildRes.rstLayout &&
+        rstBuildRes.rstLayout.ok === true &&
+        rstBuildRes.rstLayout.build_mode_active === true &&
+        rstBuildRes.rstCam &&
+        rstBuildRes.rstCam.ok === true,
+      `Pass 3: Wave 31 resetBuildLayout/resetCamera failed: ${JSON.stringify(rstBuildRes)}`
+    );
     await page.evaluate(() => {
       window.__ARENA_SIM__.setBuildMode(false);
       window.__ARENA_SIM__.setActiveDrawer('');

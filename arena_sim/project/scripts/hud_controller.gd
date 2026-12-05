@@ -1580,6 +1580,10 @@ func _build_build_tab(parent: Control) -> void:
 	var del_btn := _make_chip_button("Delete", "BuildDeleteBtn", COL_RED, false)
 	del_btn.pressed.connect(func() -> void: _call_main("delete_selected_build_item", []))
 	edit_row.add_child(del_btn)
+	var rst_layout_btn := _make_chip_button("Reset Layout", "BuildResetLayoutBtn", COL_AMBER, false)
+	rst_layout_btn.tooltip_text = "Restore the active seed's default obstacle layout while staying in Build Mode"
+	rst_layout_btn.pressed.connect(func() -> void: _call_main("reset_build_layout", []))
+	edit_row.add_child(rst_layout_btn)
 
 	var sz_row := HBoxContainer.new()
 	sz_row.add_theme_constant_override("separation", 6)
@@ -2004,7 +2008,7 @@ func _build_help_modal() -> void:
 	body.text = (
 		"[color=#38bdf8][b]Cameras & Navigation[/b][/color]\n"
 		+ "• [b]1[/b] Pit-Wall Orbit   [b]2[/b] Chase   [b]3[/b] Onboard FPV (+4.5 in, 90 deg FOV, AprilTag lock)   [b]4[/b] Workshop Walk\n"
-		+ "• Drag to orbit/pan, scroll to zoom; in Workshop Walk use [b]WASD[/b], [b]Shift[/b] sprint, [b]C[/b] crouch, [b]V[/b] 1P/3P.\n\n"
+		+ "• Drag to orbit/pan, scroll to zoom, [b]0 / Home[/b] re-center camera; in Walk use [b]WASD[/b], [b]Shift[/b] sprint, [b]C[/b] crouch, [b]V[/b] 1P/3P.\n\n"
 		+ "[color=#38bdf8][b]Match, Speed & Seed Shortcuts[/b][/color]\n"
 		+ "• [b]P[/b] Pause/Resume   [b]R[/b] Reset match   [b]+ / -[/b] Sim speed (0.5x-8x)   [b][ / ][/b] Eval seed (100-119)   [b]? / H[/b] Toggle help\n\n"
 		+ "[color=#38bdf8][b]Manual Drive & Build Mode[/b][/color]\n"
