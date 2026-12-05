@@ -1,12 +1,14 @@
 # IEEE SoutheastCon 2027 Stock Car Race robot
 
+> **Launch Live 3D Arena Simulator:** **[https://dylanstechmann.github.io/roboticThingAvoidance/](https://dylanstechmann.github.io/roboticThingAvoidance/)**
+>
+> Interactive Godot 4.7.2 + Jolt Physics + Blender PBR + lazy MuJoCo 4.1.0 WASM build (desktop Multi-Threaded WASM via `coi-serviceworker`, automatic iOS Safari Single-Threaded fallback; full guide: [`arena_sim/README.md`](arena_sim/README.md)).
+
 A personal hobby and learning project for the IEEE SoutheastCon 2027 hardware competition (Daytona Beach; hardware matches on April 17, 2027).
 
 Most planning, simulation and software here were developed with AI assistance across many sessions. Analyses run by an AI agent are labeled as agent-run; physical work is only claimed when the owner records it. **Nothing in this repository is a validated competition robot.**
 
 This project is separate from the FAU team's own work. Roles, gates and dates in these documents are planning suggestions, not team decisions.
-
-**Live 3D Arena Simulator (Godot 4.7.2 + Jolt Physics + Blender PBR + MuJoCo 4.1.0 WASM):** <https://dylanstechmann.github.io/roboticThingAvoidance/> (desktop Multi-Threaded WASM via `coi-serviceworker`, automatic iOS Safari Single-Threaded fallback; guide: [`arena_sim/README.md`](arena_sim/README.md)).
 
 The preserved historical offline showcase is [`share/Showcase-v13.html`](share/Showcase-v13.html) — the v13 source-evidenced 3D CAD assembly and continuous-joint live contact study. Open it in a modern desktop browser; for iPhone, see `share/HOST-V13.txt`.
 
@@ -80,7 +82,7 @@ When a new one-file showcase is ready, follow this recurring habit so the GitHub
 1. Produce or refresh the one-file HTML (for v13: `node tools/build-showcase-v13.js`).
 2. Run the focused v13 tests plus `node tools/check-all.js`.
 3. Put the new HTML in `share/` (e.g. `share/Showcase-v13.html`) and keep earlier pinned showcase HTML files unchanged.
-4. Point this README's “latest one-file showcase” line and the first “Start here” row at the new file.
+4. Keep the live GitHub Pages simulation link (`https://dylanstechmann.github.io/roboticThingAvoidance/`) at the top of this README, in the first “Start here” row, and in the GitHub repository's About website URL, while pointing the preserved offline showcase line at the latest file in `share/`.
 5. Run `secrets-guard --staged`, commit, and push to `main`.
 6. Desktop reviewers open the HTML in a browser. iPhone reviewers need a hosted public URL; see `share/HOST-V13.txt`.
 

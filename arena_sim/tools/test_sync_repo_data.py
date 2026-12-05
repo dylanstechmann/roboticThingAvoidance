@@ -138,6 +138,22 @@ class SyncRepoDataTests(unittest.TestCase):
             rc_stale = sync_repo_data.main(["--check", "--offline", "--out", str(out_path)])
             self.assertNotEqual(rc_stale, 0)
 
+    def test_repo_readmes_preserve_live_simulation_url(self) -> None:
+        live_url = "https://dylanstechmann.github.io/roboticThingAvoidance/"
+        root_readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        top_lines = "\n".join(root_readme.splitlines()[:35])
+        self.assertIn(
+            live_url,
+            top_lines,
+            "Root README.md must keep the live GitHub Pages simulation link near the top of the repo page",
+        )
+        sim_readme = (REPO_ROOT / "arena_sim/README.md").read_text(encoding="utf-8")
+        self.assertIn(
+            live_url,
+            sim_readme,
+            "arena_sim/README.md must keep the live GitHub Pages simulation link",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

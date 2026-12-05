@@ -180,6 +180,7 @@ var _top_bar_buttons: Array[Button] = []
 var _lbl_top_status: Label = null
 var _btn_top_pause: Button = null
 var _btn_top_speed: Button = null
+var _btn_top_camera: Button = null
 var _btn_top_drawer_toggle: Button = null
 var _lbl_gate_10in_top: Label = null
 var _lbl_gate_gap_top: Label = null
@@ -572,6 +573,8 @@ func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bo
 		if _bottom_prov_lbl != null:
 			_bottom_prov_lbl.text = PROVENANCE_NOTICE_COMPACT if use_compact else PROVENANCE_NOTICE
 			_bottom_prov_lbl.add_theme_font_size_override("font_size", 10 if use_compact else 11)
+		if _btn_top_camera != null:
+			_btn_top_camera.visible = not use_compact
 		if not _last_diag.is_empty():
 			_refresh_top_bar(_last_diag)
 
@@ -835,6 +838,18 @@ func _build_top_bar() -> void:
 	)
 	_top_action_flow.add_child(_btn_top_speed)
 	_top_bar_buttons.append(_btn_top_speed)
+
+	_btn_top_camera = _make_chip_button("Cam: Orbit", "TopCameraButton", COL_BORDER, false)
+	_btn_top_camera.tooltip_text = "Cycle camera view (1 Orbit, 2 Chase, 3 Onboard FPV, 4 Workshop Walk)"
+	_btn_top_camera.pressed.connect(func() -> void:
+		var order: Array[String] = ["orbit", "chase", "onboard", "walk"]
+		var cur_cam := str(_last_diag.get("camera_mode", "orbit"))
+		var idx := order.find(cur_cam)
+		var nxt := order[(idx + 1) % order.size()] if idx >= 0 else "chase"
+		_call_main("set_camera_mode", [nxt])
+	)
+	_top_action_flow.add_child(_btn_top_camera)
+	_top_bar_buttons.append(_btn_top_camera)
 
 	var reset_btn := _make_chip_button("Reset", "TopResetButton", COL_BORDER, false)
 	reset_btn.pressed.connect(func() -> void: _call_main("reset_match", []))
@@ -2097,6 +2112,18 @@ func _refresh_top_bar(diag: Dictionary) -> void:
 		_btn_top_speed.text = ("%.1fx" % top_spd) if top_spd < 1.0 else ("%dx" % int(roundf(top_spd)))
 		var boosted := not is_equal_approx(top_spd, 1.0)
 		_style_chip_button(_btn_top_speed, COL_CYAN if boosted else COL_BORDER, boosted)
+	if _btn_top_camera != null:
+		var top_cam := str(diag.get("camera_mode", "orbit"))
+		var cam_short := "Orbit"
+		match top_cam:
+			"chase":
+				cam_short = "Chase"
+			"onboard":
+				cam_short = "FPV"
+			"walk":
+				cam_short = "Walk"
+		_btn_top_camera.text = "Cam: %s" % cam_short
+		_style_chip_button(_btn_top_camera, COL_CYAN if top_cam != "orbit" else COL_BORDER, false)
 
 	var gates: Dictionary = diag.get("gates", {})
 	var box_pass := bool(gates.get("sizing_box_pass", true))

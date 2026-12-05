@@ -23,6 +23,7 @@ const SINGLE_PLUSH_RL_PATH := "res://data/rl_single_plush_cem.json"
 const MIN_DRIVE_CMD := 0.12
 const STALL_WINDOW_S := 1.5
 const STALL_MIN_PROGRESS_IN := 1.25
+const SPIN_STALL_MIN_PROGRESS_IN := 2.5
 const STALL_MIN_TURN_RAD := 0.35
 const RECOVERY_REVERSE_S := 0.7
 const RECOVERY_REAIM_MAX_S := 1.0
@@ -2823,7 +2824,7 @@ func _update_stall_watchdog(state: Dictionary, pose_in: Vector3, cmd: Dictionary
 		_rev_stuck_streak = 0
 
 	var commanding_motion := absf(float(cmd.get("v_cmd", 0.0))) >= 0.08 or absf(float(cmd.get("w_cmd", 0.0))) >= 0.3
-	if not commanding_motion or pos.distance_to(_trans_stall_anchor_pos) >= STALL_MIN_PROGRESS_IN:
+	if not commanding_motion or pos.distance_to(_trans_stall_anchor_pos) >= SPIN_STALL_MIN_PROGRESS_IN:
 		_trans_stall_anchor_pos = pos
 		_trans_stall_t = _t
 	var spin_stalled := state.has("plush_obstacles_live") and commanding_motion and (_t - _trans_stall_t) >= 4.5

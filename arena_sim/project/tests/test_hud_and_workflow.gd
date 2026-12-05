@@ -340,6 +340,25 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	var b_clr: Variant = main.invoke_bridge_method("clearRunHistory", [])
 	t.assert_true(bool((b_clr as Dictionary).get("ok", false)), "bridge clearRunHistory succeeds")
 
+	# Wave 28 UX: TopCameraButton cycles orbit -> chase -> onboard -> walk -> orbit cleanly
+	var top_cam_btn := hud.find_child("TopCameraButton", true, false) as Button
+	t.assert_not_null(top_cam_btn, "Wave 28: TopCameraButton present in top Pit-Wall bar")
+	if top_cam_btn != null:
+		main.set_camera_mode("orbit")
+		t.assert_eq(top_cam_btn.text, "Cam: Orbit", "Wave 28: TopCameraButton displays Cam: Orbit")
+		top_cam_btn.pressed.emit()
+		t.assert_eq(str(main.get_diagnostics().get("camera_mode", "")), "chase", "Wave 28: TopCameraButton click 1 switches to chase")
+		t.assert_eq(top_cam_btn.text, "Cam: Chase", "Wave 28: TopCameraButton displays Cam: Chase")
+		top_cam_btn.pressed.emit()
+		t.assert_eq(str(main.get_diagnostics().get("camera_mode", "")), "onboard", "Wave 28: TopCameraButton click 2 switches to onboard FPV")
+		t.assert_eq(top_cam_btn.text, "Cam: FPV", "Wave 28: TopCameraButton displays Cam: FPV")
+		top_cam_btn.pressed.emit()
+		t.assert_eq(str(main.get_diagnostics().get("camera_mode", "")), "walk", "Wave 28: TopCameraButton click 3 switches to walk")
+		t.assert_eq(top_cam_btn.text, "Cam: Walk", "Wave 28: TopCameraButton displays Cam: Walk")
+		top_cam_btn.pressed.emit()
+		t.assert_eq(str(main.get_diagnostics().get("camera_mode", "")), "orbit", "Wave 28: TopCameraButton click 4 wraps back to orbit")
+		t.assert_eq(top_cam_btn.text, "Cam: Orbit", "Wave 28: TopCameraButton wraps label back to Cam: Orbit")
+
 	# Wave 24 UX: LiveModePill cockpit telemetry auto-shows in Manual Drive & Walk Camera, hides in Autonomous Orbit and Mobile Touch
 	var mode_pill := hud.find_child("LiveModePill", true, false) as PanelContainer
 	var mode_pill_lbl := hud.find_child("LiveModePillLabel", true, false) as Label
@@ -878,6 +897,9 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 		var is_port := mob_hud.apply_responsive_mobile_layout(port_sz)
 		t.assert_true(is_port, "%dx%d mobile HUD selects portrait layout" % [int(port_sz.x), int(port_sz.y)])
 		t.assert_true(mob_hud._compact_top_bar, "%dx%d mobile HUD activates compact top bar" % [int(port_sz.x), int(port_sz.y)])
+		var m_cam_btn := mob_hud.find_child("TopCameraButton", true, false) as Button
+		if m_cam_btn != null:
+			t.assert_false(m_cam_btn.visible, "%dx%d TopCameraButton auto-hides in compact portrait (dedicated touch Cam button shown)" % [int(port_sz.x), int(port_sz.y)])
 		t.assert_true(mob_hud.is_touch_controls_visible(), "%dx%d touch controls visible when drawer closed" % [int(port_sz.x), int(port_sz.y)])
 		for _lf in range(4):
 			await t.tree.process_frame

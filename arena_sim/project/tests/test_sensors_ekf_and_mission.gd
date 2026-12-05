@@ -1876,3 +1876,31 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 	t.assert_eq(mc_rep._stall_spot_count, 2, "repeat stall at same spot increments _stall_spot_count to 2")
 	t.assert_near(mc_rep._recovery_v, -0.50, 1e-4, "repeat stall deepens reverse command to -0.50")
 	t.assert_lt(mc_rep._recovery_w, -0.5, "repeat stall alternates _recovery_w sign opposite to _last_recovery_w_sign")
+
+	# 14. Wave 28 regression: spin-orbit limit cycle (1.4 in donut > STALL_MIN_PROGRESS_IN=1.25) caught by SPIN_STALL_MIN_PROGRESS_IN=2.5
+	t.assert_true(
+		MissionController.SPIN_STALL_MIN_PROGRESS_IN >= 2.0,
+		"Wave 28: SPIN_STALL_MIN_PROGRESS_IN >= 2.0 in catches tight pure-pursuit spin-orbit limit cycles"
+	)
+	var mc_donut := MissionController.new()
+	mc_donut.reset(w_single, cfg, l_single, {
+		"controller_mode": "sensed_recovery",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc_donut._phase = "LAP"
+	mc_donut._trans_stall_anchor_pos = Vector2(56.0, 14.0)
+	mc_donut._trans_stall_t = 0.0
+	mc_donut._stall_anchor_pos = Vector2(56.0, 14.0)
+	mc_donut._stall_anchor_heading = 0.0
+	mc_donut._stall_anchor_t = 0.0
+	for k in range(50):
+		var tk := float(k + 1) * 0.1
+		var ang := tk * 4.5
+		mc_donut._t = tk
+		var orbit_pose := Vector3(56.0 + 0.7 * cos(ang), 14.0 + 0.7 * sin(ang), SensorSuite.wrap_angle(ang + PI * 0.5))
+		mc_donut._update_stall_watchdog({"plush_obstacles_live": []}, orbit_pose, {"v_cmd": 0.19, "w_cmd": -0.83}, 0.1)
+		if mc_donut._stall_recoveries > 0:
+			break
+	t.assert_eq(mc_donut._stall_recoveries, 1, "Wave 28: 1.4 in spin-orbit limit cycle triggers spin_stalled recovery within 5 s")
