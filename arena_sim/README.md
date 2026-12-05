@@ -94,21 +94,20 @@ Optional trainer flags: `--also-worlds <w1,w2>` (co-train & evaluate across mult
 
 ## Live-Physics Mission Sweep (Agent-Run, Synthetic `120 Hz` Jolt)
 
-`arena_sim/tools/live_mission_sweep.gd` runs full headless Jolt (`120 Hz`) matches with unmasked contact reporting, drivetrain stiction, and stall-watchdog recovery across evaluation seeds (synthetic simulation only — not physical hardware validation):
+`arena_sim/tools/benchmark_suite.py` wraps `live_mission_sweep.gd` to run parallel headless Jolt (`120 Hz`) matches with unmasked contact reporting, drivetrain stiction, stall-watchdog recovery, optional rising-edge contact hotspot clustering (`--trace-contacts`), and paired Common-Random-Numbers (`--compare baseline.json`) diffs across evaluation seeds (synthetic simulation only — not physical hardware validation):
 
 ```bash
-GODOT_BIN="$(bash arena_sim/tools/install_godot.sh --print-bin)"
-SWEEP_SCRIPT="$(pwd)/arena_sim/tools/live_mission_sweep.gd"
-for s in 100 101 102 103 104 105 106 107; do
-  ("$GODOT_BIN" --headless --fixed-fps 120 --path ./arena_sim/project \
-    --script "$SWEEP_SCRIPT" -- --seed="$s" --world=world-ccw-line-sq-adv-align \
-    --obstacle-preset=single_plush --mode=classical \
-    2>&1 | grep "^RESULT ") &
-done
-wait
+# Quick parallel benchmark with contact-hotspot tracing & JSON report
+python3 -B arena_sim/tools/benchmark_suite.py \
+  --world world-ccw-line-sq-adv-align --obstacle-preset single_plush \
+  --mode classical --seeds 100-109 --track-mm 202.0 \
+  --trace-contacts --workers 4 --json-out /tmp/bench.json
+
+# Or run built-in multi-world presets: --preset quick | core | all8
+python3 -B arena_sim/tools/benchmark_suite.py --preset quick --workers 4
 ```
 
-Useful sweep flags: `--world=<id>`, `--obstacle-preset=single_plush|guide_4pack|world_default`, `--mode=classical|sensed_recovery|rl_single_plush_policy|rl_v2_policy|rl_v3_primary_policy`, `--policy=<path.json>`, `--chassis=square_10in|round_10in`, `--mechanism=fork_and_54mm_gate|compliant_roller_scoop`.
+Supported CLI overrides (also accepted directly by `live_mission_sweep.gd`): `--world`, `--obstacle-preset` (`single_plush|guide_4pack|world_default`), `--mode` (`classical|sensed_recovery|rl_single_plush_policy|rl_v2_policy|rl_v3_primary_policy`), `--policy=<path.json>`, `--chassis`, `--mechanism`, `--motor`, `--wheel`, `--track-mm`, `--divider`, `--wall-in`, `--trace-contacts`, and `--compare <baseline.json>`.
 
 ### Agent-Run Synthetic `120 Hz` Jolt Evaluation Summary
 
@@ -138,9 +137,9 @@ All runs below are **agent-run synthetic Jolt simulations** on reserved evaluati
 Run the complete local verification stack from the repository root:
 
 ```bash
-# 1. Synced catalog, MJCF benches, and RL trainer tests
+# 1. Synced catalog, benchmark runner, MJCF benches, and RL trainer tests
 python3 -B arena_sim/tools/sync_repo_data.py --check --offline
-python3 -B -m unittest arena_sim/tools/test_sync_repo_data.py -v
+python3 -B -m unittest arena_sim/tools/test_sync_repo_data.py arena_sim/tools/test_benchmark_suite.py -v
 uv run --with "mujoco>=4.1,<5" python -B -m unittest arena_sim/tools/test_train_modular_rl.py -v
 uv run arena_sim/soft_contact/verify_mjcf.py --check
 

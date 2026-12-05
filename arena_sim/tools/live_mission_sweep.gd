@@ -12,16 +12,24 @@ var _main: Node = null
 var _frames: int = 0
 var _seed: int = 100
 var _world_id: String = "world-ccw-line-sq-adv-align"
+var _divider_variant: String = ""
+var _wall_thickness_in: float = -1.0
 var _controller_mode: String = ""
 var _chassis_id: String = ""
 var _mechanism_id: String = ""
+var _motor_id: String = ""
+var _wheel_id: String = ""
+var _track_mm: float = -1.0
 var _obstacle_preset: String = ""
 var _policy_path: String = ""
+var _trace_contacts: bool = false
 
 var _has_prev_sample: bool = false
 var _last_sample_pos: Vector2 = Vector2.ZERO
 var _cur_still_s: float = 0.0
 var _longest_still_s: float = 0.0
+var _prev_wall_contact: bool = false
+var _prev_vehicle_contact: bool = false
 
 
 func _initialize() -> void:
@@ -30,16 +38,28 @@ func _initialize() -> void:
 			_seed = int(arg.substr(7))
 		elif arg.begins_with("--world="):
 			_world_id = arg.substr(8).strip_edges()
+		elif arg.begins_with("--divider="):
+			_divider_variant = arg.substr(10).strip_edges()
+		elif arg.begins_with("--wall-in="):
+			_wall_thickness_in = float(arg.substr(10))
 		elif arg.begins_with("--mode="):
 			_controller_mode = arg.substr(7).strip_edges()
 		elif arg.begins_with("--chassis="):
 			_chassis_id = arg.substr(10).strip_edges()
 		elif arg.begins_with("--mechanism="):
 			_mechanism_id = arg.substr(12).strip_edges()
+		elif arg.begins_with("--motor="):
+			_motor_id = arg.substr(8).strip_edges()
+		elif arg.begins_with("--wheel="):
+			_wheel_id = arg.substr(8).strip_edges()
+		elif arg.begins_with("--track-mm="):
+			_track_mm = float(arg.substr(11))
 		elif arg.begins_with("--obstacle-preset="):
 			_obstacle_preset = arg.substr(18).strip_edges()
 		elif arg.begins_with("--policy="):
 			_policy_path = arg.substr(9).strip_edges()
+		elif arg == "--trace-contacts":
+			_trace_contacts = true
 	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
 	if packed == null:
 		printerr("ERROR: failed to load res://scenes/main.tscn")
@@ -54,7 +74,7 @@ func _physics_process(_delta: float) -> bool:
 		return false
 	_frames += 1
 	if _frames == 2:
-		var res: Dictionary = _main.set_world(_world_id, _seed, "", -1.0, _obstacle_preset)
+		var res: Dictionary = _main.set_world(_world_id, _seed, _divider_variant, _wall_thickness_in, _obstacle_preset)
 		if not bool(res.get("ok", false)):
 			printerr("ERROR: set_world(%s, %d) failed: %s" % [_world_id, _seed, str(res.get("error", ""))])
 			_cleanup_and_quit(1)
@@ -77,6 +97,12 @@ func _physics_process(_delta: float) -> bool:
 			patch["chassis_id"] = _chassis_id
 		if not _mechanism_id.is_empty():
 			patch["mechanism_id"] = _mechanism_id
+		if not _motor_id.is_empty():
+			patch["motor_id"] = _motor_id
+		if not _wheel_id.is_empty():
+			patch["wheel_id"] = _wheel_id
+		if _track_mm > 0.0:
+			patch["track_mm"] = _track_mm
 		if not patch.is_empty():
 			var pres: Dictionary = _main.apply_robot_patch(patch)
 			if not bool(pres.get("ok", false)):
@@ -86,6 +112,8 @@ func _physics_process(_delta: float) -> bool:
 		_has_prev_sample = false
 		_cur_still_s = 0.0
 		_longest_still_s = 0.0
+		_prev_wall_contact = false
+		_prev_vehicle_contact = false
 		return false
 	if _frames < 3:
 		return false
@@ -93,6 +121,22 @@ func _physics_process(_delta: float) -> bool:
 	var m = _main._mission
 	var snap: Dictionary = _main.robot_rig.get_state_snapshot()
 	var pose: Vector3 = snap.get("pose_in", Vector3.ZERO)
+
+	if _trace_contacts:
+		var cur_wc := bool(snap.get("wall_contact", false))
+		var cur_vc := bool(snap.get("vehicle_contact", false))
+		if cur_wc and not _prev_wall_contact:
+			print(
+				"HOTSPOT seed=%d kind=wall t=%.2f lap=%d phase=%s x=%.2f y=%.2f yaw_deg=%.1f"
+				% [_seed, float(_main._sim_time_s), int(m._laps), str(m._phase), pose.x, pose.y, rad_to_deg(pose.z)]
+			)
+		if cur_vc and not _prev_vehicle_contact:
+			print(
+				"HOTSPOT seed=%d kind=vehicle t=%.2f lap=%d phase=%s x=%.2f y=%.2f yaw_deg=%.1f"
+				% [_seed, float(_main._sim_time_s), int(m._laps), str(m._phase), pose.x, pose.y, rad_to_deg(pose.z)]
+			)
+		_prev_wall_contact = cur_wc
+		_prev_vehicle_contact = cur_vc
 
 	if _frames % 120 == 0:
 		var pos := Vector2(pose.x, pose.y)
@@ -112,8 +156,9 @@ func _physics_process(_delta: float) -> bool:
 
 	if m._phase in ["DONE", "STOPPED"] or _main._sim_time_s >= 185.0:
 		var sc: Dictionary = m.compute_score()
+		var park_ov_pct := int(roundf(float(sc.get("park_overlap_frac", 0.0)) * 100.0))
 		print(
-			"RESULT seed=%d t=%.1f phase=%s stop=%s laps=%d exch=%s parked=%s recoveries=%d longest_still_s=%.1f lv=%d pts=%d/390 wc=%s vc=%s preset=%s"
+			"RESULT seed=%d t=%.1f phase=%s stop=%s laps=%d exch=%s parked=%s park_ov=%d%% recoveries=%d longest_still_s=%.1f lv=%d pts=%d/390 wc=%s vc=%s preset=%s"
 			% [
 				_seed,
 				float(_main._sim_time_s),
@@ -122,6 +167,7 @@ func _physics_process(_delta: float) -> bool:
 				int(m._laps),
 				str(m._exchange_result),
 				str(m._parked),
+				park_ov_pct,
 				int(m._stall_recoveries),
 				_longest_still_s,
 				int(m._line_violations),
