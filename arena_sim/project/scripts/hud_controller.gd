@@ -1820,8 +1820,8 @@ func _build_live_mode_pill() -> void:
 	_live_mode_pill.anchor_right = 0.5
 	_live_mode_pill.anchor_top = 1.0
 	_live_mode_pill.anchor_bottom = 1.0
-	_live_mode_pill.offset_left = -310.0
-	_live_mode_pill.offset_right = 310.0
+	_live_mode_pill.offset_left = -370.0
+	_live_mode_pill.offset_right = 370.0
 	_live_mode_pill.offset_top = -72.0
 	_live_mode_pill.offset_bottom = -40.0
 	_live_mode_pill.visible = false
@@ -1857,16 +1857,43 @@ func _refresh_live_mode_pill(diag: Dictionary) -> void:
 		if has_pick:
 			var lift_mm := float(rs.get("lift_height_m", 0.0)) * 1000.0
 			var gate_open := float(rs.get("gate_open", 0.0)) > 0.5
-			_live_mode_pill_label.text = "MANUAL DRIVE | Speed: %.1f in/s | Lift: %.0f mm (Q/E) | Gate: %s (F) | Space: Brake" % [
-				spd_in, lift_mm, "OPEN" if gate_open else "CLOSED"
+			var red_c := bool(rs.get("red_tire_carried", false))
+			var blue_c := bool(rs.get("blue_tire_carried", false))
+			var carry_txt := "None"
+			if red_c and blue_c:
+				carry_txt = "Red+Blue"
+			elif red_c:
+				carry_txt = "Red"
+			elif blue_c:
+				carry_txt = "Blue"
+			_live_mode_pill_label.text = "MANUAL DRIVE | %.1f in/s | Lift: %.0f mm (Q/E) | Gate: %s (F) | Carry: %s | Space: Brake" % [
+				spd_in, lift_mm, "OPEN" if gate_open else "CLOSED", carry_txt
 			]
 			_live_mode_pill.add_theme_stylebox_override(
 				"panel",
 				_make_panel_style(Color(0.05, 0.08, 0.13, 0.90), COL_AMBER if gate_open else COL_EMERALD, 8, 1, 12, 4)
 			)
 		else:
-			_live_mode_pill_label.text = "MANUAL DRIVE | Speed: %.1f in/s | WASD/Arrows Steer | Space: Brake" % spd_in
+			_live_mode_pill_label.text = "MANUAL DRIVE | %.1f in/s | WASD/Arrows Steer | Space: Brake" % spd_in
 			_live_mode_pill.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.13, 0.90), COL_EMERALD, 8, 1, 12, 4))
+		_live_mode_pill.visible = true
+	elif cam_mode == "onboard":
+		var rs_fpv: Dictionary = diag.get("robot_state", {})
+		var cr_fpv_raw: Variant = diag.get("camera_read", {})
+		var cr_fpv: Dictionary = cr_fpv_raw as Dictionary if cr_fpv_raw is Dictionary else {}
+		var spd_fpv := absf(float(rs_fpv.get("v_in_s", 0.0)))
+		var laps_fpv := int(diag.get("laps", 0))
+		var tag_vis := bool(cr_fpv.get("tag_visible", false))
+		var tag_id := int(cr_fpv.get("tag_id", 0))
+		var tag_rng := float(cr_fpv.get("tag_range_in", -1.0))
+		var tag_txt := "ID #%d (%.1f in)" % [tag_id, tag_rng] if (tag_vis and tag_id > 0) else "--"
+		_live_mode_pill_label.text = "ONBOARD FPV (+4.5 in, 90 deg FOV) | %.1f in/s | Tag: %s | Laps: %d/3 | 1/2/4 Cam" % [
+			spd_fpv, tag_txt, laps_fpv
+		]
+		_live_mode_pill.add_theme_stylebox_override(
+			"panel",
+			_make_panel_style(Color(0.05, 0.08, 0.13, 0.90), COL_EMERALD if tag_vis else COL_CYAN, 8, 1, 12, 4)
+		)
 		_live_mode_pill.visible = true
 	else:
 		_live_mode_pill.visible = false

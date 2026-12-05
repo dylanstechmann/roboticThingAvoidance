@@ -62,7 +62,10 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 1.5rem;
+      padding-top: max(1.5rem, env(safe-area-inset-top, 0px));
+      padding-right: max(1.5rem, env(safe-area-inset-right, 0px));
+      padding-bottom: max(1.5rem, env(safe-area-inset-bottom, 0px));
+      padding-left: max(1.5rem, env(safe-area-inset-left, 0px));
       background:
         radial-gradient(circle at 20% 20%, rgba(56, 189, 248, 0.14), transparent 45%),
         radial-gradient(circle at 80% 75%, rgba(34, 197, 94, 0.10), transparent 50%),
@@ -98,6 +101,7 @@
       font-size: 1.35rem;
       font-weight: 700;
       letter-spacing: 0.02em;
+      text-wrap: balance;
     }
 
     .mode-badge {
@@ -137,6 +141,7 @@
       font-size: 0.9rem;
       line-height: 1.45;
       color: var(--text-muted);
+      text-wrap: pretty;
     }
 
     .progress-track {
@@ -184,6 +189,40 @@
       font-size: 0.85rem;
       line-height: 1.45;
       white-space: pre-wrap;
+      overflow-wrap: break-word;
+    }
+
+    .boot-error-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.65rem;
+      margin-top: 0.75rem;
+    }
+
+    .boot-retry-btn {
+      appearance: none;
+      min-block-size: 36px;
+      min-inline-size: 96px;
+      padding: 0.4rem 0.9rem;
+      border-radius: 6px;
+      border: 1px solid rgba(56, 189, 248, 0.55);
+      background: rgba(14, 24, 38, 0.92);
+      color: var(--text-main);
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .boot-retry-btn:hover {
+      background: rgba(56, 189, 248, 0.18);
+    }
+
+    @media (pointer: coarse) {
+      .boot-retry-btn {
+        min-block-size: 44px;
+        min-inline-size: 112px;
+      }
     }
 
     .boot-footer {
@@ -197,8 +236,8 @@
 
     #runtime-mode-pill {
       position: fixed;
-      right: 16px;
-      top: 14px;
+      right: max(16px, env(safe-area-inset-right, 0px));
+      top: max(14px, env(safe-area-inset-top, 0px));
       z-index: 15;
       pointer-events: none;
       padding: 3px 10px;
@@ -640,16 +679,23 @@
         progressFillEl.style.width = '100%';
         progressFillEl.style.background = 'var(--accent-red)';
         errorEl.replaceChildren(document.createTextNode(String(message)));
+        const actions = document.createElement('div');
+        actions.className = 'boot-error-actions';
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'boot-retry-btn';
+        retryBtn.textContent = 'Retry Launch';
+        retryBtn.addEventListener('click', () => window.location.reload());
+        actions.appendChild(retryBtn);
         if (fallbackHref) {
-          errorEl.appendChild(document.createElement('br'));
-          errorEl.appendChild(document.createElement('br'));
           const link = document.createElement('a');
           link.href = fallbackHref;
           link.textContent = 'Launch Single-Threaded Fallback (?mode=st)';
           link.style.color = '#38bdf8';
           link.style.fontWeight = '600';
-          errorEl.appendChild(link);
+          actions.appendChild(link);
         }
+        errorEl.appendChild(actions);
         errorEl.style.display = 'block';
         setStatus('Launch halted.');
       }

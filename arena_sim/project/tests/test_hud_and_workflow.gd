@@ -353,6 +353,22 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 		t.assert_contains(mode_pill_lbl.text, "MANUAL DRIVE", "LiveModePill shows MANUAL DRIVE telemetry")
 		t.assert_contains(mode_pill_lbl.text, "Lift:", "LiveModePill shows fork lift height in mm")
 		t.assert_contains(mode_pill_lbl.text, "Gate:", "LiveModePill shows 54 mm gate state")
+		t.assert_contains(mode_pill_lbl.text, "Carry:", "Wave 27: LiveModePill shows live tire carry status in Manual Drive")
+		# Wave 27: LiveModePill shows Onboard FPV telemetry & AprilTag lock readout in Onboard camera
+		main.apply_preset("run_match")
+		main.set_camera_mode("onboard")
+		t.assert_true(mode_pill.visible, "Wave 27: LiveModePill appears in Onboard FPV camera mode")
+		t.assert_contains(mode_pill_lbl.text, "ONBOARD FPV", "Wave 27: LiveModePill shows ONBOARD FPV telemetry")
+		t.assert_contains(mode_pill_lbl.text, "Tag:", "Wave 27: LiveModePill shows AprilTag lock readout in Onboard FPV")
+		var d_fpv: Dictionary = main.get_diagnostics()
+		t.assert_true(d_fpv.get("camera_read", null) is Dictionary, "Wave 27: diagnostics exposes camera_read dictionary")
+		var cr_fpv: Dictionary = d_fpv.get("camera_read", {})
+		t.assert_true(cr_fpv.has("tag_visible") and cr_fpv.has("tag_id") and cr_fpv.has("tag_range_in"), "Wave 27: camera_read includes tag_visible/tag_id/tag_range_in")
+		# Synthetic AprilTag lock check on HUD pill
+		var lock_diag: Dictionary = d_fpv.duplicate(true)
+		lock_diag["camera_read"] = {"tag_visible": true, "tag_id": 2, "tag_range_in": 18.4, "flag_visible": false, "flag_up": false}
+		hud.refresh_from_diagnostics(lock_diag)
+		t.assert_contains(mode_pill_lbl.text, "ID #2 (18.4 in)", "Wave 27: Onboard FPV pill displays locked AprilTag ID and range")
 		main.set_camera_mode("walk")
 		t.assert_true(mode_pill.visible, "LiveModePill remains visible in Walk Camera")
 		t.assert_contains(mode_pill_lbl.text, "WORKSHOP WALK", "LiveModePill shows WORKSHOP WALK controls in Walk Camera")

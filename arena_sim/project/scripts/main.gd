@@ -436,6 +436,19 @@ func get_diagnostics() -> Dictionary:
 		"driven_trail_points": sensor_overlay.get_trail_point_count() if sensor_overlay != null else 0,
 		"contact_pin_count": sensor_overlay.get_contact_pin_count() if sensor_overlay != null else 0,
 		"sensed_vehicle_count": (_last_mission_out.get("sensed_vehicles", []) as Array).size() if (_last_mission_out.get("sensed_vehicles", []) is Array) else 0,
+		"camera_read": _summarize_camera_read(),
+	}
+
+
+func _summarize_camera_read() -> Dictionary:
+	var cr_raw: Variant = _last_mission_out.get("camera_read", {})
+	var cr: Dictionary = cr_raw as Dictionary if cr_raw is Dictionary else {}
+	return {
+		"tag_visible": bool(cr.get("tag_visible", false)),
+		"tag_id": int(cr.get("tag_id", 0)),
+		"tag_range_in": snappedf(float(cr.get("tag_range_in", -1.0)), 0.01),
+		"flag_visible": bool(cr.get("flag_visible", false)),
+		"flag_up": bool(cr.get("flag_up", false)),
 	}
 
 

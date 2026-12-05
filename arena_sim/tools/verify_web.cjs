@@ -1096,6 +1096,45 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       })}`
     );
 
+    // 7c. Wave 26-27: sensed_recovery + 3D sensed_map overlay + camera_read + manual_teleop live WASM integration
+    const sensedAndTeleop = await page.evaluate(() => {
+      const scRes = window.__ARENA_SIM__.setController('sensed_recovery');
+      const smOff = window.__ARENA_SIM__.setOverlayFlags({ sensed_map: false });
+      const smOn = window.__ARENA_SIM__.setOverlayFlags({ sensed_map: true });
+      const stSensed = window.__ARENA_SIM__.stepTicks(90);
+      const mtRes = window.__ARENA_SIM__.setController('manual_teleop');
+      const stManual = window.__ARENA_SIM__.stepTicks(20);
+      window.__ARENA_SIM__.setController('classical');
+      return { scRes, smOff, smOn, stSensed, mtRes, stManual };
+    });
+    assert(
+      sensedAndTeleop &&
+        sensedAndTeleop.scRes &&
+        sensedAndTeleop.scRes.ok === true &&
+        sensedAndTeleop.smOff &&
+        sensedAndTeleop.smOff.overlay_flags &&
+        sensedAndTeleop.smOff.overlay_flags.sensed_map === false &&
+        sensedAndTeleop.smOn &&
+        sensedAndTeleop.smOn.overlay_flags &&
+        sensedAndTeleop.smOn.overlay_flags.sensed_map === true &&
+        sensedAndTeleop.stSensed &&
+        sensedAndTeleop.stSensed.controller_mode === 'sensed_recovery' &&
+        Number.isInteger(Number(sensedAndTeleop.stSensed.sensed_vehicle_count)) &&
+        Number(sensedAndTeleop.stSensed.sensed_vehicle_count) >= 0 &&
+        sensedAndTeleop.stSensed.camera_read &&
+        typeof sensedAndTeleop.stSensed.camera_read.tag_visible === 'boolean' &&
+        sensedAndTeleop.mtRes &&
+        sensedAndTeleop.mtRes.ok === true &&
+        sensedAndTeleop.stManual &&
+        sensedAndTeleop.stManual.controller_mode === 'manual_teleop' &&
+        sensedAndTeleop.stManual.pose_in.every((n) => typeof n === 'number' && Number.isFinite(n)),
+      `Pass 3: sensed_recovery / sensed_map / manual_teleop WASM check failed: ${JSON.stringify({
+        sensedCount: sensedAndTeleop && sensedAndTeleop.stSensed && sensedAndTeleop.stSensed.sensed_vehicle_count,
+        cameraRead: sensedAndTeleop && sensedAndTeleop.stSensed && sensedAndTeleop.stSensed.camera_read,
+        manualMode: sensedAndTeleop && sensedAndTeleop.stManual && sensedAndTeleop.stManual.controller_mode,
+      })}`
+    );
+
     // 8. Lazy real @mujoco/mujoco@4.1.0 WASM Web Worker across ALL 3 benches
     const preBenchWorker = await page.evaluate(() => ({
       bridgeStarted: Boolean(window.__ARENA_SIM_MUJOCO__ && window.__ARENA_SIM_MUJOCO__.workerStarted),
@@ -1241,6 +1280,24 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
     await waitFrames(page, 350);
     const mujocoShot = await captureAndVerify(page, opts.shotsDir, '06-mujoco-soft-contact.png');
 
+    // Wave 26: Nominal Test recovery after overload clears hazards cleanly in live MuJoCo WASM Worker
+    await page.evaluate(() =>
+      window.__ARENA_SIM__.stepSoftContactBench({ approach_speed_m_s: 0.25, lateral_offset_mm: 15.0 }, 200, true)
+    );
+    const plushRecovered = await waitForSoftState(
+      (sc) =>
+        sc.bench_id === 'plush_obstacle_contact_bench' &&
+        Number(sc.step_count) >= 200 &&
+        Array.isArray(sc.active_hazards) &&
+        sc.active_hazards.length === 0 &&
+        sc.all_finite === true,
+      'plush_obstacle_contact_bench nominal recovery after overload'
+    );
+    assert(
+      plushRecovered.all_finite === true && plushRecovered.active_hazards.length === 0,
+      `Pass 3: plush nominal recovery after overload invalid: ${JSON.stringify(plushRecovered)}`
+    );
+
     await page.evaluate(() => window.__ARENA_SIM__.resetSoftContactBench());
     const plushReset = await waitForSoftState(
       (sc) =>
@@ -1378,6 +1435,8 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         typeof parsedTelem.score_breakdown === 'object' &&
         parsedTelem.ekf_errors &&
         typeof parsedTelem.ekf_errors === 'object' &&
+        parsedTelem.soft_contact_state &&
+        typeof parsedTelem.soft_contact_state === 'object' &&
         String(parsedTelem.provenance_notice || '').toLowerCase().includes('not'),
       `Pass 3: Run Telemetry JSON invalid: ${JSON.stringify(parsedTelem && {
         schema: parsedTelem.schema,
