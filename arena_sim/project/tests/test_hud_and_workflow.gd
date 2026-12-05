@@ -359,6 +359,35 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 		t.assert_eq(str(main.get_diagnostics().get("camera_mode", "")), "orbit", "Wave 28: TopCameraButton click 4 wraps back to orbit")
 		t.assert_eq(top_cam_btn.text, "Cam: Orbit", "Wave 28: TopCameraButton wraps label back to Cam: Orbit")
 
+	# Wave 29 UX: HelpModalOverlay opens via TopHelpButton or H/? hotkey and closes cleanly via Esc or Close button
+	var top_help_btn := hud.find_child("TopHelpButton", true, false) as Button
+	var help_modal := hud.find_child("HelpModalOverlay", true, false) as ColorRect
+	var help_body := hud.find_child("HelpModalBody", true, false) as RichTextLabel
+	var help_close_btn := hud.find_child("HelpModalCloseBtn", true, false) as Button
+	t.assert_not_null(top_help_btn, "Wave 29: TopHelpButton present in top Pit-Wall bar")
+	t.assert_not_null(help_modal, "Wave 29: HelpModalOverlay present in HUD")
+	t.assert_not_null(help_body, "Wave 29: HelpModalBody present in HelpModalOverlay")
+	t.assert_not_null(help_close_btn, "Wave 29: HelpModalCloseBtn present in HelpModalOverlay")
+	if top_help_btn != null and help_modal != null and help_body != null and help_close_btn != null:
+		t.assert_false(hud.is_help_modal_visible(), "Wave 29: HelpModalOverlay starts hidden")
+		top_help_btn.pressed.emit()
+		t.assert_true(hud.is_help_modal_visible(), "Wave 29: TopHelpButton opens HelpModalOverlay")
+		t.assert_contains(help_body.text, "390 Robot Points", "Wave 29: HelpModalBody includes GM2 V3.1 390-pt scoring summary")
+		t.assert_contains(help_body.text, "Onboard FPV", "Wave 29: HelpModalBody includes camera quick reference")
+		t.assert_contains(help_body.text.to_lower(), "not physically measured", "Wave 29: HelpModalBody includes honest non-hardware provenance")
+		var esc_ev := InputEventKey.new()
+		esc_ev.keycode = KEY_ESCAPE
+		esc_ev.pressed = true
+		t.assert_true(bool(main._handle_hotkey(esc_ev)), "Wave 29: KEY_ESCAPE handled while HelpModalOverlay is open")
+		t.assert_false(hud.is_help_modal_visible(), "Wave 29: KEY_ESCAPE closes HelpModalOverlay")
+		var h_ev := InputEventKey.new()
+		h_ev.keycode = KEY_H
+		h_ev.pressed = true
+		t.assert_true(bool(main._handle_hotkey(h_ev)), "Wave 29: KEY_H toggles HelpModalOverlay open")
+		t.assert_true(hud.is_help_modal_visible(), "Wave 29: HelpModalOverlay visible after KEY_H")
+		help_close_btn.pressed.emit()
+		t.assert_false(hud.is_help_modal_visible(), "Wave 29: HelpModalCloseBtn closes HelpModalOverlay")
+
 	# Wave 24 UX: LiveModePill cockpit telemetry auto-shows in Manual Drive & Walk Camera, hides in Autonomous Orbit and Mobile Touch
 	var mode_pill := hud.find_child("LiveModePill", true, false) as PanelContainer
 	var mode_pill_lbl := hud.find_child("LiveModePillLabel", true, false) as Label
@@ -900,6 +929,9 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 		var m_cam_btn := mob_hud.find_child("TopCameraButton", true, false) as Button
 		if m_cam_btn != null:
 			t.assert_false(m_cam_btn.visible, "%dx%d TopCameraButton auto-hides in compact portrait (dedicated touch Cam button shown)" % [int(port_sz.x), int(port_sz.y)])
+		var m_help_btn := mob_hud.find_child("TopHelpButton", true, false) as Button
+		if m_help_btn != null:
+			t.assert_false(m_help_btn.visible, "%dx%d TopHelpButton auto-hides in compact portrait" % [int(port_sz.x), int(port_sz.y)])
 		t.assert_true(mob_hud.is_touch_controls_visible(), "%dx%d touch controls visible when drawer closed" % [int(port_sz.x), int(port_sz.y)])
 		for _lf in range(4):
 			await t.tree.process_frame

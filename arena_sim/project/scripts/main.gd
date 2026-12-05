@@ -1371,6 +1371,16 @@ func _collect_camera_input(real_dt: float) -> Dictionary:
 
 
 func _handle_hotkey(ke: InputEventKey) -> bool:
+	if ke.keycode == KEY_ESCAPE and hud != null and hud.is_help_modal_visible():
+		hud.set_help_modal_visible(false)
+		return true
+	if (
+		(ke.keycode == KEY_H or ke.keycode == KEY_QUESTION or (ke.keycode == KEY_SLASH and ke.shift_pressed))
+		and not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed
+		and hud != null
+	):
+		hud.toggle_help_modal()
+		return true
 	if ke.is_action_pressed("camera_1"):
 		set_camera_mode("orbit")
 		return true

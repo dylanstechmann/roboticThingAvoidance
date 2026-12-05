@@ -182,6 +182,8 @@ var _btn_top_pause: Button = null
 var _btn_top_speed: Button = null
 var _btn_top_camera: Button = null
 var _btn_top_drawer_toggle: Button = null
+var _btn_top_help: Button = null
+var _help_modal: ColorRect = null
 var _lbl_gate_10in_top: Label = null
 var _lbl_gate_gap_top: Label = null
 var _bottom_prov_lbl: Label = null
@@ -575,6 +577,8 @@ func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bo
 			_bottom_prov_lbl.add_theme_font_size_override("font_size", 10 if use_compact else 11)
 		if _btn_top_camera != null:
 			_btn_top_camera.visible = not use_compact
+		if _btn_top_help != null:
+			_btn_top_help.visible = not use_compact
 		if not _last_diag.is_empty():
 			_refresh_top_bar(_last_diag)
 
@@ -769,6 +773,7 @@ func _ensure_ui_built() -> void:
 	_build_live_mode_pill()
 	_build_status_toast()
 	_build_mobile_touch_hud()
+	_build_help_modal()
 
 
 func _build_top_bar() -> void:
@@ -865,6 +870,12 @@ func _build_top_bar() -> void:
 	)
 	_top_action_flow.add_child(_btn_top_drawer_toggle)
 	_top_bar_buttons.append(_btn_top_drawer_toggle)
+
+	_btn_top_help = _make_chip_button("?", "TopHelpButton", COL_BORDER, false)
+	_btn_top_help.tooltip_text = "Controls & GM2 V3.1 quick reference (? or H)"
+	_btn_top_help.pressed.connect(func() -> void: toggle_help_modal())
+	_top_action_flow.add_child(_btn_top_help)
+	_top_bar_buttons.append(_btn_top_help)
 
 	# Row 2: Full-width clipped telemetry readout + compliance gate badges
 	var status_row := HBoxContainer.new()
@@ -1824,7 +1835,7 @@ func _build_bottom_strip() -> void:
 	_bottom_prov_lbl.clip_text = true
 	hb.add_child(_bottom_prov_lbl)
 
-	_bottom_keys_lbl = _make_label("1-4 Cam | WASD Drive/Walk | Q/E Lift | F Gate | B Build | [/] Seed | +/- Speed | R Reset | P Pause", COL_CYAN, 11)
+	_bottom_keys_lbl = _make_label("1-4 Cam | WASD Drive/Walk | Q/E Lift | F Gate | B Build | [/] Seed | +/- Speed | R Reset | P Pause | ? Help", COL_CYAN, 11)
 	hb.add_child(_bottom_keys_lbl)
 
 
@@ -1933,6 +1944,90 @@ func _build_status_toast() -> void:
 	_status_toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status_toast_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status_toast.add_child(_status_toast_label)
+
+
+func _build_help_modal() -> void:
+	_help_modal = ColorRect.new()
+	_help_modal.name = "HelpModalOverlay"
+	_help_modal.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_help_modal.color = Color(0.02, 0.04, 0.08, 0.72)
+	_help_modal.visible = false
+	_help_modal.mouse_filter = Control.MOUSE_FILTER_STOP
+	_help_modal.gui_input.connect(func(ev: InputEvent) -> void:
+		if ev is InputEventMouseButton and (ev as InputEventMouseButton).pressed and (ev as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+			set_help_modal_visible(false)
+	)
+	_root.add_child(_help_modal)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_help_modal.add_child(center)
+
+	var card := PanelContainer.new()
+	card.name = "HelpModalCard"
+	card.custom_minimum_size = Vector2(560.0, 390.0)
+	card.mouse_filter = Control.MOUSE_FILTER_STOP
+	card.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.14, 0.98), COL_CYAN, 10, 2, 16, 14))
+	center.add_child(card)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 10)
+	card.add_child(vb)
+
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 8)
+	vb.add_child(hdr)
+
+	var title := _make_label("Arena Sim — Controls & GM2 V3.1 Quick Reference", COL_CYAN, 15)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr.add_child(title)
+
+	var close_btn := _make_chip_button("Close (Esc)", "HelpModalCloseBtn", COL_CYAN, false)
+	close_btn.pressed.connect(func() -> void: set_help_modal_visible(false))
+	hdr.add_child(close_btn)
+
+	var body := RichTextLabel.new()
+	body.name = "HelpModalBody"
+	body.bbcode_enabled = true
+	body.fit_content = false
+	body.scroll_active = true
+	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_theme_font_size_override("normal_font_size", 12)
+	body.add_theme_color_override("default_color", COL_TEXT)
+	body.text = (
+		"[color=#38bdf8][b]Cameras & Navigation[/b][/color]\n"
+		+ "• [b]1[/b] Pit-Wall Orbit   [b]2[/b] Chase   [b]3[/b] Onboard FPV (+4.5 in, 90 deg FOV, AprilTag lock)   [b]4[/b] Workshop Walk\n"
+		+ "• Drag to orbit/pan, scroll to zoom; in Workshop Walk use [b]WASD[/b], [b]Shift[/b] sprint, [b]C[/b] crouch, [b]V[/b] 1P/3P.\n\n"
+		+ "[color=#38bdf8][b]Match, Speed & Seed Shortcuts[/b][/color]\n"
+		+ "• [b]P[/b] Pause/Resume   [b]R[/b] Reset match   [b]+ / -[/b] Sim speed (0.5x-8x)   [b][ / ][/b] Eval seed (100-119)   [b]? / H[/b] Toggle help\n\n"
+		+ "[color=#38bdf8][b]Manual Drive & Build Mode[/b][/color]\n"
+		+ "• Drive ([b]Drive[/b] preset): [b]WASD[/b] / Arrows steer, [b]Q / E[/b] fork lift, [b]F[/b] 54 mm retention gate, [b]Space[/b] brake.\n"
+		+ "• Build Mode ([b]B[/b]): Click to place/select, drag to move, [b][ / ][/b] or [b]R[/b] rotate 15 deg, [b]Del[/b] remove.\n\n"
+		+ "[color=#38bdf8][b]GM2 V3.1 Scoring Model (390 Robot Points)[/b][/color]\n"
+		+ "• [b]3 x 100 pts[/b] per completed lap (-25/lap with wall contact, -30/lap with plush vehicle contact).\n"
+		+ "• [b]+25[/b] Red spare dropped in assigned Pit Box   [b]+40[/b] Blue tire acquired from assigned box\n"
+		+ "• [b]+15[/b] Final pit-box park (>75% overlap)   [b]+10[/b] Finish under 165 s (178 s auto-stop; instant abort on 10 in human disc).\n\n"
+		+ "[color=#93a6bc][i]Personal hobby & learning project (AI-assisted synthetic 120 Hz Jolt & MuJoCo 4.1.0 WASM simulation — not physically measured or competition-qualified hardware).[/i][/color]"
+	)
+	vb.add_child(body)
+
+
+func set_help_modal_visible(vis: bool) -> void:
+	_ensure_ui_built()
+	if _help_modal != null:
+		_help_modal.visible = vis
+	if _btn_top_help != null:
+		_style_chip_button(_btn_top_help, COL_CYAN if vis else COL_BORDER, vis)
+
+
+func toggle_help_modal() -> void:
+	set_help_modal_visible(not is_help_modal_visible())
+
+
+func is_help_modal_visible() -> bool:
+	return _help_modal != null and _help_modal.visible
 
 
 func _build_mobile_touch_hud() -> void:
