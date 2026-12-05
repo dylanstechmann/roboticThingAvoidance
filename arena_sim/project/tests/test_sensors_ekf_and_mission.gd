@@ -1787,3 +1787,36 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 	for p in cw_exit_r.pts:
 		cw_exit_mid_min_y = minf(cw_exit_mid_min_y, p.y)
 	t.assert_lt(cw_exit_mid_min_y, 12.0, "tangential CW EXIT_PIT exits via south doorway heading north into GATE")
+
+	# 12. Wave 15 regressions: rigid-wall bias on 0.25-in-margin narrow spans (while keeping 0.05-in fallback dead-centered),
+	#     0.45 in wall buffer for forced-contact single_plush nudges (preserving 0.25 in for guide_4pack and sensed_recovery),
+	#     and gentler 18.0 in straightaway lane-change ramp in classical/RL vs responsive 12.0 in ramp in sensed_recovery.
+	var narrow_high_obs := [{"id": "obs_nh", "kind": "plush_single", "cx_in": 55.7, "cy_in": 34.0, "yaw_rad": 0.0, "length_in": 5.0, "width_in": 4.2}]
+	var sp_nh := mc_clean._build_spans("high", narrow_high_obs, 80.0, 44.0, 10.0)
+	t.assert_eq(sp_nh.size(), 1, "narrow 0.25-in-margin high span builds 1 span")
+	# Free center interval at 0.25 in margin is [36.1+5.25, 47.0-5.25] = [41.35, 41.75] (span 0.40); wall_pad=0.65 -> 41.35 (0.65 in off north wall)
+	t.assert_near(float(sp_nh[0]["y"]), 41.35, 1e-4, "0.25-in-margin narrow span biases 0.65 in off north wall (41.35) without encroaching on plush")
+
+	var tight_fb_obs := [{"id": "obs_tfb", "kind": "plush_single", "cx_in": 54.0, "cy_in": 34.3, "yaw_rad": 0.0, "length_in": 5.0, "width_in": 4.2}]
+	var sp_tfb := mc_clean._build_spans("high", tight_fb_obs, 80.0, 44.0, 10.0)
+	t.assert_eq(sp_tfb.size(), 1, "0.05-in fallback high span builds 1 span")
+	# At 0.05 in fallback: [36.4+5.05, 47.0-5.05] = [41.45, 41.95] -> dead-centered at 41.70 (never squeezed to 41.45)
+	t.assert_near(float(sp_tfb[0]["y"]), 41.70, 1e-4, "0.05-in fallback interval stays dead-centered at 41.70 (never squeezed against plush)")
+
+	var forced_single := [{"id": "obs_fs", "kind": "plush_single", "cx_in": 69.5, "cy_in": 11.5, "yaw_rad": 0.0, "length_in": 5.0, "width_in": 4.2}]
+	var sp_fs_cls := mc_clean._build_spans("low", forced_single, 44.0, 80.0, 10.0)
+	t.assert_near(float(sp_fs_cls[0]["y"]), 18.05, 1e-4, "forced-contact single_plush in classical keeps 0.45 in wall buffer (18.05 in)")
+
+	var forced_guide := [{"id": "obs_fg", "kind": "plush_guide", "cx_in": 69.5, "cy_in": 12.1, "yaw_rad": 0.0, "length_in": 8.55, "width_in": 8.2}]
+	var sp_fg_cls := mc_clean._build_spans("low", forced_guide, 44.0, 80.0, 10.0)
+	t.assert_near(float(sp_fg_cls[0]["y"]), 18.25, 1e-4, "forced-contact guide_4pack preserves 0.25 in least-contact lane (18.25 in)")
+
+	var mc_sensed_w15 := MissionController.new()
+	mc_sensed_w15.reset(w_single, cfg, l_single, {
+		"controller_mode": "sensed_recovery",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	var sp_fs_sensed := mc_sensed_w15._build_spans("low", forced_single, 44.0, 80.0, 10.0)
+	t.assert_near(float(sp_fs_sensed[0]["y"]), 18.25, 1e-4, "sensed_recovery preserves 0.25 in least-contact lane for uncertain ToF clusters")

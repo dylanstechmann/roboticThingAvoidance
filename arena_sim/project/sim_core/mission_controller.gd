@@ -1139,8 +1139,9 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 			r_east_eff = minf(r_east, 6.25)
 		var high_spans := _build_spans("high", high_obs, 44.0, x_east, robot_w)
 		var low_spans := _build_spans("low", low_obs, x_east, 44.0, robot_w)
-		var high_pts := _profile_straight(44.0, x_east, 24.0 + r_west, high_spans, 24.0 + r_east_eff, 12.0, 2.0, true)
-		var low_pts := _profile_straight(x_east, 44.0, 24.0 - r_east_eff, low_spans, 24.0 - r_west, 12.0, 2.0, true)
+		var straight_blend := 12.0 if controller_mode == "sensed_recovery" else 18.0
+		var high_pts := _profile_straight(44.0, x_east, 24.0 + r_west, high_spans, 24.0 + r_east_eff, straight_blend, 2.0, true)
+		var low_pts := _profile_straight(x_east, 44.0, 24.0 - r_east_eff, low_spans, 24.0 - r_west, straight_blend, 2.0, true)
 		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_west)
 		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_east_eff)
 		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_east_eff)
@@ -1161,8 +1162,9 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 			r_east_eff = minf(r_east, 6.25)
 		var low_spans := _build_spans("low", low_obs, 44.0, x_east, robot_w)
 		var high_spans := _build_spans("high", high_obs, x_east, 44.0, robot_w)
-		var low_pts := _profile_straight(44.0, x_east, 24.0 - r_west, low_spans, 24.0 - r_east_eff, 12.0, 2.0, true)
-		var high_pts := _profile_straight(x_east, 44.0, 24.0 + r_east_eff, high_spans, 24.0 + r_west, 12.0, 2.0, true)
+		var straight_blend := 12.0 if controller_mode == "sensed_recovery" else 18.0
+		var low_pts := _profile_straight(44.0, x_east, 24.0 - r_west, low_spans, 24.0 - r_east_eff, straight_blend, 2.0, true)
+		var high_pts := _profile_straight(x_east, 44.0, 24.0 + r_east_eff, high_spans, 24.0 + r_west, straight_blend, 2.0, true)
 		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_west)
 		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_east_eff)
 		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_east_eff)
@@ -1641,10 +1643,12 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 			return [{"x_near": x0, "x_far": x1, "y": best_enf_y}]
 	elif contact_aware_lanes and active_obs.size() >= 2:
 		var wide_iv := _widest_open_band_interval(band, active_obs, robot_w, CORRIDOR_MARGIN_IN)
+		var wide_used_fallback := false
 		if wide_iv.x > wide_iv.y:
 			wide_iv = _widest_open_band_interval(band, active_obs, robot_w, 0.05)
+			wide_used_fallback = true
 		if wide_iv.x <= wide_iv.y:
-			var safe_y := _wall_safe_interval_center(band, wide_iv, robot_w)
+			var safe_y := (0.5 * (wide_iv.x + wide_iv.y)) if wide_used_fallback else _wall_safe_interval_center(band, wide_iv, robot_w)
 			var wall_lo := band.x + 0.5 * robot_w + (1.5 if side == "low" else 0.15)
 			var wall_hi := band.y - 0.5 * robot_w - (0.15 if side == "low" else 1.5)
 			if safe_y >= wall_lo and safe_y <= wall_hi:
@@ -1674,11 +1678,17 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 		var lane_y := _pick_lane_y(band, poly, default_y, robot_w, CORRIDOR_MARGIN_IN)
 		if contact_aware_lanes:
 			var free_ivs := _free_center_intervals(band, poly, robot_w, CORRIDOR_MARGIN_IN)
+			var used_tight_fallback := false
 			if free_ivs.is_empty():
 				free_ivs = _free_center_intervals(band, poly, robot_w, 0.05)
+				used_tight_fallback = true
 			if free_ivs.is_empty():
 				var flip := bool(_lane_flip_ids.get(str(obs.get("id", "")), false))
-				lane_y = _least_contact_lane_y(band, poly, robot_w, CORRIDOR_MARGIN_IN, flip)
+				var obs_w := float(obs.get("width_in", 8.2))
+				var lc_margin := 0.45 if (obs_w <= 6.0 and controller_mode != "sensed_recovery") else CORRIDOR_MARGIN_IN
+				lane_y = _least_contact_lane_y(band, poly, robot_w, lc_margin, flip)
+			elif used_tight_fallback:
+				lane_y = _widest_interval_center(free_ivs)
 			else:
 				lane_y = _wall_safe_widest_center(band, free_ivs, robot_w)
 		entries.append({
@@ -1770,12 +1780,13 @@ static func _widest_interval_center(ivs: Array[Vector2]) -> float:
 
 
 static func _wall_safe_interval_center(band: Vector2, iv: Vector2, robot_w: float) -> float:
-	# On narrow tight-slot intervals (< 0.60 in slack), center dead-even between wall and obstacle
-	# so neither side is squeezed to 0.05 in. On wider corridors, bias off solid walls/divider.
+	# Caller guarantees iv comes from the full CORRIDOR_MARGIN_IN (0.25 in) obstacle clearance
+	# (tight 0.05 in fallback intervals stay dead-centered via _widest_interval_center).
+	# Bias off rigid walls/divider to absorb square-chassis yaw corner sweep without encroaching on the obstacle.
 	var span := iv.y - iv.x
-	if span < 0.60:
+	if span < 0.25:
 		return 0.5 * (iv.x + iv.y)
-	var wall_pad := 0.75 if span >= 1.4 else 0.50
+	var wall_pad := 0.75 if span >= 1.4 else (0.50 if span >= 0.60 else 0.65)
 	var pref_lo := band.x + 0.5 * robot_w + wall_pad
 	var pref_hi := band.y - 0.5 * robot_w - wall_pad
 	var lo := maxf(iv.x, pref_lo)
