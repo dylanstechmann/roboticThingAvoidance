@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import math
@@ -1859,6 +1860,31 @@ def run_episode(
     }
 
 
+_WORKER_EVAL_CTX: dict[str, Any] = {}
+
+
+def _init_eval_worker(ctx: dict[str, Any]) -> None:
+    _WORKER_EVAL_CTX.clear()
+    _WORKER_EVAL_CTX.update(ctx)
+
+
+def _eval_candidate_worker(weights: list[float]) -> float:
+    train_worlds = _WORKER_EVAL_CTX["train_worlds"]
+    robot_cfg = _WORKER_EVAL_CTX["robot_cfg"]
+    max_steps = _WORKER_EVAL_CTX["max_steps"]
+    master_seed = _WORKER_EVAL_CTX["master_seed"]
+    rigid_walls = _WORKER_EVAL_CTX["rigid_walls"]
+    nuisance_weight_idxs = _WORKER_EVAL_CTX["nuisance_weight_idxs"]
+    ep_sum = sum(
+        run_episode(
+            weights, wi, robot_cfg, max_steps=max_steps, noise_seed_offset=master_seed + idx, rigid_walls=rigid_walls
+        )["reward"]
+        for idx, wi in enumerate(train_worlds)
+    )
+    reg = 0.25 * len(train_worlds) * sum(weights[j] * weights[j] for j in nuisance_weight_idxs)
+    return ep_sum - reg
+
+
 def train_cem(
     catalog: dict[str, Any],
     world_id: str,
@@ -1871,20 +1897,26 @@ def train_cem(
     max_steps: int = MAX_EPISODE_STEPS,
     rigid_walls: bool = True,
     train_seeds: tuple[int, ...] = TRAIN_SEEDS,
+    extra_world_ids: tuple[str, ...] = (),
+    ego_symmetric: bool = False,
+    workers: int = 1,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, float]]:
     """Run deterministic domain-randomized CEM over train_seeds, then evaluate on EVAL_SEEDS."""
     gates = evaluate_robot_gates(robot_cfg)
+    all_world_ids = (world_id,) + tuple(w for w in extra_world_ids if w != world_id)
     train_worlds = [
-        WorldInstance(catalog, world_id, robot_cfg, gates, seed=s, master_seed=master_seed, obstacle_preset=obstacle_preset)
+        WorldInstance(catalog, wid, robot_cfg, gates, seed=s, master_seed=master_seed + w_idx * 997, obstacle_preset=obstacle_preset)
+        for w_idx, wid in enumerate(all_world_ids)
         for s in train_seeds
     ]
     eval_worlds = [
-        WorldInstance(catalog, world_id, robot_cfg, gates, seed=s, master_seed=master_seed, obstacle_preset=obstacle_preset)
+        WorldInstance(catalog, wid, robot_cfg, gates, seed=s, master_seed=master_seed + w_idx * 997, obstacle_preset=obstacle_preset)
+        for w_idx, wid in enumerate(all_world_ids)
         for s in EVAL_SEEDS
     ]
 
     # Zero-mean unbiased prior respecting differential-drive left/right symmetry:
-    # forward throttle explores even ego-frame features (v, lx, nearest_obs, cooldown, bias);
+    # forward throttle explores even ego-frame features (v, lx, [remaining], nearest_obs, cooldown, bias);
     # yaw rate explores odd ego-frame tracking features (w, ly, heading_err).
     v_primary_idxs = {4, 6, 15, 17, OBS_LEN}
     w_primary_idxs = {5, 7, 8}
@@ -1905,7 +1937,7 @@ def train_cem(
     n = POLICY_WEIGHT_COUNT
     mean = [0.0] * n
     std = [
-        0.90 if j in primary_weight_idxs else 0.03
+        0.90 if j in primary_weight_idxs else (0.0 if ego_symmetric else 0.03)
         for j in range(n)
     ]
     best_weights = list(mean)
@@ -1915,28 +1947,54 @@ def train_cem(
     elite_n = max(1, min(ELITE_COUNT, population))
     pair_count = population // 2
     has_odd = (population % 2) == 1
-    for gen in range(generations):
-        # Antithetic (mirrored) Gaussian sampling keeps zero-mean unbiased while avoiding random sign lock-in.
-        candidates = [best_weights]
-        for _ in range(pair_count):
-            eps = [rng.gauss(0.0, std[j]) for j in range(n)]
-            candidates.append([mean[j] + eps[j] for j in range(n)])
-            candidates.append([mean[j] - eps[j] for j in range(n)])
-        if has_odd:
-            candidates.append([mean[j] + rng.gauss(0.0, std[j]) for j in range(n)])
-        scored = sorted(((_fitness(c), c) for c in candidates), key=lambda item: -item[0])
-        if scored[0][0] > best_fitness:
-            best_fitness = scored[0][0]
-            best_weights = list(scored[0][1])
-        elite = [c for _, c in scored[:elite_n]]
-        mean = [sum(c[j] for c in elite) / elite_n for j in range(n)]
-        variance = [sum((c[j] - mean[j]) ** 2 for c in elite) / elite_n for j in range(n)]
-        std = [max(MIN_STD, math.sqrt(v)) for v in variance]
-        curve.append({
-            "generation": gen,
-            "best_fitness": round(best_fitness, 4),
-            "mean_elite_fitness": round(sum(s for s, _ in scored[:elite_n]) / elite_n, 4),
-        })
+    eff_workers = max(1, int(workers))
+    pool: concurrent.futures.ProcessPoolExecutor | None = None
+    if eff_workers > 1:
+        pool = concurrent.futures.ProcessPoolExecutor(
+            max_workers=eff_workers,
+            initializer=_init_eval_worker,
+            initargs=({
+                "train_worlds": train_worlds,
+                "robot_cfg": robot_cfg,
+                "max_steps": max_steps,
+                "master_seed": master_seed,
+                "rigid_walls": rigid_walls,
+                "nuisance_weight_idxs": nuisance_weight_idxs,
+            },),
+        )
+    try:
+        for gen in range(generations):
+            # Antithetic (mirrored) Gaussian sampling keeps zero-mean unbiased while avoiding random sign lock-in.
+            candidates = [best_weights]
+            for _ in range(pair_count):
+                eps = [rng.gauss(0.0, std[j]) if std[j] > 0.0 else 0.0 for j in range(n)]
+                candidates.append([mean[j] + eps[j] for j in range(n)])
+                candidates.append([mean[j] - eps[j] for j in range(n)])
+            if has_odd:
+                candidates.append([mean[j] + (rng.gauss(0.0, std[j]) if std[j] > 0.0 else 0.0) for j in range(n)])
+            if pool is not None:
+                scores = list(pool.map(_eval_candidate_worker, candidates))
+                scored = sorted(zip(scores, candidates), key=lambda item: -item[0])
+            else:
+                scored = sorted(((_fitness(c), c) for c in candidates), key=lambda item: -item[0])
+            if scored[0][0] > best_fitness:
+                best_fitness = scored[0][0]
+                best_weights = list(scored[0][1])
+            elite = [c for _, c in scored[:elite_n]]
+            mean = [sum(c[j] for c in elite) / elite_n for j in range(n)]
+            variance = [sum((c[j] - mean[j]) ** 2 for c in elite) / elite_n for j in range(n)]
+            std = [
+                (max(MIN_STD, math.sqrt(variance[j])) if (not ego_symmetric or j in primary_weight_idxs) else 0.0)
+                for j in range(n)
+            ]
+            curve.append({
+                "generation": gen,
+                "best_fitness": round(best_fitness, 4),
+                "mean_elite_fitness": round(sum(s for s, _ in scored[:elite_n]) / elite_n, 4),
+            })
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
 
     final_weights = [round(w, 6) for w in best_weights]
     eval_runs = [
@@ -2269,6 +2327,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--out", required=True, help="Path to output rl-policy/1 JSON file.")
     parser.add_argument("--world", default=None, help="Target world_id (default: catalog default world).")
     parser.add_argument(
+        "--also-worlds",
+        default=None,
+        help="Optional comma-separated extra world_ids to co-train & evaluate on (e.g., world-cw-line-sq-adv-align).",
+    )
+    parser.add_argument(
         "--obstacle-preset",
         default="world_default",
         help="Obstacle footprint preset: world_default, single_plush (5.0x4.2 in est.), or guide_4pack (8.55x8.2 in).",
@@ -2282,6 +2345,17 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional comma-separated training seeds disjoint from EVAL_SEEDS (100..103), e.g. 0,1,2,3,4,5,6,7.",
     )
     parser.add_argument("--no-rigid-walls", action="store_true", help="Disable rigid-wall blocking during rollouts (legacy 2D slide).")
+    parser.add_argument(
+        "--ego-symmetric",
+        action="store_true",
+        help="Enforce strict differential-drive left/right mirror symmetry (9 active ego-frame weights, 0.0 on global/clock/asymmetric nuisance features).",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Deterministic parallel worker processes for candidate evaluation (default: 1).",
+    )
     parser.add_argument("--seed", type=int, default=DEFAULT_MASTER_SEED, help="Deterministic master training seed.")
     parser.add_argument("--emit-mjcf", default=None, help="Optional output path for parametric MuJoCo 4.1.0 XML.")
     parser.add_argument("--catalog", default=str(DEFAULT_CATALOG_PATH), help="Optional path to arena-catalog.json.")
@@ -2297,6 +2371,8 @@ def main(argv: list[str] | None = None) -> int:
             raise ValidationError(f"--population must be > 0 (got {args.population})")
         if args.max_steps <= 0:
             raise ValidationError(f"--max-steps must be > 0 (got {args.max_steps})")
+        if args.workers <= 0:
+            raise ValidationError(f"--workers must be > 0 (got {args.workers})")
         obstacle_preset = str(args.obstacle_preset).strip().lower()
         if obstacle_preset not in VALID_OBSTACLE_PRESETS:
             raise ValidationError(
@@ -2328,6 +2404,17 @@ def main(argv: list[str] | None = None) -> int:
         world_id = args.world or str(catalog.get("provenance", {}).get("default_world", ""))
         if world_id not in worlds:
             raise ValidationError(f"Unknown world_id {world_id!r}; available: {sorted(worlds.keys())}")
+        extra_world_ids: list[str] = []
+        if args.also_worlds is not None:
+            for tok in str(args.also_worlds).split(","):
+                w_tok = tok.strip()
+                if not w_tok:
+                    continue
+                if w_tok not in worlds:
+                    raise ValidationError(f"Unknown --also-worlds id {w_tok!r}; available: {sorted(worlds.keys())}")
+                if w_tok != world_id and w_tok not in extra_world_ids:
+                    extra_world_ids.append(w_tok)
+        all_world_ids = [world_id] + extra_world_ids
 
         config_path = pathlib.Path(args.config)
         robot_cfg, robot_config_sha256 = load_and_validate_robot_config(config_path, catalog, catalog_sha256)
@@ -2343,20 +2430,30 @@ def main(argv: list[str] | None = None) -> int:
             max_steps=args.max_steps,
             rigid_walls=rigid_walls,
             train_seeds=train_seeds,
+            extra_world_ids=tuple(extra_world_ids),
+            ego_symmetric=bool(args.ego_symmetric),
+            workers=int(args.workers),
         )
 
         mjcf_xml = build_parametric_mjcf(robot_cfg) if args.emit_mjcf else None
 
         preset_tag = f"_{obstacle_preset}" if obstacle_preset != "world_default" else ""
-        policy_id = f"custom_cem_{robot_cfg['chassis_id']}_{robot_cfg['motor_id']}{preset_tag}_{robot_config_sha256[:8]}"
+        dir_tag = "_bidir" if extra_world_ids else ""
+        sym_tag = "_sym" if args.ego_symmetric else ""
+        policy_id = f"custom_cem_{robot_cfg['chassis_id']}_{robot_cfg['motor_id']}{preset_tag}{dir_tag}{sym_tag}_{robot_config_sha256[:8]}"
         policy_payload: dict[str, Any] = {
             "schema": RL_POLICY_SCHEMA,
             "policy_id": policy_id,
             "label": (
-                f"Modular CEM ({robot_cfg['chassis_id']}, {robot_cfg['motor_id']}, {robot_cfg['wheel_id']}, {obstacle_preset})"
+                f"Modular CEM ({robot_cfg['chassis_id']}, {robot_cfg['motor_id']}, {robot_cfg['wheel_id']}, {obstacle_preset}"
+                + (", CCW+CW" if extra_world_ids else "")
+                + (", ego-sym" if args.ego_symmetric else "")
+                + ")"
             ),
             "world_id": world_id,
             "training_world_id": world_id,
+            "training_world_ids": all_world_ids,
+            "ego_symmetric": bool(args.ego_symmetric),
             "obstacle_preset": obstacle_preset,
             "rigid_walls": rigid_walls,
             "max_steps": args.max_steps,

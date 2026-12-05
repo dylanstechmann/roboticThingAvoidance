@@ -84,8 +84,10 @@ uv run --no-project --python 3.12 python -B arena_sim/tools/train_modular_rl.py 
   --config robot-config.json --out policy.json \
   --world world-ccw-line-sq-adv-align --obstacle-preset single_plush \
   --train-seeds 0,1,2,3,4,5 --generations 35 --population 32 \
-  --max-steps 2200 --seed 20261205 --emit-mjcf robot.xml
+  --max-steps 2200 --workers 8 --seed 20261205 --emit-mjcf robot.xml
 ```
+
+Optional trainer flags: `--also-worlds <w1,w2>` (co-train & evaluate across multiple ruleset worlds), `--ego-symmetric` (enforce strict 8-weight left/right differential-drive mirror symmetry), and `--workers <N>` (deterministic parallel candidate evaluation, byte-identical to `--workers 1`).
 
 - **Built-in 3D-Safe Policy (`arena_sim/project/data/rl_single_plush_cem.json`):** Trained with the exact command above on train seeds `0..5` (disjoint from evaluation seeds `100..119`) and selectable directly from the HUD (`RL CEM (Single Plush 3D-Safe, Synthetic)`). Sealed legacy weights (`rl_v2`, `rl_v3_primary`) in `arena-catalog.json` remain untouched for baseline comparison.
 - Import any custom `policy.json` back into the **Save & RL** tab or evaluate it headlessly via `live_mission_sweep.gd --policy=policy.json`.
@@ -114,12 +116,12 @@ All runs below are **agent-run synthetic Jolt simulations** on reserved evaluati
 
 | World, Obstacle Preset & Controller | Seeds | `DONE` (3 laps + parked) | Physical Pit Exchange (`25+40`) | Mean Score | Notes |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `ccw-line-sq-adv-align` · `single_plush` · `classical` | `100–119` (20) | `20/20` (100%) | `20/20` (100%) | `319.8/390` | `0` recoveries, `4/20` perfect `390/390`, Box 1 south-wall safe |
-| `ccw-line-sq-adv-align` · `single_plush` · `rl_single_plush_policy` | `100–119` (20) | `20/20` (100%) | `20/20` (100%) | `317.2/390` | Trained on disjoint seeds `0..5`; `0` recoveries, `5/20` `wc=0`, `3/20` `390/390` |
+| `ccw-line-sq-adv-align` · `single_plush` · `classical` | `100–119` (20) | `20/20` (100%) | `20/20` (100%) | `319.3/390` | `0` recoveries, `4/20` perfect `390/390`, Box 1 south-wall safe |
+| `ccw-line-sq-adv-align` · `single_plush` · `rl_single_plush_policy` | `100–119` (20) | `20/20` (100%) | `20/20` (100%) | `314.8/390` | Trained on disjoint seeds `0..5`; `0` recoveries, `5/20` `wc=0`, `3/20` `390/390` |
 | `ccw-line-sq-adv-align` · `single_plush` · `sensed_recovery` | `100–109` (10) | `10/10` (100%) | `10/10` (100%) | `315.0/390` | Online ToF `VehicleMap` + 4-state EKF (`327.0/390` on `100–104` post-Wave 13) |
 | `ccw-line-sq-adv-align` · `single_plush` · `round_10in` + `roller_scoop` (`classical`) | `100–109` (10) | `10/10` (100%) | `10/10` (100%) | `343.5/390` | `0` recoveries, `9/10` zero-wall-contact (`5/5` `wc=0` on `100–104`) |
 | `ccw-line-sq-adv-align` · `single_plush` · `round_10in` + `roller_scoop` (`rl_single_plush_policy` zero-shot) | `100–104` (5) | `5/5` (100%) | `5/5` (100%) | `344.0/390` | `0` recoveries, `4/5` `wc=0`, `1/5` `390/390` (~20 s faster than classical) |
-| `cw-line-sq-adv-align` · `single_plush` · `classical` | `100–109` (10) | `10/10` (100%) | `10/10` (100%) | `319.5/390` | Clockwise routing |
+| `cw-line-sq-adv-align` · `single_plush` · `classical` / `rl_single_plush_policy` | `100–109` (10 ea) | `10/10` / `9/10` | `10/10` / `9/10` | `323.5` / `267.5` | Tangential CW entry/pit routing (zero 180° west-channel U-turns; RL zero-shot `293.3/390` & `61.1 s` avg on 9/10 DONE, `0` recoveries) |
 | `ccw-line-sq-adv-yaw` · `single_plush` · `classical` / `rl_single_plush_policy` | `100–104` (5 ea) | `5/5` / `5/5` (100%) | `5/5` / `5/5` (100%) | `312.0` / `304.0` | Random-yaw plush cars (`0` recoveries, `1/5` `390/390` each) |
 | `ccw-gate-sq-adv-align` · `single_plush` · `classical` | `100–104` (5) | `5/5` (100%) | `5/5` (100%) | `323.0/390` | Gate lap model (`0` recoveries, `1/5` `390/390`) |
 | `ccw-line-rd-adv-align` & `ccw-gate-rd-adv-align` · `single_plush` · `round_10in` | `100–104` (5 ea) | `5/5` / `5/5` (100%) | `5/5` / `5/5` (100%) | `330.0/390` | `10/10` zero-wall-contact (`wc=0`), `0` recoveries |

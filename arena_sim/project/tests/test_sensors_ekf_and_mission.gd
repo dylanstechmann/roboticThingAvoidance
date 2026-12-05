@@ -1736,9 +1736,54 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 		mc_b1._phase = "PARK"
 		mc_b1._set_route_for_phase("PARK")
 		var cg_p := mc_b1._pit_corner_and_goal()
-		var exp_y := float(w_single.get_pit_box(b_idx)["center_in"].y) - 0.5
-		t.assert_near((cg_p[1] as Vector2).y, exp_y, 1e-4, "Box %d PARK targets box_cy - 0.5 (clear of pit rails and walls)" % b_idx)
+		var box_cy_p := float(w_single.get_pit_box(b_idx)["center_in"].y)
+		t.assert_near((cg_p[1] as Vector2).y, box_cy_p - 2.0, 1e-4, "Box %d PARK straddles pit rails symmetrically on box_cy - 2.0" % b_idx)
 	mc_b1._red_tire_carried = false
 	mc_b1._blue_tire_carried = false
 	var cmd_park_lift := mc_b1._compute_command({}, Vector3(16.6, 23.5, PI), 0.0, 0.0, 0.0, 0.0, 1.0 / 120.0)
 	t.assert_near(float(cmd_park_lift.get("lift_target_m", 0.0)), 0.045, 1e-4, "PARK keeps forks raised (45 mm) above 14 mm pit rails even if tire dropped")
+
+	# 11. Wave 14 regressions: mechanism-aware PARK lane (compliant_roller_scoop Boxes 1-2 use box_cy - 0.5)
+	#     and tangential CW ENTER / TO_PIT / EXIT_PIT routing (zero west-channel 180 deg U-turns).
+	var scoop_cfg := cfg.clone()
+	scoop_cfg.apply_patch({"chassis_id": "round_10in", "mechanism_id": "compliant_roller_scoop"})
+	var mc_sc := MissionController.new()
+	mc_sc.reset(w_single, scoop_cfg, l_single, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc_sc._resolved_box = 2
+	mc_sc._phase = "PARK"
+	mc_sc._set_route_for_phase("PARK")
+	var cg_sc2 := mc_sc._pit_corner_and_goal()
+	t.assert_near((cg_sc2[1] as Vector2).y, 23.5, 1e-4, "compliant_roller_scoop Box 2 PARK targets box_cy - 0.5 (23.5)")
+	mc_sc._resolved_box = 3
+	mc_sc._set_route_for_phase("PARK")
+	var cg_sc3 := mc_sc._pit_corner_and_goal()
+	t.assert_near((cg_sc3[1] as Vector2).y, 37.0, 1e-4, "compliant_roller_scoop Box 3 PARK stays dead-center on 37.0")
+
+	var w_cw := RulesetWorld.build(catalog, "world-cw-line-sq-adv-align", "cad_1x1", 1.0, 101, "single_plush")
+	var l_cw := ArenaLayoutModel.from_world(w_cw)
+	var mc_cw_tan := MissionController.new()
+	mc_cw_tan.reset(w_cw, cfg, l_cw, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	var cw_enter_r: MissionController.RoutePath = mc_cw_tan._routes["ENTER"]
+	var cw_enter_end: Vector2 = cw_enter_r.pts[cw_enter_r.pts.size() - 1]
+	t.assert_gt(cw_enter_end.x, 40.0, "tangential CW ENTER merges east onto CW high straight (x=%.2f > 40)" % cw_enter_end.x)
+	t.assert_gt(cw_enter_end.y, 29.0, "tangential CW ENTER stays on high side (y=%.2f > 29)" % cw_enter_end.y)
+	mc_cw_tan._route_name = "ENTER"
+	mc_cw_tan._set_route_for_phase("LAP")
+	t.assert_gt(mc_cw_tan._route_index, 0, "CW ENTER -> LAP handoff advances route_index onto high straight instead of 180 deg U-turn")
+	var cw_pit_r: MissionController.RoutePath = mc_cw_tan._routes["TO_PIT"]
+	t.assert_gt(cw_pit_r.at(8.0).y, 29.0, "tangential CW TO_PIT exits GATE northward through north doorway")
+	var cw_exit_r: MissionController.RoutePath = mc_cw_tan._routes["EXIT_PIT"]
+	var cw_exit_mid_min_y := INF
+	for p in cw_exit_r.pts:
+		cw_exit_mid_min_y = minf(cw_exit_mid_min_y, p.y)
+	t.assert_lt(cw_exit_mid_min_y, 12.0, "tangential CW EXIT_PIT exits via south doorway heading north into GATE")

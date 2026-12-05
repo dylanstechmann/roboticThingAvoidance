@@ -1020,20 +1020,61 @@ func _build_routes() -> void:
 		Vector2(36.5, 29.0),
 		GATE,
 	]
+	var is_cw_live := contact_aware_lanes and _world != null and _world.direction == "cw"
 	var enter_pts := PackedVector2Array([start_c])
-	enter_pts.append_array(_polyline([start_c, Vector2(24.0, 39.25)] + high_exit))
+	if is_cw_live:
+		# CW tangential racecourse entry: exit north doorway eastward and merge directly onto the
+		# CW high straight instead of driving south to GATE only to execute a 180 deg U-turn.
+		enter_pts.append_array(_polyline([
+			start_c,
+			Vector2(24.0, 39.25),
+			Vector2(31.0, 39.25),
+			Vector2(35.5, 37.0),
+			Vector2(39.5, 34.0),
+			Vector2(42.5, 31.5),
+		]))
+	else:
+		enter_pts.append_array(_polyline([start_c, Vector2(24.0, 39.25)] + high_exit))
 
 	var lane_x := PIT_LANE_X
-	var approach: Array = [Vector2(lane_x, 9.0)]
-	if _resolved_box != 1:
-		approach.append(Vector2(lane_x, bc.y))
-	approach.append(bc)
 	var to_box_pts := PackedVector2Array([GATE])
-	to_box_pts.append_array(_polyline([GATE, Vector2(36.5, 16.0), Vector2(34.0, 11.0), Vector2(28.0, 9.0)] + approach))
+	var from_box_pts := PackedVector2Array()
+	if is_cw_live:
+		# CW tangential pit entry (north doorway from GATE heading north) and south-doorway pit exit
+		# (heading north into GATE on CW Lap 3) — eliminates 180 deg west-channel U-turns.
+		var cw_pit_in: Array = [
+			GATE,
+			Vector2(36.5, 29.0),
+			Vector2(35.8, 33.0),
+			Vector2(34.0, 36.5),
+			Vector2(31.0, 39.25),
+			Vector2(24.0, 39.25),
+			Vector2(lane_x, 39.25),
+		]
+		if absf(bc.y - 39.25) > 0.2:
+			cw_pit_in.append(Vector2(lane_x, bc.y))
+		cw_pit_in.append(bc)
+		to_box_pts.append_array(_polyline(cw_pit_in))
 
-	var from_box_pts := _polyline(
-		[bc, Vector2(lane_x, bc.y), Vector2(lane_x, 39.25), Vector2(24.0, 39.25)] + high_exit
-	)
+		from_box_pts = _polyline([
+			bc,
+			Vector2(lane_x, bc.y),
+			Vector2(lane_x, 9.0),
+			Vector2(28.0, 9.0),
+			Vector2(34.0, 11.0),
+			Vector2(36.5, 16.0),
+			GATE,
+		])
+	else:
+		var approach: Array = [Vector2(lane_x, 9.0)]
+		if _resolved_box != 1:
+			approach.append(Vector2(lane_x, bc.y))
+		approach.append(bc)
+		to_box_pts.append_array(_polyline([GATE, Vector2(36.5, 16.0), Vector2(34.0, 11.0), Vector2(28.0, 9.0)] + approach))
+
+		from_box_pts = _polyline(
+			[bc, Vector2(lane_x, bc.y), Vector2(lane_x, 39.25), Vector2(24.0, 39.25)] + high_exit
+		)
 
 	_routes["ENTER"] = RoutePath.new(enter_pts)
 	_routes["TO_PIT"] = RoutePath.new(to_box_pts)
@@ -1167,8 +1208,42 @@ func _rebuild_exit_pit_route_for_live_obstacles(pose_in: Vector3, live_obs: Arra
 		if merge_blocked:
 			break
 
+	var prefer_south_exit := contact_aware_lanes and _world != null and _world.direction == "cw"
 	var use_south_exit := false
-	if merge_blocked:
+	if prefer_south_exit:
+		# On CW, south doorway exits tangentially heading north into GATE; check if south doorway is clear.
+		var cw_south_probes: Array[Vector2] = [
+			Vector2(16.6, 9.0),
+			Vector2(22.0, 9.0),
+			Vector2(28.0, 9.0),
+			Vector2(33.5, 11.0),
+			Vector2(35.5, 14.0),
+		]
+		var cw_south_clear := true
+		for obs_v in live_obs:
+			if not (obs_v is Dictionary):
+				continue
+			var poly := SensorSuite.obstacle_to_polygon(obs_v as Dictionary)
+			if poly.size() < 3:
+				continue
+			for sp in cw_south_probes:
+				if SensorSuite.circle_polygon_distance(sp.x, sp.y, 0.0, poly) < 6.0:
+					cw_south_clear = false
+					break
+			if not cw_south_clear:
+				break
+		if cw_south_clear and _layout != null:
+			for h in _layout.get_human_discs():
+				var hc := Vector2(float(h.get("cx_in", 0.0)), float(h.get("cy_in", 0.0)))
+				var hr := float(h.get("radius_in", 5.0)) + 5.5
+				for sp in cw_south_probes:
+					if sp.distance_to(hc) < hr:
+						cw_south_clear = false
+						break
+				if not cw_south_clear:
+					break
+		use_south_exit = cw_south_clear
+	elif merge_blocked:
 		var west_channel_probes: Array[Vector2] = [
 			Vector2(33.3, 35.0),
 			Vector2(33.3, 32.0),
@@ -1332,6 +1407,52 @@ func _rebuild_to_pit_route_for_live_obstacles(phase_name: String, pose_in: Vecto
 				if _route_name == phase_name:
 					_route_index = pit_r.nearest(pose_in.x, pose_in.y, 0, pit_r.pts.size())
 					_route_done = false
+		return
+	if contact_aware_lanes and _world != null and _world.direction == "cw":
+		# CW default pit entry already uses the north doorway (tangential from GATE heading north).
+		# Only reroute via the south doorway if the north doorway or west-north channel is blocked.
+		var cw_north_probes: Array[Vector2] = [
+			Vector2(36.5, 29.0),
+			Vector2(35.8, 33.0),
+			Vector2(34.0, 36.5),
+			Vector2(31.0, 39.25),
+			Vector2(24.0, 39.25),
+		]
+		var cw_north_blocked := false
+		for obs_v in live_obs:
+			if not (obs_v is Dictionary):
+				continue
+			var poly := SensorSuite.obstacle_to_polygon(obs_v as Dictionary)
+			if poly.size() < 3:
+				continue
+			for np in cw_north_probes:
+				if SensorSuite.circle_polygon_distance(np.x, np.y, 0.0, poly) < 6.0:
+					cw_north_blocked = true
+					break
+			if cw_north_blocked:
+				break
+		if not cw_north_blocked:
+			return
+		var cg_cw := _pit_corner_and_goal()
+		var c_cw: Vector2 = cg_cw[0]
+		var g_cw: Vector2 = cg_cw[1]
+		var cw_south_wp: Array = [
+			GATE,
+			Vector2(36.5, 16.0),
+			Vector2(34.0, 11.0),
+			Vector2(28.0, 9.0),
+			Vector2(PIT_LANE_X, 9.0),
+		]
+		if absf(c_cw.y - 9.0) > 0.2:
+			cw_south_wp.append(c_cw)
+		cw_south_wp.append(g_cw)
+		var cw_s_pts := PackedVector2Array([GATE])
+		cw_s_pts.append_array(_polyline(cw_south_wp))
+		var cw_sr := RoutePath.new(cw_s_pts)
+		_routes[phase_name] = cw_sr
+		if _route_name == phase_name:
+			_route_index = cw_sr.nearest(pose_in.x, pose_in.y, 0, cw_sr.pts.size())
+			_route_done = false
 		return
 	var south_probes: Array[Vector2] = [
 		Vector2(35.5, 14.0),
@@ -1988,9 +2109,14 @@ func _set_route_for_phase(p: String) -> void:
 	if mapping.has(p):
 		var target_name := str(mapping[p])
 		if target_name != _route_name or p == "LAP":
+			var was_enter := (_route_name == "ENTER")
 			_route_name = target_name
 			_route_index = 0
 			_route_done = false
+			if p == "LAP" and was_enter and contact_aware_lanes and _world != null and _world.direction == "cw" and _routes.has("LAP"):
+				var lap_r: RoutePath = _routes["LAP"]
+				if not lap_r.pts.is_empty():
+					_route_index = lap_r.nearest(42.5, 31.5, 0, mini(60, lap_r.pts.size()))
 			if (p in ["TO_PIT", "PARK"]) and pit_align_entry:
 				_pit_stage = "approach"
 			else:
@@ -2021,10 +2147,12 @@ func _pit_corner_and_goal() -> Array:
 			var drop_y := (box_cy + 1.5) if _resolved_box != 3 else minf(box_cy + 0.25, 39.25)
 			return [Vector2(PIT_LANE_X, drop_y), Vector2(drop_x, drop_y)]
 		if _phase == "PARK":
-			# Park along box_cy - 0.5: 1.5 in north of the 14 mm pit rails (box_cy - 2.0), clear of the
-			# dropped red tire (box_cy + 1.5), and >= 1.4 in clear of both Box 1 south wall (y=1) and
-			# Box 3 north wall (y=47) when a 10x10 in square chassis (half-diagonal 7.07 in) rotates.
-			var park_y := box_cy - 0.5
+			# fork_and_54mm_gate (skid_z=2.68 in) and Box 3 park dead-center on box_cy - 2.0 so front
+			# skids straddle the 52 mm pit rails symmetrically with 1.66 in clearance on both sides.
+			# compliant_roller_scoop has a wider intake (skid_z=3.31 in), so Boxes 1-2 can park along
+			# box_cy - 0.5 (clear of both rails and any floor-seated tire ahead of the rails).
+			var wide_scoop := _cfg != null and _cfg.mechanism_id == "compliant_roller_scoop" and _resolved_box != 3
+			var park_y := (box_cy - 0.5) if wide_scoop else (box_cy - 2.0)
 			var park_x := float(box["x0"]) + 6.4
 			return [Vector2(PIT_LANE_X, park_y), Vector2(park_x, park_y)]
 	var goal := Vector2(float(box["x0"]) + 7.6, box_cy)
@@ -2591,8 +2719,7 @@ func _pit_entry_command(pose_in: Vector3, lift: float, gate: float) -> Dictionar
 		var u := (g_pt - c_pt).normalized()
 		var along := (pos - c_pt).dot(u)
 		var lateral := absf((pos - c_pt).cross(u))
-		var lat_lim := 1.15 if _phase == "PARK" else 1.8
-		if lateral > lat_lim:
+		if lateral > 1.8:
 			_pit_stage = "to_corner"
 			return _drive_to_pit_corner(pose_in, c_pt, lift, gate)
 		var dist_g := pos.distance_to(g_pt)

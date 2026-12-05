@@ -606,6 +606,64 @@ class TrainModularRlTests(unittest.TestCase):
         self.assertTrue(set(bundled.get("train_seeds", [])).isdisjoint(set(bundled.get("eval_seeds", []))))
         self.assertEqual(bundled.get("catalog_sha256"), self.catalog_sha256)
 
+    def test_also_worlds_ego_symmetric_and_parallel_workers_determinism(self) -> None:
+        cfg = _make_full_robot_config(
+            self.catalog_sha256,
+            chassis_id="square_10in",
+            motor_id="pololu_4754_70to1",
+            wheel_id="80mm_rubber",
+            track_mm=190.0,
+        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg_path = tmp / "cfg.json"
+            out_w1 = tmp / "pol_w1.json"
+            out_w2 = tmp / "pol_w2.json"
+            cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+            common = [
+                "--config", str(cfg_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--also-worlds", "world-cw-line-sq-adv-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0,1",
+                "--ego-symmetric",
+                "--generations", "2",
+                "--population", "6",
+                "--max-steps", "300",
+                "--seed", "20261205",
+            ]
+            r1 = _run_cli([*common, "--workers", "1", "--out", str(out_w1)])
+            self.assertEqual(r1.returncode, 0, f"workers=1 run failed: {r1.stderr}")
+            r2 = _run_cli([*common, "--workers", "2", "--out", str(out_w2)])
+            self.assertEqual(r2.returncode, 0, f"workers=2 run failed: {r2.stderr}")
+
+            self.assertEqual(
+                out_w1.read_bytes(),
+                out_w2.read_bytes(),
+                "Parallel --workers 2 must be byte-identical to sequential --workers 1",
+            )
+            pol = json.loads(out_w1.read_text(encoding="utf-8"))
+            self.assertEqual(
+                pol.get("training_world_ids"),
+                ["world-ccw-line-sq-adv-align", "world-cw-line-sq-adv-align"],
+            )
+            self.assertTrue(pol.get("ego_symmetric"))
+            self.assertEqual(int(pol.get("eval_summary", {}).get("episode_count", 0)), 8)
+
+            # Verify strict mirror symmetry: non-primary nuisance/asymmetric weights are strictly 0.0
+            active_idxs = {4, 6, 15, 17, 18, 19 + 5, 19 + 7, 19 + 8}
+            weights = pol.get("weights", [])
+            self.assertEqual(len(weights), 38)
+            for idx, wv in enumerate(weights):
+                if idx not in active_idxs:
+                    self.assertEqual(float(wv), 0.0, f"ego-symmetric nuisance weight[{idx}] must be strictly 0.0")
+
+            # Reject unknown --also-worlds id
+            bad_also = _run_cli([*common, "--also-worlds", "no-such-world", "--out", str(tmp / "bad.json")])
+            self.assertNotEqual(bad_also.returncode, 0)
+            self.assertIn("also-worlds", bad_also.stderr.lower())
+
 
 if __name__ == "__main__":
     unittest.main()
