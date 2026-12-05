@@ -1513,3 +1513,36 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 	t.assert_true(saw_south_door, "EXIT_PIT routes via south doorway when north channel is pinched")
 	t.assert_false(entered_north_pinch, "EXIT_PIT south exit avoids pinched north channel")
 	t.assert_lt(r_exit.pts[r_exit.pts.size() - 1].distance_to(MissionController.GATE), 1e-4, "south EXIT_PIT terminates at GATE")
+
+	# 4. Centered clear-lane avoidance on single_plush + post-finish PARK contacts do not penalize Lap 3
+	var w_single := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush")
+	var l_single := ArenaLayoutModel.from_world(w_single)
+	var mc_clean := MissionController.new()
+	mc_clean.reset(w_single, cfg, l_single, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	var inner_car := [{
+		"id": "obs_low_inner",
+		"kind": "plush_single",
+		"cx_in": 60.0,
+		"cy_in": 15.6,
+		"yaw_rad": 0.0,
+		"length_in": 5.0,
+		"width_in": 4.2,
+	}]
+	var spans_clean := mc_clean._build_spans("low", inner_car, 44.0, 80.0, 10.0)
+	t.assert_eq(spans_clean.size(), 1, "single clear obstacle builds 1 centered span")
+	# Free center interval: [1.0 + 5.25, (15.6 - 2.1) - 5.25] = [6.25, 8.25]; width 2.0 >= 1.4 -> wall-safe bias (+0.75 in) -> [6.75, 8.25], midpoint = 7.50 in
+	t.assert_near(float(spans_clean[0]["y"]), 7.50, 1e-4, "contact_aware_lanes centers in wall-safe free interval (7.50 in)")
+
+	# Post-finish PARK contacts (_laps >= 3) must not retroactively corrupt Lap 3 wall_contacts[2]
+	mc_clean._laps = 3
+	mc_clean._phase = "PARK"
+	mc_clean._wall_contacts = [0, 0, 0]
+	mc_clean._vehicle_contacts = [0, 0, 0]
+	mc_clean._record_wall_and_vehicle_contacts({"wall_contact": true, "vehicle_contact": true}, PackedVector2Array(), [])
+	t.assert_eq(mc_clean._wall_contacts, [0, 0, 0], "PARK contacts after 3 laps do not penalize Lap 3 wall_contacts")
+	t.assert_eq(mc_clean._vehicle_contacts, [0, 0, 0], "PARK contacts after 3 laps do not penalize Lap 3 vehicle_contacts")

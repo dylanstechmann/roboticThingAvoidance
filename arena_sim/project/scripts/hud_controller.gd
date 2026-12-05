@@ -66,12 +66,19 @@ const OVERLAY_DEFS: Array[Dictionary] = [
 ]
 
 const BUILD_PALETTE: Array[Dictionary] = [
-	{"kind": "plush_guide", "label": "Guide Plush"},
+	{"kind": "plush_single", "label": "Single Plush"},
+	{"kind": "plush_guide", "label": "4-Pack Box"},
 	{"kind": "plush_small", "label": "Small Toy"},
 	{"kind": "human_disc", "label": "Human Disc"},
 	{"kind": "tag_post", "label": "AprilTag Post"},
 	{"kind": "flag_post", "label": "Flag Post"},
 	{"kind": "pit_rail", "label": "Pit Rail"},
+]
+
+const OBSTACLE_PRESET_DEFS: Array[Dictionary] = [
+	{"id": "single_plush", "label": "Single Plush Car (~5.0 x 4.2 in, GM2 photo est.)"},
+	{"id": "guide_4pack", "label": "Build Guide p.11 Literal (8.55 x 8.2 in, 4-pack box)"},
+	{"id": "world_default", "label": "World Catalog Default (legacy study parity)"},
 ]
 
 const CALIPER_CHECKLIST_ITEMS: Array[String] = [
@@ -178,6 +185,9 @@ var _placeholder_label: Label = null
 var _divider_opt: OptionButton = null
 var _divider_ids: Array[String] = []
 var _wall_opt: OptionButton = null
+var _obstacle_opt: OptionButton = null
+var _obstacle_preset_ids: Array[String] = []
+var _lbl_obstacle_note: Label = null
 var _seed_spin: SpinBox = null
 var _seed_split_lbl: Label = null
 var _ctrl_opt: OptionButton = null
@@ -949,6 +959,24 @@ func _build_world_tab(parent: Control) -> void:
 			return
 		_call_main("set_wall_thickness", [0.75 if idx == 1 else 1.0])
 	)
+
+	_obstacle_opt = _add_labeled_option(w_card, "Obstacle Scale", "ObstaclePresetOption")
+	_obstacle_preset_ids.clear()
+	for odef in OBSTACLE_PRESET_DEFS:
+		_obstacle_preset_ids.append(str(odef["id"]))
+		_obstacle_opt.add_item(str(odef["label"]))
+	_obstacle_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= _obstacle_preset_ids.size():
+			return
+		_call_main("set_obstacle_preset", [_obstacle_preset_ids[idx]])
+	)
+	_lbl_obstacle_note = _make_label(
+		"Note: Build Guide p.11 (8.55x8.2 in) matches the 4-pack case (ASIN B00EX5K1GG); GM2 App. E photo cars are ~5.0x4.2 in (unmeasured).",
+		COL_MUTED,
+		11
+	)
+	_lbl_obstacle_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	w_card.add_child(_lbl_obstacle_note)
 
 	var seed_row := HBoxContainer.new()
 	seed_row.add_theme_constant_override("separation", 6)
@@ -1815,7 +1843,10 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 		_divider_opt.select(_divider_ids.find(dvar))
 	if _wall_opt != null:
 		_wall_opt.select(1 if absf(float(diag.get("wall_thickness_in", 1.0)) - 0.75) < 0.05 else 0)
-	var world_sig := "%s|%d|%s|%.3f" % [wid, int(diag.get("seed", 100)), dvar, float(diag.get("wall_thickness_in", 1.0))]
+	var opreset := str(diag.get("obstacle_preset", "single_plush"))
+	if _obstacle_opt != null and _obstacle_preset_ids.has(opreset):
+		_obstacle_opt.select(_obstacle_preset_ids.find(opreset))
+	var world_sig := "%s|%d|%s|%.3f|%s" % [wid, int(diag.get("seed", 100)), dvar, float(diag.get("wall_thickness_in", 1.0)), opreset]
 	if _seed_spin != null and world_sig != _last_synced_world_sig:
 		_last_synced_world_sig = world_sig
 		var seed_le := _seed_spin.get_line_edit()

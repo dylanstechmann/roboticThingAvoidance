@@ -30,6 +30,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     placeholderReason: "",
     dividerVariant: "cad_1x1",
     wallThicknessIn: 1.0,
+    obstaclePreset: "single_plush",
     seed: 100,
     controllerMode: "classical",
     physicalExchange: true,
@@ -89,6 +90,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     },
     setDividerVariant: function(variantId) { return this._call("setDividerVariant", [variantId]); },
     setWallThickness: function(inches) { return this._call("setWallThickness", [inches]); },
+    setObstaclePreset: function(presetId) { return this._call("setObstaclePreset", [presetId]); },
     setController: function(mode) { return this._call("setController", [mode]); },
     setExchangeMode: function(physical) { return this._call("setExchangeMode", [physical]); },
     setMovablePlush: function(movable) { return this._call("setMovablePlush", [movable]); },
@@ -147,6 +149,7 @@ var _layout: ArenaLayoutModel = null
 var _mission: MissionController = null
 
 var is_ready: bool = false
+var _obstacle_preset: String = "single_plush"
 var _controller_mode: String = "classical"
 var _physical_exchange: bool = true
 var _movable_plush: bool = true
@@ -207,7 +210,7 @@ func _ready() -> void:
 		robot_rig.set_asset_library(_asset_library)
 
 	var default_wid := _catalog.get_default_world_id() if _catalog != null else "world-ccw-line-sq-adv-align"
-	_world = RulesetWorld.build(_catalog, default_wid, "cad_1x1", 1.0, 100)
+	_world = RulesetWorld.build(_catalog, default_wid, "cad_1x1", 1.0, 100, _obstacle_preset)
 	_robot_cfg = RobotConfig.default_config(_catalog)
 	_layout = ArenaLayoutModel.from_world(_world)
 	_quality_preset = quality_manager.detect_default_preset() if quality_manager != null else "medium"
@@ -358,6 +361,7 @@ func get_diagnostics() -> Dictionary:
 		"placeholder_reason": _world.placeholder_reason if _world != null else "",
 		"divider_variant": _world.divider_variant if _world != null else "cad_1x1",
 		"wall_thickness_in": _world.wall_thickness_in if _world != null else 1.0,
+		"obstacle_preset": _world.obstacle_preset if _world != null else _obstacle_preset,
 		"seed": _world.seed if _world != null else 100,
 		"seed_split": _world.seed_split if _world != null else "eval",
 		"assigned_box": int(_last_mission_out.get("assigned_box", _world.assigned_box if _world != null else 1)),
@@ -477,7 +481,8 @@ func set_world(
 	world_id: String,
 	seed: int = -1,
 	divider_variant: String = "",
-	wall_thickness_in: float = -1.0
+	wall_thickness_in: float = -1.0,
+	obstacle_preset: String = ""
 ) -> Dictionary:
 	if _catalog == null or not _catalog.is_valid():
 		return {"ok": false, "error": "Catalog not loaded"}
@@ -488,11 +493,15 @@ func set_world(
 	var eff_seed := seed if seed >= 0 else (_world.seed if _world != null else 100)
 	var eff_div := divider_variant if not divider_variant.is_empty() else (_world.divider_variant if _world != null else "cad_1x1")
 	var eff_wall := wall_thickness_in if wall_thickness_in > 0.0 else (_world.wall_thickness_in if _world != null else 1.0)
+	var eff_preset := obstacle_preset.strip_edges().to_lower() if not obstacle_preset.strip_edges().is_empty() else _obstacle_preset
+	if not (eff_preset in RulesetWorld.VALID_OBSTACLE_PRESETS):
+		return {"ok": false, "error": "Unknown obstacle_preset '%s'" % obstacle_preset}
 
-	var next_world := RulesetWorld.build(_catalog, clean_wid, eff_div, eff_wall, eff_seed)
+	var next_world := RulesetWorld.build(_catalog, clean_wid, eff_div, eff_wall, eff_seed, eff_preset)
 	if next_world == null:
 		return {"ok": false, "error": "Failed to build world '%s'" % clean_wid}
 
+	_obstacle_preset = eff_preset
 	_world = next_world
 	_layout = ArenaLayoutModel.from_world(_world)
 	_rebuild_simulation_state(true, true, true)
@@ -500,6 +509,7 @@ func set_world(
 		"ok": true,
 		"world_id": _world.world_id,
 		"seed": _world.seed,
+		"obstacle_preset": _world.obstacle_preset,
 		"experimental_placeholder": _world.experimental_placeholder,
 	}
 
@@ -507,13 +517,19 @@ func set_world(
 func set_divider_variant(variant_id: String) -> Dictionary:
 	if _world == null:
 		return {"ok": false, "error": "World not initialized"}
-	return set_world(_world.world_id, _world.seed, variant_id, _world.wall_thickness_in)
+	return set_world(_world.world_id, _world.seed, variant_id, _world.wall_thickness_in, _obstacle_preset)
 
 
 func set_wall_thickness(thickness_in: float) -> Dictionary:
 	if _world == null:
 		return {"ok": false, "error": "World not initialized"}
-	return set_world(_world.world_id, _world.seed, _world.divider_variant, thickness_in)
+	return set_world(_world.world_id, _world.seed, _world.divider_variant, thickness_in, _obstacle_preset)
+
+
+func set_obstacle_preset(preset_id: String) -> Dictionary:
+	if _world == null:
+		return {"ok": false, "error": "World not initialized"}
+	return set_world(_world.world_id, _world.seed, _world.divider_variant, _world.wall_thickness_in, preset_id)
 
 
 func set_controller(mode: String) -> Dictionary:
@@ -854,6 +870,7 @@ func import_save_json(text: String) -> Dictionary:
 	var new_world := imp_res.get("world", null) as RulesetWorld
 	if new_world != null:
 		_world = new_world
+		_obstacle_preset = new_world.obstacle_preset
 	var new_cfg := imp_res.get("robot_config", null) as RobotConfig
 	if new_cfg != null:
 		_robot_cfg = new_cfg
@@ -904,6 +921,7 @@ func export_run_telemetry_json() -> String:
 		"placeholder_reason": diag.get("placeholder_reason", ""),
 		"divider_variant": diag.get("divider_variant", "cad_1x1"),
 		"wall_thickness_in": diag.get("wall_thickness_in", 1.0),
+		"obstacle_preset": diag.get("obstacle_preset", "single_plush"),
 		"seed": diag.get("seed", 100),
 		"seed_split": diag.get("seed_split", "eval"),
 		"assigned_box": diag.get("assigned_box", 1),
@@ -967,6 +985,7 @@ func step_headless_ticks(n: int) -> Dictionary:
 		float(_last_mission_out.get("gate_target_open", 0.0)),
 		FIXED_DT
 	)
+	robot_rig.set_victory_flag_up(bool(_mission._flag_servo_up) if _mission != null else false)
 	robot_rig._sync_mechanism_transforms(true)
 	_sync_physical_tires(surf_y)
 	robot_rig.update_ekf_ghost(_last_mission_out.get("ekf_pose_in", final_pose), _ekf_ghost_visible)
@@ -1092,6 +1111,7 @@ func _step_live_physics_tick(dt: float) -> void:
 		float(_last_mission_out.get("gate_target_open", 0.0)),
 		dt
 	)
+	robot_rig.set_victory_flag_up(bool(_mission._flag_servo_up) if _mission != null else false)
 	robot_rig.update_ekf_ghost(
 		_last_mission_out.get("ekf_pose_in", snap.get("pose_in", Vector3.ZERO)),
 		_ekf_ghost_visible
@@ -1126,6 +1146,7 @@ func _rebuild_simulation_state(
 		robot_rig.set_arena_refs(arena_builder)
 		var surf_y := arena_builder.get_arena_surface_y() if arena_builder != null else ArenaBuilder.ARENA_SURFACE_Y
 		robot_rig.rebuild_from_config(_robot_cfg, spawn_pose, surf_y)
+		robot_rig.set_victory_flag_up(false)
 		robot_rig.set_exploded_factor(_exploded_factor)
 		robot_rig.set_sizing_box_visible(_sizing_box_visible)
 
@@ -1464,6 +1485,7 @@ func _build_js_bridge_state() -> Dictionary:
 		"placeholderReason": str(d.get("placeholder_reason", "")),
 		"dividerVariant": str(d.get("divider_variant", "cad_1x1")),
 		"wallThicknessIn": float(d.get("wall_thickness_in", 1.0)),
+		"obstaclePreset": str(d.get("obstacle_preset", "single_plush")),
 		"seed": int(d.get("seed", 100)),
 		"controllerMode": str(d.get("controller_mode", "classical")),
 		"physicalExchange": bool(d.get("physical_exchange", true)),
@@ -1554,6 +1576,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = set_divider_variant(_arg_str(args, 0, "cad_1x1"))
 		"setWallThickness":
 			result = set_wall_thickness(_arg_float(args, 0, 1.0))
+		"setObstaclePreset":
+			result = set_obstacle_preset(_arg_str(args, 0, "single_plush"))
 		"setController":
 			result = set_controller(_arg_str(args, 0, "classical"))
 		"setExchangeMode":

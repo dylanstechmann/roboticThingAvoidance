@@ -336,6 +336,35 @@ func _test_ruleset_worlds_all_8_and_variants(t: TestHarness) -> void:
 	t.assert_null(RulesetWorld.build(catalog, "world-does-not-exist"), "unknown world returns null")
 	t.assert_null(RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "bad_divider"), "unknown divider returns null")
 	t.assert_null(RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 0.0), "zero wall thickness returns null")
+	t.assert_null(RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "bogus_preset"), "unknown obstacle_preset returns null")
+
+	# Obstacle scale presets: single_plush (~5.0 x 4.2 x 4.0 in) & guide_4pack (8.55 x 8.2 x 4.5 in)
+	t.assert_eq(RulesetWorld.list_obstacle_presets(), ["single_plush", "guide_4pack", "world_default"], "obstacle preset list")
+	var w_single := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush")
+	t.assert_not_null(w_single, "single_plush world builds")
+	if w_single != null:
+		t.assert_eq(w_single.obstacle_preset, "single_plush", "single_plush preset recorded")
+		t.assert_eq(w_single.obstacles.size(), 3, "single_plush spawns 3 obstacles")
+		var q_single := w_single.quadrants_in("offsets")
+		for obs in w_single.obstacles:
+			t.assert_near(float(obs["length_in"]), 5.0, 1e-6, "single_plush length_in == 5.0")
+			t.assert_near(float(obs["width_in"]), 4.2, 1e-6, "single_plush width_in == 4.2")
+			t.assert_near(float(obs["height_in"]), 4.0, 1e-6, "single_plush height_in == 4.0")
+			var yaw := float(obs["yaw_rad"])
+			t.assert_true(absf(yaw) < 1e-6 or absf(yaw - PI) < 1e-6, "single_plush aligned yaw faces along straightaway (0 or PI)")
+			var qrect: Array = q_single[str(obs["quadrant"])]
+			var pts := RulesetWorld.obstacle_footprint(5.0, 4.2, float(obs["cx_in"]), float(obs["cy_in"]), yaw)
+			for p in pts:
+				t.assert_true(p.x >= float(qrect[0]) - 1e-5 and p.x <= float(qrect[2]) + 1e-5, "single_plush corner X inside quadrant")
+				t.assert_true(p.y >= float(qrect[1]) - 1e-5 and p.y <= float(qrect[3]) + 1e-5, "single_plush corner Y inside quadrant")
+
+	var w_4pack := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "guide_4pack")
+	t.assert_not_null(w_4pack, "guide_4pack world builds")
+	if w_4pack != null:
+		t.assert_eq(w_4pack.obstacle_preset, "guide_4pack", "guide_4pack preset recorded")
+		t.assert_near(float(w_4pack.obstacles[0]["length_in"]), 8.55, 1e-6, "guide_4pack length_in == 8.55")
+		t.assert_near(float(w_4pack.obstacles[0]["width_in"]), 8.2, 1e-6, "guide_4pack width_in == 8.2")
+		t.assert_near(float(w_4pack.obstacles[0]["height_in"]), 4.5, 1e-6, "guide_4pack height_in == 4.5")
 
 
 func _test_robot_dynamics(t: TestHarness) -> void:

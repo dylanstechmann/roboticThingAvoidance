@@ -1041,8 +1041,8 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 	elif direction == "cw":
 		var high_spans := _build_spans("high", high_obs, 44.0, 80.0, robot_w)
 		var low_spans := _build_spans("low", low_obs, 80.0, 44.0, robot_w)
-		var high_pts := _profile_straight(44.0, 80.0, 24.0 + r_west, high_spans, 24.0 + r_east, 8.0, 2.0, true)
-		var low_pts := _profile_straight(80.0, 44.0, 24.0 - r_east, low_spans, 24.0 - r_west, 8.0, 2.0, true)
+		var high_pts := _profile_straight(44.0, 80.0, 24.0 + r_west, high_spans, 24.0 + r_east, 12.0, 2.0, true)
+		var low_pts := _profile_straight(80.0, 44.0, 24.0 - r_east, low_spans, 24.0 - r_west, 12.0, 2.0, true)
 		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_west)
 		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_east)
 		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_east)
@@ -1057,8 +1057,8 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 	else:
 		var low_spans := _build_spans("low", low_obs, 44.0, 80.0, robot_w)
 		var high_spans := _build_spans("high", high_obs, 80.0, 44.0, robot_w)
-		var low_pts := _profile_straight(44.0, 80.0, 24.0 - r_west, low_spans, 24.0 - r_east, 8.0, 2.0, true)
-		var high_pts := _profile_straight(80.0, 44.0, 24.0 + r_east, high_spans, 24.0 + r_west, 8.0, 2.0, true)
+		var low_pts := _profile_straight(44.0, 80.0, 24.0 - r_west, low_spans, 24.0 - r_east, 12.0, 2.0, true)
+		var high_pts := _profile_straight(80.0, 44.0, 24.0 + r_east, high_spans, 24.0 + r_west, 12.0, 2.0, true)
 		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_west)
 		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_east)
 		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_east)
@@ -1308,11 +1308,31 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 	var half := 0.5 * robot_w + CORRIDOR_MARGIN_IN
 	var eastbound := x1 > x0
 
-	# In sensed_recovery, test widest_open_band first (matching recovery_sensed.py)
+	# In sensed_recovery, test widest_open_band across full straight as before.
+	# In live contact_aware_lanes, only collapse >= 2 obstacles to a shared lane when it stays
+	# wall-safe (>= 6.7 in from walls/divider) and bound the span to the actual obstacle X-extent
+	# so hairpin turn joins at x=44 and x=80 aren't dragged onto the outer walls.
 	if controller_mode == "sensed_recovery":
 		var wide_y := _widest_open_band(band, obs_list, robot_w, CORRIDOR_MARGIN_IN)
 		if is_finite(wide_y):
 			return [{"x_near": x0, "x_far": x1, "y": wide_y}]
+	elif contact_aware_lanes and obs_list.size() >= 2:
+		var wide_iv := _widest_open_band_interval(band, obs_list, robot_w, CORRIDOR_MARGIN_IN)
+		if wide_iv.x <= wide_iv.y:
+			var safe_y := _wall_safe_interval_center(band, wide_iv, robot_w)
+			var wall_lo := band.x + 0.5 * robot_w + 1.5
+			var wall_hi := band.y - 0.5 * robot_w - 1.5
+			if safe_y >= wall_lo and safe_y <= wall_hi:
+				var all_xmin := INF
+				var all_xmax := -INF
+				for obs in obs_list:
+					for p in SensorSuite.obstacle_to_polygon(obs):
+						all_xmin = minf(all_xmin, p.x)
+						all_xmax = maxf(all_xmax, p.x)
+				if is_finite(all_xmin) and is_finite(all_xmax):
+					var span_near := (all_xmin - half) if eastbound else (all_xmax + half)
+					var span_far := (all_xmax + half) if eastbound else (all_xmin - half)
+					return [{"x_near": span_near, "x_far": span_far, "y": safe_y}]
 
 	var entries: Array = []
 	for obs in obs_list:
@@ -1327,9 +1347,13 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 		var x_near := (xs_min - half) if eastbound else (xs_max + half)
 		var x_far := (xs_max + half) if eastbound else (xs_min - half)
 		var lane_y := _pick_lane_y(band, poly, default_y, robot_w, CORRIDOR_MARGIN_IN)
-		if contact_aware_lanes and _free_center_intervals(band, poly, robot_w, CORRIDOR_MARGIN_IN).is_empty():
-			var flip := bool(_lane_flip_ids.get(str(obs.get("id", "")), false))
-			lane_y = _least_contact_lane_y(band, poly, robot_w, CORRIDOR_MARGIN_IN, flip)
+		if contact_aware_lanes:
+			var free_ivs := _free_center_intervals(band, poly, robot_w, CORRIDOR_MARGIN_IN)
+			if free_ivs.is_empty():
+				var flip := bool(_lane_flip_ids.get(str(obs.get("id", "")), false))
+				lane_y = _least_contact_lane_y(band, poly, robot_w, CORRIDOR_MARGIN_IN, flip)
+			else:
+				lane_y = _wall_safe_widest_center(band, free_ivs, robot_w)
 		entries.append({
 			"sort_key": xs_min if eastbound else -xs_min,
 			"x_near": x_near,
@@ -1373,6 +1397,68 @@ static func _pick_lane_y(band: Vector2, poly: PackedVector2Array, default_y: flo
 			best_dist = d
 			best_y = y
 	return best_y
+
+
+static func _widest_interval_center(ivs: Array[Vector2]) -> float:
+	var best := ivs[0]
+	for iv in ivs:
+		if (iv.y - iv.x) > (best.y - best.x):
+			best = iv
+	return 0.5 * (best.x + best.y)
+
+
+static func _wall_safe_interval_center(band: Vector2, iv: Vector2, robot_w: float) -> float:
+	# Bias off solid arena walls/divider (+0.75 in on wide corridors, +0.50 in on tight gaps) so
+	# steering yaw on a 10 in square chassis doesn't swing corners into barriers or crowd obstacles.
+	var wall_pad := 0.75 if (iv.y - iv.x) >= 1.4 else 0.50
+	var pref_lo := band.x + 0.5 * robot_w + wall_pad
+	var pref_hi := band.y - 0.5 * robot_w - wall_pad
+	var lo := maxf(iv.x, pref_lo)
+	var hi := minf(iv.y, pref_hi)
+	if lo <= hi:
+		return 0.5 * (lo + hi)
+	if iv.y < pref_lo:
+		return iv.y
+	return iv.x
+
+
+static func _wall_safe_widest_center(band: Vector2, ivs: Array[Vector2], robot_w: float) -> float:
+	var best := ivs[0]
+	for iv in ivs:
+		if (iv.y - iv.x) > (best.y - best.x):
+			best = iv
+	return _wall_safe_interval_center(band, best, robot_w)
+
+
+static func _widest_open_band_interval(band: Vector2, obs_list: Array, robot_w: float, margin: float) -> Vector2:
+	var merged: Array[Vector2] = []
+	var has_merged := false
+	for obs in obs_list:
+		var poly := SensorSuite.obstacle_to_polygon(obs)
+		var ivs := _free_center_intervals(band, poly, robot_w, margin)
+		if ivs.is_empty():
+			return Vector2(1.0, -1.0)
+		if not has_merged:
+			merged = ivs
+			has_merged = true
+		else:
+			var next_merged: Array[Vector2] = []
+			for a in merged:
+				for b in ivs:
+					var lo := maxf(a.x, b.x)
+					var hi := minf(a.y, b.y)
+					if lo <= hi:
+						next_merged.append(Vector2(lo, hi))
+			merged = next_merged
+			if merged.is_empty():
+				return Vector2(1.0, -1.0)
+	if merged.is_empty():
+		return Vector2(1.0, -1.0)
+	var best_iv := merged[0]
+	for iv in merged:
+		if (iv.y - iv.x) > (best_iv.y - best_iv.x):
+			best_iv = iv
+	return best_iv
 
 
 static func _least_contact_lane_y(band: Vector2, poly: PackedVector2Array, robot_w: float, margin: float, flip: bool = false) -> float:
@@ -1464,10 +1550,14 @@ static func _profile_straight(
 	var prev_y := y_start
 	var eff_y_end := y_end
 	if hold_end_dodge and not items.is_empty():
-		if float(items[0]["near"]) < 10.0:
-			prev_y = float(items[0]["y"])
-		if total - float(items[items.size() - 1]["far"]) < 10.0:
-			eff_y_end = float(items[items.size() - 1]["y"])
+		var first_y := float(items[0]["y"])
+		var first_wall_hug := first_y < 7.8 or first_y > 40.2
+		if float(items[0]["near"]) < (3.0 if first_wall_hug else 10.0):
+			prev_y = first_y
+		var last_y := float(items[items.size() - 1]["y"])
+		var last_wall_hug := last_y < 7.8 or last_y > 40.2
+		if total - float(items[items.size() - 1]["far"]) < (3.0 if last_wall_hug else 10.0):
+			eff_y_end = last_y
 	for it in items:
 		var near := float(it["near"])
 		var far := float(it["far"])
@@ -1679,7 +1769,9 @@ func _pit_corner_and_goal() -> Array:
 	if pit_align_entry:
 		if _phase == "TO_PIT" and _attempt_exchange and physical_exchange and (_cfg == null or _cfg.has_pickup):
 			var drop_x := float(box["x0"]) + 10.8
-			var drop_y := (box_cy + 4.5) if _resolved_box != 3 else (box_cy + 2.2)
+			# Box 3 center is y=39.0 (north wall inner face y=47.0); keep pivot <= 39.25 so
+			# a 10x10 in square robot (half-diagonal 7.07 in) rotates cleanly without touching y=47.
+			var drop_y := (box_cy + 4.5) if _resolved_box != 3 else minf(box_cy + 0.25, 39.25)
 			return [Vector2(PIT_LANE_X, drop_y), Vector2(drop_x, drop_y)]
 		if _phase == "PARK":
 			var park_y := box_cy - 2.0
@@ -2529,6 +2621,8 @@ func _get_robot_footprint(pose_in: Vector3) -> PackedVector2Array:
 
 
 func _record_wall_and_vehicle_contacts(state: Dictionary, robot_poly: PackedVector2Array, plush_obstacles: Array) -> void:
+	if _laps >= 3 or _phase in ["WAIT_START", "SWITCH_HOLD", "PARK", "DONE", "STOPPED"]:
+		return
 	var lap_idx := clampi(_laps, 0, 2)
 	var wall_hit := bool(state.get("wall_contact", false))
 	if not state.has("wall_contact") and _world != null:

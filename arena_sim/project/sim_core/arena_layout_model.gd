@@ -3,6 +3,7 @@ extends RefCounted
 
 const SAVE_SCHEMA := "arena-sim/save/1"
 const VALID_KINDS: Array[String] = [
+	"plush_single",
 	"plush_guide",
 	"plush_small",
 	"human_disc",
@@ -12,6 +13,7 @@ const VALID_KINDS: Array[String] = [
 ]
 
 const KIND_DEFAULTS := {
+	"plush_single": {"length_in": 5.0, "width_in": 4.2, "height_in": 4.0, "radius_in": 0.0},
 	"plush_guide": {"length_in": 8.55, "width_in": 8.2, "height_in": 5.5, "radius_in": 0.0},
 	"plush_small": {"length_in": 8.0, "width_in": 4.0, "height_in": 4.0, "radius_in": 0.0},
 	"human_disc": {"length_in": 10.0, "width_in": 10.0, "height_in": 0.5, "radius_in": 5.0},
@@ -23,6 +25,7 @@ const KIND_DEFAULTS := {
 var world_id: String = "world-ccw-line-sq-adv-align"
 var divider_variant: String = "cad_1x1"
 var wall_thickness_in: float = 1.0
+var obstacle_preset: String = "world_default"
 var seed: int = 100
 var assigned_box: int = 1
 var tag_pose_in: Vector2 = Vector2(28.0, 39.0)
@@ -41,15 +44,21 @@ static func from_world(world: RulesetWorld) -> ArenaLayoutModel:
 	model._apply_world_metadata(world)
 	for obs in world.obstacles:
 		var shape_id := str(obs.get("shape_id", "guide_plush"))
-		var kind := "plush_small" if shape_id == "small_toy" else "plush_guide"
+		var kind := "plush_guide"
+		if shape_id == "single_plush":
+			kind = "plush_single"
+		elif shape_id == "small_toy":
+			kind = "plush_small"
+		var defs: Dictionary = KIND_DEFAULTS[kind]
 		model.add_item({
 			"id": str(obs.get("id", "")),
 			"kind": kind,
 			"cx_in": float(obs.get("cx_in", 0.0)),
 			"cy_in": float(obs.get("cy_in", 0.0)),
 			"yaw_rad": float(obs.get("yaw_rad", 0.0)),
-			"length_in": float(obs.get("length_in", 8.55)),
-			"width_in": float(obs.get("width_in", 8.2)),
+			"length_in": float(obs.get("length_in", defs["length_in"])),
+			"width_in": float(obs.get("width_in", defs["width_in"])),
+			"height_in": float(obs.get("height_in", defs["height_in"])),
 			"quadrant": str(obs.get("quadrant", "")),
 			"lane": str(obs.get("lane", "")),
 			"experimental_placeholder": bool(obs.get("experimental_placeholder", kind == "plush_small")),
@@ -61,6 +70,7 @@ func _apply_world_metadata(world: RulesetWorld) -> void:
 	world_id = world.world_id
 	divider_variant = world.divider_variant
 	wall_thickness_in = world.wall_thickness_in
+	obstacle_preset = world.obstacle_preset
 	seed = world.seed
 	assigned_box = world.assigned_box
 	tag_pose_in = world.tag_pose_in
@@ -155,7 +165,7 @@ func get_items_by_kind(kinds: Array[String]) -> Array[Dictionary]:
 
 
 func get_plush_obstacles() -> Array[Dictionary]:
-	return get_items_by_kind(["plush_guide", "plush_small"])
+	return get_items_by_kind(["plush_single", "plush_guide", "plush_small"])
 
 
 func get_human_discs() -> Array[Dictionary]:
@@ -297,6 +307,7 @@ func export_save_v1(meta: Dictionary = {}) -> Dictionary:
 		"world_id": world_id,
 		"divider_variant": divider_variant,
 		"wall_thickness_in": wall_thickness_in,
+		"obstacle_preset": obstacle_preset,
 		"seed": seed,
 		"assigned_box": assigned_box,
 		"tag_pose_in": [tag_pose_in.x, tag_pose_in.y],
@@ -380,7 +391,11 @@ func import_save_v1(data: Dictionary, catalog: ArenaCatalog) -> Dictionary:
 			return _import_err("Invalid 'robot_config': %s" % str(cfg_res.get("error", "")))
 		parsed_cfg = cfg_res.get("config", null) as RobotConfig
 
-	var rebuilt_world := RulesetWorld.build(catalog, cand_world_id, cand_div, cand_wall, cand_seed)
+	var cand_preset := str(data.get("obstacle_preset", "world_default")).strip_edges().to_lower()
+	if not (cand_preset in RulesetWorld.VALID_OBSTACLE_PRESETS):
+		return _import_err("Unknown obstacle_preset '%s'" % cand_preset)
+
+	var rebuilt_world := RulesetWorld.build(catalog, cand_world_id, cand_div, cand_wall, cand_seed, cand_preset)
 	if rebuilt_world == null:
 		return _import_err("Failed to rebuild RulesetWorld '%s'" % cand_world_id)
 	rebuilt_world.assigned_box = cand_box

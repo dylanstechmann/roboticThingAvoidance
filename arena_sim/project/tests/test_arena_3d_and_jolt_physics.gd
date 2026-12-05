@@ -5,6 +5,7 @@ func run(t: TestHarness) -> void:
 	_test_coordinate_mapping(t)
 	_test_asset_library_and_quality_manager(t)
 	_test_arena_builder_geometry_plush_humans_and_tires(t)
+	_test_rulebook_visuals_wheel_containment_and_victory_flag(t)
 	_test_arena_rebuild_zero_leaks_and_variants(t)
 	_test_robot_modular_rebuild_zero_leaks(t)
 	_test_visual_wheel_motor_hub_aabbs(t)
@@ -150,6 +151,64 @@ func _test_arena_builder_geometry_plush_humans_and_tires(t: TestHarness) -> void
 
 	t.tree.root.remove_child(arena)
 	arena.free()
+
+
+func _test_rulebook_visuals_wheel_containment_and_victory_flag(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+
+	var w_single := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush")
+	var layout := ArenaLayoutModel.from_world(w_single)
+	var arena := ArenaBuilder.new()
+	t.tree.root.add_child(arena)
+	arena.rebuild_arena(w_single, layout, true, true)
+
+	# 3 west-wall AprilTag plaques (Boxes 1-3) + 6 barrier bodies (with visual black/gray split, zero extra colliders)
+	for box_num in [1, 2, 3]:
+		t.assert_not_null(arena.find_child("PitWallAprilTag_%d" % box_num, true, false), "west pit-wall AprilTag #%d present" % box_num)
+	t.assert_eq(arena.get_barrier_bodies().size(), 6, "wall paint split preserves exact 6 barrier bodies")
+	var plush_bodies := arena.get_plush_bodies()
+	t.assert_eq(plush_bodies.size(), 3, "single_plush spawns 3 RigidBody3D obstacles")
+	if not plush_bodies.is_empty():
+		var p_cs := plush_bodies[0].get_child(0) as CollisionShape3D
+		var p_box := p_cs.shape as BoxShape3D
+		t.assert_near(p_box.size.x, 5.0 * 0.0254, 1e-4, "single_plush collider X == 5.0 in")
+		t.assert_near(p_box.size.y, 4.0 * 0.0254, 1e-4, "single_plush collider Y == 4.0 in")
+		t.assert_near(p_box.size.z, 4.2 * 0.0254, 1e-4, "single_plush collider Z == 4.2 in")
+
+	# Wheel ground-contact spheres stay strictly within the 10.0 in (0.127 m half-width) chassis envelope
+	var robot := RobotRig3D.new()
+	t.tree.root.add_child(robot)
+	var cfg := RobotConfig.default_config(catalog)
+	robot.rebuild_from_config(cfg, Vector3(19.479, 39.0, 0.0), arena.get_arena_surface_y())
+	for cs in robot.get_chassis_collision_shapes():
+		if cs.name.begins_with("Col_Wheel_"):
+			var sp := cs.shape as SphereShape3D
+			t.assert_not_null(sp, "%s uses SphereShape3D" % cs.name)
+			if sp != null:
+				var max_z := absf(cs.position.z) + sp.radius
+				t.assert_true(max_z <= 0.127 + 1e-5, "%s stays inside 10 in chassis half-width (max_z=%.4f m <= 0.127 m)" % [cs.name, max_z])
+
+	# Visual-only school victory flag raises smoothly without adding any physics colliders
+	var flag_pivot := robot.find_child("VictoryFlagPivot", true, false) as Node3D
+	t.assert_not_null(flag_pivot, "RobotRig3D builds VictoryFlagPivot")
+	if flag_pivot != null:
+		t.assert_eq(_count_physics_nodes(flag_pivot), 0, "VictoryFlagPivot contains zero physics nodes")
+		t.assert_false(robot.is_victory_flag_up(), "victory flag starts stowed")
+		robot.set_victory_flag_up(true)
+		t.assert_true(robot.is_victory_flag_up(), "victory flag state updates to up")
+		for _i in range(60):
+			robot.apply_drive_command(0.0, 0.0, 0.045, 0.0, 1.0 / 120.0)
+		t.assert_near(flag_pivot.rotation.z, 0.0, 0.05, "victory flag animates to vertical upright")
+
+	t.tree.root.remove_child(robot)
+	robot.free()
+	t.tree.root.remove_child(arena)
+	arena.free()
+	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	t.assert_eq(int(end_orphans), int(base_orphans), "rulebook visuals & victory flag test leaks zero orphan nodes")
 
 
 func _test_arena_rebuild_zero_leaks_and_variants(t: TestHarness) -> void:
@@ -512,7 +571,13 @@ func _test_jolt_physics_drive_contacts_and_tire_exchange(t: TestHarness) -> void
 			break
 	t.assert_true(saw_human, "contacting 10 in human disc sets human_contact == true")
 
-	# 5. Wall contact flag check (pit divider / north wall)
+	# 5. Wall contact flag check: 0.5 in clearance must NOT trigger speculative wall_contact, actual touch must
+	robot.rebuild_from_config(cfg, Vector3(50.0, 41.5, 0.0), arena.get_arena_surface_y())
+	for _i in range(4):
+		robot.apply_drive_command(0.0, 0.0, 0.045, 0.0, dt)
+		await t.tree.physics_frame
+	t.assert_false(bool(robot.get_state_snapshot().get("wall_contact", true)), "0.5 in air gap from north wall does not trigger speculative wall_contact")
+
 	robot.rebuild_from_config(cfg, Vector3(19.0, 41.5, PI * 0.5), arena.get_arena_surface_y())
 	var saw_wall := false
 	for _i in range(70):
@@ -627,7 +692,7 @@ func _test_front_divider_blocking_and_pit_rail_clearance(t: TestHarness) -> void
 		var cur_snap := robot.get_state_snapshot()
 		if bool(cur_snap.get("wall_contact", false)):
 			hit_rail_or_wall = true
-		for cb in robot.get_colliding_bodies():
+		for cb in robot.get_physical_colliding_bodies():
 			if str(cb.get_meta("arena_kind", "")) == "pit_rail":
 				hit_rail_or_wall = true
 	var snap_rail := robot.get_state_snapshot()

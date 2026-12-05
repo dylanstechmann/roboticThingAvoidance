@@ -15,6 +15,7 @@ var _world_id: String = "world-ccw-line-sq-adv-align"
 var _controller_mode: String = ""
 var _chassis_id: String = ""
 var _mechanism_id: String = ""
+var _obstacle_preset: String = ""
 
 var _has_prev_sample: bool = false
 var _last_sample_pos: Vector2 = Vector2.ZERO
@@ -34,6 +35,8 @@ func _initialize() -> void:
 			_chassis_id = arg.substr(10).strip_edges()
 		elif arg.begins_with("--mechanism="):
 			_mechanism_id = arg.substr(12).strip_edges()
+		elif arg.begins_with("--obstacle-preset="):
+			_obstacle_preset = arg.substr(18).strip_edges()
 	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
 	if packed == null:
 		printerr("ERROR: failed to load res://scenes/main.tscn")
@@ -48,7 +51,7 @@ func _physics_process(_delta: float) -> bool:
 		return false
 	_frames += 1
 	if _frames == 2:
-		var res: Dictionary = _main.set_world(_world_id, _seed)
+		var res: Dictionary = _main.set_world(_world_id, _seed, "", -1.0, _obstacle_preset)
 		if not bool(res.get("ok", false)):
 			printerr("ERROR: set_world(%s, %d) failed: %s" % [_world_id, _seed, str(res.get("error", ""))])
 			_cleanup_and_quit(1)
@@ -98,8 +101,9 @@ func _physics_process(_delta: float) -> bool:
 			_has_prev_sample = false
 
 	if m._phase in ["DONE", "STOPPED"] or _main._sim_time_s >= 185.0:
+		var sc: Dictionary = m.compute_score()
 		print(
-			"RESULT seed=%d t=%.1f phase=%s stop=%s laps=%d exch=%s parked=%s recoveries=%d longest_still_s=%.1f"
+			"RESULT seed=%d t=%.1f phase=%s stop=%s laps=%d exch=%s parked=%s recoveries=%d longest_still_s=%.1f pts=%d/390 wc=%s vc=%s preset=%s"
 			% [
 				_seed,
 				float(_main._sim_time_s),
@@ -110,6 +114,10 @@ func _physics_process(_delta: float) -> bool:
 				str(m._parked),
 				int(m._stall_recoveries),
 				_longest_still_s,
+				int(sc.get("total_pts", 0)),
+				str(sc.get("wall_contacts", [])),
+				str(sc.get("vehicle_contacts", [])),
+				str(_main._world.obstacle_preset if _main._world != null else ""),
 			]
 		)
 		_cleanup_and_quit(0)

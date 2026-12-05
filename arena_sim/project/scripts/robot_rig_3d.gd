@@ -11,6 +11,7 @@ const FORK_TINE_THICKNESS_M := 0.004
 const CARRIAGE_BASE_Y_M := 0.002
 const FRONT_SKIRT_CLEARANCE_M := 0.018
 const SIZING_BOX_M := 0.254
+const PHYSICAL_CONTACT_SEP_TOL_M := 0.0015  # 1.5 mm physical-touch cutoff (filters Jolt's 20 mm speculative contact halo)
 
 @export var auto_build_on_ready: bool = false
 
@@ -26,6 +27,8 @@ var _ekf_visible: bool = false
 
 var _current_lift_m: float = FORK_CARRY_LIFT_M
 var _current_gate_open: float = 0.0
+var _victory_flag_up: bool = false
+var _victory_flag_blend: float = 0.0
 var _cmd_v: float = 0.0
 var _cmd_w: float = 0.0
 var _cmd_lift_target_m: float = FORK_CARRY_LIFT_M
@@ -41,6 +44,7 @@ var _front_nose_gate_col: CollisionShape3D = null
 var _onboard_cam_anchor: Node3D = null
 var _sizing_box: Node3D = null
 var _ekf_ghost: Node3D = null
+var _victory_flag_pivot: Node3D = null
 
 var _chassis_colliders: Array[CollisionShape3D] = []
 var _mech_colliders: Array[CollisionShape3D] = []
@@ -114,6 +118,15 @@ func is_sizing_box_visible() -> bool:
 	return _sizing_box_visible
 
 
+func set_victory_flag_up(up: bool) -> void:
+	_victory_flag_up = up
+	_sync_victory_flag_transform()
+
+
+func is_victory_flag_up() -> bool:
+	return _victory_flag_up
+
+
 func get_pose_in() -> Vector3:
 	var p := global_position if is_inside_tree() else position
 	var b := global_basis if is_inside_tree() else transform.basis
@@ -151,7 +164,7 @@ func rebuild_from_config(cfg: RobotConfig, spawn_pose_in: Vector3, arena_y: floa
 	center_of_mass = gates.get("com_local_m", Vector3(0.0, 0.04, 0.0))
 	inertia = Vector3.ZERO
 	contact_monitor = true
-	max_contacts_reported = 16
+	max_contacts_reported = 64
 	can_sleep = false
 	continuous_cd = true
 	linear_damp = 0.05
@@ -182,6 +195,8 @@ func rebuild_from_config(cfg: RobotConfig, spawn_pose_in: Vector3, arena_y: floa
 
 	_current_lift_m = FORK_CARRY_LIFT_M if _cfg.has_pickup else 0.0
 	_current_gate_open = 0.0
+	_victory_flag_up = false
+	_victory_flag_blend = 0.0
 	_cmd_v = 0.0
 	_cmd_w = 0.0
 	_cmd_lift_target_m = _current_lift_m
@@ -235,12 +250,21 @@ func _physics_process(delta: float) -> void:
 
 
 func _advance_mechanism_actuators(dt: float) -> void:
+	var flag_target := 1.0 if _victory_flag_up else 0.0
+	_victory_flag_blend = move_toward(_victory_flag_blend, flag_target, 3.5 * dt)
+	_sync_victory_flag_transform()
 	if _cfg == null or not _cfg.has_pickup:
 		_current_lift_m = 0.0
 		_current_gate_open = 0.0
 		return
 	_current_lift_m = move_toward(_current_lift_m, _cmd_lift_target_m, LIFT_SPEED_M_S * dt)
 	_current_gate_open = move_toward(_current_gate_open, _cmd_gate_target_open, GATE_SPEED_OPEN_S * dt)
+
+
+func _sync_victory_flag_transform() -> void:
+	if _victory_flag_pivot != null and is_instance_valid(_victory_flag_pivot):
+		# Stowed horizontally (-84 deg along -X inside 12 in cube) -> upright (0 deg) on final victory lap
+		_victory_flag_pivot.rotation = Vector3(0.0, 0.0, lerpf(deg_to_rad(84.0), 0.0, _victory_flag_blend))
 
 
 func _apply_wheel_dynamics_and_grip(dt: float) -> void:
@@ -319,6 +343,36 @@ func update_ekf_ghost(ekf_pose_in: Vector3, vis: bool) -> void:
 		_sync_ekf_ghost_transform()
 
 
+func get_physical_colliding_bodies(sep_tol_m: float = PHYSICAL_CONTACT_SEP_TOL_M) -> Array[Node]:
+	var result: Array[Node] = []
+	if not is_inside_tree():
+		return result
+	var ds := PhysicsServer3D.body_get_direct_state(get_rid())
+	if ds == null:
+		for b in get_colliding_bodies():
+			if is_instance_valid(b):
+				result.append(b)
+		return result
+	var seen: Dictionary = {}
+	for k in range(ds.get_contact_count()):
+		var col_obj := ds.get_contact_collider_object(k)
+		if not (col_obj is Node) or not is_instance_valid(col_obj):
+			continue
+		var col_node := col_obj as Node
+		var oid := col_node.get_instance_id()
+		if seen.has(oid):
+			continue
+		# Filter out Jolt speculative contacts (up to 20 mm air gap); require actual physical touch (<= sep_tol_m).
+		var lp := ds.get_contact_local_position(k)
+		var cp := ds.get_contact_collider_position(k)
+		var nrm := ds.get_contact_local_normal(k)
+		var signed_sep := (lp - cp).dot(nrm)
+		if signed_sep <= sep_tol_m:
+			seen[oid] = true
+			result.append(col_node)
+	return result
+
+
 func get_state_snapshot() -> Dictionary:
 	var pose_in := get_pose_in()
 	var b := global_basis if is_inside_tree() else transform.basis
@@ -334,18 +388,16 @@ func get_state_snapshot() -> Dictionary:
 	var blue_contact := false
 
 	if is_inside_tree():
-		for col_body in get_colliding_bodies():
-			if not is_instance_valid(col_body):
-				continue
-			var kind := str(col_body.get_meta("arena_kind", ""))
+		for col_node in get_physical_colliding_bodies(PHYSICAL_CONTACT_SEP_TOL_M):
+			var kind := str(col_node.get_meta("arena_kind", ""))
 			if kind == "wall" or kind == "divider":
 				wall_contact = true
-			elif kind == "plush" or col_body.is_in_group("plush_obstacle"):
+			elif kind == "plush" or col_node.is_in_group("plush_obstacle"):
 				vehicle_contact = true
-			elif kind == "human_disc" or col_body.is_in_group("human_obstacle"):
+			elif kind == "human_disc" or col_node.is_in_group("human_obstacle"):
 				human_contact = true
 			elif kind == "tire":
-				var tc := str(col_body.get_meta("tire_color", ""))
+				var tc := str(col_node.get_meta("tire_color", ""))
 				if tc == "red":
 					red_contact = true
 				elif tc == "blue":
@@ -450,6 +502,7 @@ func _clear_robot_children() -> void:
 	_onboard_cam_anchor = null
 	_sizing_box = null
 	_ekf_ghost = null
+	_victory_flag_pivot = null
 
 	for ch in get_children():
 		remove_child(ch)
@@ -464,14 +517,16 @@ func _build_chassis_colliders() -> void:
 	var half_track := (_cfg.track_mm * 0.5) * 0.001
 	var half_intake := 0.5 * (_cfg.intake_width_mm * 0.001)
 
-	# Drive wheel contact spheres (isotropic friction = 0.0 on RigidBody; RobotDynamics governs drive & grip)
+	# Drive wheel ground-contact spheres (radius <= 12 mm so spheres stay strictly inside the 10 in chassis envelope
+	# instead of bulging laterally by wheel_r = 40 mm past the wheels/deck; RobotDynamics governs drive & grip)
+	var wheel_contact_r := minf(wheel_r, 0.012)
 	for side in [-1.0, 1.0]:
 		var wcs := CollisionShape3D.new()
 		wcs.name = "Col_Wheel_%s" % ("L" if side < 0.0 else "R")
 		var wsp := SphereShape3D.new()
-		wsp.radius = wheel_r
+		wsp.radius = wheel_contact_r
 		wcs.shape = wsp
-		wcs.position = Vector3(0.0, wheel_r, side * half_track)
+		wcs.position = Vector3(0.0, wheel_contact_r, side * half_track)
 		add_child(wcs)
 		_chassis_colliders.append(wcs)
 
@@ -777,6 +832,55 @@ func _build_visual_parts() -> void:
 		0.15
 	)
 	_register_part(self, "flag_servo", flag_servo_vis, Vector3(-0.085, deck_h + 0.068, 0.045), Vector3(-0.07, 0.13, 0.04))
+
+	# Visual-only school/victory flag mast mounted on flag_servo (raises on final lap for GM2 +25 pts; zero colliders)
+	_victory_flag_pivot = Node3D.new()
+	_victory_flag_pivot.name = "VictoryFlagPivot"
+	_victory_flag_pivot.position = Vector3(0.0, 0.028, 0.0)
+	var pole_mi := MeshInstance3D.new()
+	pole_mi.name = "VictoryFlagPole"
+	var pole_mesh := BoxMesh.new()
+	pole_mesh.size = Vector3(0.004, 0.110, 0.004)
+	pole_mi.mesh = pole_mesh
+	pole_mi.position = Vector3(0.0, 0.055, 0.0)
+	var pole_mat := StandardMaterial3D.new()
+	pole_mat.albedo_color = Color.html("#d8dee9")
+	pole_mat.roughness = 0.35
+	pole_mat.metallic = 0.70
+	pole_mat.vertex_color_use_as_albedo = false
+	pole_mi.material_override = pole_mat
+	_victory_flag_pivot.add_child(pole_mi)
+
+	var pennant_mi := MeshInstance3D.new()
+	pennant_mi.name = "VictoryFlagPennant"
+	var pen_mesh := BoxMesh.new()
+	pen_mesh.size = Vector3(0.052, 0.032, 0.003)
+	pennant_mi.mesh = pen_mesh
+	pennant_mi.position = Vector3(-0.026, 0.092, 0.0)
+	var pen_mat := StandardMaterial3D.new()
+	pen_mat.albedo_color = Color.html("#1d4ed8")
+	pen_mat.roughness = 0.65
+	pen_mat.metallic = 0.0
+	pen_mat.vertex_color_use_as_albedo = false
+	pennant_mi.material_override = pen_mat
+	_victory_flag_pivot.add_child(pennant_mi)
+
+	var stripe_mi := MeshInstance3D.new()
+	stripe_mi.name = "VictoryFlagStripe"
+	var str_mesh := BoxMesh.new()
+	str_mesh.size = Vector3(0.053, 0.010, 0.0036)
+	stripe_mi.mesh = str_mesh
+	stripe_mi.position = Vector3(-0.026, 0.092, 0.0)
+	var str_mat := StandardMaterial3D.new()
+	str_mat.albedo_color = Color.html("#dc2626")
+	str_mat.roughness = 0.65
+	str_mat.metallic = 0.0
+	str_mat.vertex_color_use_as_albedo = false
+	stripe_mi.material_override = str_mat
+	_victory_flag_pivot.add_child(stripe_mi)
+
+	flag_servo_vis.add_child(_victory_flag_pivot)
+	_sync_victory_flag_transform()
 
 
 func _build_mechanism() -> void:

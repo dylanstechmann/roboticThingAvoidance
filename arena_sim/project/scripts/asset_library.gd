@@ -456,7 +456,13 @@ func _apply_baked_vertex_ao(asset_id: String, root: Node, tint_color: Color = Co
 						has_color = cols.size() > 0
 
 					var base_mat := mi.get_active_material(s_idx)
-					var is_tintable := base_mat != null and base_mat.resource_name.begins_with("PBR_tint")
+					var is_plush_body := (
+						(asset_id == "plush_vehicle_guide" or asset_id == "plush_vehicle_small")
+						and base_mat != null
+						and (base_mat.resource_name.contains("plush_orange") or base_mat.resource_name.contains("plush_gold"))
+						and tint_color != Color.WHITE
+					)
+					var is_tintable := (base_mat != null and base_mat.resource_name.begins_with("PBR_tint")) or is_plush_body
 					var mat_id_str := str(base_mat.get_instance_id()) if base_mat != null else "null"
 					var tint_tag := tint_color.to_html(true) if is_tintable else "base"
 					var cache_key := "%s|%s|%d|%s" % [asset_id, mat_id_str, 1 if has_color else 0, tint_tag]

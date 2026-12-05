@@ -2,6 +2,21 @@ class_name RulesetWorld
 extends RefCounted
 
 const QUADRANT_ORDER: Array[String] = ["low_west", "low_east", "high_west", "high_east"]
+const VALID_OBSTACLE_PRESETS: Array[String] = ["single_plush", "guide_4pack", "world_default"]
+const SINGLE_PLUSH_SHAPE := {
+	"id": "single_plush",
+	"length_in": 5.0,
+	"width_in": 4.2,
+	"height_in": 4.0,
+	"source": "Estimated single Melissa & Doug #9168 plush car from GM2 Appendix E photo / ASIN B00EX5K1GG 4-pack (not caliper-measured)",
+}
+const GUIDE_4PACK_SHAPE := {
+	"id": "guide_plush",
+	"length_in": 8.55,
+	"width_in": 8.2,
+	"height_in": 4.5,
+	"source": "Arena Build Guide p. 11 literal (8.55 x 8.2 x 4.5 in; matches 4-pack set dimensions)",
+}
 
 var world_id: String = ""
 var description: String = ""
@@ -23,6 +38,7 @@ var divider_width_in: float = 1.0
 var divider_height_in: float = 1.0
 var wall_thickness_in: float = 1.0
 var wall_height_in: float = 4.0
+var obstacle_preset: String = "world_default"
 
 var seed: int = 100
 var seed_split: String = "eval"
@@ -70,18 +86,28 @@ static func list_divider_variants(catalog: ArenaCatalog) -> Array[String]:
 	return out
 
 
+static func list_obstacle_presets() -> Array[String]:
+	return VALID_OBSTACLE_PRESETS.duplicate()
+
+
 static func build(
 	catalog: ArenaCatalog,
 	p_world_id: String,
 	p_divider_variant: String = "cad_1x1",
 	p_wall_thickness_in: float = 1.0,
-	p_seed: int = 100
+	p_seed: int = 100,
+	p_obstacle_preset: String = "world_default"
 ) -> RulesetWorld:
 	if catalog == null or not catalog.is_valid():
 		return null
 	if not catalog.has_world(p_world_id):
 		return null
 	if not is_finite(p_wall_thickness_in) or p_wall_thickness_in <= 0.0 or p_wall_thickness_in > 4.0:
+		return null
+	var clean_preset := p_obstacle_preset.strip_edges().to_lower()
+	if clean_preset.is_empty():
+		clean_preset = "world_default"
+	if not (clean_preset in VALID_OBSTACLE_PRESETS):
 		return null
 
 	var field := catalog.get_field()
@@ -250,8 +276,14 @@ static func build(
 	world._quadrant_x_ranges = x_ranges
 
 	# Obstacle shape & deterministic placement
+	world.obstacle_preset = clean_preset
 	var spec_shape: Dictionary = spec.get("shape", {})
-	world.shape = spec_shape.duplicate(true)
+	if clean_preset == "single_plush":
+		world.shape = SINGLE_PLUSH_SHAPE.duplicate(true)
+	elif clean_preset == "guide_4pack":
+		world.shape = GUIDE_4PACK_SHAPE.duplicate(true)
+	else:
+		world.shape = spec_shape.duplicate(true)
 	world._generate_deterministic_layout()
 
 	return world
@@ -328,6 +360,8 @@ func _generate_deterministic_layout() -> void:
 	var shape_id := str(shape.get("id", "guide_plush"))
 	var len_in := float(shape.get("length_in", 8.55))
 	var wid_in := float(shape.get("width_in", 8.2))
+	var default_h := 4.0 if (shape_id == "single_plush" or shape_id == "small_toy") else 5.5
+	var hgt_in := float(shape.get("height_in", default_h))
 	var is_small_placeholder := (shape_id == "small_toy")
 
 	var placed: Array[Dictionary] = []
@@ -342,7 +376,11 @@ func _generate_deterministic_layout() -> void:
 		var allowed: Dictionary = {}
 		for _attempt in range(20):
 			if yaw_mode == "aligned":
-				chosen_yaw = 0.0 if rng.randi_range(0, 1) == 0 else PI * 0.5
+				if shape_id == "single_plush":
+					# Face along the straightaway lane (matches GM2 Appendix E & Build Guide p. 11 field photos)
+					chosen_yaw = 0.0 if rng.randi_range(0, 1) == 0 else PI
+				else:
+					chosen_yaw = 0.0 if rng.randi_range(0, 1) == 0 else PI * 0.5
 			else:
 				chosen_yaw = rng.randf_range(0.0, PI)
 			allowed = _center_range(qrect, side, lane, len_in, wid_in, chosen_yaw)
@@ -370,6 +408,7 @@ func _generate_deterministic_layout() -> void:
 			"shape_id": shape_id,
 			"length_in": len_in,
 			"width_in": wid_in,
+			"height_in": hgt_in,
 			"experimental_placeholder": is_small_placeholder,
 		})
 

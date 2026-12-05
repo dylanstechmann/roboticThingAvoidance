@@ -29,6 +29,17 @@ const RAIL_HALF_SPAN_M := 0.026
 const RAIL_LENGTH_M := 0.11
 const RAIL_WIDTH_M := 0.006
 
+const COL_GRAY_WALL := Color(0.706, 0.745, 0.788, 1.0) # Glidden Winter Chill gray
+const COL_BLACK_WALL := Color(0.133, 0.149, 0.176, 1.0) # Glidden Onyx black
+const COL_PAINTED_WHITE := Color(0.906, 0.922, 0.937, 1.0) # Matte white painted pit/start boxes
+const PIT_RACE_SPLIT_X_IN := 28.0
+const PLUSH_PALETTE := [
+	Color(0.145, 0.388, 0.922, 1.0), # Police Blue (Melissa & Doug #9168)
+	Color(0.910, 0.365, 0.149, 1.0), # Family-Car Orange
+	Color(0.851, 0.176, 0.125, 1.0), # Fire-Truck Red
+	Color(0.918, 0.702, 0.031, 1.0), # School-Bus Yellow
+]
+
 @export var auto_build_on_ready: bool = false
 
 var asset_library: AssetLibrary = AssetLibrary.new()
@@ -498,7 +509,7 @@ func _build_table_and_surface(world: RulesetWorld) -> void:
 	_build_white_track_ring(markings)
 	if world != null:
 		_build_checker_band(markings, world.checker_band_in)
-		_build_zone_outline(markings, "StartBox", world.start_box_in, Color.html("#38b000"), "START")
+		_build_zone_outline(markings, "StartBox", world.start_box_in, Color.html("#16a34a"), "START", true)
 
 
 func _build_white_track_ring(parent: Node3D) -> void:
@@ -622,7 +633,14 @@ func _add_world_quad_up(st: SurfaceTool, p00: Vector3, p10: Vector3, p11: Vector
 	st.add_vertex(p10)
 
 
-func _build_zone_outline(parent: Node3D, node_name: String, rect_dict: Dictionary, color: Color, label_text: String) -> Node3D:
+func _build_zone_outline(
+	parent: Node3D,
+	node_name: String,
+	rect_dict: Dictionary,
+	color: Color,
+	label_text: String,
+	white_fill: bool = false
+) -> Node3D:
 	var x0 := float(rect_dict.get("x0", 0.0))
 	var y0 := float(rect_dict.get("y0", 0.0))
 	var x1 := float(rect_dict.get("x1", 0.0))
@@ -631,24 +649,29 @@ func _build_zone_outline(parent: Node3D, node_name: String, rect_dict: Dictionar
 	var cy := 0.5 * (y0 + y1)
 	var w_m := (x1 - x0) * IN_TO_M
 	var d_m := (y1 - y0) * IN_TO_M
-	var strip := 0.014
+	var strip := 0.012
 
 	var root_n := Node3D.new()
 	root_n.name = node_name
 	root_n.position = arena_in_to_world(cx, cy, 0.0)
 
-	var pad := _make_box_mesh(Vector3(w_m, 0.001, d_m), Color(color.r, color.g, color.b, 0.16), 0.8, 0.0)
-	pad.position = Vector3(0.0, 0.0006, 0.0)
-	var pad_mat := pad.material_override as StandardMaterial3D
-	if pad_mat != null:
-		pad_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	root_n.add_child(pad)
+	if white_fill:
+		var pad := _make_box_mesh(Vector3(w_m, 0.0005, d_m), COL_PAINTED_WHITE, 0.82, 0.0)
+		pad.position = Vector3(0.0, 0.0003, 0.0)
+		root_n.add_child(pad)
+	else:
+		var pad := _make_box_mesh(Vector3(w_m, 0.001, d_m), Color(color.r, color.g, color.b, 0.16), 0.8, 0.0)
+		pad.position = Vector3(0.0, 0.0006, 0.0)
+		var pad_mat := pad.material_override as StandardMaterial3D
+		if pad_mat != null:
+			pad_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		root_n.add_child(pad)
 
 	var edges := [
-		[Vector3(0.0, 0.0012, -0.5 * d_m), Vector3(w_m, 0.0014, strip)],
-		[Vector3(0.0, 0.0012, 0.5 * d_m), Vector3(w_m, 0.0014, strip)],
-		[Vector3(-0.5 * w_m, 0.0012, 0.0), Vector3(strip, 0.0014, d_m)],
-		[Vector3(0.5 * w_m, 0.0012, 0.0), Vector3(strip, 0.0014, d_m)],
+		[Vector3(0.0, 0.0009, -0.5 * d_m), Vector3(w_m, 0.0011, strip)],
+		[Vector3(0.0, 0.0009, 0.5 * d_m), Vector3(w_m, 0.0011, strip)],
+		[Vector3(-0.5 * w_m, 0.0009, 0.0), Vector3(strip, 0.0011, d_m)],
+		[Vector3(0.5 * w_m, 0.0009, 0.0), Vector3(strip, 0.0011, d_m)],
 	]
 	for e in edges:
 		var bar := _make_box_mesh(e[1], color, 0.65, 0.0)
@@ -661,9 +684,9 @@ func _build_zone_outline(parent: Node3D, node_name: String, rect_dict: Dictionar
 		lbl.text = label_text
 		lbl.font_size = 24
 		lbl.pixel_size = 0.0022
-		lbl.modulate = color
+		lbl.modulate = (color if white_fill and color.b > color.r + 0.2 else Color.html("#1e293b")) if white_fill else color
 		lbl.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
-		lbl.position = Vector3(0.0, 0.003, 0.0)
+		lbl.position = Vector3(0.0, 0.0024, 0.0)
 		root_n.add_child(lbl)
 
 	parent.add_child(root_n)
@@ -708,10 +731,30 @@ func _build_barriers(world: RulesetWorld) -> void:
 		cs.shape = box
 		body.add_child(cs)
 
-		var col := Color.html("#d4b483") if kind == "wall" else Color.html("#e0a96d")
-		var vis := asset_library.instantiate_visual("barrier_%s" % kind, size_m, col, "medium", "box", 0.78, 0.02)
-		vis.position = Vector3(0.0, -0.5 * size_m.y, 0.0)
-		body.add_child(vis)
+		# GM2 Appendix B / field drawing: racecourse walls + dividers painted gray (Winter Chill),
+		# pit area perimeter walls (x <= 28 in) painted black (Onyx). Single collider preserved.
+		if kind == "wall" and x0 < PIT_RACE_SPLIT_X_IN and x1 > PIT_RACE_SPLIT_X_IN:
+			var pit_len_in := PIT_RACE_SPLIT_X_IN - x0
+			var race_len_in := x1 - PIT_RACE_SPLIT_X_IN
+			var pit_size_m := Vector3(pit_len_in * IN_TO_M, size_m.y, size_m.z)
+			var race_size_m := Vector3(race_len_in * IN_TO_M, size_m.y, size_m.z)
+			var pit_cx_off := ((x0 + 0.5 * pit_len_in) - cx_in) * IN_TO_M
+			var race_cx_off := ((PIT_RACE_SPLIT_X_IN + 0.5 * race_len_in) - cx_in) * IN_TO_M
+
+			var vis_pit := asset_library.instantiate_visual("barrier_wall", pit_size_m, COL_BLACK_WALL, "medium", "box", 0.82, 0.02)
+			vis_pit.position = Vector3(pit_cx_off, -0.5 * size_m.y, 0.0)
+			body.add_child(vis_pit)
+
+			var vis_race := asset_library.instantiate_visual("barrier_wall", race_size_m, COL_GRAY_WALL, "medium", "box", 0.78, 0.02)
+			vis_race.position = Vector3(race_cx_off, -0.5 * size_m.y, 0.0)
+			body.add_child(vis_race)
+		else:
+			var is_pit_wall := (kind == "wall" and x1 <= PIT_RACE_SPLIT_X_IN + 0.5)
+			var col := COL_BLACK_WALL if is_pit_wall else COL_GRAY_WALL
+			var rough := 0.82 if is_pit_wall else 0.78
+			var vis := asset_library.instantiate_visual("barrier_%s" % kind, size_m, col, "medium", "box", rough, 0.02)
+			vis.position = Vector3(0.0, -0.5 * size_m.y, 0.0)
+			body.add_child(vis)
 
 		barriers_root.add_child(body)
 		_barrier_bodies.append(body)
@@ -725,8 +768,8 @@ func _build_pit_boxes_and_rails(world: RulesetWorld, layout: ArenaLayoutModel) -
 	for b in world.pit_boxes_in:
 		var box_num := int(b.get("box", 0))
 		var is_assigned := (box_num == world.assigned_box)
-		var col := Color.html("#3a86ff") if is_assigned else Color.html("#6c757d")
-		var marker := _build_zone_outline(pit_root, "PitBox_%d" % box_num, b, col, "BOX %d" % box_num)
+		var col := Color.html("#2563eb") if is_assigned else Color.html("#94a3b8")
+		var marker := _build_zone_outline(pit_root, "PitBox_%d" % box_num, b, col, "BOX %d" % box_num, true)
 		_pit_box_markers[box_num] = marker
 
 		# Proposed pit-box rails positioned at nominal blue tire target inside each box
@@ -829,6 +872,44 @@ func _build_tags_and_flag(world: RulesetWorld, layout: ArenaLayoutModel) -> void
 		flag_yaw = float(cf["yaw_rad"])
 		overhead = false
 	_flag_post_node = _build_flag_post(fixtures, "StartFlagPost", flag_pos, flag_yaw, overhead)
+
+	# Visual-only 68 mm AprilTag 41h12 plaques mounted on the west pit wall behind Boxes 1-3 (GM2 / Build Guide p. 12)
+	if world != null:
+		var west_inner_x := world.walls_inner_in.position.x + 0.05
+		for b in world.pit_boxes_in:
+			var box_num := int(b.get("box", 0))
+			if box_num < 1 or box_num > 3:
+				continue
+			var box_cy := 0.5 * (float(b["y0"]) + float(b["y1"]))
+			_build_wall_apriltag_plaque(fixtures, "PitWallAprilTag_%d" % box_num, Vector2(west_inner_x, box_cy), box_num)
+
+
+func _build_wall_apriltag_plaque(parent: Node3D, node_name: String, pos_in: Vector2, tag_id: int) -> void:
+	var root_n := Node3D.new()
+	root_n.name = node_name
+	root_n.position = arena_in_to_world(pos_in.x, pos_in.y, 2.0)
+
+	var plaque := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	qm.size = Vector2(0.068, 0.068) # 68 mm square tagStandard41h12 (GM2 Appendix C)
+	plaque.mesh = qm
+	plaque.rotation_degrees = Vector3(0.0, 90.0, 0.0) # Face +X toward pit boxes
+
+	var mat := StandardMaterial3D.new()
+	mat.roughness = 0.45
+	mat.metallic = 0.0
+	mat.vertex_color_use_as_albedo = false
+	var tex_path := "res://assets/textures/apriltag_41h12_id%d.png" % clampi(tag_id, 1, 3)
+	if ResourceLoader.exists(tex_path):
+		var tex := ResourceLoader.load(tex_path)
+		if tex is Texture2D:
+			mat.albedo_texture = tex as Texture2D
+			mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
+	else:
+		mat.albedo_color = Color.html("#f5f5f5")
+	plaque.material_override = mat
+	root_n.add_child(plaque)
+	parent.add_child(root_n)
 
 
 func _build_tag_post(
@@ -950,15 +1031,19 @@ func _build_plush_obstacles(layout: ArenaLayoutModel, movable: bool) -> void:
 	plush_root.name = "PlushObstacles"
 	add_child(plush_root)
 
+	var plush_idx := 0
 	for obs in layout.get_plush_obstacles():
 		var item_id := str(obs.get("id", "plush"))
 		var kind := str(obs.get("kind", "plush_guide"))
 		var cx_in := float(obs.get("cx_in", 52.0))
 		var cy_in := float(obs.get("cy_in", 12.0))
 		var yaw_rad := float(obs.get("yaw_rad", 0.0))
-		var len_in := float(obs.get("length_in", 8.55))
-		var wid_in := float(obs.get("width_in", 8.2))
-		var hgt_in := float(obs.get("height_in", 5.5))
+		var def_l := 5.0 if kind == "plush_single" else (8.0 if kind == "plush_small" else 8.55)
+		var def_w := 4.2 if kind == "plush_single" else (4.0 if kind == "plush_small" else 8.2)
+		var def_h := 4.0 if (kind == "plush_single" or kind == "plush_small") else 5.5
+		var len_in := float(obs.get("length_in", def_l))
+		var wid_in := float(obs.get("width_in", def_w))
+		var hgt_in := float(obs.get("height_in", def_h))
 
 		var size_m := Vector3(len_in * IN_TO_M, hgt_in * IN_TO_M, wid_in * IN_TO_M)
 		var body := RigidBody3D.new()
@@ -991,8 +1076,13 @@ func _build_plush_obstacles(layout: ArenaLayoutModel, movable: bool) -> void:
 		cs.shape = box
 		body.add_child(cs)
 
-		var asset_id := "plush_vehicle_small" if kind == "plush_small" else "plush_vehicle_guide"
-		var col := Color.html("#f4a261") if kind == "plush_small" else Color.html("#e76f51")
+		var use_small_asset := (
+			kind == "plush_small"
+			or (kind == "plush_single" and _current_world != null and _current_world.world_id == "world-ccw-line-sq-adv-small")
+		)
+		var asset_id := "plush_vehicle_small" if use_small_asset else "plush_vehicle_guide"
+		var col: Color = PLUSH_PALETTE[plush_idx % PLUSH_PALETTE.size()]
+		plush_idx += 1
 		var vis := asset_library.instantiate_visual(asset_id, size_m, col, "medium", "box", 0.88, 0.0)
 		vis.position = Vector3(0.0, -0.5 * size_m.y, 0.0)
 		body.add_child(vis)
