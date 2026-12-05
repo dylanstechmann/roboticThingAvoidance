@@ -1674,3 +1674,34 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 	var before_occ_y := mc_occ._ekf.get_pose_in().y
 	mc_occ._update_ekf_ranges(Vector3(65.0, 31.0, PI), [], occ_plush)
 	t.assert_lt(absf(mc_occ._ekf.get_pose_in().y - before_occ_y), 1.5, "online VehicleMap occlusion filter prevents north-wall plush from pulling EKF y into wall")
+
+	# 9. Wave 11 regressions: bundled rl_single_plush_policy loads 38 finite weights, steers symmetrically,
+	#    and EXIT_PIT _exit_pit_cleared_rails latch prevents hysteresis ping-pong at x=15 in.
+	t.assert_true("rl_single_plush_policy" in MissionController.VALID_MODES, "rl_single_plush_policy registered in VALID_MODES")
+	var mc_sp_rl := MissionController.new()
+	mc_sp_rl.reset(w_single, cfg, l_single, {
+		"controller_mode": "rl_single_plush_policy",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	var sp_w := mc_sp_rl._active_policy_weights()
+	t.assert_eq(sp_w.size(), MissionController.POLICY_WEIGHT_COUNT, "bundled rl_single_plush_policy loads 38 weights")
+	var obs_left: Array[float] = [0.5, 0.35, 0.0, 1.0, 0.5, 0.0, 0.4, 0.3, 0.2, 0.5, 0.33, 0.33, 0.66, 0.0, 0.1, 0.5, 1.0, 0.0]
+	var obs_right: Array[float] = [0.5, 0.35, 0.0, 1.0, 0.5, 0.0, 0.4, -0.3, -0.2, 0.5, 0.33, 0.33, 0.66, 0.0, 0.1, 0.5, 1.0, 0.0]
+	var act_l := MissionController._eval_linear_policy(sp_w, obs_left)
+	var act_r := MissionController._eval_linear_policy(sp_w, obs_right)
+	t.assert_gt(act_l.x, 0.1, "bundled rl_single_plush_policy commands forward throttle for ahead waypoint")
+	t.assert_gt(act_l.y, 0.2, "bundled rl_single_plush_policy steers left (+w) for left waypoint")
+	t.assert_lt(act_r.y, -0.2, "bundled rl_single_plush_policy steers right (-w) for right waypoint")
+
+	# EXIT_PIT rail-clear latch prevents reversing again after clearing x >= 15.0
+	mc_sp_rl._phase = "EXIT_PIT"
+	mc_sp_rl._set_route_for_phase("EXIT_PIT")
+	var cmd_on_rails := mc_sp_rl._compute_command({}, Vector3(9.5, 22.0, PI), 0.0, 0.0, 0.045, 0.0, 1.0 / 120.0)
+	t.assert_lt(float(cmd_on_rails.get("v_cmd", 0.0)), -0.2, "EXIT_PIT reverses off pit rails before x >= 15.0")
+	t.assert_false(mc_sp_rl._exit_pit_cleared_rails, "rail-clear latch remains false while on rails")
+	mc_sp_rl._compute_command({}, Vector3(15.2, 22.0, PI), 0.0, 0.0, 0.045, 0.0, 1.0 / 120.0)
+	t.assert_true(mc_sp_rl._exit_pit_cleared_rails, "rail-clear latch sets once x >= 15.0")
+	var cmd_after_clear := mc_sp_rl._compute_command({}, Vector3(14.6, 22.0, PI), 0.0, 0.0, 0.045, 0.0, 1.0 / 120.0)
+	t.assert_ne(float(cmd_after_clear.get("v_cmd", 0.0)), -0.35, "rail-clear latch prevents reverse ping-pong if robot drifts back below x=15.0")

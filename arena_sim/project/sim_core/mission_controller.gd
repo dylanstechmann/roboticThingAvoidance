@@ -19,6 +19,7 @@ const REPLAN_LOOKAHEAD_IN := 30.0
 const OBS_LEN := 18
 const POLICY_WEIGHT_COUNT := 38
 const RL_POLICY_SCHEMA := "rl-policy/1"
+const SINGLE_PLUSH_RL_PATH := "res://data/rl_single_plush_cem.json"
 const MIN_DRIVE_CMD := 0.12
 const STALL_WINDOW_S := 1.5
 const STALL_MIN_PROGRESS_IN := 1.25
@@ -51,6 +52,7 @@ const PHASE_ORDER: Array[String] = [
 const VALID_MODES: Array[String] = [
 	"classical",
 	"sensed_recovery",
+	"rl_single_plush_policy",
 	"rl_v2_policy",
 	"rl_v3_primary_policy",
 	"custom_rl_policy",
@@ -135,6 +137,8 @@ var envelope_id: String = "nominal"
 
 var _custom_policy_weights: Array[float] = []
 var _custom_policy_meta: Dictionary = {}
+var _rl_single_plush_weights: Array[float] = []
+var _rl_single_plush_meta: Dictionary = {}
 var _rl_v2_weights: Array[float] = []
 var _rl_v3_weights: Array[float] = []
 
@@ -225,6 +229,7 @@ var _lane_flip_ids: Dictionary = {}
 var _pit_stage: String = ""
 var _tipped_t: float = 0.0
 var _exit_pit_replanned: bool = false
+var _exit_pit_cleared_rails: bool = false
 var _to_pit_replanned: bool = false
 
 var _sim_pose_in: Vector3 = Vector3(19.479, 39.0, 0.0)
@@ -398,6 +403,7 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_pit_stage = ""
 	_tipped_t = 0.0
 	_exit_pit_replanned = false
+	_exit_pit_cleared_rails = false
 	_to_pit_replanned = false
 
 	_build_routes()
@@ -951,8 +957,33 @@ static func evaluate_gm2_v3_score(params: Dictionary) -> Dictionary:
 
 
 func _load_catalog_policies() -> void:
+	_rl_single_plush_weights.clear()
+	_rl_single_plush_meta.clear()
 	_rl_v2_weights.clear()
 	_rl_v3_weights.clear()
+	if FileAccess.file_exists(SINGLE_PLUSH_RL_PATH):
+		var raw_sp := FileAccess.get_file_as_string(SINGLE_PLUSH_RL_PATH)
+		var parsed_sp: Variant = JSON.parse_string(raw_sp)
+		if parsed_sp is Dictionary:
+			var sp_dict := parsed_sp as Dictionary
+			var sp_w: Variant = sp_dict.get("weights", [])
+			if sp_w is Array and (sp_w as Array).size() == POLICY_WEIGHT_COUNT:
+				var valid_sp := true
+				var parsed_w: Array[float] = []
+				for wv in (sp_w as Array):
+					if not _is_finite_number(wv):
+						valid_sp = false
+						break
+					parsed_w.append(float(wv))
+				if valid_sp:
+					_rl_single_plush_weights = parsed_w
+					_rl_single_plush_meta = {
+						"policy_id": str(sp_dict.get("policy_id", "rl_single_plush_cem")),
+						"label": str(sp_dict.get("label", "Modular CEM (single_plush)")),
+						"obstacle_preset": str(sp_dict.get("obstacle_preset", "single_plush")),
+						"training_world_id": str(sp_dict.get("training_world_id", "world-ccw-line-sq-adv-align")),
+						"robot_config_sha256": str(sp_dict.get("robot_config_sha256", "")),
+					}
 	if _catalog == null or not _catalog.is_valid():
 		return
 	var p2 := _catalog.get_policy("rl_v2")
@@ -1962,6 +1993,7 @@ func _set_route_for_phase(p: String) -> void:
 				_pit_stage = ""
 			if p == "EXIT_PIT":
 				_exit_pit_replanned = false
+				_exit_pit_cleared_rails = false
 			elif p in ["TO_PIT", "PARK"]:
 				_to_pit_replanned = false
 	else:
@@ -2395,7 +2427,26 @@ func _compute_command(
 				"gate_target_open": gate_target_open,
 			}
 
-	if controller_mode in ["rl_v2_policy", "rl_v3_primary_policy", "custom_rl_policy"]:
+	if pit_align_entry and (_phase in ["TO_PIT", "PARK"]) and not _route_done and not _pit_stage.is_empty():
+		var pc := _pit_entry_command(pose_in, lift_target_m, gate_target_open)
+		if not pc.is_empty():
+			return pc
+
+	# In EXIT_PIT after physical exchange, reverse straight east out of the pit box and off the 14 mm
+	# pit rails before spinning toward the exit doorway (prevents rail snags, red-tire kicks, and box wall clips).
+	if pit_align_entry and physical_exchange and _phase == "EXIT_PIT" and not _route_done and not _exit_pit_cleared_rails:
+		if pose_in.x >= 15.0 or cos(pose_in.z) >= -0.5:
+			_exit_pit_cleared_rails = true
+		else:
+			var rev_err := SensorSuite.wrap_angle(PI - pose_in.z)
+			return {
+				"v_cmd": -0.35,
+				"w_cmd": clampf(1.2 * rev_err, -0.3, 0.3),
+				"lift_target_m": lift_target_m,
+				"gate_target_open": gate_target_open,
+			}
+
+	if controller_mode in ["rl_single_plush_policy", "rl_v2_policy", "rl_v3_primary_policy", "custom_rl_policy"]:
 		var weights := _active_policy_weights()
 		if weights.size() == POLICY_WEIGHT_COUNT:
 			var obs := build_observation(state)
@@ -2412,23 +2463,6 @@ func _compute_command(
 			"lift_target_m": lift_target_m,
 			"gate_target_open": gate_target_open,
 		}
-
-	if pit_align_entry and (_phase in ["TO_PIT", "PARK"]) and not _route_done and not _pit_stage.is_empty():
-		var pc := _pit_entry_command(pose_in, lift_target_m, gate_target_open)
-		if not pc.is_empty():
-			return pc
-
-	# In EXIT_PIT after physical exchange, reverse straight east out of the pit box and off the 14 mm
-	# pit rails before spinning toward the exit doorway (prevents rail snags, red-tire kicks, and box wall clips).
-	if pit_align_entry and physical_exchange and _phase == "EXIT_PIT" and not _route_done:
-		if pose_in.x < 14.0 and cos(pose_in.z) < -0.5:
-			var rev_err := SensorSuite.wrap_angle(PI - pose_in.z)
-			return {
-				"v_cmd": -0.35,
-				"w_cmd": clampf(1.2 * rev_err, -0.3, 0.3),
-				"lift_target_m": lift_target_m,
-				"gate_target_open": gate_target_open,
-			}
 
 	# Classical & sensed_recovery route follower
 	if _route_name.is_empty() or _route_done or not _routes.has(_route_name):
@@ -2844,6 +2878,8 @@ func _exchange_subphase_command(state: Dictionary, pose_in: Vector3) -> Dictiona
 
 
 func _active_policy_weights() -> Array[float]:
+	if controller_mode == "rl_single_plush_policy":
+		return _rl_single_plush_weights
 	if controller_mode == "rl_v2_policy":
 		return _rl_v2_weights
 	if controller_mode == "rl_v3_primary_policy":

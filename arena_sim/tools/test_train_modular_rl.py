@@ -540,6 +540,72 @@ class TrainModularRlTests(unittest.TestCase):
             self.assertIn("world", bad_world_res.stderr.lower())
             self.assertFalse(bad_world_out.exists())
 
+            # Reject unknown --obstacle-preset and reserved eval seeds in --train-seeds
+            bad_preset_out = tmp / "bad_preset" / "policy.json"
+            bad_preset_res = _run_cli([
+                "--config", str(good_cfg_path),
+                "--out", str(bad_preset_out),
+                "--obstacle-preset", "nonexistent_preset",
+            ])
+            self.assertNotEqual(bad_preset_res.returncode, 0)
+            self.assertIn("obstacle-preset", bad_preset_res.stderr.lower())
+            self.assertFalse(bad_preset_out.exists())
+
+            bad_seeds_out = tmp / "bad_seeds" / "policy.json"
+            bad_seeds_res = _run_cli([
+                "--config", str(good_cfg_path),
+                "--out", str(bad_seeds_out),
+                "--train-seeds", "0,1,100",
+            ])
+            self.assertNotEqual(bad_seeds_res.returncode, 0)
+            self.assertIn("evaluation split", bad_seeds_res.stderr.lower())
+            self.assertFalse(bad_seeds_out.exists())
+
+    def test_single_plush_preset_rigid_walls_and_bundled_policy_contract(self) -> None:
+        cfg = _make_full_robot_config(
+            self.catalog_sha256,
+            chassis_id="square_10in",
+            motor_id="pololu_4754_70to1",
+            wheel_id="80mm_rubber",
+            track_mm=190.0,
+        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg_path = tmp / "default-cfg.json"
+            out_path = tmp / "sp-policy.json"
+            cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+            res = _run_cli([
+                "--config", str(cfg_path),
+                "--out", str(out_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0,1",
+                "--generations", "2",
+                "--population", "8",
+                "--max-steps", "400",
+                "--seed", "20261205",
+            ])
+            self.assertEqual(res.returncode, 0, f"single_plush training failed: {res.stderr}")
+            pol = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(pol.get("obstacle_preset"), "single_plush")
+            self.assertTrue(pol.get("rigid_walls"))
+            self.assertEqual(pol.get("train_seeds"), [0, 1])
+            self.assertIn("appendix e", str(pol.get("provenance", {}).get("obstacle_preset_note", "")).lower())
+
+        # Validate checked-in bundled single_plush CEM policy asset
+        bundled_path = ARENA_SIM_ROOT / "project" / "data" / "rl_single_plush_cem.json"
+        self.assertTrue(bundled_path.exists(), "Bundled rl_single_plush_cem.json must exist")
+        bundled_text = bundled_path.read_text(encoding="utf-8")
+        for token in FORBIDDEN_PATH_TOKENS:
+            self.assertNotIn(token, bundled_text)
+        bundled = json.loads(bundled_text)
+        self.assertEqual(bundled.get("schema"), "rl-policy/1")
+        self.assertEqual(bundled.get("obstacle_preset"), "single_plush")
+        self.assertTrue(bundled.get("rigid_walls"))
+        self.assertEqual(len(bundled.get("weights", [])), 38)
+        self.assertTrue(set(bundled.get("train_seeds", [])).isdisjoint(set(bundled.get("eval_seeds", []))))
+        self.assertEqual(bundled.get("catalog_sha256"), self.catalog_sha256)
+
 
 if __name__ == "__main__":
     unittest.main()

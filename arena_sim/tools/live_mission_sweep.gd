@@ -16,6 +16,7 @@ var _controller_mode: String = ""
 var _chassis_id: String = ""
 var _mechanism_id: String = ""
 var _obstacle_preset: String = ""
+var _policy_path: String = ""
 
 var _has_prev_sample: bool = false
 var _last_sample_pos: Vector2 = Vector2.ZERO
@@ -37,6 +38,8 @@ func _initialize() -> void:
 			_mechanism_id = arg.substr(12).strip_edges()
 		elif arg.begins_with("--obstacle-preset="):
 			_obstacle_preset = arg.substr(18).strip_edges()
+		elif arg.begins_with("--policy="):
+			_policy_path = arg.substr(9).strip_edges()
 	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
 	if packed == null:
 		printerr("ERROR: failed to load res://scenes/main.tscn")
@@ -56,7 +59,14 @@ func _physics_process(_delta: float) -> bool:
 			printerr("ERROR: set_world(%s, %d) failed: %s" % [_world_id, _seed, str(res.get("error", ""))])
 			_cleanup_and_quit(1)
 			return false
-		if not _controller_mode.is_empty():
+		if not _policy_path.is_empty():
+			var ptxt := FileAccess.get_file_as_string(_policy_path)
+			var pres_rl: Dictionary = _main.import_rl_policy_json(ptxt)
+			if not bool(pres_rl.get("ok", false)):
+				printerr("ERROR: import_rl_policy_json(%s) failed: %s" % [_policy_path, str(pres_rl.get("error", ""))])
+				_cleanup_and_quit(1)
+				return false
+		elif not _controller_mode.is_empty():
 			var mres: Dictionary = _main.set_controller(_controller_mode)
 			if not bool(mres.get("ok", false)):
 				printerr("ERROR: set_controller(%s) failed: %s" % [_controller_mode, str(mres.get("error", ""))])

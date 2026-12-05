@@ -34,6 +34,7 @@ const DRAWER_TABS: Array[Dictionary] = [
 const CONTROLLER_DEFS: Array[Dictionary] = [
 	{"id": "classical", "label": "Classical Planner"},
 	{"id": "sensed_recovery", "label": "Sensed Recovery (ToF + Cam)"},
+	{"id": "rl_single_plush_policy", "label": "RL CEM (Single Plush 3D-Safe, Synthetic)"},
 	{"id": "rl_v2_policy", "label": "RL v2 (Trained on v10 CCW gate)"},
 	{"id": "rl_v3_primary_policy", "label": "RL v3 (Trained on world-ccw-line-sq-adv-align)"},
 	{"id": "custom_rl_policy", "label": "Custom rl-policy/1"},
@@ -2360,7 +2361,7 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 		return
 	var loaded := bool(diag.get("custom_policy_loaded", false))
 	if not loaded:
-		_lbl_custom_policy_meta.text = "Custom RL: none loaded (rl_v2 & rl_v3_primary built in)"
+		_lbl_custom_policy_meta.text = "Custom RL: none loaded (rl_single_plush 3D-safe CEM, rl_v2 & rl_v3_primary built in)"
 		_lbl_custom_policy_meta.add_theme_color_override("font_color", COL_MUTED)
 	else:
 		var meta: Dictionary = diag.get("custom_policy_meta", {})

@@ -26,7 +26,7 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
-ARENA_SIM_ROOT = SCRIPT_DIR.parent
+ARENA_SIM_ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_CATALOG_PATH = ARENA_SIM_ROOT / "project" / "data" / "arena-catalog.json"
 
 ROBOT_CONFIG_SCHEMA = "robot-config/1"
@@ -95,6 +95,11 @@ PHASE_ORDER: tuple[str, ...] = (
     "STOPPED",
 )
 QUADRANT_ORDER: tuple[str, ...] = ("low_west", "low_east", "high_west", "high_east")
+VALID_OBSTACLE_PRESETS: tuple[str, ...] = ("world_default", "single_plush", "guide_4pack")
+OBSTACLE_PRESET_SHAPES: dict[str, tuple[float, float]] = {
+    "single_plush": (5.0, 4.2),
+    "guide_4pack": (8.55, 8.2),
+}
 
 CHASSIS_PRESETS: dict[str, dict[str, Any]] = {
     "square_10in": {
@@ -1158,9 +1163,11 @@ class WorldInstance:
         gates: dict[str, Any],
         seed: int,
         master_seed: int,
+        obstacle_preset: str = "world_default",
     ) -> None:
         world_spec = catalog["worlds"][world_id]
         field = catalog["field"]["features"]
+        self.obstacle_preset: str = obstacle_preset
         self.direction: str = str(world_spec.get("direction", "ccw"))
         self.lane_rule: str = str(world_spec.get("lane_rule", "advisory"))
         self.reading: str = str(world_spec.get("reading", "offsets"))
@@ -1239,8 +1246,11 @@ class WorldInstance:
         self.gyro_bias = self.dr_rng.gauss(0.0, GYRO_BIAS_SD_RAD_S)
 
         shape = world_spec.get("shape", {})
-        obs_len = float(shape.get("length_in", 8.55))
-        obs_wid = float(shape.get("width_in", 8.2))
+        if obstacle_preset in OBSTACLE_PRESET_SHAPES:
+            obs_len, obs_wid = OBSTACLE_PRESET_SHAPES[obstacle_preset]
+        else:
+            obs_len = float(shape.get("length_in", 8.55))
+            obs_wid = float(shape.get("width_in", 8.2))
         empty_q = QUADRANT_ORDER[layout_rng.randint(0, len(QUADRANT_ORDER) - 1)]
 
         self.obstacles: list[dict[str, Any]] = []
@@ -1468,6 +1478,42 @@ def _circle_poly_overlaps(
     return False
 
 
+def _hits_barriers(
+    px: float,
+    py: float,
+    pth: float,
+    is_round: bool,
+    half_l: float,
+    half_w: float,
+    r_sq: float,
+    barriers: list[tuple[list[tuple[float, float]], tuple[float, float, float, float], list[tuple[float, float]]]],
+) -> bool:
+    if is_round:
+        for _b_poly, b_aabb, _b_axes in barriers:
+            if _circle_aabb_overlaps(px, py, r_sq, b_aabb):
+                return True
+        return False
+    ct = math.cos(pth)
+    st = math.sin(pth)
+    r_poly = [
+        (px + ct * half_l - st * half_w, py + st * half_l + ct * half_w),
+        (px - ct * half_l - st * half_w, py - st * half_l + ct * half_w),
+        (px - ct * half_l + st * half_w, py - st * half_l - ct * half_w),
+        (px + ct * half_l + st * half_w, py + st * half_l - ct * half_w),
+    ]
+    r_aabb = (
+        min(r_poly[0][0], r_poly[1][0], r_poly[2][0], r_poly[3][0]),
+        min(r_poly[0][1], r_poly[1][1], r_poly[2][1], r_poly[3][1]),
+        max(r_poly[0][0], r_poly[1][0], r_poly[2][0], r_poly[3][0]),
+        max(r_poly[0][1], r_poly[1][1], r_poly[2][1], r_poly[3][1]),
+    )
+    r_axes = [(ct, st), (-st, ct)]
+    for b_poly, b_aabb, b_axes in barriers:
+        if _sat_overlaps(r_poly, r_aabb, r_axes, b_poly, b_aabb, b_axes):
+            return True
+    return False
+
+
 def run_episode(
     weights: list[float],
     world_inst: WorldInstance,
@@ -1475,6 +1521,7 @@ def run_episode(
     *,
     max_steps: int = MAX_EPISODE_STEPS,
     noise_seed_offset: int = 0,
+    rigid_walls: bool = True,
 ) -> dict[str, float]:
     """Run one domain-randomized episode returning reward, score, progress, and stats."""
     rng = random.Random((noise_seed_offset * 1315423911 + int(world_inst.mu_scale * 1e6) + world_inst.assigned_box) & 0xFFFFFFFF)
@@ -1520,6 +1567,7 @@ def run_episode(
 
     total_reward = 0.0
     total_progress_in = 0.0
+    stall_steps = 0
     sub_dt = SIM_DT / PHYSICS_SUBSTEPS
     phase_idx_map = {name: idx for idx, name in enumerate(PHASE_ORDER)}
 
@@ -1616,20 +1664,29 @@ def run_episode(
 
         v_in_s = v_m_s * M_TO_IN
         w_rad_s = w_cur
-        odometry_in += math.hypot(x - prev_x, y - prev_y)
         t += SIM_DT
         contact_cooldown_s = max(0.0, contact_cooldown_s - SIM_DT)
 
-        # Fast contact checks (O(1) circle/AABB or 2-axis rect SAT)
+        # Fast contact checks (O(1) circle/AABB or 2-axis rect SAT) with rigid-wall slide/block
         lap_idx = min(laps, 2)
         new_contacts = 0
-        wall_hit = False
+        wall_hit = _hits_barriers(x, y, th, is_round, half_l, half_w, r_sq, barriers)
+        if wall_hit and rigid_walls:
+            if not _hits_barriers(x, prev_y, th, is_round, half_l, half_w, r_sq, barriers):
+                y = prev_y
+                v_in_s *= 0.65
+            elif not _hits_barriers(prev_x, y, th, is_round, half_l, half_w, r_sq, barriers):
+                x = prev_x
+                v_in_s *= 0.65
+            else:
+                x, y = prev_x, prev_y
+                v_in_s = 0.0
+
+        odometry_in += math.hypot(x - prev_x, y - prev_y)
+
         veh_hit = False
+        r_poly: list[tuple[float, float]] = []
         if is_round:
-            for _b_poly, b_aabb, _b_axes in barriers:
-                if _circle_aabb_overlaps(x, y, r_sq, b_aabb):
-                    wall_hit = True
-                    break
             for o_poly, o_aabb, _o_axes in obs_colliders:
                 if _circle_poly_overlaps(x, y, half_w, r_sq, o_poly, o_aabb):
                     veh_hit = True
@@ -1650,10 +1707,6 @@ def run_episode(
                 max(r_poly[0][1], r_poly[1][1], r_poly[2][1], r_poly[3][1]),
             )
             r_axes = [(ct, st), (-st, ct)]
-            for b_poly, b_aabb, b_axes in barriers:
-                if _sat_overlaps(r_poly, r_aabb, r_axes, b_poly, b_aabb, b_axes):
-                    wall_hit = True
-                    break
             for o_poly, o_aabb, o_axes in obs_colliders:
                 if _sat_overlaps(r_poly, r_aabb, r_axes, o_poly, o_aabb, o_axes):
                     veh_hit = True
@@ -1663,7 +1716,8 @@ def run_episode(
             if wall_contacts[lap_idx] == 0:
                 new_contacts += 1
             wall_contacts[lap_idx] += 1
-            v_in_s *= 0.85
+            if not rigid_walls:
+                v_in_s *= 0.85
 
         if veh_hit:
             if vehicle_contacts[lap_idx] == 0:
@@ -1687,6 +1741,15 @@ def run_episode(
             route_done = True
         progress = max(0.0, route.s[route_idx] - old_s)
         total_progress_in += progress
+        if phase == "EXCHANGE":
+            stall_steps = 0
+        elif progress > 0.03:
+            stall_steps = 0
+        else:
+            stall_steps += 1
+            if rigid_walls and stall_steps >= 100:
+                total_reward -= 2.0
+                break
 
         # Supervisor state transitions
         mission_pts = 0.0
@@ -1747,25 +1810,29 @@ def run_episode(
             l_dist = max(1.0, math.hypot(lx, ly))
             front_align = lx / l_dist
             rev_pen = 0.04 * max(0.0, -v_cmd)
-            fwd_align_bonus = 0.03 * max(0.0, v_cmd) * front_align
-            idle_pen = 0.02 if abs(v_in_s) < 1.0 else 0.0
+            fwd_align_bonus = 0.04 * max(0.0, v_cmd) * front_align
+            heading_pen = 0.03 * abs(math.atan2(ly, lx)) / math.pi
+            idle_pen = 0.025 if abs(v_in_s) < 1.0 else 0.0
         else:
             rev_pen = 0.0
             fwd_align_bonus = 0.0
+            heading_pen = 0.0
             idle_pen = 0.0
 
-        overlap_pen = (0.04 if wall_hit else 0.0) + (0.03 if veh_hit else 0.0)
+        wall_pen = 0.06 if rigid_walls else 0.04
+        overlap_pen = (wall_pen if wall_hit else 0.0) + (0.03 if veh_hit else 0.0)
         line_pen = 0.25 if (world_inst.lane_rule == "enforced" and was_white) else 0.0
         step_reward = (
-            progress / 10.0
+            progress / 4.0
             - 0.002
             - idle_pen
+            - heading_pen
             - 0.4 * new_contacts
             - overlap_pen
             + fwd_align_bonus
             - rev_pen
             - line_pen
-            + mission_pts / 100.0
+            + mission_pts / 50.0
         )
         total_reward += step_reward
 
@@ -1800,28 +1867,47 @@ def train_cem(
     generations: int,
     population: int,
     master_seed: int,
+    obstacle_preset: str = "world_default",
+    max_steps: int = MAX_EPISODE_STEPS,
+    rigid_walls: bool = True,
+    train_seeds: tuple[int, ...] = TRAIN_SEEDS,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, float]]:
-    """Run deterministic domain-randomized CEM over TRAIN_SEEDS, then evaluate on EVAL_SEEDS."""
+    """Run deterministic domain-randomized CEM over train_seeds, then evaluate on EVAL_SEEDS."""
     gates = evaluate_robot_gates(robot_cfg)
     train_worlds = [
-        WorldInstance(catalog, world_id, robot_cfg, gates, seed=s, master_seed=master_seed)
-        for s in TRAIN_SEEDS
+        WorldInstance(catalog, world_id, robot_cfg, gates, seed=s, master_seed=master_seed, obstacle_preset=obstacle_preset)
+        for s in train_seeds
     ]
     eval_worlds = [
-        WorldInstance(catalog, world_id, robot_cfg, gates, seed=s, master_seed=master_seed)
+        WorldInstance(catalog, world_id, robot_cfg, gates, seed=s, master_seed=master_seed, obstacle_preset=obstacle_preset)
         for s in EVAL_SEEDS
     ]
 
+    # Zero-mean unbiased prior respecting differential-drive left/right symmetry:
+    # forward throttle explores even ego-frame features (v, lx, nearest_obs, cooldown, bias);
+    # yaw rate explores odd ego-frame tracking features (w, ly, heading_err).
+    v_primary_idxs = {4, 6, 15, 17, OBS_LEN}
+    w_primary_idxs = {5, 7, 8}
+    primary_weight_idxs = set(v_primary_idxs) | {OBS_LEN + 1 + k for k in w_primary_idxs}
+    nuisance_weight_idxs = [j for j in range(POLICY_WEIGHT_COUNT) if j not in primary_weight_idxs]
+
     def _fitness(w: list[float]) -> float:
-        return sum(
-            run_episode(w, wi, robot_cfg, noise_seed_offset=master_seed + idx)["reward"]
+        ep_sum = sum(
+            run_episode(
+                w, wi, robot_cfg, max_steps=max_steps, noise_seed_offset=master_seed + idx, rigid_walls=rigid_walls
+            )["reward"]
             for idx, wi in enumerate(train_worlds)
         )
+        reg = 0.25 * len(train_worlds) * sum(w[j] * w[j] for j in nuisance_weight_idxs)
+        return ep_sum - reg
 
     rng = random.Random(master_seed)
     n = POLICY_WEIGHT_COUNT
     mean = [0.0] * n
-    std = [INIT_STD] * n
+    std = [
+        0.90 if j in primary_weight_idxs else 0.03
+        for j in range(n)
+    ]
     best_weights = list(mean)
     best_fitness = _fitness(mean)
     curve: list[dict[str, float]] = []
@@ -1854,7 +1940,9 @@ def train_cem(
 
     final_weights = [round(w, 6) for w in best_weights]
     eval_runs = [
-        run_episode(final_weights, wi, robot_cfg, noise_seed_offset=master_seed + 1000 + idx)
+        run_episode(
+            final_weights, wi, robot_cfg, max_steps=max_steps, noise_seed_offset=master_seed + 1000 + idx, rigid_walls=rigid_walls
+        )
         for idx, wi in enumerate(eval_worlds)
     ]
     m = len(eval_runs)
@@ -2180,8 +2268,20 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--config", required=True, help="Path to input robot-config/1 JSON file.")
     parser.add_argument("--out", required=True, help="Path to output rl-policy/1 JSON file.")
     parser.add_argument("--world", default=None, help="Target world_id (default: catalog default world).")
+    parser.add_argument(
+        "--obstacle-preset",
+        default="world_default",
+        help="Obstacle footprint preset: world_default, single_plush (5.0x4.2 in est.), or guide_4pack (8.55x8.2 in).",
+    )
     parser.add_argument("--generations", type=int, default=GENERATIONS_DEFAULT, help="Number of CEM generations.")
     parser.add_argument("--population", type=int, default=POPULATION_DEFAULT, help="CEM candidate population size.")
+    parser.add_argument("--max-steps", type=int, default=MAX_EPISODE_STEPS, help="Max 20 Hz simulation steps per episode.")
+    parser.add_argument(
+        "--train-seeds",
+        default=None,
+        help="Optional comma-separated training seeds disjoint from EVAL_SEEDS (100..103), e.g. 0,1,2,3,4,5,6,7.",
+    )
+    parser.add_argument("--no-rigid-walls", action="store_true", help="Disable rigid-wall blocking during rollouts (legacy 2D slide).")
     parser.add_argument("--seed", type=int, default=DEFAULT_MASTER_SEED, help="Deterministic master training seed.")
     parser.add_argument("--emit-mjcf", default=None, help="Optional output path for parametric MuJoCo 4.1.0 XML.")
     parser.add_argument("--catalog", default=str(DEFAULT_CATALOG_PATH), help="Optional path to arena-catalog.json.")
@@ -2195,6 +2295,32 @@ def main(argv: list[str] | None = None) -> int:
             raise ValidationError(f"--generations must be > 0 (got {args.generations})")
         if args.population <= 0:
             raise ValidationError(f"--population must be > 0 (got {args.population})")
+        if args.max_steps <= 0:
+            raise ValidationError(f"--max-steps must be > 0 (got {args.max_steps})")
+        obstacle_preset = str(args.obstacle_preset).strip().lower()
+        if obstacle_preset not in VALID_OBSTACLE_PRESETS:
+            raise ValidationError(
+                f"Unknown --obstacle-preset {args.obstacle_preset!r}; available: {list(VALID_OBSTACLE_PRESETS)}"
+            )
+        rigid_walls = not bool(args.no_rigid_walls)
+        train_seeds = TRAIN_SEEDS
+        if args.train_seeds is not None:
+            parsed_seeds: list[int] = []
+            for tok in str(args.train_seeds).split(","):
+                tok = tok.strip()
+                if not tok:
+                    continue
+                try:
+                    sv = int(tok)
+                except ValueError as exc:
+                    raise ValidationError(f"Invalid --train-seeds token {tok!r}") from exc
+                if sv in EVAL_SEEDS or (100 <= sv <= 119):
+                    raise ValidationError(f"Training seed {sv} overlaps reserved evaluation split 100..119")
+                if sv not in parsed_seeds:
+                    parsed_seeds.append(sv)
+            if not parsed_seeds:
+                raise ValidationError("--train-seeds must contain at least one integer seed")
+            train_seeds = tuple(parsed_seeds)
 
         catalog_path = pathlib.Path(args.catalog)
         catalog, catalog_sha256 = load_catalog(catalog_path)
@@ -2213,19 +2339,27 @@ def main(argv: list[str] | None = None) -> int:
             generations=args.generations,
             population=args.population,
             master_seed=args.seed,
+            obstacle_preset=obstacle_preset,
+            max_steps=args.max_steps,
+            rigid_walls=rigid_walls,
+            train_seeds=train_seeds,
         )
 
         mjcf_xml = build_parametric_mjcf(robot_cfg) if args.emit_mjcf else None
 
-        policy_id = f"custom_cem_{robot_cfg['chassis_id']}_{robot_cfg['motor_id']}_{robot_config_sha256[:8]}"
+        preset_tag = f"_{obstacle_preset}" if obstacle_preset != "world_default" else ""
+        policy_id = f"custom_cem_{robot_cfg['chassis_id']}_{robot_cfg['motor_id']}{preset_tag}_{robot_config_sha256[:8]}"
         policy_payload: dict[str, Any] = {
             "schema": RL_POLICY_SCHEMA,
             "policy_id": policy_id,
             "label": (
-                f"Modular CEM ({robot_cfg['chassis_id']}, {robot_cfg['motor_id']}, {robot_cfg['wheel_id']})"
+                f"Modular CEM ({robot_cfg['chassis_id']}, {robot_cfg['motor_id']}, {robot_cfg['wheel_id']}, {obstacle_preset})"
             ),
             "world_id": world_id,
             "training_world_id": world_id,
+            "obstacle_preset": obstacle_preset,
+            "rigid_walls": rigid_walls,
+            "max_steps": args.max_steps,
             "obs_len": OBS_LEN,
             "weight_count": POLICY_WEIGHT_COUNT,
             "weights": weights,
@@ -2234,7 +2368,7 @@ def main(argv: list[str] | None = None) -> int:
             "master_seed": args.seed,
             "generations": args.generations,
             "population": args.population,
-            "train_seeds": list(TRAIN_SEEDS),
+            "train_seeds": list(train_seeds),
             "eval_seeds": list(EVAL_SEEDS),
             "domain_randomization": {
                 "traction_mu_pct": TRACTION_MU_PCT,
@@ -2264,6 +2398,16 @@ def main(argv: list[str] | None = None) -> int:
                 ),
                 "training_method": "cross-entropy method (CEM)",
                 "sim_backend": "pure_python_stdlib_domain_randomized",
+                "obstacle_preset_note": (
+                    "single_plush (5.0 x 4.2 in) is estimated from the GM2 Appendix E photo and "
+                    "Melissa & Doug #9168 4-pack ASIN B00EX5K1GG (not caliper-measured)."
+                    if obstacle_preset == "single_plush"
+                    else (
+                        "guide_4pack (8.55 x 8.2 in) follows Arena Build Guide p. 11 literally."
+                        if obstacle_preset == "guide_4pack"
+                        else "world_default uses the ruleset world catalog obstacle dimensions."
+                    )
+                ),
             },
         }
         policy_text = json.dumps(policy_payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
