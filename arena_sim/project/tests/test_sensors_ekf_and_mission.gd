@@ -15,6 +15,7 @@ func run(t: TestHarness) -> void:
 	_test_exchange_live_align_timeout_and_tilt_abort(t)
 	_test_choose_arc_radius(t)
 	_test_exit_pit_avoids_displaced_plush_and_red_tire(t)
+	_test_to_pit_north_bypass_and_outer_fillet(t)
 
 
 func _assert_all_finite_array(t: TestHarness, arr: Array, label: String) -> void:
@@ -1328,3 +1329,99 @@ func _test_exit_pit_avoids_displaced_plush_and_red_tire(t: TestHarness) -> void:
 	t.assert_true(min_merge_x >= 33.25, "EXIT_PIT merge stays >= 33.25 in east of pit_divider x=28 (min=%.3f)" % min_merge_x)
 	t.assert_true(min_plush_dist >= 5.0, "EXIT_PIT merge clears displaced plush at (42.9, 28.6) by >= 5.0 in (min=%.3f)" % min_plush_dist)
 	t.assert_lt(r.pts[r.pts.size() - 1].distance_to(MissionController.GATE), 1e-4, "EXIT_PIT route terminates at GATE")
+
+
+func _test_to_pit_north_bypass_and_outer_fillet(t: TestHarness) -> void:
+	# 1. Outer-lane circular fillet when ry > rx stays continuous and climbs at x = 88.75
+	var fillet := MissionController._quarter_ellipse_pts(Vector2(80.0, 24.0), -0.5 * PI, 0.0, 8.75, 17.75)
+	t.assert_gt(fillet.size(), 10, "outer-lane fillet generates dense points")
+	t.assert_lt(fillet[0].distance_to(Vector2(80.0, 6.25)), 1.0, "outer-lane fillet begins continuously at (80.0, 6.25)")
+	t.assert_lt(fillet[fillet.size() - 1].distance_to(Vector2(88.75, 24.0)), 1e-4, "outer-lane fillet ends at east apex (88.75, 24.0)")
+	var max_step := 0.0
+	var min_x_above_15 := INF
+	for i in range(fillet.size()):
+		if i > 0:
+			max_step = maxf(max_step, fillet[i - 1].distance_to(fillet[i]))
+		if fillet[i].y >= 15.2:
+			min_x_above_15 = minf(min_x_above_15, fillet[i].x)
+	t.assert_lt(max_step, 1.0, "outer-lane fillet has smooth spacing (max=%.3f)" % max_step)
+	t.assert_true(min_x_above_15 >= 88.5, "outer-lane fillet climbs along x=88.75 above y=15.2 (min_x=%.3f)" % min_x_above_15)
+
+	# 2. TO_PIT routes via north doorway when displaced plush blocks south pit opening
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 117)
+	var cfg := RobotConfig.default_config(catalog)
+	if world == null or cfg == null:
+		return
+	var layout := ArenaLayoutModel.from_world(world)
+	var mc := MissionController.new()
+	mc.reset(world, cfg, layout, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc._phase = "TO_PIT"
+	mc._set_route_for_phase("TO_PIT")
+	var south_blocker := {
+		"id": "obs_high_west",
+		"kind": "plush_guide",
+		"cx_in": 32.2,
+		"cy_in": 5.1,
+		"yaw_rad": 0.0,
+		"length_in": 8.55,
+		"width_in": 8.2,
+	}
+	mc._rebuild_to_pit_route_for_live_obstacles("TO_PIT", Vector3(36.5, 24.0, -PI * 0.5), [south_blocker])
+	var r_north: MissionController.RoutePath = mc._routes["TO_PIT"]
+	var saw_north_door := false
+	var entered_south_door := false
+	for p in r_north.pts:
+		if p.x >= 20.0 and p.x <= 32.0 and p.y >= 35.0:
+			saw_north_door = true
+		if p.x >= 22.0 and p.x <= 36.0 and p.y <= 15.0:
+			entered_south_door = true
+	t.assert_true(saw_north_door, "TO_PIT takes north doorway when south pit opening is blocked")
+	t.assert_false(entered_south_door, "TO_PIT north bypass avoids blocked south pit opening")
+
+	# 3. Unblocked south opening keeps default south route
+	var mc_clear := MissionController.new()
+	mc_clear.reset(world, cfg, layout, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc_clear._phase = "TO_PIT"
+	mc_clear._set_route_for_phase("TO_PIT")
+	mc_clear._rebuild_to_pit_route_for_live_obstacles("TO_PIT", Vector3(36.5, 24.0, -PI * 0.5), layout.get_plush_obstacles())
+	var r_south: MissionController.RoutePath = mc_clear._routes["TO_PIT"]
+	var stayed_south := false
+	for p in r_south.pts:
+		if p.x >= 22.0 and p.x <= 36.0 and p.y <= 15.0:
+			stayed_south = true
+			break
+	t.assert_true(stayed_south, "TO_PIT keeps standard south route when south doorway is clear")
+
+	# 4. Human disc in north doorway prevents north bypass
+	var layout_h := ArenaLayoutModel.from_world(world)
+	layout_h.add_item({"id": "human_north", "kind": "human_disc", "cx_in": 28.0, "cy_in": 39.25, "radius_in": 5.0})
+	var mc_h := MissionController.new()
+	mc_h.reset(world, cfg, layout_h, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc_h._phase = "TO_PIT"
+	mc_h._set_route_for_phase("TO_PIT")
+	mc_h._rebuild_to_pit_route_for_live_obstacles("TO_PIT", Vector3(36.5, 24.0, -PI * 0.5), [south_blocker])
+	var r_h: MissionController.RoutePath = mc_h._routes["TO_PIT"]
+	var used_north_near_human := false
+	for p in r_h.pts:
+		if p.x >= 20.0 and p.x <= 32.0 and p.y >= 35.0:
+			used_north_near_human = true
+			break
+	t.assert_false(used_north_near_human, "TO_PIT never routes through north doorway when a human disc sits there")

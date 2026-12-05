@@ -219,6 +219,7 @@ var _lane_flip_ids: Dictionary = {}
 var _pit_stage: String = ""
 var _tipped_t: float = 0.0
 var _exit_pit_replanned: bool = false
+var _to_pit_replanned: bool = false
 
 var _sim_pose_in: Vector3 = Vector3(19.479, 39.0, 0.0)
 var _prev_pose_in: Vector3 = Vector3(19.479, 39.0, 0.0)
@@ -382,6 +383,7 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_pit_stage = ""
 	_tipped_t = 0.0
 	_exit_pit_replanned = false
+	_to_pit_replanned = false
 
 	_build_routes()
 
@@ -524,6 +526,11 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 			var exit_obs: Array = (raw_exit_obs as Array) if (raw_exit_obs is Array) else []
 			_rebuild_exit_pit_route_for_live_obstacles(cur_pose, exit_obs)
 			_exit_pit_replanned = true
+		elif (contact_aware_lanes or pit_align_entry) and (_phase in ["TO_PIT", "PARK"]) and not _to_pit_replanned:
+			var raw_pit_obs: Variant = state.get("plush_obstacles_live", plush_obstacles)
+			var pit_obs: Array = (raw_pit_obs as Array) if (raw_pit_obs is Array) else []
+			_rebuild_to_pit_route_for_live_obstacles(_phase, cur_pose, pit_obs)
+			_to_pit_replanned = true
 		if controller_mode == "sensed_recovery" and _phase == "LAP":
 			_maybe_replan_sensed(cur_pose)
 		var ctrl_pose := ekf_pose if controller_mode == "sensed_recovery" else cur_pose
@@ -1116,6 +1123,109 @@ func _rebuild_exit_pit_route_for_live_obstacles(pose_in: Vector3, live_obs: Arra
 		_route_done = false
 
 
+func _rebuild_to_pit_route_for_live_obstacles(phase_name: String, pose_in: Vector3, live_obs: Array) -> void:
+	if pose_in.x < 26.0:
+		return
+	var south_probes: Array[Vector2] = [
+		Vector2(35.5, 14.0),
+		Vector2(33.5, 11.0),
+		Vector2(28.0, 9.0),
+		Vector2(22.0, 9.0),
+		Vector2(16.6, 9.0),
+	]
+	var south_blocked := false
+	for obs_v in live_obs:
+		if not (obs_v is Dictionary):
+			continue
+		var poly := SensorSuite.obstacle_to_polygon(obs_v as Dictionary)
+		if poly.size() < 3:
+			continue
+		for sp in south_probes:
+			if SensorSuite.circle_polygon_distance(sp.x, sp.y, 0.0, poly) < 6.5:
+				south_blocked = true
+				break
+		if south_blocked:
+			break
+	if not south_blocked:
+		return
+
+	var north_door_probes: Array[Vector2] = [
+		Vector2(28.0, 39.25),
+		Vector2(24.0, 39.25),
+	]
+	for obs_v in live_obs:
+		if not (obs_v is Dictionary):
+			continue
+		var poly := SensorSuite.obstacle_to_polygon(obs_v as Dictionary)
+		if poly.size() < 3:
+			continue
+		for np in north_door_probes:
+			if SensorSuite.circle_polygon_distance(np.x, np.y, 0.0, poly) < 5.5:
+				return
+
+	var north_merge_probes: Array[Vector2] = [
+		Vector2(34.0, 36.5),
+		Vector2(35.8, 33.0),
+		Vector2(36.5, 29.0),
+	]
+	var north_merge_blocked := false
+	for obs_v in live_obs:
+		if not (obs_v is Dictionary):
+			continue
+		var poly := SensorSuite.obstacle_to_polygon(obs_v as Dictionary)
+		if poly.size() < 3:
+			continue
+		for mp in north_merge_probes:
+			if SensorSuite.circle_polygon_distance(mp.x, mp.y, 0.0, poly) < 6.5:
+				north_merge_blocked = true
+				break
+		if north_merge_blocked:
+			break
+
+	var entry_pts: Array = [
+		GATE,
+		Vector2(36.5, 29.0),
+		Vector2(35.8, 33.0),
+		Vector2(34.0, 36.5),
+		Vector2(31.0, 39.25),
+		Vector2(24.0, 39.25),
+		Vector2(PIT_LANE_X, 39.25),
+	]
+	if north_merge_blocked:
+		entry_pts = [
+			GATE,
+			Vector2(33.3, 25.5),
+			Vector2(33.3, 36.5),
+			Vector2(30.5, 39.25),
+			Vector2(24.0, 39.25),
+			Vector2(PIT_LANE_X, 39.25),
+		]
+
+	if _layout != null:
+		for h in _layout.get_human_discs():
+			var hc := Vector2(float(h.get("cx_in", 0.0)), float(h.get("cy_in", 0.0)))
+			var hr := float(h.get("radius_in", 5.0)) + 5.5
+			for ep in entry_pts:
+				if (ep as Vector2).distance_to(hc) < hr:
+					return
+
+	var cg := _pit_corner_and_goal()
+	var c_pt: Vector2 = cg[0]
+	var g_pt: Vector2 = cg[1]
+	var waypoints: Array = entry_pts.duplicate()
+	if absf(c_pt.y - 39.25) > 0.2:
+		waypoints.append(c_pt)
+	waypoints.append(g_pt)
+
+	var north_pts := PackedVector2Array([GATE])
+	north_pts.append_array(_polyline(waypoints))
+	var new_r := RoutePath.new(north_pts)
+	_routes[phase_name] = new_r
+	if _route_name == phase_name:
+		_route_index = new_r.nearest(pose_in.x, pose_in.y, 0, new_r.pts.size())
+		_route_done = false
+
+
 func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: float) -> Array:
 	if obs_list.is_empty():
 		return []
@@ -1385,6 +1495,21 @@ static func _arc_pts_r(center: Vector2, a0: float, a1: float, radius: float) -> 
 
 
 static func _quarter_ellipse_pts(center: Vector2, a0: float, a1: float, rx: float, ry: float) -> PackedVector2Array:
+	if ry > rx + 1e-4:
+		var dy := ry - rx
+		var y_sign := 1.0 if (sin(a0) + sin(a1)) >= 0.0 else -1.0
+		var x_sign := 1.0 if (cos(a0) + cos(a1)) >= 0.0 else -1.0
+		var arc_center := Vector2(center.x, center.y + y_sign * dy)
+		var apex := Vector2(center.x + x_sign * rx, center.y)
+		var join := Vector2(center.x + x_sign * rx, center.y + y_sign * dy)
+		var out_f := PackedVector2Array()
+		if absf(sin(a0)) < 0.5:
+			out_f.append_array(_line_pts(apex, join))
+			out_f.append_array(_arc_pts_r(arc_center, a0, a1, rx))
+		else:
+			out_f.append_array(_arc_pts_r(arc_center, a0, a1, rx))
+			out_f.append_array(_line_pts(join, apex))
+		return out_f
 	var r_eff := maxf(rx, ry)
 	var n := maxi(2, int(absf(a1 - a0) * r_eff / ROUTE_STEP))
 	var out := PackedVector2Array()
@@ -1464,6 +1589,8 @@ func _set_route_for_phase(p: String) -> void:
 				_pit_stage = ""
 			if p == "EXIT_PIT":
 				_exit_pit_replanned = false
+			elif p in ["TO_PIT", "PARK"]:
+				_to_pit_replanned = false
 	else:
 		_pit_stage = ""
 
@@ -2149,6 +2276,10 @@ func _update_stall_watchdog(state: Dictionary, pose_in: Vector3, cmd: Dictionary
 			var raw_exit_live: Variant = state["plush_obstacles_live"]
 			var exit_live: Array = (raw_exit_live as Array) if (raw_exit_live is Array) else []
 			_rebuild_exit_pit_route_for_live_obstacles(pose_in, exit_live)
+		elif (_phase in ["TO_PIT", "PARK"]) and (contact_aware_lanes or pit_align_entry) and state.has("plush_obstacles_live"):
+			var raw_pit_live: Variant = state["plush_obstacles_live"]
+			var pit_live: Array = (raw_pit_live as Array) if (raw_pit_live is Array) else []
+			_rebuild_to_pit_route_for_live_obstacles(_phase, pose_in, pit_live)
 
 
 func _exchange_subphase_command(state: Dictionary, pose_in: Vector3) -> Dictionary:
