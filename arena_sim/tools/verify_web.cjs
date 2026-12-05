@@ -1035,6 +1035,67 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass 3: custom_rl_policy stepTicks(60) failed: ${JSON.stringify(stepCustomRl && stepCustomRl.pose_in)}`
     );
 
+    // 7b. Built-in 3D-safe rl_single_plush_policy, driven_trail toggle, speed step, and CW world switch in live WASM
+    const singleRlRes = await page.evaluate(() => {
+      window.__ARENA_SIM__.setObstaclePreset('single_plush');
+      const cr = window.__ARENA_SIM__.setController('rl_single_plush_policy');
+      const st = window.__ARENA_SIM__.stepTicks(90);
+      return { cr, st };
+    });
+    assert(
+      singleRlRes &&
+        singleRlRes.cr &&
+        singleRlRes.cr.ok === true &&
+        singleRlRes.st &&
+        singleRlRes.st.controller_mode === 'rl_single_plush_policy' &&
+        Number(singleRlRes.st.sim_ticks) === 90 &&
+        Number(singleRlRes.st.driven_trail_points) > 0 &&
+        singleRlRes.st.pose_in.every((n) => typeof n === 'number' && Number.isFinite(n)) &&
+        singleRlRes.st.events &&
+        typeof singleRlRes.st.events === 'object',
+      `Pass 3: rl_single_plush_policy live WASM step failed: ${JSON.stringify({
+        cr: singleRlRes && singleRlRes.cr,
+        mode: singleRlRes && singleRlRes.st && singleRlRes.st.controller_mode,
+        trail: singleRlRes && singleRlRes.st && singleRlRes.st.driven_trail_points,
+      })}`
+    );
+
+    const speedAndCw = await page.evaluate(() => {
+      const ovOff = window.__ARENA_SIM__.setOverlayFlags({ driven_trail: false });
+      const ovOn = window.__ARENA_SIM__.setOverlayFlags({ driven_trail: true });
+      const sp4 = window.__ARENA_SIM__.setSimSpeed(4.0);
+      const sp1 = window.__ARENA_SIM__.setSimSpeed(1.0);
+      const cw = window.__ARENA_SIM__.setWorld('world-cw-line-sq-adv-align', 102);
+      const cwDiag = window.__ARENA_SIM__.getDiagnostics();
+      const ccw = window.__ARENA_SIM__.setWorld('world-ccw-line-sq-adv-align', 100);
+      window.__ARENA_SIM__.setController('classical');
+      return { ovOff, ovOn, sp4, sp1, cw, cwDiag, ccw };
+    });
+    assert(
+      speedAndCw &&
+        speedAndCw.ovOff &&
+        speedAndCw.ovOff.overlay_flags &&
+        speedAndCw.ovOff.overlay_flags.driven_trail === false &&
+        speedAndCw.ovOn &&
+        speedAndCw.ovOn.overlay_flags &&
+        speedAndCw.ovOn.overlay_flags.driven_trail === true &&
+        speedAndCw.sp4 &&
+        Math.abs(Number(speedAndCw.sp4.sim_speed) - 4.0) < 0.01 &&
+        speedAndCw.sp1 &&
+        Math.abs(Number(speedAndCw.sp1.sim_speed) - 1.0) < 0.01 &&
+        speedAndCw.cw &&
+        speedAndCw.cw.ok === true &&
+        speedAndCw.cwDiag &&
+        speedAndCw.cwDiag.world_id === 'world-cw-line-sq-adv-align' &&
+        Number(speedAndCw.cwDiag.seed) === 102 &&
+        speedAndCw.ccw &&
+        speedAndCw.ccw.ok === true,
+      `Pass 3: driven_trail/speed/CW WASM integration check failed: ${JSON.stringify({
+        sp4: speedAndCw && speedAndCw.sp4,
+        cwWorld: speedAndCw && speedAndCw.cwDiag && speedAndCw.cwDiag.world_id,
+      })}`
+    );
+
     // 8. Lazy real @mujoco/mujoco@4.1.0 WASM Web Worker across ALL 3 benches
     const preBenchWorker = await page.evaluate(() => ({
       bridgeStarted: Boolean(window.__ARENA_SIM_MUJOCO__ && window.__ARENA_SIM_MUJOCO__.workerStarted),

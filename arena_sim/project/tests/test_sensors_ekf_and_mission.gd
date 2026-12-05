@@ -436,6 +436,8 @@ func _test_mission_controller_modes_observation_scoring_and_safety(t: TestHarnes
 	var cls_score: Dictionary = last_cls.get("score_breakdown", {})
 	t.assert_eq(int(cls_score.get("red_drop_pts", 0)), 25, "physical classical exchange awards +25 red drop")
 	t.assert_eq(int(cls_score.get("blue_pickup_pts", 0)), 40, "physical classical exchange awards +40 blue pickup")
+	t.assert_true(cls_score.has("park_overlap_frac"), "compute_score includes park_overlap_frac")
+	t.assert_gt(float(cls_score.get("park_overlap_frac", 0.0)), 0.75, "classical parked finish achieves >75% GM2 V3.1 pit-box overlap")
 
 	# Headless single-counted contacts & immediate human_abort upon moving onto disc
 	var layout_single_contact := ArenaLayoutModel.from_world(world)
@@ -538,6 +540,7 @@ func _test_mission_controller_modes_observation_scoring_and_safety(t: TestHarnes
 		"laps": 3,
 		"finish_s": 164.5,
 		"parked": true,
+		"park_overlap_frac": 0.94,
 		"physical_exchange": true,
 		"red_drop_location": "assigned_box",
 		"blue_source_location": "assigned_box",
@@ -548,6 +551,7 @@ func _test_mission_controller_modes_observation_scoring_and_safety(t: TestHarnes
 	})
 	t.assert_eq(int(s_fast.get("speed_bonus_pts", -1)), 30, "164.5 s < 165.0 s awards +30 speed bonus")
 	t.assert_eq(int(s_fast.get("total_pts", 0)), 390, "perfect 164.5 s run reaches 390 max robot pts")
+	t.assert_near(float(s_fast.get("park_overlap_frac", 0.0)), 0.94, 1e-5, "evaluate_gm2_v3_score exposes park_overlap_frac")
 
 	var s_slow := MissionController.evaluate_gm2_v3_score({
 		"green_start": true,

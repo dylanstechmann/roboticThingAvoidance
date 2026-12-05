@@ -22,8 +22,8 @@
 | Top Pit-Wall Presets | One-tap workflows: **Run Match**, **Swap Parts**, **Exploded**, **Soft Bench**, **Edit Arena**, **Drive** |
 | `W` / `A` / `S` / `D` or Arrows | Drive & steer in **Manual Teleop** (`Drive` preset), or walk in **Walk** camera |
 | `Q` / `E`, `F`, `Space` | Raise/lower fork lift (`Q`/`E`), toggle `54 mm` retention gate (`F`), brake / E-stop (`Space`) |
-| `B`, `[` / `]` / `R`, `Delete` | Toggle **Build Mode** (`B`); inside Build Mode rotate selected item `±15°` (`[` / `]` / `R`) or delete (`Delete`); outside Build Mode press `R` to reset the match |
-| `P` | Pause / Resume physics while keeping Orbit/Walk camera inspection responsive (`1x`) |
+| `B`, `[` / `]` / `R`, `Delete` | Toggle **Build Mode** (`B`); inside Build Mode rotate selected item `±15°` (`[` / `]` / `R`) or delete (`Delete`); outside Build Mode step eval seeds (`[` / `]`) or reset the match (`R`) |
+| `P`, `+` / `-`, Top `1x` Chip | Pause / Resume physics (`P`, Orbit/Walk stay responsive at `1x`), step sim speed (`+`/`-`), or tap the top Pit-Wall speed chip (`1x → 2x → 4x → 8x → 0.5x`) |
 | Mobile / iOS Touch HUD | Auto-enabled on touch devices and iOS Safari (`Web_ST` WASM-SIMD) with non-overlapping D-pad + Lift/Gate/Cam/Pause action pad |
 
 ## Obstacle Scale Presets & 8 Ruleset Worlds
@@ -51,7 +51,7 @@ Additional live toggles in **World & Run**:
 - **Obstacle Scale:** `Single Plush Car (~5.0 × 4.2 in, GM2 photo est.)`, `Build Guide p.11 Literal (8.55 × 8.2 in, 4-pack box)`, or `World Catalog Default`.
 - **Center Divider & Outer Walls:** `cad_1x1` (`1.00 × 1.00 in`), `v3_1x2_on_edge_actual` (`0.75 × 1.50 in`), `v3_1x2_flat_actual` (`1.50 × 0.75 in`); `1.00 in` CAD nominal vs `0.75 in` actual `1×4` lumber outer walls.
 - **Controllers:** `Classical Planner`, `Sensed Recovery (ToF + Cam)` (4-state EKF + online `VehicleMap` with ToF ray-clearing & occlusion filtering), `RL CEM (Single Plush 3D-Safe, Synthetic)` (`res://data/rl_single_plush_cem.json`), legacy catalog policies (`rl_v2_policy`, `rl_v3_primary_policy`), `Custom rl-policy/1`, and `Manual Teleop`.
-- **Tire Exchange, Plush Physics, Seeds & Splits:** Physical Jolt exchange vs `8.0 s` Timed Parity; movable `0.20 kg` plush vs rigid blockers; `0..3` training seeds, `100..119` evaluation seeds with **Prev Seed** / **Next Seed** buttons (or `[` / `]` keys outside Build Mode), live lap-split timing (`L1`, `L2`, `Exch`, `L3`, `<165 s` bonus headroom), and a **Session Run Ledger** for side-by-side A/B comparisons across controllers, chassis, and seeds (also included in `arena-sim/telemetry/1` exports).
+- **Tire Exchange, Plush Physics, Seeds & Splits:** Physical Jolt exchange vs `8.0 s` Timed Parity; movable `0.20 kg` plush vs rigid blockers; `0..3` training seeds, `100..119` evaluation seeds with **Prev Seed** / **Next Seed** buttons (or `[` / `]` keys outside Build Mode), live GM2 V3.1 `>75%` pit-box overlap readout (`Park: +15 (XX%)`), live lap-split timing (`L1`, `L2`, `Exch`, `L3`, `<165 s` bonus headroom), and a **Session Run Ledger** for side-by-side A/B comparisons across controllers, chassis, and seeds (also included in `arena-sim/telemetry/1` exports).
 - **Visuals & Overlays:** `Tier-1 PBR` vs `Tier-0 Block` geometry toggle (`low`/`medium`/`high` LOD presets), dynamic CCW/CW track floor direction chevrons, ToF rays, camera cone, EKF ghost, planned path, **Driven Trail & contact pin markers** (emerald trail + amber wall-contact / coral plush-contact pins), clearance gaps, 10 in sizing box, and Jolt colliders.
 
 ## Modular Robot Configurator, Exploded Assembly & Pre-Build Checklist

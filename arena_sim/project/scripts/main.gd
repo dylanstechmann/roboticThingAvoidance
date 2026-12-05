@@ -65,6 +65,10 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     activeDrawer: "",
     mobileTouchVisible: false,
     provenanceNotice: "",
+    events: {},
+    runHistory: [],
+    drivenTrailPoints: 0,
+    contactPinCount: 0,
     softContactSlotReady: true,
     softContactState: {},
     _applyState: function(state) {
@@ -112,6 +116,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     setPaused: function(paused) { return this._call("setPaused", [paused]); },
     setSimSpeed: function(speed) { return this._call("setSimSpeed", [speed]); },
     resetMatch: function() { return this._call("resetMatch", []); },
+    clearRunHistory: function() { return this._call("clearRunHistory", []); },
     setActiveDrawer: function(drawerId) { return this._call("setActiveDrawer", [drawerId]); },
     setTouchControlsForced: function(forced) { return this._call("setTouchControlsForced", [forced]); },
     importRlPolicyJson: function(text) { return this._call("importRlPolicyJson", [text]); },
@@ -1394,6 +1399,24 @@ func _handle_hotkey(ke: InputEventKey) -> bool:
 		var nxt_s := 100 if (cur_sn < 100 or cur_sn >= 119) else (cur_sn + 1)
 		set_world(wid_n, nxt_s)
 		return true
+	elif (ke.keycode == KEY_EQUAL or ke.keycode == KEY_KP_ADD) and not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed:
+		var sp_up: Array[float] = [0.5, 1.0, 2.0, 4.0, 8.0]
+		var idx_u := 1
+		for i in range(sp_up.size()):
+			if absf(_sim_speed - sp_up[i]) < 0.05:
+				idx_u = i
+				break
+		set_sim_speed(sp_up[mini(idx_u + 1, sp_up.size() - 1)])
+		return true
+	elif (ke.keycode == KEY_MINUS or ke.keycode == KEY_KP_SUBTRACT) and not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed:
+		var sp_dn: Array[float] = [0.5, 1.0, 2.0, 4.0, 8.0]
+		var idx_d := 1
+		for i in range(sp_dn.size()):
+			if absf(_sim_speed - sp_dn[i]) < 0.05:
+				idx_d = i
+				break
+		set_sim_speed(sp_dn[maxi(idx_d - 1, 0)])
+		return true
 	return false
 
 
@@ -1611,6 +1634,10 @@ func _build_js_bridge_state() -> Dictionary:
 		"activeDrawer": str(d.get("active_drawer", "")),
 		"mobileTouchVisible": bool(d.get("mobile_touch_visible", false)),
 		"provenanceNotice": str(d.get("provenance_notice", PROVENANCE_NOTICE)),
+		"events": d.get("events", {}),
+		"runHistory": d.get("run_history", []),
+		"drivenTrailPoints": int(d.get("driven_trail_points", 0)),
+		"contactPinCount": int(d.get("contact_pin_count", 0)),
 		"softContactSlotReady": bool(d.get("soft_contact_slot_ready", false)),
 		"softContactState": _soft_contact_state_to_js(d.get("soft_contact_state", {})),
 	}
@@ -1717,6 +1744,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = set_sim_speed(_arg_float(args, 0, 1.0))
 		"resetMatch":
 			result = reset_match()
+		"clearRunHistory":
+			result = clear_run_history()
 		"setActiveDrawer":
 			result = set_active_drawer(_arg_str(args, 0, ""))
 		"setTouchControlsForced":

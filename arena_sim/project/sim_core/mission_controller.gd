@@ -177,6 +177,7 @@ var _green_start: bool = false
 var _early_start: bool = false
 var _entered: bool = false
 var _parked: bool = false
+var _park_overlap_frac: float = 0.0
 var _human_abort: bool = false
 var _stop_reason: String = ""
 
@@ -348,6 +349,7 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_early_start = false
 	_entered = false
 	_parked = false
+	_park_overlap_frac = 0.0
 	_human_abort = false
 	_stop_reason = ""
 
@@ -835,6 +837,7 @@ func compute_score() -> Dictionary:
 		"laps": _laps,
 		"finish_s": _finish_s,
 		"parked": _parked,
+		"park_overlap_frac": _park_overlap_frac,
 		"physical_exchange": physical_exchange,
 		"red_drop_location": _red_drop_location,
 		"blue_source_location": _blue_source_location,
@@ -945,6 +948,7 @@ static func evaluate_gm2_v3_score(params: Dictionary) -> Dictionary:
 		"finish_3_laps_pts": finish_pts,
 		"speed_bonus_pts": speed_bonus_pts,
 		"final_parking_pts": parking_pts,
+		"park_overlap_frac": clampf(float(params.get("park_overlap_frac", 0.0)), 0.0, 1.0),
 		"red_drop_pts": red_drop_pts,
 		"blue_pickup_pts": blue_pickup_pts,
 		"timed_exchange_pts": timed_exchange_pts,
@@ -2384,6 +2388,7 @@ func _update_supervisor_and_exchange(
 		var box := _world.get_pit_box(_resolved_box) if _world != null else {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0}
 		var robot_poly := _get_robot_footprint(pose_in)
 		var overlap := SensorSuite.overlap_fraction(robot_poly, box)
+		_park_overlap_frac = overlap
 		if pit_align_entry:
 			var cg_park := _pit_corner_and_goal()
 			var g_park: Vector2 = cg_park[1]

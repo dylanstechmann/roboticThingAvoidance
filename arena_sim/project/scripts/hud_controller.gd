@@ -176,6 +176,7 @@ var _top_action_flow: HFlowContainer = null
 var _top_bar_buttons: Array[Button] = []
 var _lbl_top_status: Label = null
 var _btn_top_pause: Button = null
+var _btn_top_speed: Button = null
 var _btn_top_drawer_toggle: Button = null
 var _lbl_gate_10in_top: Label = null
 var _lbl_gate_gap_top: Label = null
@@ -811,6 +812,20 @@ func _build_top_bar() -> void:
 	)
 	_top_action_flow.add_child(_btn_top_pause)
 	_top_bar_buttons.append(_btn_top_pause)
+
+	_btn_top_speed = _make_chip_button("1x", "TopSpeedButton", COL_BORDER, false)
+	_btn_top_speed.pressed.connect(func() -> void:
+		var cycle: Array[float] = [1.0, 2.0, 4.0, 8.0, 0.5]
+		var cur_s := float(_last_diag.get("sim_speed", 1.0))
+		var cur_idx := 0
+		for i in range(cycle.size()):
+			if absf(cur_s - cycle[i]) < 0.05:
+				cur_idx = i
+				break
+		_call_main("set_sim_speed", [cycle[(cur_idx + 1) % cycle.size()]])
+	)
+	_top_action_flow.add_child(_btn_top_speed)
+	_top_bar_buttons.append(_btn_top_speed)
 
 	var reset_btn := _make_chip_button("Reset", "TopResetButton", COL_BORDER, false)
 	reset_btn.pressed.connect(func() -> void: _call_main("reset_match", []))
@@ -1710,7 +1725,7 @@ func _build_bottom_strip() -> void:
 	_bottom_prov_lbl.clip_text = true
 	hb.add_child(_bottom_prov_lbl)
 
-	_bottom_keys_lbl = _make_label("1-4 Cam | WASD Drive/Walk | Q/E Lift | F Gate | B Build | [/] Seed | R Reset | P Pause", COL_CYAN, 11)
+	_bottom_keys_lbl = _make_label("1-4 Cam | WASD Drive/Walk | Q/E Lift | F Gate | B Build | [/] Seed | +/- Speed | R Reset | P Pause", COL_CYAN, 11)
 	hb.add_child(_bottom_keys_lbl)
 
 
@@ -1902,6 +1917,11 @@ func _refresh_top_bar(diag: Dictionary) -> void:
 		var paused := bool(diag.get("paused", false))
 		_btn_top_pause.text = "Resume" if paused else "Pause"
 		_style_chip_button(_btn_top_pause, COL_RED if paused else COL_AMBER, paused)
+	if _btn_top_speed != null:
+		var top_spd := float(diag.get("sim_speed", 1.0))
+		_btn_top_speed.text = ("%.1fx" % top_spd) if top_spd < 1.0 else ("%dx" % int(roundf(top_spd)))
+		var boosted := not is_equal_approx(top_spd, 1.0)
+		_style_chip_button(_btn_top_speed, COL_CYAN if boosted else COL_BORDER, boosted)
 
 	var gates: Dictionary = diag.get("gates", {})
 	var box_pass := bool(gates.get("sizing_box_pass", true))
@@ -2008,10 +2028,16 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 		if evs.has("lap_3"):
 			var l3_t := float(evs["lap_3"])
 			bonus_str = ("LOCKED (%.1fs)" % l3_t) if int(sc.get("speed_bonus_pts", 0)) > 0 else ("MISSED (%.1fs)" % l3_t)
+		var park_ov := float(sc.get("park_overlap_frac", 0.0))
+		var park_str := (
+			"+%d (%d%%)" % [int(sc.get("final_parking_pts", 0)), int(roundf(park_ov * 100.0))]
+			if park_ov > 0.005
+			else "+%d" % int(sc.get("final_parking_pts", 0))
+		)
 		_lbl_score_breakdown.text = (
 			"Total: %d / 390 pts (Box #%d) | Laps: %d/3 | Phase: %s (%s)\n"
 			+ "Mode: %s | Obstacles: %s\n"
-			+ "Start: %+d | Entry: +%d | Finish: +%d | Speed(<165s): +%d | Park: +%d\n"
+			+ "Start: %+d | Entry: +%d | Finish: +%d | Speed(<165s): +%d | Park: %s\n"
 			+ "%s | Flag: +%d\n"
 			+ "Wall Clean: +%d %s | Veh Clean: +%d %s | Line Viol: %d\n"
 			+ "Splits: L1 %s | L2 %s | Exch %s | L3 %s | <165s: %s"
@@ -2027,7 +2053,7 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 			int(sc.get("course_entry_pts", 0)),
 			int(sc.get("finish_3_laps_pts", 0)),
 			int(sc.get("speed_bonus_pts", 0)),
-			int(sc.get("final_parking_pts", 0)),
+			park_str,
 			exch_line,
 			int(sc.get("final_lap_flag_pts", 0)),
 			int(sc.get("wall_clean_pts", 0)),

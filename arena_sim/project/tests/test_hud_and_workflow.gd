@@ -232,8 +232,11 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 		d_splits["events"] = {"lap_1": 16.2, "lap_2": 32.8, "exchange_done": 48.1, "lap_3": 61.2}
 		var sc_copy: Dictionary = (d_splits.get("score_breakdown", {}) as Dictionary).duplicate(true)
 		sc_copy["speed_bonus_pts"] = 30
+		sc_copy["final_parking_pts"] = 15
+		sc_copy["park_overlap_frac"] = 0.92
 		d_splits["score_breakdown"] = sc_copy
 		hud.refresh_from_diagnostics(d_splits)
+		t.assert_contains(lbl_sc_init.text, "Park: +15 (92%)", "ScoreBreakdownLabel renders GM2 V3.1 pit-box overlap percentage")
 		t.assert_contains(lbl_sc_init.text, "Splits: L1 16.2s | L2 32.8s | Exch 48.1s | L3 61.2s | <165s: LOCKED (61.2s)", "ScoreBreakdownLabel renders completed lap splits and LOCKED speed bonus")
 
 	var run_rl_btn := hud.find_child("RunSinglePlushRlBtn", true, false) as Button
@@ -299,6 +302,32 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 		t.assert_true(telem_j is Dictionary and (telem_j as Dictionary).has("session_run_history"), "telemetry export includes session_run_history")
 		clr_hist.pressed.emit()
 		t.assert_eq((main.get_diagnostics().get("run_history", []) as Array).size(), 0, "ClearLedgerBtn clears Session Run Ledger")
+
+	# Wave 19 UX: TopSpeedButton quick cycle (1x -> 2x -> 4x -> 8x -> 0.5x -> 1x) & +/- speed hotkeys
+	var spd_btn := hud.find_child("TopSpeedButton", true, false) as Button
+	t.assert_not_null(spd_btn, "TopSpeedButton present in top Pit-Wall bar")
+	if spd_btn != null:
+		main.set_sim_speed(1.0)
+		hud.refresh_from_diagnostics(main.get_diagnostics())
+		t.assert_eq(spd_btn.text, "1x", "TopSpeedButton displays 1x initially")
+		var expected_cycle := [[2.0, "2x"], [4.0, "4x"], [8.0, "8x"], [0.5, "0.5x"], [1.0, "1x"]]
+		for step_pair in expected_cycle:
+			spd_btn.pressed.emit()
+			hud.refresh_from_diagnostics(main.get_diagnostics())
+			t.assert_near(float(main.get_diagnostics().get("sim_speed", 0.0)), float(step_pair[0]), 1e-4, "TopSpeedButton cycles to %s" % str(step_pair[1]))
+			t.assert_eq(spd_btn.text, str(step_pair[1]), "TopSpeedButton label updates to %s" % str(step_pair[1]))
+	var plus_ev := InputEventKey.new()
+	plus_ev.keycode = KEY_EQUAL
+	plus_ev.pressed = true
+	t.assert_true(bool(main._handle_hotkey(plus_ev)), "KEY_EQUAL handled outside Build Mode")
+	t.assert_near(float(main.get_diagnostics().get("sim_speed", 0.0)), 2.0, 1e-4, "KEY_EQUAL steps sim_speed 1.0 -> 2.0")
+	var minus_ev := InputEventKey.new()
+	minus_ev.keycode = KEY_MINUS
+	minus_ev.pressed = true
+	t.assert_true(bool(main._handle_hotkey(minus_ev)), "KEY_MINUS handled outside Build Mode")
+	t.assert_near(float(main.get_diagnostics().get("sim_speed", 0.0)), 1.0, 1e-4, "KEY_MINUS steps sim_speed 2.0 -> 1.0")
+	var b_clr: Variant = main.invoke_bridge_method("clearRunHistory", [])
+	t.assert_true(bool((b_clr as Dictionary).get("ok", false)), "bridge clearRunHistory succeeds")
 
 	t.tree.root.remove_child(inst)
 	inst.free()
@@ -724,6 +753,7 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 				"PresetBtn_edit_arena",
 				"PresetBtn_drive_manually",
 				"TopPauseButton",
+				"TopSpeedButton",
 				"TopResetButton",
 				"TopDrawerToggleButton",
 			]:
