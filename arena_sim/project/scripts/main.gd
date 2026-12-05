@@ -132,7 +132,9 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     },
     resetSoftContactBench: function() { return this._call("resetSoftContactBench", []); },
     setSoftContactBackend: function(mode) { return this._call("setSoftContactBackend", [mode]); },
-    setSoftContactSidecarUrl: function(url) { return this._call("setSoftContactSidecarUrl", [url]); }
+    setSoftContactSidecarUrl: function(url) { return this._call("setSoftContactSidecarUrl", [url]); },
+    applyUrlParams: function(paramsObj) { return this._call("applyUrlParams", [paramsObj || {}]); },
+    getShareQuery: function() { return this._call("getShareQuery", []); }
   };
 })();
 """
@@ -243,6 +245,7 @@ func _ready() -> void:
 
 	if OS.has_feature("web"):
 		_register_web_js_bridge()
+		_apply_browser_url_params()
 		_push_js_bridge_state()
 
 
@@ -456,6 +459,172 @@ func clear_run_history() -> Dictionary:
 	_run_history.clear()
 	_refresh_overlays_and_hud(true)
 	return {"ok": true, "run_history_count": 0}
+
+
+static func parse_query_string(query: String) -> Dictionary:
+	var out: Dictionary = {}
+	var cleaned := query.strip_edges()
+	if cleaned.begins_with("?") or cleaned.begins_with("#"):
+		cleaned = cleaned.substr(1)
+	if cleaned.is_empty():
+		return out
+	for part in cleaned.split("&", false):
+		var eq_idx := part.find("=")
+		var raw_k := part if eq_idx < 0 else part.substr(0, eq_idx)
+		var raw_v := "" if eq_idx < 0 else part.substr(eq_idx + 1)
+		var k := raw_k.replace("+", " ").uri_decode().strip_edges().to_lower()
+		var v := raw_v.replace("+", " ").uri_decode().strip_edges()
+		if not k.is_empty():
+			out[k] = v
+	return out
+
+
+func apply_url_params(params: Dictionary) -> Dictionary:
+	var applied: Array[String] = []
+	var ignored: Array[String] = []
+	if params.is_empty():
+		return {"ok": true, "applied": applied, "ignored": ignored}
+
+	# 1. World and/or eval seed
+	var has_world := params.has("world")
+	var has_seed := params.has("seed")
+	var target_world := _world.world_id if _world != null else "world-ccw-line-sq-adv-align"
+	var target_seed := _world.seed if _world != null else 100
+	var world_seed_changed := false
+	if has_world:
+		var req_w := str(params.get("world", "")).strip_edges()
+		if _catalog != null and _catalog.has_world(req_w):
+			target_world = req_w
+			world_seed_changed = true
+			applied.append("world=%s" % req_w)
+		else:
+			ignored.append("world")
+	if has_seed:
+		var raw_s := str(params.get("seed", "")).strip_edges()
+		if raw_s.is_valid_int():
+			var parsed_s := clampi(int(raw_s), 0, 999)
+			target_seed = parsed_s
+			world_seed_changed = true
+			applied.append("seed=%d" % parsed_s)
+		else:
+			ignored.append("seed")
+	if world_seed_changed:
+		set_world(target_world, target_seed)
+
+	# 2. Obstacle scale preset
+	var obs_key := "obs" if params.has("obs") else ("obstacle" if params.has("obstacle") else "")
+	if not obs_key.is_empty():
+		var req_obs := str(params.get(obs_key, "")).strip_edges().to_lower()
+		if req_obs in ["single_plush", "guide_4pack", "world_default"]:
+			set_obstacle_preset(req_obs)
+			applied.append("obs=%s" % req_obs)
+		else:
+			ignored.append(obs_key)
+
+	# 3. Quick build profile
+	if params.has("profile"):
+		var req_prof := str(params.get("profile", "")).strip_edges().to_lower()
+		match req_prof:
+			"baseline_190":
+				apply_robot_patch({"chassis_id": "square_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "fork_and_54mm_gate", "track_mm": 190.0})
+				applied.append("profile=baseline_190")
+			"mule_202":
+				apply_robot_patch({"chassis_id": "square_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "fork_and_54mm_gate", "track_mm": 202.0})
+				applied.append("profile=mule_202")
+			"round_scoop_202":
+				apply_robot_patch({"chassis_id": "round_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0})
+				applied.append("profile=round_scoop_202")
+			_:
+				ignored.append("profile")
+
+	# 4. Controller mode
+	var ctrl_key := "ctrl" if params.has("ctrl") else ("controller" if params.has("controller") else "")
+	if not ctrl_key.is_empty():
+		var req_ctrl := str(params.get(ctrl_key, "")).strip_edges().to_lower()
+		if req_ctrl in ["classical", "sensed_recovery", "rl_single_plush_policy", "rl_v2_policy", "rl_v3_primary_policy", "manual_teleop"]:
+			set_controller(req_ctrl)
+			applied.append("ctrl=%s" % req_ctrl)
+		else:
+			ignored.append(ctrl_key)
+
+	# 5. Top-level preset
+	if params.has("preset"):
+		var req_pre := str(params.get("preset", "")).strip_edges().to_lower()
+		if req_pre in ["run_match", "swap_parts", "exploded_assembly", "soft_contact_bench", "edit_arena", "drive_manually"]:
+			apply_preset(req_pre)
+			applied.append("preset=%s" % req_pre)
+		else:
+			ignored.append("preset")
+
+	# 6. Camera mode (applied after preset so ?preset=run_match&cam=onboard works cleanly)
+	var cam_key := "cam" if params.has("cam") else ("camera" if params.has("camera") else "")
+	if not cam_key.is_empty():
+		var req_cam := str(params.get(cam_key, "")).strip_edges().to_lower()
+		if req_cam in ["orbit", "chase", "onboard", "walk"]:
+			set_camera_mode(req_cam)
+			applied.append("cam=%s" % req_cam)
+		else:
+			ignored.append(cam_key)
+
+	# 7. Sim speed multiplier
+	if params.has("speed"):
+		var raw_sp := str(params.get("speed", "")).strip_edges()
+		if raw_sp.is_valid_float():
+			var sp_v := float(raw_sp)
+			if sp_v >= 0.25 and sp_v <= 8.0:
+				set_sim_speed(sp_v)
+				applied.append("speed=%s" % raw_sp)
+			else:
+				ignored.append("speed")
+		else:
+			ignored.append("speed")
+
+	# 8. Paused toggle
+	if params.has("paused"):
+		var raw_p := str(params.get("paused", "")).strip_edges().to_lower()
+		if raw_p in ["1", "true", "yes"]:
+			set_paused(true)
+			applied.append("paused=1")
+		elif raw_p in ["0", "false", "no"]:
+			set_paused(false)
+			applied.append("paused=0")
+		else:
+			ignored.append("paused")
+
+	return {"ok": true, "applied": applied, "ignored": ignored}
+
+
+func build_share_query() -> String:
+	var parts: Array[String] = []
+	var wid := _world.world_id if _world != null else "world-ccw-line-sq-adv-align"
+	var sd := _world.seed if _world != null else 100
+	var cam_m := camera_rig.get_mode() if camera_rig != null else "orbit"
+	parts.append("world=%s" % wid.uri_encode())
+	parts.append("seed=%d" % sd)
+	parts.append("obs=%s" % _obstacle_preset.uri_encode())
+	parts.append("ctrl=%s" % _controller_mode.uri_encode())
+	parts.append("cam=%s" % cam_m.uri_encode())
+	if _robot_cfg != null:
+		if _robot_cfg.chassis_id == "round_10in" and _robot_cfg.mechanism_id == "compliant_roller_scoop" and absf(_robot_cfg.track_mm - 202.0) < 0.2:
+			parts.append("profile=round_scoop_202")
+		elif _robot_cfg.chassis_id == "square_10in" and _robot_cfg.mechanism_id == "fork_and_54mm_gate" and absf(_robot_cfg.track_mm - 202.0) < 0.2:
+			parts.append("profile=mule_202")
+	if not is_equal_approx(_sim_speed, 1.0):
+		var sp_txt := ("%.1f" % _sim_speed) if _sim_speed < 1.0 else ("%d" % int(roundf(_sim_speed)))
+		parts.append("speed=%s" % sp_txt)
+	return "?" + "&".join(parts)
+
+
+func _apply_browser_url_params() -> void:
+	if not OS.has_feature("web"):
+		return
+	var raw_q: Variant = JavaScriptBridge.eval("window.location ? (window.location.search || '') : ''", true)
+	if raw_q is String:
+		var qs := str(raw_q).strip_edges()
+		if not qs.is_empty():
+			var parsed := parse_query_string(qs)
+			if not parsed.is_empty():
+				apply_url_params(parsed)
 
 
 func apply_preset(preset_id: String) -> Dictionary:
@@ -1808,6 +1977,14 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = set_soft_contact_backend(_arg_str(args, 0, "analytical_fallback"))
 		"setSoftContactSidecarUrl":
 			result = set_soft_contact_sidecar_url(_arg_str(args, 0, ""))
+		"applyUrlParams":
+			var u_dict: Variant = _parse_dict_arg(args[0] if args.size() > 0 else {})
+			if u_dict == null:
+				result = {"ok": false, "error": "URL params must be a JSON object or Dictionary"}
+			else:
+				result = apply_url_params(u_dict as Dictionary)
+		"getShareQuery":
+			result = build_share_query()
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}
 

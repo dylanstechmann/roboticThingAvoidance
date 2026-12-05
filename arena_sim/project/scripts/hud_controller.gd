@@ -1777,6 +1777,11 @@ func _build_save_rl_tab(parent: Control) -> void:
 	exp_telem.pressed.connect(_on_export_telemetry_pressed)
 	btn_row.add_child(exp_telem)
 
+	var copy_link := _make_chip_button("Copy Share Link", "CopyShareLinkBtn", COL_CYAN, false)
+	copy_link.tooltip_text = "Copy a direct URL linking to the active world, seed, controller, and camera"
+	copy_link.pressed.connect(_on_copy_share_link_pressed)
+	btn_row.add_child(copy_link)
+
 	_lbl_custom_policy_meta = _make_label("Custom RL: none loaded", COL_MUTED, 11)
 	_lbl_custom_policy_meta.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_lbl_custom_policy_meta.custom_minimum_size = Vector2(40.0, 0.0)
@@ -3062,6 +3067,30 @@ func _on_export_telemetry_pressed() -> void:
 	if _lbl_save_status != null:
 		_lbl_save_status.text = "Exported Run Telemetry JSON (%d bytes)" % json_str.length()
 	show_toast("Exported Run Telemetry JSON.", false)
+
+
+func build_share_url() -> String:
+	var q := ""
+	if _main != null and _main.has_method("build_share_query"):
+		q = str(_main.call("build_share_query"))
+	if OS.has_feature("web"):
+		var base_v: Variant = JavaScriptBridge.eval("window.location ? (window.location.origin + window.location.pathname) : ''", true)
+		if base_v is String and not str(base_v).is_empty():
+			return str(base_v) + q
+	return "https://dylanstechmann.github.io/roboticThingAvoidance/" + q
+
+
+func _on_copy_share_link_pressed() -> void:
+	var url := build_share_url()
+	if _json_text_edit != null:
+		_json_text_edit.text = url
+	if _lbl_save_status != null:
+		_lbl_save_status.text = "Share link ready: %s" % url
+	if OS.has_feature("web"):
+		JavaScriptBridge.eval("try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(%s); } catch (_) {}" % JSON.stringify(url), true)
+	else:
+		DisplayServer.clipboard_set(url)
+	show_toast("Copied shareable scenario link.", false)
 
 
 func _trigger_download_or_clipboard(filename: String, content: String) -> void:

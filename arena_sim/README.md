@@ -63,7 +63,7 @@ Additional live toggles in **World & Run**:
 ## Build Mode, Persistence & Run Telemetry
 
 - **Edit Arena (Build Mode):** Place, drag, rotate, resize, or delete `plush_single`, `plush_guide`, `plush_small`, `human_disc` (`10 in` safety floor disc), `tag_post`, `flag_post`, and `pit_rail` items with live corridor squeeze warnings (`gap < robot_width_in`) and automatic route replanning.
-- **Save / Load & Telemetry (`Save & RL` tab):** Export and atomically import `arena-sim/save/1` scenarios, activate the built-in 3D-safe `rl_single_plush_cem.json` CEM policy with one tap, import custom `rl-policy/1` JSON policies (with atomic rollback on malformed or wrong-length weights), export `robot-config/1`, and download `arena-sim/telemetry/1` JSON containing GM2 V3 score breakdowns, EKF errors, and catalog/config SHA-256 hashes.
+- **Save / Load, Telemetry & Shareable Deep-Links (`Save & RL` tab):** Export and atomically import `arena-sim/save/1` scenarios, activate the built-in 3D-safe `rl_single_plush_cem.json` CEM policy with one tap, import custom `rl-policy/1` JSON policies (with atomic rollback on malformed or wrong-length weights), export `robot-config/1`, download `arena-sim/telemetry/1` JSON (GM2 V3 score breakdowns, EKF errors, soft-contact state, catalog/config SHA-256 hashes), and click **Copy Share Link** to generate direct URLs (`?world=...&seed=...&obs=...&ctrl=...&cam=...&profile=...&speed=...`) that boot straight into that configuration on GitHub Pages.
 
 ## MuJoCo 4.1.0 Soft-Contact Focus Benches
 

@@ -388,6 +388,40 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 		help_close_btn.pressed.emit()
 		t.assert_false(hud.is_help_modal_visible(), "Wave 29: HelpModalCloseBtn closes HelpModalOverlay")
 
+	# Wave 30 UX: Shareable URL deep-link parsing, strict validation, round-trip query builder, and CopyShareLinkBtn
+	var parsed_q := Main.parse_query_string("?world=world-cw-line-sq-adv-align&seed=104&obs=guide_4pack&ctrl=rl_single_plush_policy&cam=onboard&profile=round_scoop_202&speed=2&bogus=xyz")
+	t.assert_eq(str(parsed_q.get("world", "")), "world-cw-line-sq-adv-align", "Wave 30: parse_query_string extracts world")
+	t.assert_eq(str(parsed_q.get("seed", "")), "104", "Wave 30: parse_query_string extracts seed")
+	t.assert_eq(str(parsed_q.get("profile", "")), "round_scoop_202", "Wave 30: parse_query_string extracts profile")
+	var apply_res: Dictionary = main.apply_url_params(parsed_q)
+	t.assert_true(bool(apply_res.get("ok", false)), "Wave 30: apply_url_params returns ok=true")
+	var d_url: Dictionary = main.get_diagnostics()
+	t.assert_eq(str(d_url.get("world_id", "")), "world-cw-line-sq-adv-align", "Wave 30: deep-link applies world")
+	t.assert_eq(int(d_url.get("seed", 0)), 104, "Wave 30: deep-link applies seed")
+	t.assert_eq(str(d_url.get("obstacle_preset", "")), "guide_4pack", "Wave 30: deep-link applies obstacle preset")
+	t.assert_eq(str(d_url.get("controller_mode", "")), "rl_single_plush_policy", "Wave 30: deep-link applies controller")
+	t.assert_eq(str(d_url.get("camera_mode", "")), "onboard", "Wave 30: deep-link applies camera")
+	t.assert_near(float(d_url.get("sim_speed", 0.0)), 2.0, 1e-4, "Wave 30: deep-link applies sim speed")
+	t.assert_eq(str((d_url.get("robot_config", {}) as Dictionary).get("chassis_id", "")), "round_10in", "Wave 30: deep-link profile applies round_10in")
+	var share_q: String = str(main.build_share_query())
+	t.assert_contains(share_q, "world=world-cw-line-sq-adv-align", "Wave 30: build_share_query includes world")
+	t.assert_contains(share_q, "seed=104", "Wave 30: build_share_query includes seed")
+	t.assert_contains(share_q, "ctrl=rl_single_plush_policy", "Wave 30: build_share_query includes controller")
+	t.assert_contains(share_q, "profile=round_scoop_202", "Wave 30: build_share_query includes matching profile")
+	t.assert_contains(share_q, "speed=2", "Wave 30: build_share_query includes non-default speed")
+	var bad_url_res: Dictionary = main.apply_url_params({"world": "no_such_world", "cam": "bogus_cam", "speed": "999", "profile": "bad"})
+	t.assert_true(bool(bad_url_res.get("ok", false)), "Wave 30: invalid deep-link params ignored safely")
+	t.assert_eq(str(main.get_diagnostics().get("world_id", "")), "world-cw-line-sq-adv-align", "Wave 30: invalid world param leaves active world intact")
+	var copy_btn := hud.find_child("CopyShareLinkBtn", true, false) as Button
+	t.assert_not_null(copy_btn, "Wave 30: CopyShareLinkBtn present in Save & RL tab")
+	if copy_btn != null:
+		copy_btn.pressed.emit()
+		t.assert_contains(hud.build_share_url(), "https://dylanstechmann.github.io/roboticThingAvoidance/?world=", "Wave 30: CopyShareLinkBtn builds canonical GitHub Pages share URL")
+	var b_q: Variant = main.invoke_bridge_method("getShareQuery", [])
+	t.assert_contains(str(b_q), "seed=104", "Wave 30: bridge getShareQuery returns live share query")
+	# Restore clean default state
+	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})
+
 	# Wave 24 UX: LiveModePill cockpit telemetry auto-shows in Manual Drive & Walk Camera, hides in Autonomous Orbit and Mobile Touch
 	var mode_pill := hud.find_child("LiveModePill", true, false) as PanelContainer
 	var mode_pill_lbl := hud.find_child("LiveModePillLabel", true, false) as Label

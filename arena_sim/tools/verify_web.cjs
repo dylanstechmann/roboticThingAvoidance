@@ -592,7 +592,8 @@ async function runPass2_PlainHttpDesktopCoiGuard(browser, plainPort, opts) {
     const guards = attachPageGuards(page, origin);
     await guards.ready;
 
-    await page.goto(origin, { waitUntil: 'domcontentloaded', timeout: opts.timeoutMs });
+    const deepUrl = `${origin}?world=world-cw-line-sq-adv-align&seed=104&ctrl=sensed_recovery&cam=onboard&speed=2`;
+    await page.goto(deepUrl, { waitUntil: 'domcontentloaded', timeout: opts.timeoutMs });
     await waitForSimulationReady(page, opts.timeoutMs);
     await waitFrames(page, 450);
 
@@ -603,10 +604,29 @@ async function runPass2_PlainHttpDesktopCoiGuard(browser, plainPort, opts) {
     );
     const boot = await page.evaluate(() => ({ ...window.__ARENA_SIM_BOOT__ }));
     const diag = await page.evaluate(() => window.__ARENA_SIM__.getDiagnostics());
+    const shareQuery = await page.evaluate(() => window.__ARENA_SIM__.getShareQuery());
     assert(boot.mode === 'st', `Pass 2B: expected fallback mode === "st", got ${JSON.stringify(boot)}`);
     assert(boot.reloadedOnce === true, `Pass 2B: expected reloadedOnce === true, got ${JSON.stringify(boot)}`);
     assert(boot.error === null, `Pass 2B: unexpected boot.error: ${boot.error}`);
     assert(diag && diag.ready === true, 'Pass 2B: expected diag.ready === true');
+    assert(
+      diag.world_id === 'world-cw-line-sq-adv-align' &&
+        Number(diag.seed) === 104 &&
+        diag.controller_mode === 'sensed_recovery' &&
+        diag.camera_mode === 'onboard' &&
+        Math.abs(Number(diag.sim_speed) - 2.0) < 0.01 &&
+        typeof shareQuery === 'string' &&
+        shareQuery.includes('world=world-cw-line-sq-adv-align') &&
+        shareQuery.includes('seed=104'),
+      `Pass 2B: URL deep-link boot parameters did not apply cleanly: ${JSON.stringify({
+        world_id: diag.world_id,
+        seed: diag.seed,
+        controller_mode: diag.controller_mode,
+        camera_mode: diag.camera_mode,
+        sim_speed: diag.sim_speed,
+        shareQuery,
+      })}`
+    );
 
     guards.assertClean('Pass 2B (Desktop 1-Reload Guard -> Web_ST)');
     subB = { navigationCount: navCount, boot, errors: guards.counts() };
@@ -1104,8 +1124,10 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       const stSensed = window.__ARENA_SIM__.stepTicks(90);
       const mtRes = window.__ARENA_SIM__.setController('manual_teleop');
       const stManual = window.__ARENA_SIM__.stepTicks(20);
-      window.__ARENA_SIM__.setController('classical');
-      return { scRes, smOff, smOn, stSensed, mtRes, stManual };
+      const urlRes = window.__ARENA_SIM__.applyUrlParams({ cam: 'chase', speed: 2 });
+      const shareQ = window.__ARENA_SIM__.getShareQuery();
+      window.__ARENA_SIM__.applyUrlParams({ cam: 'orbit', speed: 1, ctrl: 'classical' });
+      return { scRes, smOff, smOn, stSensed, mtRes, stManual, urlRes, shareQ };
     });
     assert(
       sensedAndTeleop &&
@@ -1127,7 +1149,12 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         sensedAndTeleop.mtRes.ok === true &&
         sensedAndTeleop.stManual &&
         sensedAndTeleop.stManual.controller_mode === 'manual_teleop' &&
-        sensedAndTeleop.stManual.pose_in.every((n) => typeof n === 'number' && Number.isFinite(n)),
+        sensedAndTeleop.stManual.pose_in.every((n) => typeof n === 'number' && Number.isFinite(n)) &&
+        sensedAndTeleop.urlRes &&
+        sensedAndTeleop.urlRes.ok === true &&
+        typeof sensedAndTeleop.shareQ === 'string' &&
+        sensedAndTeleop.shareQ.includes('cam=chase') &&
+        sensedAndTeleop.shareQ.includes('speed=2'),
       `Pass 3: sensed_recovery / sensed_map / manual_teleop WASM check failed: ${JSON.stringify({
         sensedCount: sensedAndTeleop && sensedAndTeleop.stSensed && sensedAndTeleop.stSensed.sensed_vehicle_count,
         cameraRead: sensedAndTeleop && sensedAndTeleop.stSensed && sensedAndTeleop.stSensed.camera_read,
