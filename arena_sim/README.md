@@ -56,7 +56,7 @@ Additional live toggles in **World & Run**:
 
 ## Modular Robot Configurator, Exploded Assembly & Pre-Build Checklist
 
-- **Swap Parts (`robot-config/1`):** Choose presets or custom dimensions for chassis (`square_10in`, `round_10in`, `custom`), dual gearmotors (`pololu_4754_70to1`, `high_speed_50to1`, `high_torque_100to1`, `custom`), wheels & track (`80mm_rubber`, `60mm_high_grip`, `90mm_wide`, `custom`), pickup mechanism (`fork_and_54mm_gate`, `compliant_roller_scoop`, `none_race_only`), and sensor suite (`tof_5ray_plus_cam`, `tof_9ray_wide_plus_cam`, `reflectance_and_cam_only`).
+- **Swap Parts (`robot-config/1`):** Choose one-tap **Quick Build Profiles** (`Baseline 190mm (CAD)`, `Mule Square 202mm`, `Round + Scoop 202mm`) or custom dimensions for chassis (`square_10in`, `round_10in`, `custom`), dual gearmotors (`pololu_4754_70to1`, `high_speed_50to1`, `high_torque_100to1`, `custom`), wheels & track (`80mm_rubber`, `60mm_high_grip`, `90mm_wide`, `custom`), pickup mechanism (`fork_and_54mm_gate`, `compliant_roller_scoop`, `none_race_only`), and sensor suite (`tof_5ray_plus_cam`, `tof_9ray_wide_plus_cam`, `reflectance_and_cam_only`).
 - **Live Compliance Gate Badges:** Evaluates the `10.0 × 10.0 × 10.0 in` sizing box (`PASS`/`FAIL`) and the `>= 8.0 mm` inboard motor-body clearance (`PASS`/`FAIL` — default `190 mm` track measures `7.80 mm` and fails until widened to `>= 190.4 mm`, matching the Pololu `#4754` `37D × 70L mm` CAD check, with a one-tap **Auto-Fix Motor Gap → 202 mm** button when failing).
 - **Assembly & BOM:** Interactive Exploded Assembly slider (`0%–100%`) with animated play/assemble toggle, `10.0 in` sizing-box wireframe cage, dynamic open-source parametric BOM table, and pre-build caliper & bench polishing checklist.
 
@@ -127,6 +127,7 @@ All runs below are **agent-run synthetic Jolt simulations** on reserved evaluati
 | `ccw-line-sq-enf-align` *(placeholder)* · `single_plush` · `classical` | `100–109` (10) | `10/10` (100%) | `10/10` (100%) | `309.5/390` | `4/10` zero line violations (`16` total across 10 seeds — geometric lower bound, down from `35` → `23` → `20` → `16`); RL zero-shot `5/5` (`303.0`) |
 | `ccw-line-sq-adv-small` *(placeholder)* · `world_default` · `classical` | `100–104` (5) | `5/5` (100%) | `5/5` (100%) | `280.0/390` | `8.0 × 4.0 in` toys |
 | `ccw-line-sq-adv-align` · `guide_4pack` (`8.55×8.2 in`) · `classical` | `100–119` (20) | `20/20` (100%) | `20/20` (100%) | `284.8/390` | Stress case (oversized 4-pack boxes — up from `19/20`, `266.0`); CW `5/5` DONE (`280.0/390`) |
+| `ccw-line-sq-adv-align` · hardware & lumber variants (`202 mm` track, `50:1` motor, `1×2` edge/`0.75 in` walls, `1×2` flat divider) | `100–104` (5 ea, 20 total) | `20/20` (100%) | `20/20` (100%) | `316.0–329.0` | `0` recoveries across all 20 runs (`202 mm` mule track `329.0`, `50:1` `329.0`, `1×2` edge+`0.75 in` walls `319.0`, `1×2` flat divider `316.0`) |
 
 ## Dual WebAssembly & Desktop Builds + Local Verification
 

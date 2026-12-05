@@ -531,6 +531,30 @@ func _test_badges_bom_build_sync_paused_walk_and_js_bridge(t: TestHarness) -> vo
 	t.assert_contains(lbl_bom.text, "track 200.0 mm", "BOM table updates dynamically with track width")
 	t.assert_contains(lbl_bom.text, "open_source_parametric", "BOM honestly marks open-source parametric parts")
 
+	# Wave 23: One-tap Quick Build Profiles in Swap Parts (Baseline 190mm, Mule Square 202mm, Round + Scoop 202mm)
+	var qp_base := hud.find_child("QuickProfileBtn_baseline_190", true, false) as Button
+	var qp_mule := hud.find_child("QuickProfileBtn_mule_202", true, false) as Button
+	var qp_round := hud.find_child("QuickProfileBtn_round_scoop_202", true, false) as Button
+	t.assert_not_null(qp_base, "QuickProfileBtn_baseline_190 present")
+	t.assert_not_null(qp_mule, "QuickProfileBtn_mule_202 present")
+	t.assert_not_null(qp_round, "QuickProfileBtn_round_scoop_202 present")
+	if qp_base != null and qp_mule != null and qp_round != null:
+		qp_round.pressed.emit()
+		var d_rnd: Dictionary = main.get_diagnostics()
+		var rc_rnd: Dictionary = d_rnd.get("robot_config", {})
+		t.assert_eq(str(rc_rnd.get("chassis_id", "")), "round_10in", "Round + Scoop 202mm sets round_10in chassis")
+		t.assert_eq(str(rc_rnd.get("mechanism_id", "")), "compliant_roller_scoop", "Round + Scoop 202mm sets compliant_roller_scoop")
+		t.assert_near(float(rc_rnd.get("track_mm", 0.0)), 202.0, 1e-4, "Round + Scoop 202mm sets 202 mm track")
+		t.assert_true(bool((d_rnd.get("gates", {}) as Dictionary).get("motor_gap_pass", false)), "Round + Scoop 202mm passes 8 mm motor gap")
+		qp_mule.pressed.emit()
+		var rc_mule: Dictionary = main.get_diagnostics().get("robot_config", {})
+		t.assert_eq(str(rc_mule.get("chassis_id", "")), "square_10in", "Mule Square 202mm sets square_10in")
+		t.assert_near(float(rc_mule.get("track_mm", 0.0)), 202.0, 1e-4, "Mule Square 202mm keeps 202 mm track")
+		qp_base.pressed.emit()
+		var d_bs: Dictionary = main.get_diagnostics()
+		t.assert_near(float((d_bs.get("robot_config", {}) as Dictionary).get("track_mm", 0.0)), 190.0, 1e-4, "Baseline 190mm restores 190 mm track")
+		t.assert_false(bool((d_bs.get("gates", {}) as Dictionary).get("motor_gap_pass", true)), "Baseline 190mm restores motor_gap_pass=false")
+
 	# Oversize chassis 11.0 in fails 10 in sizing box badge
 	main.apply_robot_patch({"chassis_id": "custom", "chassis_width_in": 11.0, "chassis_length_in": 10.0})
 	t.assert_contains(lbl_box.text, "FAIL", "11.0 in chassis flips 10 in Sizing Box badge to FAIL")

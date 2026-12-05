@@ -235,6 +235,7 @@ var _lbl_sizing_box: Label = null
 var _badge_motor_gap: PanelContainer = null
 var _lbl_motor_gap: Label = null
 var _btn_auto_fix_motor_gap: Button = null
+var _quick_profile_buttons: Dictionary = {}
 var _lbl_parts_envelope: RichTextLabel = null
 
 # Assembly & BOM controls
@@ -1207,6 +1208,60 @@ func _build_parts_tab(parent: Control) -> void:
 	)
 	page.add_child(_btn_auto_fix_motor_gap)
 
+	var prof_card := _make_section_card(page, "Quick Build Profiles (One-Tap A/B)")
+	var prof_row := HFlowContainer.new()
+	prof_row.add_theme_constant_override("h_separation", 4)
+	prof_row.add_theme_constant_override("v_separation", 4)
+	prof_card.add_child(prof_row)
+	var quick_profiles: Array[Dictionary] = [
+		{
+			"id": "baseline_190",
+			"label": "Baseline 190mm (CAD)",
+			"patch": {
+				"chassis_id": "square_10in",
+				"motor_id": "pololu_4754_70to1",
+				"wheel_id": "80mm_rubber",
+				"track_mm": 190.0,
+				"mechanism_id": "fork_and_54mm_gate",
+				"sensor_suite_id": "tof_5ray_plus_cam",
+			},
+		},
+		{
+			"id": "mule_202",
+			"label": "Mule Square 202mm",
+			"patch": {
+				"chassis_id": "square_10in",
+				"motor_id": "pololu_4754_70to1",
+				"wheel_id": "80mm_rubber",
+				"track_mm": 202.0,
+				"mechanism_id": "fork_and_54mm_gate",
+				"sensor_suite_id": "tof_5ray_plus_cam",
+			},
+		},
+		{
+			"id": "round_scoop_202",
+			"label": "Round + Scoop 202mm",
+			"patch": {
+				"chassis_id": "round_10in",
+				"motor_id": "pololu_4754_70to1",
+				"wheel_id": "80mm_rubber",
+				"track_mm": 202.0,
+				"mechanism_id": "compliant_roller_scoop",
+				"sensor_suite_id": "tof_5ray_plus_cam",
+			},
+		},
+	]
+	for pdef in quick_profiles:
+		var pid := str(pdef["id"])
+		var p_patch: Dictionary = pdef["patch"] as Dictionary
+		var pbtn := _make_chip_button(str(pdef["label"]), "QuickProfileBtn_%s" % pid, COL_BORDER, false)
+		pbtn.pressed.connect(func() -> void:
+			_last_synced_robot_sig = ""
+			_call_main("apply_robot_patch", [p_patch.duplicate(true)])
+		)
+		prof_row.add_child(pbtn)
+		_quick_profile_buttons[pid] = pbtn
+
 	# Chassis
 	var ch_card := _make_section_card(page, "Chassis Base")
 	_chassis_opt = _add_labeled_option(ch_card, "Preset", "ChassisOption")
@@ -1689,7 +1744,7 @@ func _build_save_rl_tab(parent: Control) -> void:
 	act_card.add_child(_lbl_custom_policy_meta)
 
 	var rl_hint := _make_label(
-		"Built-in rl_single_plush_cem.json: 20/20 DONE (mean 315.2/390) in agent-run synthetic 120 Hz Jolt eval (seeds 100-119, disjoint from train seeds 0-5). Train custom configs via arena_sim/tools/train_modular_rl.py --obstacle-preset single_plush.",
+		"Built-in rl_single_plush_cem.json: 20/20 DONE (mean 320.8/390) in agent-run synthetic 120 Hz Jolt eval (seeds 100-119, disjoint from train seeds 0-5). Train via train_modular_rl.py or sweep via benchmark_suite.py.",
 		COL_MUTED,
 		11
 	)
@@ -2177,6 +2232,25 @@ func _refresh_parts_tab(diag: Dictionary) -> void:
 		_lbl_motor_gap.text = "8 mm Motor Gap: %s\n%.2f mm (req >= 8.00 mm)" % ["PASS" if gap_pass else "FAIL", gap_mm]
 	if _btn_auto_fix_motor_gap != null:
 		_btn_auto_fix_motor_gap.visible = not gap_pass
+
+	var cur_ch := str(rc.get("chassis_id", ""))
+	var cur_mot := str(rc.get("motor_id", ""))
+	var cur_wh := str(rc.get("wheel_id", ""))
+	var cur_mech := str(rc.get("mechanism_id", ""))
+	var cur_trk := float(rc.get("track_mm", 0.0))
+	var active_prof := ""
+	if cur_mot == "pololu_4754_70to1" and cur_wh == "80mm_rubber":
+		if cur_ch == "square_10in" and cur_mech == "fork_and_54mm_gate" and absf(cur_trk - 190.0) < 0.2:
+			active_prof = "baseline_190"
+		elif cur_ch == "square_10in" and cur_mech == "fork_and_54mm_gate" and absf(cur_trk - 202.0) < 0.2:
+			active_prof = "mule_202"
+		elif cur_ch == "round_10in" and cur_mech == "compliant_roller_scoop" and absf(cur_trk - 202.0) < 0.2:
+			active_prof = "round_scoop_202"
+	for pid in _quick_profile_buttons.keys():
+		var pbtn := _quick_profile_buttons[pid] as Button
+		if pbtn != null:
+			var is_act := (str(pid) == active_prof)
+			_style_chip_button(pbtn, COL_CYAN if is_act else COL_BORDER, is_act)
 
 	var robot_sig := str(diag.get("robot_config_sha256", ""))
 	if robot_sig.is_empty():
