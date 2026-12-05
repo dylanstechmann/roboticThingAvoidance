@@ -1,0 +1,22 @@
+{
+  "task_id": "cad-motor-gap-review",
+  "provider_id": "nvidia-robotics",
+  "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+  "started_at": "2026-11-07T15:55:29.554Z",
+  "finished_at": "2026-11-07T15:55:42.645Z",
+  "status": "success",
+  "prompt_sha256": "4a7f3d7407846ab4c3657e8c9746ac820f52587924c89dd83ebe6fd3895ccc2e",
+  "response_sha256": "1eed9f359d8decf4c862f73442b2e4d0074e1337a8679c5510d7fad8c5a28fda",
+  "input_files": [
+    {
+      "path": "docs/mechanical-readiness-v13.md",
+      "sha256": "5e3cce58c7611a44c1042099d474629cbebebe72d24b68dd6bde5acfb961ad50"
+    },
+    {
+      "path": "derived/cad-v13/fit-results.json",
+      "sha256": "fc0940f2db2a9d2d23360fee62c96f8a7e9a8d05e35a76d6229a91b2482670b1"
+    }
+  ],
+  "output_path": "derived/ai-orchestration/evidence/cad-motor-gap-review.md",
+  "notes": "Agent-run; not owner-reviewed."
+}

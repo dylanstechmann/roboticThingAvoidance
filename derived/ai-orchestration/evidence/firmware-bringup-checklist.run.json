@@ -1,0 +1,22 @@
+{
+  "task_id": "firmware-bringup-checklist",
+  "provider_id": "fireworks-general",
+  "model": "accounts/fireworks/models/gpt-oss-120b",
+  "started_at": "2026-11-07T16:03:58.553Z",
+  "finished_at": "2026-11-07T16:04:06.038Z",
+  "status": "success",
+  "prompt_sha256": "b37aa89bcf7ba2413ce21c628dcdf5c6e54b39bdb42fd29b1c4979b37ccb11a8",
+  "response_sha256": "85df6a0e6a4bbb68115df2cefaa6e889269283570b9873a775ff1fcc0183bfd8",
+  "input_files": [
+    {
+      "path": "firmware/README.md",
+      "sha256": "7a4f8ace575760d737a6b2c60c0d8fa676e4a6a89356b0920a95f034cf4969c7"
+    },
+    {
+      "path": "firmware/pico2/estimator.py",
+      "sha256": "da653df3befaf360340e340ef3b42db478a46d6c5889aad98a456f92ed179c68"
+    }
+  ],
+  "output_path": "derived/ai-orchestration/evidence/firmware-bringup-checklist.md",
+  "notes": "Agent-run; not owner-reviewed."
+}

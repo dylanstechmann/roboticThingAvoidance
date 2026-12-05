@@ -9,3 +9,10 @@ software/__pycache__/
 
 # archive/backup tarballs are local preservation artifacts, not tracked sources
 *.tar.gz
+
+# arena_sim generated caches, exports, vendor WASM, and SDD scratch files
+arena_sim/project/.godot/
+arena_sim/dist/
+arena_sim/web/vendor/
+arena_sim/**/__pycache__/
+.superpowers/

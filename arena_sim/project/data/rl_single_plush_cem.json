@@ -1,0 +1,288 @@
+{
+  "catalog_sha256": "6851f9024088e315bbe50f47b0e97411857c0537431c26b71946db5ee3456a96",
+  "domain_randomization": {
+    "gyro_bias_sd_rad_s": 0.01,
+    "gyro_noise_rad_s": 0.02,
+    "mass_pct": 10.0,
+    "mass_range": [
+      0.9,
+      1.1
+    ],
+    "motor_torque_pct": 15.0,
+    "motor_torque_range": [
+      0.85,
+      1.15
+    ],
+    "obstacle_yaw_jitter_rad": 0.25,
+    "tof_dropout": 0.05,
+    "tof_noise_in": 0.3,
+    "traction_mu_pct": 20.0,
+    "traction_mu_range": [
+      0.8,
+      1.2
+    ]
+  },
+  "eval_seeds": [
+    100,
+    101,
+    102,
+    103
+  ],
+  "eval_summary": {
+    "completion_rate": 0.5,
+    "episode_count": 4,
+    "mean_laps": 1.5,
+    "mean_progress_in": 319.0909,
+    "mean_reward": 82.9906,
+    "mean_score": 175.0,
+    "mean_vehicle_contacts": 74.25,
+    "mean_wall_contacts": 50.0
+  },
+  "generations": 35,
+  "label": "Modular CEM (square_10in, pololu_4754_70to1, 80mm_rubber, single_plush)",
+  "master_seed": 20261205,
+  "max_steps": 2200,
+  "obs_len": 18,
+  "obstacle_preset": "single_plush",
+  "policy_id": "custom_cem_square_10in_pololu_4754_70to1_single_plush_2ace025f",
+  "population": 32,
+  "provenance": {
+    "kind": "synthetic_domain_randomized_cem",
+    "obstacle_preset_note": "single_plush (5.0 x 4.2 in) is estimated from the GM2 Appendix E photo and Melissa & Doug #9168 4-pack ASIN B00EX5K1GG (not caliper-measured).",
+    "project_framing": "AI-assisted digital simulation for personal hobby/learning project \u2014 not a physically measured or competition-qualified robot.",
+    "sim_backend": "pure_python_stdlib_domain_randomized",
+    "sim_to_real_disclaimer": "Trained purely in synthetic digital simulation using published Pololu specs and organizer CAD geometry; physical hardware calibration, bench measurement, and on-arena validation are required before real-robot deployment.",
+    "training_method": "cross-entropy method (CEM)"
+  },
+  "rigid_walls": true,
+  "robot_config_sha256": "2ace025f2aeef6f10367361a7d25237ad631e04de212521e3abcfcee4bfe974e",
+  "schema": "rl-policy/1",
+  "train_seeds": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "training_curve": [
+    {
+      "best_fitness": 106.7412,
+      "generation": 0,
+      "mean_elite_fitness": 51.6729
+    },
+    {
+      "best_fitness": 327.2206,
+      "generation": 1,
+      "mean_elite_fitness": 193.3058
+    },
+    {
+      "best_fitness": 486.2239,
+      "generation": 2,
+      "mean_elite_fitness": 411.7651
+    },
+    {
+      "best_fitness": 862.2782,
+      "generation": 3,
+      "mean_elite_fitness": 685.0419
+    },
+    {
+      "best_fitness": 862.2782,
+      "generation": 4,
+      "mean_elite_fitness": 835.2192
+    },
+    {
+      "best_fitness": 935.7242,
+      "generation": 5,
+      "mean_elite_fitness": 883.5312
+    },
+    {
+      "best_fitness": 936.359,
+      "generation": 6,
+      "mean_elite_fitness": 934.935
+    },
+    {
+      "best_fitness": 943.8364,
+      "generation": 7,
+      "mean_elite_fitness": 937.3247
+    },
+    {
+      "best_fitness": 943.8364,
+      "generation": 8,
+      "mean_elite_fitness": 942.5251
+    },
+    {
+      "best_fitness": 945.7739,
+      "generation": 9,
+      "mean_elite_fitness": 944.4644
+    },
+    {
+      "best_fitness": 945.7739,
+      "generation": 10,
+      "mean_elite_fitness": 943.4339
+    },
+    {
+      "best_fitness": 948.0895,
+      "generation": 11,
+      "mean_elite_fitness": 947.1868
+    },
+    {
+      "best_fitness": 950.0136,
+      "generation": 12,
+      "mean_elite_fitness": 948.0047
+    },
+    {
+      "best_fitness": 950.0136,
+      "generation": 13,
+      "mean_elite_fitness": 948.9588
+    },
+    {
+      "best_fitness": 951.1191,
+      "generation": 14,
+      "mean_elite_fitness": 948.7299
+    },
+    {
+      "best_fitness": 951.1191,
+      "generation": 15,
+      "mean_elite_fitness": 950.5892
+    },
+    {
+      "best_fitness": 953.8196,
+      "generation": 16,
+      "mean_elite_fitness": 952.0817
+    },
+    {
+      "best_fitness": 954.4621,
+      "generation": 17,
+      "mean_elite_fitness": 952.7021
+    },
+    {
+      "best_fitness": 955.5817,
+      "generation": 18,
+      "mean_elite_fitness": 953.8354
+    },
+    {
+      "best_fitness": 955.7455,
+      "generation": 19,
+      "mean_elite_fitness": 955.1723
+    },
+    {
+      "best_fitness": 956.7163,
+      "generation": 20,
+      "mean_elite_fitness": 955.3838
+    },
+    {
+      "best_fitness": 956.7163,
+      "generation": 21,
+      "mean_elite_fitness": 953.6134
+    },
+    {
+      "best_fitness": 956.7163,
+      "generation": 22,
+      "mean_elite_fitness": 954.1934
+    },
+    {
+      "best_fitness": 956.7163,
+      "generation": 23,
+      "mean_elite_fitness": 955.6728
+    },
+    {
+      "best_fitness": 956.7163,
+      "generation": 24,
+      "mean_elite_fitness": 954.1479
+    },
+    {
+      "best_fitness": 956.7163,
+      "generation": 25,
+      "mean_elite_fitness": 954.9318
+    },
+    {
+      "best_fitness": 956.7936,
+      "generation": 26,
+      "mean_elite_fitness": 956.033
+    },
+    {
+      "best_fitness": 956.7936,
+      "generation": 27,
+      "mean_elite_fitness": 955.4142
+    },
+    {
+      "best_fitness": 956.7936,
+      "generation": 28,
+      "mean_elite_fitness": 955.5017
+    },
+    {
+      "best_fitness": 956.7936,
+      "generation": 29,
+      "mean_elite_fitness": 955.0306
+    },
+    {
+      "best_fitness": 956.7936,
+      "generation": 30,
+      "mean_elite_fitness": 954.0426
+    },
+    {
+      "best_fitness": 956.7936,
+      "generation": 31,
+      "mean_elite_fitness": 955.6584
+    },
+    {
+      "best_fitness": 956.7936,
+      "generation": 32,
+      "mean_elite_fitness": 955.2934
+    },
+    {
+      "best_fitness": 956.9753,
+      "generation": 33,
+      "mean_elite_fitness": 956.3653
+    },
+    {
+      "best_fitness": 956.9753,
+      "generation": 34,
+      "mean_elite_fitness": 955.3915
+    }
+  ],
+  "training_world_id": "world-ccw-line-sq-adv-align",
+  "weight_count": 38,
+  "weights": [
+    0.089549,
+    -0.13031,
+    -0.118339,
+    -0.040227,
+    0.222994,
+    -0.027901,
+    0.210107,
+    0.027925,
+    0.289069,
+    0.095802,
+    -0.168182,
+    -0.11649,
+    -0.035208,
+    0.030787,
+    0.161403,
+    0.644312,
+    -0.022016,
+    0.468474,
+    0.225982,
+    0.092757,
+    -0.248207,
+    -0.047883,
+    -0.013358,
+    0.183826,
+    0.144589,
+    0.031238,
+    1.647556,
+    2.728977,
+    -0.10932,
+    -0.042437,
+    -0.063674,
+    0.190979,
+    0.103111,
+    0.037808,
+    0.04679,
+    0.02353,
+    -0.059288,
+    -0.206486
+  ],
+  "world_id": "world-ccw-line-sq-adv-align"
+}

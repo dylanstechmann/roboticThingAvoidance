@@ -1,0 +1,2537 @@
+#!/usr/bin/env python3
+"""Parametric modular RL trainer & MuJoCo 4.1.0 MJCF emitter (stdlib-only).
+
+Consumes ``robot-config/1`` JSON and ``arena_sim/project/data/arena-catalog.json``
+to run deterministic domain-randomized cross-entropy method (CEM) training over
+the 18-observation / 38-weight linear ``tanh`` policy contract, emitting an
+``rl-policy/1`` JSON artifact and an optional self-contained MuJoCo 4.1.0 MJCF
+robot model.
+
+Usage:
+  uv run --no-project --python 3.12 python -B arena_sim/tools/train_modular_rl.py \
+      --config robot-config.json --out policy.json [--world <world_id>] \
+      [--generations 10] [--seed 20261204] [--emit-mjcf robot.xml]
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import hashlib
+import json
+import math
+import pathlib
+import random
+import sys
+from typing import Any
+
+sys.dont_write_bytecode = True
+
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+ARENA_SIM_ROOT = pathlib.Path(__file__).resolve().parents[1]
+DEFAULT_CATALOG_PATH = ARENA_SIM_ROOT / "project" / "data" / "arena-catalog.json"
+
+ROBOT_CONFIG_SCHEMA = "robot-config/1"
+RL_POLICY_SCHEMA = "rl-policy/1"
+
+IN_TO_M = 0.0254
+M_TO_IN = 1.0 / 0.0254
+G_MPS2 = 9.81
+SIZING_BOX_LIMIT_IN = 10.0
+MOTOR_GAP_MIN_MM = 8.0
+DEFAULT_UTURN_RADIUS_IN = 7.5
+USABLE_SPEED_FRACTION = 0.8
+USABLE_LATERAL_FRACTION = 0.7
+
+OBS_LEN = 18
+POLICY_WEIGHT_COUNT = 2 * (OBS_LEN + 1)  # 38 weights
+
+TRAIN_SEEDS: tuple[int, ...] = (0, 1, 2, 3)
+EVAL_SEEDS: tuple[int, ...] = (100, 101, 102, 103)
+
+POPULATION_DEFAULT = 16
+ELITE_COUNT = 4
+GENERATIONS_DEFAULT = 10
+DEFAULT_MASTER_SEED = 20261204
+INIT_STD = 0.5
+MIN_STD = 0.05
+MAX_EPISODE_STEPS = 720
+SIM_DT = 0.05
+PHYSICS_SUBSTEPS = 3
+
+TRACTION_MU_PCT = 20.0
+MOTOR_TORQUE_PCT = 15.0
+MASS_PCT = 10.0
+OBSTACLE_YAW_JITTER_RAD = 0.25
+TOF_NOISE_IN = 0.3
+TOF_DROPOUT = 0.05
+GYRO_NOISE_RAD_S = 0.02
+GYRO_BIAS_SD_RAD_S = 0.01
+
+FORBIDDEN_PATH_TOKENS: tuple[str, ...] = (
+    "/" + "workspace/",
+    "/" + "home/" + "vscode/",
+    "/" + "Users/",
+)
+
+R_TURN = 7.5
+GATE = (36.5, 24.0)
+LOW_LANE = 16.5
+HIGH_LANE = 31.5
+ROUTE_STEP = 0.5
+CORRIDOR_MARGIN_IN = 0.25
+LAP_TOLERANCE = 0.15
+AUTO_STOP_S = 178.0
+BONUS_S = 165.0
+EXCHANGE_S = 8.0
+PHASE_ORDER: tuple[str, ...] = (
+    "WAIT_START",
+    "SWITCH_HOLD",
+    "ENTER",
+    "LAP",
+    "TO_PIT",
+    "EXCHANGE",
+    "EXIT_PIT",
+    "PARK",
+    "DONE",
+    "STOPPED",
+)
+QUADRANT_ORDER: tuple[str, ...] = ("low_west", "low_east", "high_west", "high_east")
+VALID_OBSTACLE_PRESETS: tuple[str, ...] = ("world_default", "single_plush", "guide_4pack")
+OBSTACLE_PRESET_SHAPES: dict[str, tuple[float, float]] = {
+    "single_plush": (5.0, 4.2),
+    "guide_4pack": (8.55, 8.2),
+}
+
+CHASSIS_PRESETS: dict[str, dict[str, Any]] = {
+    "square_10in": {
+        "chassis_shape": "square",
+        "chassis_width_in": 10.0,
+        "chassis_length_in": 10.0,
+        "deck_height_mm": 28.6,
+        "chassis_mass_kg": 0.32,
+    },
+    "round_10in": {
+        "chassis_shape": "round",
+        "chassis_width_in": 10.0,
+        "chassis_length_in": 10.0,
+        "deck_height_mm": 28.6,
+        "chassis_mass_kg": 0.29,
+    },
+    "custom": {},
+}
+
+MOTOR_PRESETS: dict[str, dict[str, Any]] = {
+    "pololu_4754_70to1": {
+        "motor_voltage_v": 12.0,
+        "motor_no_load_rpm": 150.0,
+        "motor_stall_kg_cm": 27.0,
+        "motor_stall_a": 5.5,
+        "motor_no_load_a": 0.2,
+        "motor_mass_g": 205.0,
+        "motor_gear_ratio": 70.0,
+        "motor_d_mm": 37.0,
+        "motor_l_mm": 70.0,
+        "motor_shaft_d_mm": 6.0,
+        "motor_shaft_l_mm": 16.0,
+        "motor_output_cpr": 4480,
+    },
+    "high_speed_50to1": {
+        "motor_voltage_v": 12.0,
+        "motor_no_load_rpm": 200.0,
+        "motor_stall_kg_cm": 19.0,
+        "motor_stall_a": 5.5,
+        "motor_no_load_a": 0.2,
+        "motor_mass_g": 200.0,
+        "motor_gear_ratio": 50.0,
+        "motor_d_mm": 37.0,
+        "motor_l_mm": 68.0,
+        "motor_shaft_d_mm": 6.0,
+        "motor_shaft_l_mm": 16.0,
+        "motor_output_cpr": 3200,
+    },
+    "high_torque_100to1": {
+        "motor_voltage_v": 12.0,
+        "motor_no_load_rpm": 100.0,
+        "motor_stall_kg_cm": 38.0,
+        "motor_stall_a": 5.5,
+        "motor_no_load_a": 0.2,
+        "motor_mass_g": 215.0,
+        "motor_gear_ratio": 100.0,
+        "motor_d_mm": 37.0,
+        "motor_l_mm": 73.0,
+        "motor_shaft_d_mm": 6.0,
+        "motor_shaft_l_mm": 16.0,
+        "motor_output_cpr": 6400,
+    },
+    "custom": {},
+}
+
+WHEEL_PRESETS: dict[str, dict[str, Any]] = {
+    "80mm_rubber": {
+        "wheel_diameter_mm": 80.0,
+        "wheel_width_mm": 13.5,
+        "wheel_mass_g": 36.0,
+        "hub_offset_mm": 21.1,
+        "surface_mu": 0.35,
+    },
+    "60mm_high_grip": {
+        "wheel_diameter_mm": 60.0,
+        "wheel_width_mm": 14.0,
+        "wheel_mass_g": 28.0,
+        "hub_offset_mm": 21.1,
+        "surface_mu": 0.55,
+    },
+    "90mm_wide": {
+        "wheel_diameter_mm": 90.0,
+        "wheel_width_mm": 22.0,
+        "wheel_mass_g": 52.0,
+        "hub_offset_mm": 23.5,
+        "surface_mu": 0.42,
+    },
+    "custom": {},
+}
+
+MECHANISM_PRESETS: dict[str, dict[str, Any]] = {
+    "fork_and_54mm_gate": {
+        "mechanism_mass_kg": 0.26,
+        "mechanism_length_extra_in": 0.0,
+        "mechanism_height_in": 8.2,
+        "has_pickup": True,
+        "gate_travel_mm": 54.0,
+        "lift_max_force_n": 18.0,
+        "intake_width_mm": 126.0,
+        "mechanism_com_x_m": 0.032,
+        "mechanism_com_y_m": 0.075,
+    },
+    "compliant_roller_scoop": {
+        "mechanism_mass_kg": 0.32,
+        "mechanism_length_extra_in": 0.0,
+        "mechanism_height_in": 6.5,
+        "has_pickup": True,
+        "gate_travel_mm": 0.0,
+        "lift_max_force_n": 20.0,
+        "intake_width_mm": 152.0,
+        "mechanism_com_x_m": 0.038,
+        "mechanism_com_y_m": 0.060,
+    },
+    "none_race_only": {
+        "mechanism_mass_kg": 0.0,
+        "mechanism_length_extra_in": 0.0,
+        "mechanism_height_in": 3.5,
+        "has_pickup": False,
+        "gate_travel_mm": 0.0,
+        "lift_max_force_n": 0.0,
+        "intake_width_mm": 0.0,
+        "mechanism_com_x_m": 0.0,
+        "mechanism_com_y_m": 0.0,
+    },
+}
+
+SENSOR_PRESETS: dict[str, dict[str, Any]] = {
+    "tof_5ray_plus_cam": {
+        "sensor_mass_kg": 0.09,
+        "tof_ray_count": 5,
+        "has_camera": True,
+        "has_reflectance": True,
+        "sensor_height_in": 4.5,
+    },
+    "tof_9ray_wide_plus_cam": {
+        "sensor_mass_kg": 0.13,
+        "tof_ray_count": 9,
+        "has_camera": True,
+        "has_reflectance": True,
+        "sensor_height_in": 4.8,
+    },
+    "reflectance_and_cam_only": {
+        "sensor_mass_kg": 0.06,
+        "tof_ray_count": 0,
+        "has_camera": True,
+        "has_reflectance": True,
+        "sensor_height_in": 4.2,
+    },
+}
+
+PRESET_MAP: dict[str, dict[str, dict[str, Any]]] = {
+    "chassis_id": CHASSIS_PRESETS,
+    "motor_id": MOTOR_PRESETS,
+    "wheel_id": WHEEL_PRESETS,
+    "mechanism_id": MECHANISM_PRESETS,
+    "sensor_suite_id": SENSOR_PRESETS,
+}
+
+STRING_FIELDS: frozenset[str] = frozenset({
+    "chassis_id",
+    "chassis_shape",
+    "motor_id",
+    "wheel_id",
+    "mechanism_id",
+    "sensor_suite_id",
+})
+
+BOOL_FIELDS: frozenset[str] = frozenset({
+    "has_pickup",
+    "has_camera",
+    "has_reflectance",
+})
+
+INT_FIELDS: frozenset[str] = frozenset({
+    "motor_output_cpr",
+    "tof_ray_count",
+})
+
+FLOAT_FIELDS: frozenset[str] = frozenset({
+    "chassis_width_in",
+    "chassis_length_in",
+    "deck_height_mm",
+    "chassis_mass_kg",
+    "electronics_mass_kg",
+    "motor_voltage_v",
+    "source_voltage_v",
+    "source_resistance_ohm",
+    "driver_current_limit_a",
+    "motor_no_load_rpm",
+    "motor_stall_kg_cm",
+    "motor_stall_a",
+    "motor_no_load_a",
+    "motor_mass_g",
+    "motor_gear_ratio",
+    "motor_d_mm",
+    "motor_l_mm",
+    "motor_shaft_d_mm",
+    "motor_shaft_l_mm",
+    "wheel_diameter_mm",
+    "wheel_width_mm",
+    "wheel_mass_g",
+    "track_mm",
+    "hub_offset_mm",
+    "surface_mu",
+    "driven_weight_fraction",
+    "rolling_resistance_coeff",
+    "mechanism_mass_kg",
+    "mechanism_length_extra_in",
+    "mechanism_height_in",
+    "gate_travel_mm",
+    "lift_max_force_n",
+    "intake_width_mm",
+    "mechanism_com_x_m",
+    "mechanism_com_y_m",
+    "sensor_mass_kg",
+    "sensor_height_in",
+    "uturn_radius_in",
+})
+
+FLOAT_VALIDATION_RULES: tuple[tuple[str, str, float, float], ...] = (
+    ("chassis_width_in", "range", 2.0, 24.0),
+    ("chassis_length_in", "range", 2.0, 24.0),
+    ("deck_height_mm", "range", 5.0, 150.0),
+    ("chassis_mass_kg", "pos", 0.0, 25.0),
+    ("electronics_mass_kg", "nonneg", 0.0, 10.0),
+    ("motor_voltage_v", "pos", 0.0, 48.0),
+    ("source_voltage_v", "pos", 0.0, 48.0),
+    ("source_resistance_ohm", "nonneg", 0.0, 20.0),
+    ("driver_current_limit_a", "pos", 0.0, 50.0),
+    ("motor_no_load_rpm", "pos", 0.0, 5000.0),
+    ("motor_stall_kg_cm", "pos", 0.0, 500.0),
+    ("motor_stall_a", "pos", 0.0, 100.0),
+    ("motor_mass_g", "pos", 0.0, 2000.0),
+    ("motor_gear_ratio", "pos", 0.0, 1000.0),
+    ("motor_d_mm", "pos", 0.0, 150.0),
+    ("motor_l_mm", "pos", 0.0, 250.0),
+    ("motor_shaft_d_mm", "pos", 0.0, 40.0),
+    ("motor_shaft_l_mm", "pos", 0.0, 80.0),
+    ("wheel_diameter_mm", "range", 10.0, 250.0),
+    ("wheel_width_mm", "range", 2.0, 80.0),
+    ("wheel_mass_g", "pos", 0.0, 1000.0),
+    ("track_mm", "range", 40.0, 500.0),
+    ("hub_offset_mm", "nonneg", 0.0, 100.0),
+    ("surface_mu", "range", 0.01, 2.5),
+    ("driven_weight_fraction", "range", 0.1, 1.0),
+    ("rolling_resistance_coeff", "nonneg", 0.0, 0.5),
+    ("mechanism_mass_kg", "nonneg", 0.0, 10.0),
+    ("mechanism_length_extra_in", "range", -4.0, 12.0),
+    ("mechanism_height_in", "pos", 0.0, 24.0),
+    ("gate_travel_mm", "nonneg", 0.0, 200.0),
+    ("lift_max_force_n", "nonneg", 0.0, 200.0),
+    ("intake_width_mm", "nonneg", 0.0, 300.0),
+    ("mechanism_com_x_m", "range", -0.5, 0.5),
+    ("mechanism_com_y_m", "range", -0.2, 0.5),
+    ("sensor_mass_kg", "nonneg", 0.0, 5.0),
+    ("sensor_height_in", "pos", 0.0, 24.0),
+    ("uturn_radius_in", "pos", 0.0, 48.0),
+)
+
+
+class ValidationError(ValueError):
+    """Raised when input config, world, or CLI options fail strict validation."""
+
+
+def _reject_non_finite_json(token: str) -> Any:
+    raise ValidationError(f"Non-finite JSON constant {token!r} is not permitted")
+
+
+def _is_finite_number(val: Any) -> bool:
+    return not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(float(val))
+
+
+def _is_valid_int_value(val: Any) -> bool:
+    if isinstance(val, bool):
+        return False
+    if isinstance(val, int):
+        return True
+    if isinstance(val, float):
+        return math.isfinite(val) and abs(val - round(val)) < 1e-6
+    return False
+
+
+def _wrap_angle(angle_rad: float) -> float:
+    return math.atan2(math.sin(angle_rad), math.cos(angle_rad))
+
+
+def _clamp(val: float, lo: float, hi: float) -> float:
+    return lo if val < lo else (hi if val > hi else val)
+
+
+def _sign(val: float) -> float:
+    if val > 0.0:
+        return 1.0
+    if val < 0.0:
+        return -1.0
+    return 0.0
+
+
+def load_catalog(catalog_path: pathlib.Path) -> tuple[dict[str, Any], str]:
+    if not catalog_path.is_file():
+        raise ValidationError(f"Missing arena catalog JSON: {catalog_path.name}")
+    raw_bytes = catalog_path.read_bytes()
+    catalog_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    try:
+        data = json.loads(raw_bytes.decode("utf-8"), parse_constant=_reject_non_finite_json)
+    except ValidationError:
+        raise
+    except Exception as exc:
+        raise ValidationError(f"Invalid arena catalog JSON: {exc}") from exc
+    if not isinstance(data, dict) or data.get("schema") != "arena-sim/catalog/1":
+        raise ValidationError("Invalid arena catalog schema (expected 'arena-sim/catalog/1')")
+    return data, catalog_sha256
+
+
+def _default_robot_state(catalog: dict[str, Any]) -> dict[str, Any]:
+    state: dict[str, Any] = {
+        "chassis_id": "square_10in",
+        "chassis_shape": "square",
+        "chassis_width_in": 10.0,
+        "chassis_length_in": 10.0,
+        "deck_height_mm": 28.6,
+        "chassis_mass_kg": 0.32,
+        "electronics_mass_kg": 0.20,
+        "motor_id": "pololu_4754_70to1",
+        "motor_voltage_v": 12.0,
+        "source_voltage_v": 12.0,
+        "source_resistance_ohm": 0.25,
+        "driver_current_limit_a": 5.5,
+        "motor_no_load_rpm": 150.0,
+        "motor_stall_kg_cm": 27.0,
+        "motor_stall_a": 5.5,
+        "motor_no_load_a": 0.2,
+        "motor_mass_g": 205.0,
+        "motor_gear_ratio": 70.0,
+        "motor_d_mm": 37.0,
+        "motor_l_mm": 70.0,
+        "motor_shaft_d_mm": 6.0,
+        "motor_shaft_l_mm": 16.0,
+        "motor_output_cpr": 4480,
+        "wheel_id": "80mm_rubber",
+        "wheel_diameter_mm": 80.0,
+        "wheel_width_mm": 13.5,
+        "wheel_mass_g": 36.0,
+        "track_mm": 190.0,
+        "hub_offset_mm": 21.1,
+        "surface_mu": 0.35,
+        "driven_weight_fraction": 0.8,
+        "rolling_resistance_coeff": 0.03,
+        "mechanism_id": "fork_and_54mm_gate",
+        "mechanism_mass_kg": 0.26,
+        "mechanism_length_extra_in": 0.0,
+        "mechanism_height_in": 8.2,
+        "has_pickup": True,
+        "gate_travel_mm": 54.0,
+        "lift_max_force_n": 18.0,
+        "intake_width_mm": 126.0,
+        "mechanism_com_x_m": 0.032,
+        "mechanism_com_y_m": 0.075,
+        "sensor_suite_id": "tof_5ray_plus_cam",
+        "sensor_mass_kg": 0.09,
+        "tof_ray_count": 5,
+        "has_camera": True,
+        "has_reflectance": True,
+        "sensor_height_in": 4.5,
+        "uturn_radius_in": DEFAULT_UTURN_RADIUS_IN,
+    }
+    motor_pub = catalog.get("motor_published", {})
+    if isinstance(motor_pub, dict) and motor_pub:
+        rated_v = float(motor_pub.get("rated_v", 12.0))
+        stall_a = float(motor_pub.get("stall_a", 5.5))
+        state["motor_voltage_v"] = rated_v
+        state["source_voltage_v"] = rated_v
+        state["motor_no_load_rpm"] = float(motor_pub.get("no_load_rpm", 150.0))
+        state["motor_stall_kg_cm"] = float(motor_pub.get("stall_kg_cm", 27.0))
+        state["motor_stall_a"] = stall_a
+        state["driver_current_limit_a"] = stall_a
+        state["motor_no_load_a"] = float(motor_pub.get("no_load_ma", 200.0)) * 0.001
+        state["motor_mass_g"] = float(motor_pub.get("mass_g", 205.0))
+        state["motor_gear_ratio"] = float(motor_pub.get("gear_ratio", 70.0))
+        state["motor_d_mm"] = float(motor_pub.get("gearbox_d_mm", 37.0))
+        state["motor_l_mm"] = float(motor_pub.get("gearbox_l_mm", 70.0))
+        state["motor_shaft_d_mm"] = float(motor_pub.get("shaft_d_mm", 6.0))
+        state["motor_shaft_l_mm"] = float(motor_pub.get("shaft_l_mm", 16.0))
+        state["motor_output_cpr"] = int(motor_pub.get("output_cpr", 4480))
+    scoring = catalog.get("scoring", {})
+    if isinstance(scoring, dict) and "uturn_radius_in" in scoring:
+        state["uturn_radius_in"] = float(scoring["uturn_radius_in"])
+    return state
+
+
+def load_and_validate_robot_config(
+    config_path: pathlib.Path,
+    catalog: dict[str, Any],
+    catalog_sha256: str,
+) -> tuple[dict[str, Any], str]:
+    """Parse and strictly validate a robot-config/1 JSON file matching RobotConfig.gd."""
+    if not config_path.is_file():
+        raise ValidationError(f"Robot config file does not exist: {config_path.name}")
+    try:
+        raw_text = config_path.read_text(encoding="utf-8")
+        data = json.loads(raw_text, parse_constant=_reject_non_finite_json)
+    except ValidationError:
+        raise
+    except Exception as exc:
+        raise ValidationError(f"Invalid robot-config JSON: {exc}") from exc
+
+    if not isinstance(data, dict):
+        raise ValidationError("Config JSON root must be an object")
+    if data.get("schema") != ROBOT_CONFIG_SCHEMA:
+        raise ValidationError(
+            f"Unexpected robot config schema {data.get('schema')!r} (expected {ROBOT_CONFIG_SCHEMA!r})"
+        )
+    if "catalog_sha256" in data and not isinstance(data["catalog_sha256"], str):
+        raise ValidationError("Field 'catalog_sha256' must be a String")
+
+    required_presets = ("chassis_id", "motor_id", "wheel_id", "mechanism_id", "sensor_suite_id")
+    for req_key in required_presets:
+        if req_key not in data:
+            raise ValidationError(f"Missing required key {req_key!r}")
+
+    candidate = _default_robot_state(catalog)
+    patch = {k: v for k, v in data.items() if k not in ("schema", "catalog_sha256", "gates")}
+
+    for k in patch:
+        if k not in candidate:
+            raise ValidationError(f"Unknown config field {k!r}")
+
+    for preset_key in required_presets:
+        val = patch[preset_key]
+        if not isinstance(val, str):
+            raise ValidationError(f"Field {preset_key!r} must be a String")
+        presets = PRESET_MAP[preset_key]
+        if val not in presets:
+            raise ValidationError(f"Unknown {preset_key} {val!r}")
+        candidate[preset_key] = val
+        candidate.update(presets[val])
+
+    for k, val in patch.items():
+        if k in PRESET_MAP:
+            continue
+        if k in STRING_FIELDS:
+            if not isinstance(val, str):
+                raise ValidationError(f"Field {k!r} must be a String")
+            candidate[k] = val
+        elif k in BOOL_FIELDS:
+            if not isinstance(val, bool):
+                raise ValidationError(f"Field {k!r} must be a bool")
+            candidate[k] = val
+        elif k in INT_FIELDS:
+            if not _is_valid_int_value(val):
+                raise ValidationError(f"Field {k!r} must be a finite integer")
+            candidate[k] = int(round(float(val)))
+        elif k in FLOAT_FIELDS:
+            if not _is_finite_number(val):
+                raise ValidationError(f"Field {k!r} must be a finite number")
+            candidate[k] = float(val)
+        else:
+            raise ValidationError(f"Unsupported field {k!r}")
+
+    _validate_robot_state(candidate)
+
+    canonical_dict = dict(candidate)
+    canonical_dict["schema"] = ROBOT_CONFIG_SCHEMA
+    canonical_dict["catalog_sha256"] = catalog_sha256
+    canonical_json = json.dumps(canonical_dict, separators=(",", ":"), sort_keys=True, ensure_ascii=True)
+    robot_config_sha256 = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+    return canonical_dict, robot_config_sha256
+
+
+def _validate_robot_state(s: dict[str, Any]) -> None:
+    for fk in FLOAT_FIELDS:
+        if not _is_finite_number(s.get(fk)):
+            raise ValidationError(f"Non-finite field {fk!r}")
+    for preset_key, presets in PRESET_MAP.items():
+        if str(s.get(preset_key, "")) not in presets:
+            raise ValidationError(f"Unknown {preset_key} {s.get(preset_key)!r}")
+    if s.get("chassis_shape") not in ("square", "round"):
+        raise ValidationError(f"Invalid chassis_shape {s.get('chassis_shape')!r}")
+
+    for field, kind, lo, hi in FLOAT_VALIDATION_RULES:
+        val = float(s[field])
+        if kind == "pos":
+            if not math.isfinite(val) or val <= 0.0 or val > hi:
+                raise ValidationError(f"Field {field!r} must be in (0, {hi}] (got {val})")
+        elif kind == "nonneg":
+            if not math.isfinite(val) or val < 0.0 or val > hi:
+                raise ValidationError(f"Field {field!r} must be in [0, {hi}] (got {val})")
+        else:
+            if not math.isfinite(val) or val < lo or val > hi:
+                raise ValidationError(f"Field {field!r} must be in [{lo}, {hi}] (got {val})")
+
+    max_noload_a = float(s["motor_stall_a"]) - 1e-4
+    noload_a = float(s["motor_no_load_a"])
+    if not math.isfinite(noload_a) or noload_a < 0.0 or noload_a > max_noload_a:
+        raise ValidationError(
+            f"Field 'motor_no_load_a' must be in [0, {max_noload_a}] (got {noload_a})"
+        )
+
+    cpr = int(s["motor_output_cpr"])
+    if cpr <= 0:
+        raise ValidationError(f"Field 'motor_output_cpr' must be > 0 (got {cpr})")
+    rays = int(s["tof_ray_count"])
+    if rays < 0 or rays > 64:
+        raise ValidationError(f"Field 'tof_ray_count' must be in 0..64 (got {rays})")
+
+
+def evaluate_robot_gates(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Mirror RobotConfig.evaluate_gates() and to_mujoco_params()."""
+    motors_kg = 2.0 * (float(cfg["motor_mass_g"]) * 0.001)
+    wheels_kg = 2.0 * (float(cfg["wheel_mass_g"]) * 0.001)
+    total_mass = (
+        float(cfg["chassis_mass_kg"])
+        + float(cfg["electronics_mass_kg"])
+        + motors_kg
+        + wheels_kg
+        + float(cfg["mechanism_mass_kg"])
+        + float(cfg["sensor_mass_kg"])
+    )
+    wheel_radius_m = 0.5 * float(cfg["wheel_diameter_mm"]) * 0.001
+    track_m = float(cfg["track_mm"]) * 0.001
+    half_track_m = 0.5 * track_m
+    deck_h_m = float(cfg["deck_height_mm"]) * 0.001
+
+    wx = (
+        float(cfg["mechanism_mass_kg"]) * float(cfg["mechanism_com_x_m"])
+        + float(cfg["electronics_mass_kg"]) * (-0.025)
+        + float(cfg["sensor_mass_kg"]) * 0.065
+    )
+    wy = (
+        float(cfg["chassis_mass_kg"]) * (deck_h_m + 0.008)
+        + float(cfg["electronics_mass_kg"]) * (deck_h_m + 0.024)
+        + motors_kg * (wheel_radius_m + 0.007)
+        + wheels_kg * wheel_radius_m
+        + float(cfg["mechanism_mass_kg"]) * (deck_h_m + float(cfg["mechanism_com_y_m"]))
+        + float(cfg["sensor_mass_kg"]) * (deck_h_m + 0.055)
+    )
+    inv_m = 1.0 / max(1e-6, total_mass)
+    com_x_m = wx * inv_m
+    com_y_m = wy * inv_m
+
+    overall_width_in = max(
+        float(cfg["chassis_width_in"]),
+        (float(cfg["track_mm"]) + float(cfg["wheel_width_mm"])) * 0.001 * M_TO_IN,
+    )
+    overall_length_in = float(cfg["chassis_length_in"]) + float(cfg["mechanism_length_extra_in"])
+    overall_height_in = (
+        max(float(cfg["mechanism_height_in"]), float(cfg["sensor_height_in"]))
+        + (float(cfg["deck_height_mm"]) - 28.6) * 0.001 * M_TO_IN
+    )
+    sizing_box_pass = (
+        overall_width_in <= SIZING_BOX_LIMIT_IN + 1e-6
+        and overall_length_in <= SIZING_BOX_LIMIT_IN + 1e-6
+        and overall_height_in <= SIZING_BOX_LIMIT_IN + 1e-6
+    )
+
+    motor_gap_mm = float(cfg["track_mm"]) - 2.0 * float(cfg["hub_offset_mm"]) - 2.0 * float(cfg["motor_l_mm"])
+    motor_gap_pass = motor_gap_mm >= MOTOR_GAP_MIN_MM - 1e-6
+
+    no_load_omega = float(cfg["motor_no_load_rpm"]) * math.tau / 60.0
+    voltage_ratio = float(cfg["source_voltage_v"]) / max(1e-6, float(cfg["motor_voltage_v"]))
+    max_wheel_speed_m_s = no_load_omega * wheel_radius_m * voltage_ratio
+
+    width_m = float(cfg["chassis_width_in"]) * IN_TO_M
+    length_m = float(cfg["chassis_length_in"]) * IN_TO_M
+    body_mass = max(1e-4, total_mass - motors_kg - wheels_kg)
+    if cfg["chassis_shape"] == "round":
+        body_inertia = (1.0 / 8.0) * body_mass * width_m * width_m
+    else:
+        body_inertia = (1.0 / 12.0) * body_mass * (width_m * width_m + length_m * length_m)
+    wheel_and_motor_inertia = 2.0 * ((float(cfg["motor_mass_g"]) + float(cfg["wheel_mass_g"])) * 0.001) * half_track_m * half_track_m
+    yaw_inertia_kg_m2 = max(1e-4, body_inertia + wheel_and_motor_inertia)
+
+    return {
+        "total_mass_kg": total_mass,
+        "com_x_m": com_x_m,
+        "com_height_m": com_y_m,
+        "overall_width_in": overall_width_in,
+        "overall_length_in": overall_length_in,
+        "overall_height_in": overall_height_in,
+        "sizing_box_pass": sizing_box_pass,
+        "motor_gap_mm": motor_gap_mm,
+        "motor_gap_pass": motor_gap_pass,
+        "max_wheel_speed_m_s": max_wheel_speed_m_s,
+        "yaw_inertia_kg_m2": yaw_inertia_kg_m2,
+        "wheel_radius_m": wheel_radius_m,
+        "half_track_m": half_track_m,
+    }
+
+
+def _motor_output_torque(current_a: float, omega_rad_s: float, kt: float, no_load_a: float) -> float:
+    tau_em = kt * current_a
+    tau_nl = kt * no_load_a
+    speed_blend = math.tanh(omega_rad_s / 0.5)
+    tau_after_kinetic = tau_em - tau_nl * speed_blend
+    static_cap = tau_nl * (1.0 - abs(speed_blend))
+    if abs(tau_after_kinetic) <= static_cap:
+        return 0.0
+    return tau_after_kinetic - _sign(tau_after_kinetic) * static_cap
+
+
+def _wheel_forces_cached(
+    v_cmd_norm: float,
+    w_cmd_norm: float,
+    current_v_m_s: float,
+    current_w_rad_s: float,
+    dyn: tuple[float, ...],
+) -> tuple[float, float]:
+    (
+        wheel_radius_m,
+        half_track_m,
+        rated_v,
+        source_v,
+        r_source,
+        limit_a,
+        stall_a,
+        no_load_a,
+        ideal_omega,
+        kt,
+        traction_cap_n,
+    ) = dyn
+    omega_l = (current_v_m_s - half_track_m * current_w_rad_s) / wheel_radius_m
+    omega_r = (current_v_m_s + half_track_m * current_w_rad_s) / wheel_radius_m
+
+    v_norm = _clamp(v_cmd_norm, -1.0, 1.0)
+    w_norm = _clamp(w_cmd_norm, -1.0, 1.0)
+    duty_l = _clamp(v_norm - w_norm, -1.0, 1.0)
+    duty_r = _clamp(v_norm + w_norm, -1.0, 1.0)
+
+    bus_v = source_v
+    i_l = 0.0
+    i_r = 0.0
+    for _ in range(6):
+        i_l = _clamp(stall_a * (duty_l * bus_v / rated_v - omega_l / ideal_omega), -limit_a, limit_a)
+        i_r = _clamp(stall_a * (duty_r * bus_v / rated_v - omega_r / ideal_omega), -limit_a, limit_a)
+        supply_a = max(0.0, duty_l * i_l) + max(0.0, duty_r * i_r)
+        bus_v = max(0.0, source_v - r_source * supply_a)
+
+    i_l = _clamp(stall_a * (duty_l * bus_v / rated_v - omega_l / ideal_omega), -limit_a, limit_a)
+    i_r = _clamp(stall_a * (duty_r * bus_v / rated_v - omega_r / ideal_omega), -limit_a, limit_a)
+
+    torque_l = _motor_output_torque(i_l, omega_l, kt, no_load_a)
+    torque_r = _motor_output_torque(i_r, omega_r, kt, no_load_a)
+
+    raw_force_l = torque_l / wheel_radius_m
+    raw_force_r = torque_r / wheel_radius_m
+    left_force_n = _clamp(raw_force_l, -traction_cap_n, traction_cap_n)
+    right_force_n = _clamp(raw_force_r, -traction_cap_n, traction_cap_n)
+
+    forward_force_n = left_force_n + right_force_n
+    yaw_torque_nm = half_track_m * (right_force_n - left_force_n)
+    return forward_force_n, yaw_torque_nm
+
+
+def _build_dyn_cache(
+    cfg: dict[str, Any],
+    surface_mu: float,
+    torque_scale: float = 1.0,
+    mass_kg: float | None = None,
+) -> tuple[float, ...]:
+    wheel_radius_m = 0.5 * float(cfg["wheel_diameter_mm"]) * 0.001
+    half_track_m = 0.5 * float(cfg["track_mm"]) * 0.001
+    eff_mass = mass_kg if mass_kg is not None else evaluate_robot_gates(cfg)["total_mass_kg"]
+
+    rated_v = max(1e-6, float(cfg["motor_voltage_v"]))
+    source_v = max(0.0, float(cfg["source_voltage_v"]))
+    r_source = max(0.0, float(cfg["source_resistance_ohm"]))
+    limit_a = max(1e-6, float(cfg["driver_current_limit_a"]))
+    no_load_omega = max(1e-6, float(cfg["motor_no_load_rpm"]) * math.tau / 60.0)
+    stall_a = max(1e-6, float(cfg["motor_stall_a"]))
+    no_load_a = _clamp(float(cfg["motor_no_load_a"]), 0.0, stall_a - 1e-6)
+    stall_torque_nm = max(0.0, float(cfg["motor_stall_kg_cm"]) * 0.0980665 * torque_scale)
+
+    ideal_omega = no_load_omega / max(1e-6, 1.0 - no_load_a / stall_a)
+    kt = stall_torque_nm / max(1e-6, stall_a - no_load_a)
+    traction_cap_n = max(0.0, surface_mu) * 0.5 * float(cfg["driven_weight_fraction"]) * eff_mass * G_MPS2
+    return (
+        wheel_radius_m,
+        half_track_m,
+        rated_v,
+        source_v,
+        r_source,
+        limit_a,
+        stall_a,
+        no_load_a,
+        ideal_omega,
+        kt,
+        traction_cap_n,
+    )
+
+
+def wheel_commands_to_forces(
+    cfg: dict[str, Any],
+    v_cmd_norm: float,
+    w_cmd_norm: float,
+    current_v_m_s: float,
+    current_w_rad_s: float,
+    surface_mu: float,
+    torque_scale: float = 1.0,
+    mass_kg: float | None = None,
+) -> tuple[float, float]:
+    """Compute (forward_force_n, yaw_torque_nm) matching RobotDynamics.gd."""
+    dyn = _build_dyn_cache(cfg, surface_mu, torque_scale=torque_scale, mass_kg=mass_kg)
+    return _wheel_forces_cached(v_cmd_norm, w_cmd_norm, current_v_m_s, current_w_rad_s, dyn)
+
+
+# ---------------------------------------------------------------------------
+# Pure-Python 2D Geometry, Routes, World Layout & Domain-Randomized Simulator
+# ---------------------------------------------------------------------------
+
+def _axis_rect(x0: float, y0: float, x1: float, y1: float) -> list[tuple[float, float]]:
+    return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+
+def _rect_footprint(cx: float, cy: float, yaw: float, length: float, width: float) -> list[tuple[float, float]]:
+    c = math.cos(yaw)
+    s = math.sin(yaw)
+    hl = 0.5 * length
+    hw = 0.5 * width
+    return [
+        (cx + c * hl - s * hw, cy + s * hl + c * hw),
+        (cx - c * hl - s * hw, cy - s * hl + c * hw),
+        (cx - c * hl + s * hw, cy - s * hl - c * hw),
+        (cx + c * hl + s * hw, cy + s * hl - c * hw),
+    ]
+
+
+def _round_footprint(cx: float, cy: float, radius: float, sides: int = 16) -> list[tuple[float, float]]:
+    r = radius / math.cos(math.pi / sides)
+    return [
+        (cx + r * math.cos(math.tau * k / sides), cy + r * math.sin(math.tau * k / sides))
+        for k in range(sides)
+    ]
+
+
+def _poly_aabb(poly: list[tuple[float, float]]) -> tuple[float, float, float, float]:
+    xs = [p[0] for p in poly]
+    ys = [p[1] for p in poly]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _poly_axes(poly: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    axes: list[tuple[float, float]] = []
+    n = len(poly)
+    for i in range(n):
+        x0, y0 = poly[i]
+        x1, y1 = poly[(i + 1) % n]
+        dx, dy = x1 - x0, y1 - y0
+        ln = math.hypot(dx, dy)
+        if ln > 1e-12:
+            axes.append((-dy / ln, dx / ln))
+    return axes
+
+
+def _sat_overlaps(
+    poly_a: list[tuple[float, float]],
+    aabb_a: tuple[float, float, float, float],
+    axes_a: list[tuple[float, float]],
+    poly_b: list[tuple[float, float]],
+    aabb_b: tuple[float, float, float, float],
+    axes_b: list[tuple[float, float]],
+) -> bool:
+    if aabb_a[2] < aabb_b[0] or aabb_b[2] < aabb_a[0] or aabb_a[3] < aabb_b[1] or aabb_b[3] < aabb_a[1]:
+        return False
+    for axes in (axes_a, axes_b):
+        for ax, ay in axes:
+            a0 = a1 = poly_a[0][0] * ax + poly_a[0][1] * ay
+            for px, py in poly_a[1:]:
+                proj = px * ax + py * ay
+                if proj < a0:
+                    a0 = proj
+                elif proj > a1:
+                    a1 = proj
+            b0 = b1 = poly_b[0][0] * ax + poly_b[0][1] * ay
+            for px, py in poly_b[1:]:
+                proj = px * ax + py * ay
+                if proj < b0:
+                    b0 = proj
+                elif proj > b1:
+                    b1 = proj
+            if b0 > a1 or a0 > b1:
+                return False
+    return True
+
+
+def _point_in_convex(px: float, py: float, poly: list[tuple[float, float]]) -> bool:
+    sign = 0
+    n = len(poly)
+    for i in range(n):
+        x0, y0 = poly[i]
+        x1, y1 = poly[(i + 1) % n]
+        c = (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0)
+        if abs(c) > 1e-12:
+            s = 1 if c > 0.0 else -1
+            if sign != 0 and s != sign:
+                return False
+            sign = s
+    return True
+
+
+def _overlap_fraction(poly: list[tuple[float, float]], box: tuple[float, float, float, float]) -> float:
+    def _area(pts: list[tuple[float, float]]) -> float:
+        acc = 0.0
+        n = len(pts)
+        for i in range(n):
+            px0, py0 = pts[i - 1]
+            px1, py1 = pts[i]
+            acc += px0 * py1 - px1 * py0
+        return abs(acc) * 0.5
+
+    total = _area(poly)
+    if total <= 1e-9:
+        return 0.0
+    x0, y0, x1, y1 = box
+    pts = list(poly)
+    for axis, bound, keep_below in ((0, x0, False), (0, x1, True), (1, y0, False), (1, y1, True)):
+        if not pts:
+            break
+        clipped: list[tuple[float, float]] = []
+        n = len(pts)
+        for i in range(n):
+            cur = pts[i]
+            prev = pts[i - 1]
+            cur_v = cur[axis]
+            prev_v = prev[axis]
+            cur_in = (cur_v <= bound) if keep_below else (cur_v >= bound)
+            prev_in = (prev_v <= bound) if keep_below else (prev_v >= bound)
+            if cur_in:
+                if not prev_in:
+                    denom = cur_v - prev_v
+                    t = 0.0 if abs(denom) < 1e-12 else (bound - prev_v) / denom
+                    clipped.append((prev[0] + t * (cur[0] - prev[0]), prev[1] + t * (cur[1] - prev[1])))
+                clipped.append(cur)
+            elif prev_in:
+                denom = cur_v - prev_v
+                t = 0.0 if abs(denom) < 1e-12 else (bound - prev_v) / denom
+                clipped.append((prev[0] + t * (cur[0] - prev[0]), prev[1] + t * (cur[1] - prev[1])))
+        pts = clipped
+    if len(pts) < 3:
+        return 0.0
+    return _area(pts) / total
+
+
+class RoutePath:
+    def __init__(self, pts: list[tuple[float, float]]) -> None:
+        self.pts = pts
+        self.s: list[float] = [0.0]
+        for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+            self.s.append(self.s[-1] + math.hypot(x1 - x0, y1 - y0))
+        self.length = self.s[-1] if self.s else 0.0
+
+    def nearest(self, x: float, y: float, start_idx: int, window: int = 60) -> int:
+        if not self.pts:
+            return 0
+        best = min(max(0, start_idx), len(self.pts) - 1)
+        best_d = math.inf
+        end_idx = min(len(self.pts), best + window)
+        for i in range(best, end_idx):
+            dx = self.pts[i][0] - x
+            dy = self.pts[i][1] - y
+            d = dx * dx + dy * dy
+            if d < best_d:
+                best_d = d
+                best = i
+        return best
+
+    def at(self, dist: float) -> tuple[float, float]:
+        if not self.pts:
+            return (0.0, 0.0)
+        if dist <= 0.0:
+            return self.pts[0]
+        if dist >= self.length:
+            return self.pts[-1]
+        lo = 0
+        hi = len(self.s) - 1
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if self.s[mid] <= dist:
+                lo = mid
+            else:
+                hi = mid
+        denom = max(1e-9, self.s[hi] - self.s[lo])
+        t = (dist - self.s[lo]) / denom
+        return (
+            self.pts[lo][0] + t * (self.pts[hi][0] - self.pts[lo][0]),
+            self.pts[lo][1] + t * (self.pts[hi][1] - self.pts[lo][1]),
+        )
+
+
+def _line_pts(p0: tuple[float, float], p1: tuple[float, float]) -> list[tuple[float, float]]:
+    n = max(1, int(math.hypot(p1[0] - p0[0], p1[1] - p0[1]) / ROUTE_STEP))
+    return [
+        (p0[0] + (p1[0] - p0[0]) * k / n, p0[1] + (p1[1] - p0[1]) * k / n)
+        for k in range(1, n + 1)
+    ]
+
+
+def _polyline(waypoints: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    out: list[tuple[float, float]] = []
+    for a, b in zip(waypoints, waypoints[1:]):
+        out.extend(_line_pts(a, b))
+    return out
+
+
+def _arc_pts(center: tuple[float, float], a0: float, a1: float) -> list[tuple[float, float]]:
+    n = max(2, int(abs(a1 - a0) * R_TURN / ROUTE_STEP))
+    return [
+        (
+            center[0] + R_TURN * math.cos(a0 + (a1 - a0) * k / n),
+            center[1] + R_TURN * math.sin(a0 + (a1 - a0) * k / n),
+        )
+        for k in range(1, n + 1)
+    ]
+
+
+def _cosine_blend(t: float) -> float:
+    u = _clamp(t, 0.0, 1.0)
+    return 0.5 * (1.0 - math.cos(math.pi * u))
+
+
+def _free_center_intervals(
+    band: tuple[float, float],
+    poly: list[tuple[float, float]],
+    robot_w: float,
+    margin: float,
+) -> list[tuple[float, float]]:
+    oy0 = min(p[1] for p in poly)
+    oy1 = max(p[1] for p in poly)
+    half = 0.5 * robot_w + margin
+    lo = band[0] + half
+    hi = band[1] - half
+    out: list[tuple[float, float]] = []
+    if oy0 - half >= lo:
+        out.append((lo, min(hi, oy0 - half)))
+    if oy1 + half <= hi:
+        out.append((max(lo, oy1 + half), hi))
+    return [iv for iv in out if iv[0] <= iv[1]]
+
+
+def _pick_lane_y(
+    band: tuple[float, float],
+    poly: list[tuple[float, float]],
+    default_y: float,
+    robot_w: float,
+    margin: float,
+) -> float:
+    ivs = _free_center_intervals(band, poly, robot_w, margin)
+    best_y = default_y
+    best_dist = math.inf
+    for lo, hi in ivs:
+        y = _clamp(default_y, lo, hi)
+        d = abs(y - default_y)
+        if d < best_dist:
+            best_dist = d
+            best_y = y
+    return best_y
+
+
+def _profile_straight(
+    x0: float,
+    x1: float,
+    y_start: float,
+    spans: list[dict[str, float]],
+    y_end: float,
+    blend_in: float = 8.0,
+    min_blend_in: float = 2.0,
+) -> list[tuple[float, float]]:
+    sign = 1.0 if x1 > x0 else -1.0
+    total = abs(x1 - x0)
+    n = max(1, int(round(total / ROUTE_STEP)))
+    if not spans:
+        return [(x0 + sign * (total * k / n), y_start) for k in range(1, n + 1)]
+
+    items = []
+    for sp in spans:
+        d_near = _clamp((sp["x_near"] - x0) * sign, 0.0, total)
+        d_far = _clamp((sp["x_far"] - x0) * sign, d_near, total)
+        items.append((d_near, d_far, sp["y"]))
+    items.sort(key=lambda item: item[0])
+
+    pieces: list[tuple[float, float, float, float]] = []
+    prev_d = 0.0
+    prev_y = y_start
+    for near, far, target_y in items:
+        if near - prev_d < min_blend_in:
+            if far > prev_d:
+                pieces.append((prev_d, far, prev_y, target_y))
+            prev_d = far
+            prev_y = target_y
+            continue
+        bl = min(blend_in, near - prev_d)
+        bl_start = near - bl
+        if bl_start > prev_d:
+            pieces.append((prev_d, bl_start, prev_y, prev_y))
+        if near > bl_start:
+            pieces.append((bl_start, near, prev_y, target_y))
+        if far > near:
+            pieces.append((near, far, target_y, target_y))
+        prev_d = far
+        prev_y = target_y
+
+    if total > prev_d:
+        pieces.append((prev_d, total, prev_y, y_end))
+    if not pieces:
+        pieces.append((0.0, total, y_start, y_end))
+
+    pts: list[tuple[float, float]] = []
+    for k in range(1, n + 1):
+        d = total * k / n
+        y_val = y_end
+        for p0, p1, ya, yb in pieces:
+            if d >= p0 - 1e-9 and d <= p1 + 1e-9:
+                span = max(1e-9, p1 - p0)
+                y_val = ya + (yb - ya) * _cosine_blend((d - p0) / span)
+                break
+        pts.append((x0 + sign * d, y_val))
+
+    exit_n = max(1, int(round(blend_in / ROUTE_STEP)))
+    if len(pts) > exit_n:
+        anchor_y = pts[len(pts) - exit_n - 1][1]
+        for j in range(exit_n):
+            idx = len(pts) - exit_n + j
+            t = (j + 1) / exit_n
+            pts[idx] = (pts[idx][0], anchor_y + (y_end - anchor_y) * _cosine_blend(t))
+    return pts
+
+
+def _center_range(
+    qrect: tuple[float, float, float, float],
+    side: str,
+    lane: str,
+    length_in: float,
+    width_in: float,
+    yaw_rad: float,
+) -> tuple[float, float, float, float] | None:
+    x0, y0, x1, y1 = qrect
+    c = abs(math.cos(yaw_rad))
+    s = abs(math.sin(yaw_rad))
+    hx = c * 0.5 * length_in + s * 0.5 * width_in
+    hy = s * 0.5 * length_in + c * 0.5 * width_in
+    mid = 0.5 * (y0 + y1)
+    near_wall_low = side == "low"
+    if lane == "outer":
+        band = (y0, mid) if near_wall_low else (mid, y1)
+    else:
+        band = (mid, y1) if near_wall_low else (y0, mid)
+    cx0, cx1 = x0 + hx, x1 - hx
+    cy0, cy1 = max(band[0], y0 + hy), min(band[1], y1 - hy)
+    if cx0 > cx1 + 1e-9 or cy0 > cy1 + 1e-9:
+        return None
+    return (min(cx0, cx1), max(cx0, cx1), min(cy0, cy1), max(cy0, cy1))
+
+
+class WorldInstance:
+    """Domain-randomized world + routes built from arena-catalog.json."""
+
+    def __init__(
+        self,
+        catalog: dict[str, Any],
+        world_id: str,
+        robot_cfg: dict[str, Any],
+        gates: dict[str, Any],
+        seed: int,
+        master_seed: int,
+        obstacle_preset: str = "world_default",
+    ) -> None:
+        world_spec = catalog["worlds"][world_id]
+        field = catalog["field"]["features"]
+        self.obstacle_preset: str = obstacle_preset
+        self.direction: str = str(world_spec.get("direction", "ccw"))
+        self.lane_rule: str = str(world_spec.get("lane_rule", "advisory"))
+        self.reading: str = str(world_spec.get("reading", "offsets"))
+        self.yaw_mode: str = str(world_spec.get("yaw_mode", "aligned"))
+        self.preset: str = str(world_spec.get("preset", "aggressive"))
+        self.envelope_id: str = str(world_spec.get("envelope", "nominal"))
+
+        envelopes = catalog["scoring"]["envelopes"]
+        self.env = envelopes.get(self.envelope_id, envelopes["nominal"])
+
+        cd_rect = field["center_divider"]["rect"]
+        cd_x0, cd_y0, cd_x1, cd_y1 = (float(v) for v in cd_rect)
+        pd_rect = field["pit_divider"]["rect"]
+        pd_x0, pd_y0, pd_x1, pd_y1 = (float(v) for v in pd_rect)
+        faces = field["walls"]["inner_faces"]
+        wx0, wy0, wx1, wy1 = (
+            float(faces["x_min"]),
+            float(faces["y_min"]),
+            float(faces["x_max"]),
+            float(faces["y_max"]),
+        )
+        self.low_corridor = (wy0, cd_y0)
+        self.high_corridor = (cd_y1, wy1)
+
+        barrier_rects = [
+            (wx0 - 1.0, wy0 - 1.0, wx1 + 1.0, wy0),
+            (wx0 - 1.0, wy1, wx1 + 1.0, wy1 + 1.0),
+            (wx0 - 1.0, wy0, wx0, wy1),
+            (wx1, wy0, wx1 + 1.0, wy1),
+            (cd_x0, cd_y0, cd_x1, cd_y1),
+            (pd_x0, pd_y0, pd_x1, pd_y1),
+        ]
+        self.barriers = []
+        for rx0, ry0, rx1, ry1 in barrier_rects:
+            poly = _axis_rect(rx0, ry0, rx1, ry1)
+            self.barriers.append((poly, _poly_aabb(poly), _poly_axes(poly)))
+
+        self.pit_boxes = {
+            int(b["box"]): tuple(float(v) for v in b["rect"])
+            for b in field["pit_boxes"]
+        }
+        sb = [float(v) for v in field["start_box"]["rect"]]
+        self.start_center = (0.5 * (sb[0] + sb[2]), 0.5 * (sb[1] + sb[3]))
+
+        tm = field["track_marking"]
+        self.outer_ring = [(float(p[0]), float(p[1])) for p in tm["outer_ring"]]
+        self.inner_ring = [(float(p[0]), float(p[1])) for p in tm["inner_ring"]]
+
+        # Quadrants & deterministic layout + domain randomization
+        x_ranges = field["obstacle_quadrants"]["x_ranges"]
+        west, east = (float(x_ranges[0][0]), float(x_ranges[0][1])), (float(x_ranges[1][0]), float(x_ranges[1][1]))
+        if self.reading == "sixteen_from_wall":
+            lo_q = (wy0 + 2.0, wy0 + 18.0)
+            hi_q = (wy1 - 18.0, wy1 - 2.0)
+        elif self.reading == "sixteen_from_divider":
+            lo_q = (cd_y0 - 18.0, cd_y0 - 2.0)
+            hi_q = (cd_y1 + 2.0, cd_y1 + 18.0)
+        else:
+            lo_q = (wy0 + 2.0, cd_y0 - 2.0)
+            hi_q = (cd_y1 + 2.0, wy1 - 2.0)
+
+        quads = {
+            "low_west": (west[0], lo_q[0], west[1], lo_q[1]),
+            "low_east": (east[0], lo_q[0], east[1], lo_q[1]),
+            "high_west": (west[0], hi_q[0], west[1], hi_q[1]),
+            "high_east": (east[0], hi_q[0], east[1], hi_q[1]),
+        }
+
+        layout_rng = random.Random(seed)
+        dr_seed = (master_seed * 6364136223846793005 + (seed + 17) * 1442695040888963407) & 0xFFFFFFFFFFFFFFFF
+        self.dr_rng = random.Random(dr_seed)
+
+        self.mu_scale = self.dr_rng.uniform(1.0 - TRACTION_MU_PCT / 100.0, 1.0 + TRACTION_MU_PCT / 100.0)
+        self.torque_scale = self.dr_rng.uniform(1.0 - MOTOR_TORQUE_PCT / 100.0, 1.0 + MOTOR_TORQUE_PCT / 100.0)
+        self.mass_scale = self.dr_rng.uniform(1.0 - MASS_PCT / 100.0, 1.0 + MASS_PCT / 100.0)
+        self.gyro_bias = self.dr_rng.gauss(0.0, GYRO_BIAS_SD_RAD_S)
+
+        shape = world_spec.get("shape", {})
+        if obstacle_preset in OBSTACLE_PRESET_SHAPES:
+            obs_len, obs_wid = OBSTACLE_PRESET_SHAPES[obstacle_preset]
+        else:
+            obs_len = float(shape.get("length_in", 8.55))
+            obs_wid = float(shape.get("width_in", 8.2))
+        empty_q = QUADRANT_ORDER[layout_rng.randint(0, len(QUADRANT_ORDER) - 1)]
+
+        self.obstacles: list[dict[str, Any]] = []
+        self.obs_colliders: list[tuple[list[tuple[float, float]], tuple[float, float, float, float], list[tuple[float, float]]]] = []
+        for qname in QUADRANT_ORDER:
+            if qname == empty_q:
+                continue
+            qrect = quads[qname]
+            side = "low" if qname.startswith("low") else "high"
+            lane = "outer" if layout_rng.randint(0, 1) == 0 else "inner"
+            chosen_yaw = 0.0
+            allowed = None
+            for _ in range(20):
+                chosen_yaw = (0.0 if layout_rng.randint(0, 1) == 0 else 0.5 * math.pi) if self.yaw_mode == "aligned" else layout_rng.uniform(0.0, math.pi)
+                allowed = _center_range(qrect, side, lane, obs_len, obs_wid, chosen_yaw)
+                if allowed is not None:
+                    break
+            if allowed is None:
+                chosen_yaw = 0.0
+                allowed = _center_range(qrect, side, lane, obs_len, obs_wid, chosen_yaw)
+            cx = 0.5 * (qrect[0] + qrect[2])
+            cy = 0.5 * (qrect[1] + qrect[3])
+            if allowed is not None:
+                cx = layout_rng.uniform(allowed[0], allowed[1])
+                cy = layout_rng.uniform(allowed[2], allowed[3])
+
+            # Domain-randomize obstacle yaw jitter while keeping inside quadrant
+            jitter = self.dr_rng.uniform(-OBSTACLE_YAW_JITTER_RAD, OBSTACLE_YAW_JITTER_RAD)
+            jit_yaw = _wrap_angle(chosen_yaw + jitter)
+            jit_allowed = _center_range(qrect, side, lane, obs_len, obs_wid, jit_yaw)
+            if jit_allowed is not None:
+                chosen_yaw = jit_yaw
+                cx = _clamp(cx, jit_allowed[0], jit_allowed[1])
+                cy = _clamp(cy, jit_allowed[2], jit_allowed[3])
+
+            poly = _rect_footprint(cx, cy, chosen_yaw, obs_len, obs_wid)
+            self.obstacles.append({"cx": cx, "cy": cy, "yaw": chosen_yaw, "side": side, "poly": poly})
+            self.obs_colliders.append((poly, _poly_aabb(poly), _poly_axes(poly)))
+
+        self.assigned_box = layout_rng.randint(1, 3)
+
+        # Build routes matching MissionController._build_routes
+        box = self.pit_boxes[self.assigned_box]
+        bc = (box[0] + 7.6, 0.5 * (box[1] + box[3]))
+        high_exit = [(31.0, 39.25), (34.0, 36.5), (35.8, 33.0), (36.5, 29.0), GATE]
+        enter_pts = [self.start_center] + _polyline([self.start_center, (24.0, 39.25)] + high_exit)
+
+        lane_x = 16.6
+        approach = [(lane_x, 9.0)]
+        if self.assigned_box != 1:
+            approach.append((lane_x, bc[1]))
+        approach.append(bc)
+        to_box_pts = [GATE] + _polyline([GATE, (36.5, 16.0), (34.0, 11.0), (28.0, 9.0)] + approach)
+        from_box_pts = _polyline([bc, (lane_x, bc[1]), (lane_x, 39.25), (24.0, 39.25)] + high_exit)
+
+        robot_w = float(gates["overall_width_in"])
+        low_obs = [o for o in self.obstacles if o["side"] == "low"]
+        high_obs = [o for o in self.obstacles if o["side"] == "high"]
+
+        loop_pts = [GATE]
+        if self.direction == "cw":
+            high_spans = self._build_spans("high", high_obs, 44.0, 80.0, robot_w)
+            low_spans = self._build_spans("low", low_obs, 80.0, 44.0, robot_w)
+            loop_pts.extend(_arc_pts((44.0, 24.0), math.pi, 0.5 * math.pi))
+            loop_pts.extend(_profile_straight(44.0, 80.0, HIGH_LANE, high_spans, HIGH_LANE))
+            loop_pts.extend(_arc_pts((80.0, 24.0), 0.5 * math.pi, -0.5 * math.pi))
+            loop_pts.extend(_profile_straight(80.0, 44.0, LOW_LANE, low_spans, LOW_LANE))
+            loop_pts.extend(_arc_pts((44.0, 24.0), 1.5 * math.pi, math.pi))
+        else:
+            low_spans = self._build_spans("low", low_obs, 44.0, 80.0, robot_w)
+            high_spans = self._build_spans("high", high_obs, 80.0, 44.0, robot_w)
+            loop_pts.extend(_arc_pts((44.0, 24.0), math.pi, 1.5 * math.pi))
+            loop_pts.extend(_profile_straight(44.0, 80.0, LOW_LANE, low_spans, LOW_LANE))
+            loop_pts.extend(_arc_pts((80.0, 24.0), -0.5 * math.pi, 0.5 * math.pi))
+            loop_pts.extend(_profile_straight(80.0, 44.0, HIGH_LANE, high_spans, HIGH_LANE))
+            loop_pts.extend(_arc_pts((44.0, 24.0), 0.5 * math.pi, math.pi))
+
+        self.routes = {
+            "ENTER": RoutePath(enter_pts),
+            "LAP": RoutePath(loop_pts),
+            "TO_PIT": RoutePath(to_box_pts),
+            "EXIT_PIT": RoutePath(from_box_pts),
+            "PARK": RoutePath(to_box_pts),
+        }
+        self.lap_length_in = self.routes["LAP"].length
+
+        # Precompute sensor-aware speed limits matching MissionController
+        hw_v_in_s = float(gates["max_wheel_speed_m_s"]) * M_TO_IN
+        self.v_max_in_s = max(float(self.env["cruise"]) * 1.25, hw_v_in_s)
+        self.w_max_rad_s = float(self.env["spin_rad_s"])
+        self.eff_mass_kg = float(gates["total_mass_kg"]) * self.mass_scale
+        self.eff_yaw_inertia = float(gates["yaw_inertia_kg_m2"]) * self.mass_scale
+        self.eff_mu = float(robot_cfg["surface_mu"]) * self.mu_scale
+        self.dyn_cache = _build_dyn_cache(
+            robot_cfg,
+            self.eff_mu,
+            torque_scale=self.torque_scale,
+            mass_kg=self.eff_mass_kg,
+        )
+
+    def _build_spans(
+        self,
+        side: str,
+        obs_list: list[dict[str, Any]],
+        x0: float,
+        x1: float,
+        robot_w: float,
+    ) -> list[dict[str, float]]:
+        if not obs_list:
+            return []
+        band = self.low_corridor if side == "low" else self.high_corridor
+        default_y = LOW_LANE if side == "low" else HIGH_LANE
+        half = 0.5 * robot_w + CORRIDOR_MARGIN_IN
+        eastbound = x1 > x0
+        entries = []
+        for obs in obs_list:
+            poly = obs["poly"]
+            xs_min = min(p[0] for p in poly)
+            xs_max = max(p[0] for p in poly)
+            entries.append({
+                "sort_key": xs_min if eastbound else -xs_min,
+                "x_near": (xs_min - half) if eastbound else (xs_max + half),
+                "x_far": (xs_max + half) if eastbound else (xs_min - half),
+                "y": _pick_lane_y(band, poly, default_y, robot_w, CORRIDOR_MARGIN_IN),
+            })
+        entries.sort(key=lambda e: e["sort_key"])
+        return entries
+
+
+def eval_linear_policy(weights: list[float], obs: list[float]) -> tuple[float, float]:
+    z_v = weights[OBS_LEN]
+    z_w = weights[2 * OBS_LEN + 1]
+    for i in range(OBS_LEN):
+        o = obs[i]
+        z_v += weights[i] * o
+        z_w += weights[OBS_LEN + 1 + i] * o
+    return math.tanh(z_v), math.tanh(z_w)
+
+
+def _robot_poly(
+    x: float,
+    y: float,
+    th: float,
+    shape: str,
+    width_in: float,
+    length_in: float,
+) -> list[tuple[float, float]]:
+    if shape == "round":
+        return _round_footprint(x, y, 0.5 * width_in, sides=16)
+    return _rect_footprint(x, y, th, length_in, width_in)
+
+
+def _evaluate_gm2_v3_score(
+    *,
+    green_start: bool,
+    entered: bool,
+    laps: int,
+    finish_s: float,
+    parked: bool,
+    has_pickup: bool,
+    exchange_done: bool,
+    wall_contacts: list[int],
+    vehicle_contacts: list[int],
+    flag_servo_up: bool,
+) -> int:
+    score = 10 if green_start else 0
+    score += 25 if entered else 0
+    finished_in_time = laps >= 3 and 0.0 <= finish_s <= AUTO_STOP_S
+    if finished_in_time:
+        score += 100
+        if finish_s < BONUS_S:
+            score += 30
+    score += 15 if parked else 0
+    if has_pickup and exchange_done:
+        score += 65
+    for i in range(min(3, laps)):
+        if wall_contacts[i] == 0:
+            score += 15
+        if vehicle_contacts[i] == 0:
+            score += 25
+    if flag_servo_up and laps >= 3:
+        score += 25
+    return score
+
+
+def _circle_aabb_overlaps(cx: float, cy: float, r_sq: float, aabb: tuple[float, float, float, float]) -> bool:
+    dx = 0.0
+    if cx < aabb[0]:
+        dx = aabb[0] - cx
+    elif cx > aabb[2]:
+        dx = cx - aabb[2]
+    dy = 0.0
+    if cy < aabb[1]:
+        dy = aabb[1] - cy
+    elif cy > aabb[3]:
+        dy = cy - aabb[3]
+    return dx * dx + dy * dy <= r_sq
+
+
+def _circle_poly_overlaps(
+    cx: float,
+    cy: float,
+    r: float,
+    r_sq: float,
+    poly: list[tuple[float, float]],
+    aabb: tuple[float, float, float, float],
+) -> bool:
+    if cx + r < aabb[0] or cx - r > aabb[2] or cy + r < aabb[1] or cy - r > aabb[3]:
+        return False
+    if _point_in_convex(cx, cy, poly):
+        return True
+    n = len(poly)
+    for i in range(n):
+        ax, ay = poly[i]
+        bx, by = poly[(i + 1) % n]
+        ex, ey = bx - ax, by - ay
+        len_sq = ex * ex + ey * ey
+        if len_sq <= 1e-12:
+            dx, dy = cx - ax, cy - ay
+        else:
+            t = _clamp(((cx - ax) * ex + (cy - ay) * ey) / len_sq, 0.0, 1.0)
+            dx, dy = cx - (ax + t * ex), cy - (ay + t * ey)
+        if dx * dx + dy * dy <= r_sq:
+            return True
+    return False
+
+
+def _hits_barriers(
+    px: float,
+    py: float,
+    pth: float,
+    is_round: bool,
+    half_l: float,
+    half_w: float,
+    r_sq: float,
+    barriers: list[tuple[list[tuple[float, float]], tuple[float, float, float, float], list[tuple[float, float]]]],
+) -> bool:
+    if is_round:
+        for _b_poly, b_aabb, _b_axes in barriers:
+            if _circle_aabb_overlaps(px, py, r_sq, b_aabb):
+                return True
+        return False
+    ct = math.cos(pth)
+    st = math.sin(pth)
+    r_poly = [
+        (px + ct * half_l - st * half_w, py + st * half_l + ct * half_w),
+        (px - ct * half_l - st * half_w, py - st * half_l + ct * half_w),
+        (px - ct * half_l + st * half_w, py - st * half_l - ct * half_w),
+        (px + ct * half_l + st * half_w, py + st * half_l - ct * half_w),
+    ]
+    r_aabb = (
+        min(r_poly[0][0], r_poly[1][0], r_poly[2][0], r_poly[3][0]),
+        min(r_poly[0][1], r_poly[1][1], r_poly[2][1], r_poly[3][1]),
+        max(r_poly[0][0], r_poly[1][0], r_poly[2][0], r_poly[3][0]),
+        max(r_poly[0][1], r_poly[1][1], r_poly[2][1], r_poly[3][1]),
+    )
+    r_axes = [(ct, st), (-st, ct)]
+    for b_poly, b_aabb, b_axes in barriers:
+        if _sat_overlaps(r_poly, r_aabb, r_axes, b_poly, b_aabb, b_axes):
+            return True
+    return False
+
+
+def run_episode(
+    weights: list[float],
+    world_inst: WorldInstance,
+    robot_cfg: dict[str, Any],
+    *,
+    max_steps: int = MAX_EPISODE_STEPS,
+    noise_seed_offset: int = 0,
+    rigid_walls: bool = True,
+) -> dict[str, float]:
+    """Run one domain-randomized episode returning reward, score, progress, and stats."""
+    rng = random.Random((noise_seed_offset * 1315423911 + int(world_inst.mu_scale * 1e6) + world_inst.assigned_box) & 0xFFFFFFFF)
+    x, y = world_inst.start_center
+    th = 0.0
+    v_in_s = 0.0
+    w_rad_s = 0.0
+
+    phase = "ENTER"
+    route_name = "ENTER"
+    route = world_inst.routes[route_name]
+    route_idx = 0
+    route_done = False
+
+    t = 0.65
+    t0 = 0.65
+    laps = 0
+    finish_s = -1.0
+    green_start = True
+    entered = False
+    parked = False
+    flag_servo_up = False
+    exchange_done = False
+    exchange_started_s = -1.0
+    odometry_in = 0.0
+    lap_ref_odo_in = 0.0
+    contact_cooldown_s = 0.0
+
+    wall_contacts = [0, 0, 0]
+    vehicle_contacts = [0, 0, 0]
+    line_violations = 0
+    was_white = False
+
+    has_pickup = bool(robot_cfg["has_pickup"])
+    is_round = robot_cfg["chassis_shape"] == "round"
+    width_in = float(robot_cfg["chassis_width_in"])
+    length_in = float(robot_cfg["chassis_length_in"])
+    half_w = 0.5 * width_in
+    half_l = 0.5 * length_in
+    r_sq = half_w * half_w
+    roll_coeff = float(robot_cfg["rolling_resistance_coeff"])
+    tof_rays = int(robot_cfg["tof_ray_count"])
+
+    total_reward = 0.0
+    total_progress_in = 0.0
+    stall_steps = 0
+    sub_dt = SIM_DT / PHYSICS_SUBSTEPS
+    phase_idx_map = {name: idx for idx, name in enumerate(PHASE_ORDER)}
+
+    obs_centers = [(o["cx"], o["cy"]) for o in world_inst.obstacles]
+    dyn_cache = world_inst.dyn_cache
+    eff_mass_kg = world_inst.eff_mass_kg
+    eff_yaw_inertia = world_inst.eff_yaw_inertia
+    v_max_in_s = world_inst.v_max_in_s
+    v_max_m_s = v_max_in_s * IN_TO_M
+    w_max_rad_s = world_inst.w_max_rad_s
+    roll_weight_n = roll_coeff * eff_mass_kg * G_MPS2
+    barriers = world_inst.barriers
+    obs_colliders = world_inst.obs_colliders
+
+    for _step in range(max_steps):
+        if phase in ("DONE", "STOPPED"):
+            break
+        if t - t0 >= AUTO_STOP_S:
+            phase = "STOPPED"
+            break
+
+        # Build 18-float observation matching MissionController.build_observation()
+        s_cur = route.s[route_idx]
+        tx, ty = route.at(s_cur + 4.0)
+        remaining = max(0.0, route.length - s_cur)
+
+        # Apply deterministic gyro + ToF noise perturbations
+        th_obs = _wrap_angle(th + rng.gauss(0.0, 0.008))
+        c = math.cos(-th_obs)
+        s = math.sin(-th_obs)
+        rx = tx - x
+        ry = ty - y
+        lx = c * rx - s * ry
+        ly = s * rx + c * ry
+
+        if obs_centers:
+            true_nearest = min(math.hypot(ox - x, oy - y) for ox, oy in obs_centers)
+        else:
+            true_nearest = 96.0
+        if tof_rays > 0:
+            if rng.random() < TOF_DROPOUT:
+                nearest_obs = min(96.0, true_nearest + 2.5)
+            else:
+                nearest_obs = max(0.0, true_nearest + rng.gauss(0.0, TOF_NOISE_IN))
+        else:
+            nearest_obs = 96.0
+
+        w_obs = w_rad_s + world_inst.gyro_bias + rng.gauss(0.0, GYRO_NOISE_RAD_S)
+        obs = [
+            x / 96.0,
+            y / 48.0,
+            math.sin(th_obs),
+            math.cos(th_obs),
+            v_in_s / max(1e-6, v_max_in_s),
+            w_obs / max(1e-6, w_max_rad_s),
+            lx / 10.0,
+            ly / 10.0,
+            math.atan2(ly, lx) / math.pi,
+            min(1.0, remaining / 200.0),
+            phase_idx_map[phase] / 9.0,
+            laps / 3.0,
+            world_inst.assigned_box / 3.0,
+            1.0 if flag_servo_up else 0.0,
+            t / 180.0,
+            min(1.0, nearest_obs / 48.0),
+            1.0,
+            1.0 if contact_cooldown_s > 0.0 else 0.0,
+        ]
+
+        if phase == "EXCHANGE":
+            v_cmd, w_cmd = 0.0, 0.0
+        else:
+            v_cmd, w_cmd = eval_linear_policy(weights, obs)
+
+        # Sub-step RobotDynamics physics (with domain-randomized mu, torque, mass)
+        v_m_s = v_in_s * IN_TO_M
+        w_cur = w_rad_s
+        prev_x, prev_y = x, y
+        if phase == "EXCHANGE":
+            v_m_s = 0.0
+            w_cur = 0.0
+        else:
+            for _sub in range(PHYSICS_SUBSTEPS):
+                fwd_f, yaw_tau = _wheel_forces_cached(v_cmd, w_cmd, v_m_s, w_cur, dyn_cache)
+                roll_f = roll_weight_n * math.tanh(v_m_s / 0.03)
+                v_m_s = _clamp(v_m_s + ((fwd_f - roll_f) / eff_mass_kg) * sub_dt, -v_max_m_s, v_max_m_s)
+                w_cur = _clamp(w_cur + ((yaw_tau - 0.14 * w_cur) / eff_yaw_inertia) * sub_dt, -w_max_rad_s, w_max_rad_s)
+
+                th_mid = th + 0.5 * w_cur * sub_dt
+                v_step_in = v_m_s * M_TO_IN
+                x += v_step_in * math.cos(th_mid) * sub_dt
+                y += v_step_in * math.sin(th_mid) * sub_dt
+                th = _wrap_angle(th + w_cur * sub_dt)
+
+        v_in_s = v_m_s * M_TO_IN
+        w_rad_s = w_cur
+        t += SIM_DT
+        contact_cooldown_s = max(0.0, contact_cooldown_s - SIM_DT)
+
+        # Fast contact checks (O(1) circle/AABB or 2-axis rect SAT) with rigid-wall slide/block
+        lap_idx = min(laps, 2)
+        new_contacts = 0
+        wall_hit = _hits_barriers(x, y, th, is_round, half_l, half_w, r_sq, barriers)
+        if wall_hit and rigid_walls:
+            if not _hits_barriers(x, prev_y, th, is_round, half_l, half_w, r_sq, barriers):
+                y = prev_y
+                v_in_s *= 0.65
+            elif not _hits_barriers(prev_x, y, th, is_round, half_l, half_w, r_sq, barriers):
+                x = prev_x
+                v_in_s *= 0.65
+            else:
+                x, y = prev_x, prev_y
+                v_in_s = 0.0
+
+        odometry_in += math.hypot(x - prev_x, y - prev_y)
+
+        veh_hit = False
+        r_poly: list[tuple[float, float]] = []
+        if is_round:
+            for o_poly, o_aabb, _o_axes in obs_colliders:
+                if _circle_poly_overlaps(x, y, half_w, r_sq, o_poly, o_aabb):
+                    veh_hit = True
+                    break
+        else:
+            ct = math.cos(th)
+            st = math.sin(th)
+            r_poly = [
+                (x + ct * half_l - st * half_w, y + st * half_l + ct * half_w),
+                (x - ct * half_l - st * half_w, y - st * half_l + ct * half_w),
+                (x - ct * half_l + st * half_w, y - st * half_l - ct * half_w),
+                (x + ct * half_l + st * half_w, y + st * half_l - ct * half_w),
+            ]
+            r_aabb = (
+                min(r_poly[0][0], r_poly[1][0], r_poly[2][0], r_poly[3][0]),
+                min(r_poly[0][1], r_poly[1][1], r_poly[2][1], r_poly[3][1]),
+                max(r_poly[0][0], r_poly[1][0], r_poly[2][0], r_poly[3][0]),
+                max(r_poly[0][1], r_poly[1][1], r_poly[2][1], r_poly[3][1]),
+            )
+            r_axes = [(ct, st), (-st, ct)]
+            for o_poly, o_aabb, o_axes in obs_colliders:
+                if _sat_overlaps(r_poly, r_aabb, r_axes, o_poly, o_aabb, o_axes):
+                    veh_hit = True
+                    break
+
+        if wall_hit:
+            if wall_contacts[lap_idx] == 0:
+                new_contacts += 1
+            wall_contacts[lap_idx] += 1
+            if not rigid_walls:
+                v_in_s *= 0.85
+
+        if veh_hit:
+            if vehicle_contacts[lap_idx] == 0:
+                new_contacts += 1
+            vehicle_contacts[lap_idx] += 1
+            contact_cooldown_s = 1.5
+
+        if world_inst.lane_rule == "enforced" and 44.0 <= x <= 80.0:
+            now_white = _point_in_convex(x, y, world_inst.outer_ring) and not _point_in_convex(x, y, world_inst.inner_ring)
+            if now_white and not was_white:
+                line_violations += 1
+            was_white = now_white
+        else:
+            was_white = False
+
+        # Route advancement
+        old_s = route.s[route_idx]
+        route_idx = route.nearest(x, y, route_idx)
+        end_pt = route.pts[-1]
+        if route_idx >= len(route.pts) - 2 and math.hypot(x - end_pt[0], y - end_pt[1]) < 1.25:
+            route_done = True
+        progress = max(0.0, route.s[route_idx] - old_s)
+        total_progress_in += progress
+        if phase == "EXCHANGE":
+            stall_steps = 0
+        elif progress > 0.03:
+            stall_steps = 0
+        else:
+            stall_steps += 1
+            if rigid_walls and stall_steps >= 100:
+                total_reward -= 2.0
+                break
+
+        # Supervisor state transitions
+        mission_pts = 0.0
+        prev_phase = phase
+        if phase == "ENTER" and route_done:
+            entered = True
+            lap_ref_odo_in = odometry_in
+            phase = "LAP"
+            mission_pts += 25.0
+        elif phase == "LAP" and route_done:
+            need_in = (1.0 - LAP_TOLERANCE) * world_inst.lap_length_in
+            if odometry_in - lap_ref_odo_in >= need_in * 0.5:
+                laps += 1
+                lap_ref_odo_in = odometry_in
+                if laps >= 3:
+                    finish_s = t - t0
+                    phase = "PARK"
+                    mission_pts += 100.0
+                elif laps == 2:
+                    flag_servo_up = True
+                    if has_pickup:
+                        phase = "TO_PIT"
+                    else:
+                        route_idx = 0
+                        route_done = False
+                else:
+                    route_idx = 0
+                    route_done = False
+        elif phase == "TO_PIT" and route_done:
+            if has_pickup:
+                exchange_started_s = t
+                phase = "EXCHANGE"
+            else:
+                phase = "EXIT_PIT"
+        elif phase == "EXCHANGE":
+            if t - exchange_started_s >= EXCHANGE_S:
+                exchange_done = True
+                phase = "EXIT_PIT"
+                mission_pts += 65.0
+        elif phase == "EXIT_PIT" and route_done:
+            lap_ref_odo_in = odometry_in
+            phase = "LAP"
+        elif phase == "PARK" and route_done:
+            box = world_inst.pit_boxes[world_inst.assigned_box]
+            park_poly = _round_footprint(x, y, half_w, sides=16) if is_round else r_poly
+            if _overlap_fraction(park_poly, box) >= 0.75 or math.hypot(x - end_pt[0], y - end_pt[1]) < 1.25:
+                parked = True
+                phase = "DONE"
+                mission_pts += 15.0
+
+        if phase != prev_phase and phase in world_inst.routes:
+            route_name = phase
+            route = world_inst.routes[route_name]
+            route_idx = 0
+            route_done = False
+
+        if phase != "EXCHANGE":
+            l_dist = max(1.0, math.hypot(lx, ly))
+            front_align = lx / l_dist
+            rev_pen = 0.04 * max(0.0, -v_cmd)
+            fwd_align_bonus = 0.04 * max(0.0, v_cmd) * front_align
+            heading_pen = 0.03 * abs(math.atan2(ly, lx)) / math.pi
+            idle_pen = 0.025 if abs(v_in_s) < 1.0 else 0.0
+        else:
+            rev_pen = 0.0
+            fwd_align_bonus = 0.0
+            heading_pen = 0.0
+            idle_pen = 0.0
+
+        wall_pen = 0.06 if rigid_walls else 0.04
+        overlap_pen = (wall_pen if wall_hit else 0.0) + (0.03 if veh_hit else 0.0)
+        line_pen = 0.25 if (world_inst.lane_rule == "enforced" and was_white) else 0.0
+        step_reward = (
+            progress / 4.0
+            - 0.002
+            - idle_pen
+            - heading_pen
+            - 0.4 * new_contacts
+            - overlap_pen
+            + fwd_align_bonus
+            - rev_pen
+            - line_pen
+            + mission_pts / 50.0
+        )
+        total_reward += step_reward
+
+    score = _evaluate_gm2_v3_score(
+        green_start=green_start,
+        entered=entered,
+        laps=laps,
+        finish_s=finish_s,
+        parked=parked,
+        has_pickup=has_pickup,
+        exchange_done=exchange_done,
+        wall_contacts=wall_contacts,
+        vehicle_contacts=vehicle_contacts,
+        flag_servo_up=flag_servo_up,
+    )
+    return {
+        "reward": total_reward,
+        "score": float(score),
+        "laps": float(laps),
+        "progress_in": total_progress_in,
+        "completed": 1.0 if phase == "DONE" else 0.0,
+        "wall_contacts": float(sum(wall_contacts)),
+        "vehicle_contacts": float(sum(vehicle_contacts)),
+    }
+
+
+_WORKER_EVAL_CTX: dict[str, Any] = {}
+
+
+def _init_eval_worker(ctx: dict[str, Any]) -> None:
+    _WORKER_EVAL_CTX.clear()
+    _WORKER_EVAL_CTX.update(ctx)
+
+
+def _eval_candidate_worker(weights: list[float]) -> float:
+    train_worlds = _WORKER_EVAL_CTX["train_worlds"]
+    robot_cfg = _WORKER_EVAL_CTX["robot_cfg"]
+    max_steps = _WORKER_EVAL_CTX["max_steps"]
+    master_seed = _WORKER_EVAL_CTX["master_seed"]
+    rigid_walls = _WORKER_EVAL_CTX["rigid_walls"]
+    nuisance_weight_idxs = _WORKER_EVAL_CTX["nuisance_weight_idxs"]
+    ep_sum = sum(
+        run_episode(
+            weights, wi, robot_cfg, max_steps=max_steps, noise_seed_offset=master_seed + idx, rigid_walls=rigid_walls
+        )["reward"]
+        for idx, wi in enumerate(train_worlds)
+    )
+    reg = 0.25 * len(train_worlds) * sum(weights[j] * weights[j] for j in nuisance_weight_idxs)
+    return ep_sum - reg
+
+
+def train_cem(
+    catalog: dict[str, Any],
+    world_id: str,
+    robot_cfg: dict[str, Any],
+    *,
+    generations: int,
+    population: int,
+    master_seed: int,
+    obstacle_preset: str = "world_default",
+    max_steps: int = MAX_EPISODE_STEPS,
+    rigid_walls: bool = True,
+    train_seeds: tuple[int, ...] = TRAIN_SEEDS,
+    extra_world_ids: tuple[str, ...] = (),
+    ego_symmetric: bool = False,
+    workers: int = 1,
+) -> tuple[list[float], list[dict[str, float]], dict[str, float]]:
+    """Run deterministic domain-randomized CEM over train_seeds, then evaluate on EVAL_SEEDS."""
+    gates = evaluate_robot_gates(robot_cfg)
+    all_world_ids = (world_id,) + tuple(w for w in extra_world_ids if w != world_id)
+    train_worlds = [
+        WorldInstance(catalog, wid, robot_cfg, gates, seed=s, master_seed=master_seed + w_idx * 997, obstacle_preset=obstacle_preset)
+        for w_idx, wid in enumerate(all_world_ids)
+        for s in train_seeds
+    ]
+    eval_worlds = [
+        WorldInstance(catalog, wid, robot_cfg, gates, seed=s, master_seed=master_seed + w_idx * 997, obstacle_preset=obstacle_preset)
+        for w_idx, wid in enumerate(all_world_ids)
+        for s in EVAL_SEEDS
+    ]
+
+    # Zero-mean unbiased prior respecting differential-drive left/right symmetry:
+    # forward throttle explores even ego-frame features (v, lx, [remaining], nearest_obs, cooldown, bias);
+    # yaw rate explores odd ego-frame tracking features (w, ly, heading_err).
+    v_primary_idxs = {4, 6, 15, 17, OBS_LEN}
+    w_primary_idxs = {5, 7, 8}
+    primary_weight_idxs = set(v_primary_idxs) | {OBS_LEN + 1 + k for k in w_primary_idxs}
+    nuisance_weight_idxs = [j for j in range(POLICY_WEIGHT_COUNT) if j not in primary_weight_idxs]
+
+    def _fitness(w: list[float]) -> float:
+        ep_sum = sum(
+            run_episode(
+                w, wi, robot_cfg, max_steps=max_steps, noise_seed_offset=master_seed + idx, rigid_walls=rigid_walls
+            )["reward"]
+            for idx, wi in enumerate(train_worlds)
+        )
+        reg = 0.25 * len(train_worlds) * sum(w[j] * w[j] for j in nuisance_weight_idxs)
+        return ep_sum - reg
+
+    rng = random.Random(master_seed)
+    n = POLICY_WEIGHT_COUNT
+    mean = [0.0] * n
+    std = [
+        0.90 if j in primary_weight_idxs else (0.0 if ego_symmetric else 0.03)
+        for j in range(n)
+    ]
+    best_weights = list(mean)
+    best_fitness = _fitness(mean)
+    curve: list[dict[str, float]] = []
+
+    elite_n = max(1, min(ELITE_COUNT, population))
+    pair_count = population // 2
+    has_odd = (population % 2) == 1
+    eff_workers = max(1, int(workers))
+    pool: concurrent.futures.ProcessPoolExecutor | None = None
+    if eff_workers > 1:
+        pool = concurrent.futures.ProcessPoolExecutor(
+            max_workers=eff_workers,
+            initializer=_init_eval_worker,
+            initargs=({
+                "train_worlds": train_worlds,
+                "robot_cfg": robot_cfg,
+                "max_steps": max_steps,
+                "master_seed": master_seed,
+                "rigid_walls": rigid_walls,
+                "nuisance_weight_idxs": nuisance_weight_idxs,
+            },),
+        )
+    try:
+        for gen in range(generations):
+            # Antithetic (mirrored) Gaussian sampling keeps zero-mean unbiased while avoiding random sign lock-in.
+            candidates = [best_weights]
+            for _ in range(pair_count):
+                eps = [rng.gauss(0.0, std[j]) if std[j] > 0.0 else 0.0 for j in range(n)]
+                candidates.append([mean[j] + eps[j] for j in range(n)])
+                candidates.append([mean[j] - eps[j] for j in range(n)])
+            if has_odd:
+                candidates.append([mean[j] + (rng.gauss(0.0, std[j]) if std[j] > 0.0 else 0.0) for j in range(n)])
+            if pool is not None:
+                scores = list(pool.map(_eval_candidate_worker, candidates))
+                scored = sorted(zip(scores, candidates), key=lambda item: -item[0])
+            else:
+                scored = sorted(((_fitness(c), c) for c in candidates), key=lambda item: -item[0])
+            if scored[0][0] > best_fitness:
+                best_fitness = scored[0][0]
+                best_weights = list(scored[0][1])
+            elite = [c for _, c in scored[:elite_n]]
+            mean = [sum(c[j] for c in elite) / elite_n for j in range(n)]
+            variance = [sum((c[j] - mean[j]) ** 2 for c in elite) / elite_n for j in range(n)]
+            std = [
+                (max(MIN_STD, math.sqrt(variance[j])) if (not ego_symmetric or j in primary_weight_idxs) else 0.0)
+                for j in range(n)
+            ]
+            curve.append({
+                "generation": gen,
+                "best_fitness": round(best_fitness, 4),
+                "mean_elite_fitness": round(sum(s for s, _ in scored[:elite_n]) / elite_n, 4),
+            })
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
+
+    final_weights = [round(w, 6) for w in best_weights]
+    eval_runs = [
+        run_episode(
+            final_weights, wi, robot_cfg, max_steps=max_steps, noise_seed_offset=master_seed + 1000 + idx, rigid_walls=rigid_walls
+        )
+        for idx, wi in enumerate(eval_worlds)
+    ]
+    m = len(eval_runs)
+    eval_summary = {
+        "episode_count": m,
+        "mean_reward": round(sum(r["reward"] for r in eval_runs) / m, 4),
+        "mean_score": round(sum(r["score"] for r in eval_runs) / m, 4),
+        "mean_laps": round(sum(r["laps"] for r in eval_runs) / m, 4),
+        "mean_progress_in": round(sum(r["progress_in"] for r in eval_runs) / m, 4),
+        "completion_rate": round(sum(r["completed"] for r in eval_runs) / m, 4),
+        "mean_wall_contacts": round(sum(r["wall_contacts"] for r in eval_runs) / m, 4),
+        "mean_vehicle_contacts": round(sum(r["vehicle_contacts"] for r in eval_runs) / m, 4),
+    }
+    return final_weights, curve, eval_summary
+
+
+# ---------------------------------------------------------------------------
+# Parametric MuJoCo 4.1.0 MJCF XML Emitter
+# ---------------------------------------------------------------------------
+
+def build_parametric_mjcf(cfg: dict[str, Any]) -> str:
+    """Emit a self-contained MuJoCo 4.1.0 XML matching the customized robot-config/1."""
+    gates = evaluate_robot_gates(cfg)
+    model_name = "modular_stockcar_robot"
+    root_name = f"{model_name}_root"
+
+    width_m = float(cfg["chassis_width_in"]) * IN_TO_M
+    length_m = float(cfg["chassis_length_in"]) * IN_TO_M
+    half_wid_m = 0.5 * width_m
+    half_len_m = 0.5 * length_m
+    deck_h_m = float(cfg["deck_height_mm"]) * 0.001
+    wheel_r_m = 0.5 * float(cfg["wheel_diameter_mm"]) * 0.001
+    half_ww_m = 0.5 * float(cfg["wheel_width_mm"]) * 0.001
+    half_track_m = 0.5 * float(cfg["track_mm"]) * 0.001
+    mu = float(cfg["surface_mu"])
+    has_pickup = bool(cfg["has_pickup"])
+
+    # Allocate positive mass across every collision geom so body mass sum == total_mass_kg
+    wheel_mass_kg = float(cfg["wheel_mass_g"]) * 0.001
+    motor_mass_kg = float(cfg["motor_mass_g"]) * 0.001
+    chassis_mass_kg = float(cfg["chassis_mass_kg"])
+    elec_mass_kg = float(cfg["electronics_mass_kg"])
+    sensor_mass_kg = float(cfg["sensor_mass_kg"])
+    mech_mass_kg = float(cfg["mechanism_mass_kg"])
+
+    base_non_wheel = chassis_mass_kg + elec_mass_kg + 2.0 * motor_mass_kg + sensor_mass_kg
+    caster_mass = min(0.015, 0.05 * base_non_wheel)
+    skid_mass = min(0.005, 0.02 * base_non_wheel)
+    if has_pickup:
+        support_mass = caster_mass + 2.0 * skid_mass
+    else:
+        support_mass = 2.0 * caster_mass
+
+    # Ensure pickup bodies always have strictly positive mass if has_pickup is true
+    extra_mech_reserve = 0.0
+    if has_pickup and mech_mass_kg < 0.01:
+        extra_mech_reserve = min(0.01, 0.05 * base_non_wheel)
+    eff_mech_mass = mech_mass_kg + extra_mech_reserve
+
+    remaining_chassis = max(1e-4, base_non_wheel - support_mass - extra_mech_reserve)
+    tower_mass = max(min(remaining_chassis * 0.45, max(0.02, elec_mass_kg + sensor_mass_kg)), 1e-4)
+    if tower_mass >= remaining_chassis:
+        tower_mass = 0.3 * remaining_chassis
+    deck_mass = max(1e-4, remaining_chassis - tower_mass)
+
+    # Spawn z_chassis above top of floor slab (z=0.020 m) with 0.5 mm clearance -> ncon == 0 at qpos0
+    z_floor_top = 0.020
+    z_chassis = z_floor_top + wheel_r_m + 0.0005
+    r_caster = min(0.012, max(0.002, 0.8 * wheel_r_m))
+    z_caster_local = -wheel_r_m + r_caster
+    r_skid = min(0.010, max(0.002, 0.7 * wheel_r_m))
+    z_skid_local = -wheel_r_m + r_skid + 0.002
+
+    deck_half_t = 0.006
+    z_deck_bottom_local = max(-wheel_r_m + 0.014, -wheel_r_m + 0.5 * deck_h_m)
+    z_deck_local = z_deck_bottom_local + deck_half_t
+    tower_half_x = min(0.065, max(0.015, 0.35 * length_m))
+    tower_half_y = min(0.075, max(0.015, 0.35 * width_m))
+    tower_half_z = 0.024
+    z_tower_local = z_deck_local + deck_half_t + tower_half_z
+
+    voltage_ratio = float(cfg["source_voltage_v"]) / max(1e-6, float(cfg["motor_voltage_v"]))
+    stall_torque_nm = float(cfg["motor_stall_kg_cm"]) * 0.0980665
+    stall_a = max(1e-6, float(cfg["motor_stall_a"]))
+    no_load_a = min(float(cfg["motor_no_load_a"]), stall_a - 1e-6)
+    kt = stall_torque_nm / max(1e-6, stall_a - no_load_a)
+    max_curr = min(float(cfg["driver_current_limit_a"]), stall_a * voltage_ratio)
+    motor_limit_nm = max(0.05, kt * max(0.0, max_curr - no_load_a))
+
+    if cfg["chassis_shape"] == "round":
+        deck_vis_geom = (
+            f'        <geom name="chassis_deck_vis" class="visual" type="cylinder"\n'
+            f'              pos="0 0 {z_deck_local:.6f}" size="{half_wid_m:.6f} {deck_half_t:.6f}" material="mat_chassis_alu"/>'
+        )
+        deck_col_geom = (
+            f'        <geom name="chassis_deck_col" class="collision" type="cylinder"\n'
+            f'              pos="0 0 {z_deck_local:.6f}" size="{half_wid_m:.6f} {deck_half_t:.6f}" mass="{deck_mass:.6f}"\n'
+            f'              rgba="0.20 0.75 0.35 0.50"/>'
+        )
+    else:
+        deck_vis_geom = (
+            f'        <geom name="chassis_deck_vis" class="visual" type="box"\n'
+            f'              pos="0 0 {z_deck_local:.6f}" size="{half_len_m:.6f} {half_wid_m:.6f} {deck_half_t:.6f}" material="mat_chassis_alu"/>'
+        )
+        deck_col_geom = (
+            f'        <geom name="chassis_deck_col" class="collision" type="box"\n'
+            f'              pos="0 0 {z_deck_local:.6f}" size="{half_len_m:.6f} {half_wid_m:.6f} {deck_half_t:.6f}" mass="{deck_mass:.6f}"\n'
+            f'              rgba="0.20 0.75 0.35 0.50"/>'
+        )
+
+    max_skid_y = max(0.015, 0.45 * width_m)
+    min_skid_y = min(0.025, max_skid_y)
+    skid_z_y = _clamp(max(0.050, 0.5 * (float(cfg["intake_width_mm"]) * 0.001) + 0.006), min_skid_y, max_skid_y)
+    if has_pickup:
+        support_geoms = f"""        <geom name="front_skid_left_vis" class="visual" type="sphere"
+              pos="{0.38 * length_m:.6f} {skid_z_y:.6f} {z_skid_local:.6f}" size="{r_skid:.6f}" material="mat_caster_steel"/>
+        <geom name="front_skid_left_col" class="collision" type="sphere"
+              pos="{0.38 * length_m:.6f} {skid_z_y:.6f} {z_skid_local:.6f}" size="{r_skid:.6f}" mass="{skid_mass:.6f}"
+              friction="0.04 0.001 0.0001" rgba="0.25 0.55 0.90 0.45"/>
+        <geom name="front_skid_right_vis" class="visual" type="sphere"
+              pos="{0.38 * length_m:.6f} {-skid_z_y:.6f} {z_skid_local:.6f}" size="{r_skid:.6f}" material="mat_caster_steel"/>
+        <geom name="front_skid_right_col" class="collision" type="sphere"
+              pos="{0.38 * length_m:.6f} {-skid_z_y:.6f} {z_skid_local:.6f}" size="{r_skid:.6f}" mass="{skid_mass:.6f}"
+              friction="0.04 0.001 0.0001" rgba="0.25 0.55 0.90 0.45"/>"""
+        contact_support_pairs = """    <pair name="skid_l_floor_pair" geom1="front_skid_left_col" geom2="arena_floor_slab_col" condim="4" friction="0.04 0.001 0.0001" solref="0.008 1" solimp="0.92 0.98 0.001"/>
+    <pair name="skid_r_floor_pair" geom1="front_skid_right_col" geom2="arena_floor_slab_col" condim="4" friction="0.04 0.001 0.0001" solref="0.008 1" solimp="0.92 0.98 0.001"/>"""
+
+        tine_x = max(0.025, min(0.082, half_len_m - 0.015))
+        gate_x = tine_x + 0.042
+        max_gate_y = max(0.012, 0.42 * width_m)
+        min_gate_y = min(0.025, max_gate_y)
+        gate_half_y = _clamp(0.5 * (float(cfg["intake_width_mm"]) * 0.001) - 0.012, min_gate_y, max_gate_y)
+        lift_z_local = -wheel_r_m + 0.018
+        gate_travel_m = max(0.042, float(cfg["gate_travel_mm"]) * 0.001)
+        carriage_mass = 0.7 * eff_mech_mass
+        gate_mass = 0.3 * eff_mech_mass
+        pickup_bodies = f"""
+        <body name="lift_carriage" pos="{tine_x:.6f} 0 {lift_z_local:.6f}">
+          <joint name="fork_lift_slide" type="slide" axis="0 0 1" range="0.0 0.120"
+                 damping="18.0" armature="0.05" frictionloss="0.02"/>
+          <geom name="fork_tine_left_vis" class="visual" type="box"
+                pos="0 0.011 0.002" size="0.036 0.004 0.002" material="mat_pickup_amber"/>
+          <geom name="fork_tine_left_col" class="collision" type="box"
+                pos="0 0.011 0.002" size="0.036 0.004 0.002" mass="{0.5 * carriage_mass:.6f}"
+                rgba="0.95 0.55 0.15 0.50"/>
+          <geom name="fork_tine_right_vis" class="visual" type="box"
+                pos="0 -0.011 0.002" size="0.036 0.004 0.002" material="mat_pickup_amber"/>
+          <geom name="fork_tine_right_col" class="collision" type="box"
+                pos="0 -0.011 0.002" size="0.036 0.004 0.002" mass="{0.5 * carriage_mass:.6f}"
+                rgba="0.95 0.55 0.15 0.50"/>
+          <site name="tire_pocket_site" class="site_anchor" type="box"
+                pos="0 0 0.016" size="0.034 0.034 0.012" rgba="0.95 0.25 0.25 0.35"/>
+        </body>
+
+        <body name="front_retention_gate" pos="{gate_x:.6f} 0 {lift_z_local + 0.016:.6f}">
+          <joint name="gate_stroke_slide" type="slide" axis="0 0 1" range="0.0 {gate_travel_m:.6f}"
+                 damping="12.0" armature="0.02" frictionloss="0.01"/>
+          <geom name="front_gate_bar_vis" class="visual" type="box"
+                pos="0 0 0" size="0.003 {gate_half_y:.6f} 0.012" material="mat_gate_coral"/>
+          <geom name="front_gate_bar_col" class="collision" type="box"
+                pos="0 0 0" size="0.003 {gate_half_y:.6f} 0.012" mass="{gate_mass:.6f}"
+                rgba="0.95 0.55 0.15 0.50"/>
+        </body>"""
+        pickup_excludes = """    <exclude name="chassis_carriage_exclude" body1="robot_chassis" body2="lift_carriage"/>
+    <exclude name="chassis_gate_exclude" body1="robot_chassis" body2="front_retention_gate"/>
+    <exclude name="carriage_gate_exclude" body1="lift_carriage" body2="front_retention_gate"/>
+    <exclude name="wheel_l_carriage_exclude" body1="left_drive_wheel" body2="lift_carriage"/>
+    <exclude name="wheel_r_carriage_exclude" body1="right_drive_wheel" body2="lift_carriage"/>
+    <exclude name="wheel_l_gate_exclude" body1="left_drive_wheel" body2="front_retention_gate"/>
+    <exclude name="wheel_r_gate_exclude" body1="right_drive_wheel" body2="front_retention_gate"/>"""
+        pickup_actuators = f"""    <position name="fork_lift_servo" joint="fork_lift_slide" kp="600.0" kv="25.0"
+              ctrllimited="true" ctrlrange="0.0 0.120" forcelimited="true" forcerange="-40.0 40.0"/>
+    <position name="gate_retention_servo" joint="gate_stroke_slide" kp="400.0" kv="18.0"
+              ctrllimited="true" ctrlrange="0.0 {gate_travel_m:.6f}" forcelimited="true" forcerange="-25.0 25.0"/>"""
+    else:
+        z_fcaster_local = -wheel_r_m + r_caster + 0.001
+        support_geoms = f"""        <geom name="front_caster_ball_vis" class="visual" type="sphere"
+              pos="{0.40 * length_m:.6f} 0 {z_fcaster_local:.6f}" size="{r_caster:.6f}" material="mat_caster_steel"/>
+        <geom name="front_caster_ball_col" class="collision" type="sphere"
+              pos="{0.40 * length_m:.6f} 0 {z_fcaster_local:.6f}" size="{r_caster:.6f}" mass="{caster_mass:.6f}"
+              friction="0.015 0.001 0.0001" rgba="0.25 0.55 0.90 0.45"/>"""
+        contact_support_pairs = """    <pair name="front_caster_floor_pair" geom1="front_caster_ball_col" geom2="arena_floor_slab_col" condim="4" friction="0.015 0.001 0.0001" solref="0.008 1" solimp="0.92 0.98 0.001"/>"""
+        pickup_bodies = ""
+        pickup_excludes = ""
+        pickup_actuators = ""
+
+    xml = f"""<mujoco model="{model_name}">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast" cone="elliptic" impratio="10"/>
+
+  <default>
+    <default class="{model_name}">
+      <joint damping="0.02" armature="0.004" frictionloss="0.003" solreflimit="0.005 1"/>
+      <default class="visual">
+        <geom group="2" contype="0" conaffinity="0" density="0" mass="0"/>
+      </default>
+      <default class="collision">
+        <geom group="3" contype="1" conaffinity="1" condim="4" margin="0" gap="0"
+              friction="{mu:.4f} 0.01 0.001" solref="0.008 1" solimp="0.92 0.98 0.001"
+              rgba="0.20 0.75 0.35 0.50"/>
+      </default>
+      <default class="site_anchor">
+        <site group="4"/>
+      </default>
+    </default>
+  </default>
+
+  <asset>
+    <material name="mat_floor_plywood" rgba="0.30 0.27 0.22 1.0" metallic="0.0" roughness="0.80"/>
+    <material name="mat_chassis_alu" rgba="0.24 0.30 0.38 1.0" metallic="0.45" roughness="0.45"/>
+    <material name="mat_tower_slate" rgba="0.38 0.44 0.52 1.0" metallic="0.35" roughness="0.50"/>
+    <material name="mat_wheel_rubber" rgba="0.15 0.17 0.21 1.0" metallic="0.0" roughness="0.78"/>
+    <material name="mat_caster_steel" rgba="0.78 0.82 0.86 1.0" metallic="0.80" roughness="0.25"/>
+    <material name="mat_pickup_amber" rgba="0.96 0.62 0.05 1.0" metallic="0.35" roughness="0.42"/>
+    <material name="mat_gate_coral" rgba="0.94 0.27 0.27 1.0" metallic="0.25" roughness="0.45"/>
+  </asset>
+
+  <worldbody>
+    <body name="{root_name}" pos="0 0 0" quat="1 0 0 0" childclass="{model_name}">
+      <geom name="arena_floor_slab_vis" class="visual" type="box"
+            pos="0.500 0 0.010" size="0.800 0.400 0.010" material="mat_floor_plywood"/>
+      <geom name="arena_floor_slab_col" class="collision" type="box"
+            pos="0.500 0 0.010" size="0.800 0.400 0.010" mass="12.0"
+            friction="{mu:.4f} 0.01 0.001" rgba="0.20 0.75 0.35 0.50"/>
+
+      <site name="drive_corridor_site" class="site_anchor" type="box"
+            pos="0.350 0 0.050" size="0.450 0.220 0.035" rgba="0.15 0.80 0.85 0.30"/>
+
+      <body name="robot_chassis" pos="0 0 {z_chassis:.6f}">
+        <joint name="chassis_x" type="slide" axis="1 0 0" limited="false" damping="0.01" armature="0.001" frictionloss="0"/>
+        <joint name="chassis_y" type="slide" axis="0 1 0" limited="false" damping="0.01" armature="0.001" frictionloss="0"/>
+        <joint name="chassis_z" type="slide" axis="0 0 1" limited="false" damping="0.01" armature="0.001" frictionloss="0"/>
+        <joint name="chassis_rot" type="ball" limited="false" damping="0.005" armature="0.0002" frictionloss="0"/>
+
+{deck_vis_geom}
+{deck_col_geom}
+
+        <geom name="electronics_sensor_tower_vis" class="visual" type="box"
+              pos="{gates['com_x_m']:.6f} 0 {z_tower_local:.6f}" size="{tower_half_x:.6f} {tower_half_y:.6f} {tower_half_z:.6f}" material="mat_tower_slate"/>
+        <geom name="electronics_sensor_tower_col" class="collision" type="box"
+              pos="{gates['com_x_m']:.6f} 0 {z_tower_local:.6f}" size="{tower_half_x:.6f} {tower_half_y:.6f} {tower_half_z:.6f}" mass="{tower_mass:.6f}"
+              rgba="0.25 0.55 0.90 0.45"/>
+
+        <geom name="rear_caster_ball_vis" class="visual" type="sphere"
+              pos="{-0.40 * length_m:.6f} 0 {z_caster_local:.6f}" size="{r_caster:.6f}" material="mat_caster_steel"/>
+        <geom name="rear_caster_ball_col" class="collision" type="sphere"
+              pos="{-0.40 * length_m:.6f} 0 {z_caster_local:.6f}" size="{r_caster:.6f}" mass="{caster_mass:.6f}"
+              friction="0.015 0.001 0.0001" rgba="0.25 0.55 0.90 0.45"/>
+
+{support_geoms}
+
+        <site name="chassis_imu_site" class="site_anchor" type="box"
+              pos="0 0 {z_deck_local + deck_half_t + 0.010:.6f}" size="0.030 0.030 0.010" rgba="0.15 0.80 0.85 0.30"/>
+
+        <body name="left_drive_wheel" pos="0 {half_track_m:.6f} 0">
+          <joint name="left_wheel_hinge" type="hinge" axis="0 1 0"
+                 damping="0.015" armature="0.004" frictionloss="0.003"/>
+          <geom name="left_wheel_vis" class="visual" type="cylinder"
+                pos="0 0 0" euler="1.5707963 0 0" size="{wheel_r_m:.6f} {half_ww_m:.6f}" material="mat_wheel_rubber"/>
+          <geom name="left_wheel_col" class="collision" type="cylinder"
+                pos="0 0 0" euler="1.5707963 0 0" size="{wheel_r_m:.6f} {half_ww_m:.6f}" mass="{wheel_mass_kg:.6f}"
+                friction="{mu:.4f} 0.01 0.001" rgba="0.90 0.80 0.15 0.55"/>
+          <site name="left_wheel_touch_site" class="site_anchor" type="cylinder"
+                pos="0 0 0" euler="1.5707963 0 0" size="{wheel_r_m + 0.001:.6f} {half_ww_m + 0.001:.6f}" rgba="0.95 0.25 0.25 0.35"/>
+        </body>
+
+        <body name="right_drive_wheel" pos="0 {-half_track_m:.6f} 0">
+          <joint name="right_wheel_hinge" type="hinge" axis="0 1 0"
+                 damping="0.015" armature="0.004" frictionloss="0.003"/>
+          <geom name="right_wheel_vis" class="visual" type="cylinder"
+                pos="0 0 0" euler="1.5707963 0 0" size="{wheel_r_m:.6f} {half_ww_m:.6f}" material="mat_wheel_rubber"/>
+          <geom name="right_wheel_col" class="collision" type="cylinder"
+                pos="0 0 0" euler="1.5707963 0 0" size="{wheel_r_m:.6f} {half_ww_m:.6f}" mass="{wheel_mass_kg:.6f}"
+                friction="{mu:.4f} 0.01 0.001" rgba="0.90 0.80 0.15 0.55"/>
+          <site name="right_wheel_touch_site" class="site_anchor" type="cylinder"
+                pos="0 0 0" euler="1.5707963 0 0" size="{wheel_r_m + 0.001:.6f} {half_ww_m + 0.001:.6f}" rgba="0.95 0.25 0.25 0.35"/>
+        </body>
+{pickup_bodies}
+      </body>
+    </body>
+  </worldbody>
+
+  <contact>
+    <pair name="rear_caster_floor_pair" geom1="rear_caster_ball_col" geom2="arena_floor_slab_col" condim="4" friction="0.015 0.001 0.0001" solref="0.008 1" solimp="0.92 0.98 0.001"/>
+{contact_support_pairs}
+    <exclude name="wheel_l_r_exclude" body1="left_drive_wheel" body2="right_drive_wheel"/>
+{pickup_excludes}
+  </contact>
+
+  <actuator>
+    <motor name="left_wheel_motor" joint="left_wheel_hinge" gear="1.0"
+           ctrllimited="true" ctrlrange="{-motor_limit_nm:.4f} {motor_limit_nm:.4f}"
+           forcelimited="true" forcerange="{-motor_limit_nm:.4f} {motor_limit_nm:.4f}"/>
+    <motor name="right_wheel_motor" joint="right_wheel_hinge" gear="1.0"
+           ctrllimited="true" ctrlrange="{-motor_limit_nm:.4f} {motor_limit_nm:.4f}"
+           forcelimited="true" forcerange="{-motor_limit_nm:.4f} {motor_limit_nm:.4f}"/>
+{pickup_actuators}
+  </actuator>
+
+  <sensor>
+    <touch name="left_wheel_touch" site="left_wheel_touch_site"/>
+    <touch name="right_wheel_touch" site="right_wheel_touch_site"/>
+    <framequat name="chassis_quat" objtype="body" objname="robot_chassis"/>
+    <velocimeter name="chassis_vel" site="chassis_imu_site"/>
+  </sensor>
+</mujoco>
+"""
+    _assert_no_forbidden_tokens(xml, "MJCF XML")
+    return xml
+
+
+def _assert_no_forbidden_tokens(text: str, label: str) -> None:
+    lowered = text.lower()
+    for token in FORBIDDEN_PATH_TOKENS:
+        if token.lower() in lowered:
+            raise ValidationError(f"Refusing to emit {label} containing host path token {token!r}")
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Train a modular domain-randomized CEM RL policy from robot-config/1."
+    )
+    parser.add_argument("--config", required=True, help="Path to input robot-config/1 JSON file.")
+    parser.add_argument("--out", required=True, help="Path to output rl-policy/1 JSON file.")
+    parser.add_argument("--world", default=None, help="Target world_id (default: catalog default world).")
+    parser.add_argument(
+        "--also-worlds",
+        default=None,
+        help="Optional comma-separated extra world_ids to co-train & evaluate on (e.g., world-cw-line-sq-adv-align).",
+    )
+    parser.add_argument(
+        "--obstacle-preset",
+        default="world_default",
+        help="Obstacle footprint preset: world_default, single_plush (5.0x4.2 in est.), or guide_4pack (8.55x8.2 in).",
+    )
+    parser.add_argument("--generations", type=int, default=GENERATIONS_DEFAULT, help="Number of CEM generations.")
+    parser.add_argument("--population", type=int, default=POPULATION_DEFAULT, help="CEM candidate population size.")
+    parser.add_argument("--max-steps", type=int, default=MAX_EPISODE_STEPS, help="Max 20 Hz simulation steps per episode.")
+    parser.add_argument(
+        "--train-seeds",
+        default=None,
+        help="Optional comma-separated training seeds disjoint from EVAL_SEEDS (100..103), e.g. 0,1,2,3,4,5,6,7.",
+    )
+    parser.add_argument("--no-rigid-walls", action="store_true", help="Disable rigid-wall blocking during rollouts (legacy 2D slide).")
+    parser.add_argument(
+        "--ego-symmetric",
+        action="store_true",
+        help="Enforce strict differential-drive left/right mirror symmetry (9 active ego-frame weights, 0.0 on global/clock/asymmetric nuisance features).",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Deterministic parallel worker processes for candidate evaluation (default: 1).",
+    )
+    parser.add_argument("--seed", type=int, default=DEFAULT_MASTER_SEED, help="Deterministic master training seed.")
+    parser.add_argument("--emit-mjcf", default=None, help="Optional output path for parametric MuJoCo 4.1.0 XML.")
+    parser.add_argument("--catalog", default=str(DEFAULT_CATALOG_PATH), help="Optional path to arena-catalog.json.")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        args = _parse_args(argv)
+        if args.generations <= 0:
+            raise ValidationError(f"--generations must be > 0 (got {args.generations})")
+        if args.population <= 0:
+            raise ValidationError(f"--population must be > 0 (got {args.population})")
+        if args.max_steps <= 0:
+            raise ValidationError(f"--max-steps must be > 0 (got {args.max_steps})")
+        if args.workers <= 0:
+            raise ValidationError(f"--workers must be > 0 (got {args.workers})")
+        obstacle_preset = str(args.obstacle_preset).strip().lower()
+        if obstacle_preset not in VALID_OBSTACLE_PRESETS:
+            raise ValidationError(
+                f"Unknown --obstacle-preset {args.obstacle_preset!r}; available: {list(VALID_OBSTACLE_PRESETS)}"
+            )
+        rigid_walls = not bool(args.no_rigid_walls)
+        train_seeds = TRAIN_SEEDS
+        if args.train_seeds is not None:
+            parsed_seeds: list[int] = []
+            for tok in str(args.train_seeds).split(","):
+                tok = tok.strip()
+                if not tok:
+                    continue
+                try:
+                    sv = int(tok)
+                except ValueError as exc:
+                    raise ValidationError(f"Invalid --train-seeds token {tok!r}") from exc
+                if sv in EVAL_SEEDS or (100 <= sv <= 119):
+                    raise ValidationError(f"Training seed {sv} overlaps reserved evaluation split 100..119")
+                if sv not in parsed_seeds:
+                    parsed_seeds.append(sv)
+            if not parsed_seeds:
+                raise ValidationError("--train-seeds must contain at least one integer seed")
+            train_seeds = tuple(parsed_seeds)
+
+        catalog_path = pathlib.Path(args.catalog)
+        catalog, catalog_sha256 = load_catalog(catalog_path)
+        worlds = catalog.get("worlds", {})
+        world_id = args.world or str(catalog.get("provenance", {}).get("default_world", ""))
+        if world_id not in worlds:
+            raise ValidationError(f"Unknown world_id {world_id!r}; available: {sorted(worlds.keys())}")
+        extra_world_ids: list[str] = []
+        if args.also_worlds is not None:
+            for tok in str(args.also_worlds).split(","):
+                w_tok = tok.strip()
+                if not w_tok:
+                    continue
+                if w_tok not in worlds:
+                    raise ValidationError(f"Unknown --also-worlds id {w_tok!r}; available: {sorted(worlds.keys())}")
+                if w_tok != world_id and w_tok not in extra_world_ids:
+                    extra_world_ids.append(w_tok)
+        all_world_ids = [world_id] + extra_world_ids
+
+        config_path = pathlib.Path(args.config)
+        robot_cfg, robot_config_sha256 = load_and_validate_robot_config(config_path, catalog, catalog_sha256)
+
+        weights, curve, eval_summary = train_cem(
+            catalog,
+            world_id,
+            robot_cfg,
+            generations=args.generations,
+            population=args.population,
+            master_seed=args.seed,
+            obstacle_preset=obstacle_preset,
+            max_steps=args.max_steps,
+            rigid_walls=rigid_walls,
+            train_seeds=train_seeds,
+            extra_world_ids=tuple(extra_world_ids),
+            ego_symmetric=bool(args.ego_symmetric),
+            workers=int(args.workers),
+        )
+
+        mjcf_xml = build_parametric_mjcf(robot_cfg) if args.emit_mjcf else None
+
+        preset_tag = f"_{obstacle_preset}" if obstacle_preset != "world_default" else ""
+        dir_tag = "_bidir" if extra_world_ids else ""
+        sym_tag = "_sym" if args.ego_symmetric else ""
+        policy_id = f"custom_cem_{robot_cfg['chassis_id']}_{robot_cfg['motor_id']}{preset_tag}{dir_tag}{sym_tag}_{robot_config_sha256[:8]}"
+        policy_payload: dict[str, Any] = {
+            "schema": RL_POLICY_SCHEMA,
+            "policy_id": policy_id,
+            "label": (
+                f"Modular CEM ({robot_cfg['chassis_id']}, {robot_cfg['motor_id']}, {robot_cfg['wheel_id']}, {obstacle_preset}"
+                + (", CCW+CW" if extra_world_ids else "")
+                + (", ego-sym" if args.ego_symmetric else "")
+                + ")"
+            ),
+            "world_id": world_id,
+            "training_world_id": world_id,
+            "training_world_ids": all_world_ids,
+            "ego_symmetric": bool(args.ego_symmetric),
+            "obstacle_preset": obstacle_preset,
+            "rigid_walls": rigid_walls,
+            "max_steps": args.max_steps,
+            "obs_len": OBS_LEN,
+            "weight_count": POLICY_WEIGHT_COUNT,
+            "weights": weights,
+            "robot_config_sha256": robot_config_sha256,
+            "catalog_sha256": catalog_sha256,
+            "master_seed": args.seed,
+            "generations": args.generations,
+            "population": args.population,
+            "train_seeds": list(train_seeds),
+            "eval_seeds": list(EVAL_SEEDS),
+            "domain_randomization": {
+                "traction_mu_pct": TRACTION_MU_PCT,
+                "traction_mu_range": [0.8, 1.2],
+                "motor_torque_pct": MOTOR_TORQUE_PCT,
+                "motor_torque_range": [0.85, 1.15],
+                "mass_pct": MASS_PCT,
+                "mass_range": [0.9, 1.1],
+                "obstacle_yaw_jitter_rad": OBSTACLE_YAW_JITTER_RAD,
+                "tof_noise_in": TOF_NOISE_IN,
+                "tof_dropout": TOF_DROPOUT,
+                "gyro_noise_rad_s": GYRO_NOISE_RAD_S,
+                "gyro_bias_sd_rad_s": GYRO_BIAS_SD_RAD_S,
+            },
+            "eval_summary": eval_summary,
+            "training_curve": curve,
+            "provenance": {
+                "kind": "synthetic_domain_randomized_cem",
+                "project_framing": (
+                    "AI-assisted digital simulation for personal hobby/learning project — "
+                    "not a physically measured or competition-qualified robot."
+                ),
+                "sim_to_real_disclaimer": (
+                    "Trained purely in synthetic digital simulation using published Pololu specs and "
+                    "organizer CAD geometry; physical hardware calibration, bench measurement, and "
+                    "on-arena validation are required before real-robot deployment."
+                ),
+                "training_method": "cross-entropy method (CEM)",
+                "sim_backend": "pure_python_stdlib_domain_randomized",
+                "obstacle_preset_note": (
+                    "single_plush (5.0 x 4.2 in) is estimated from the GM2 Appendix E photo and "
+                    "Melissa & Doug #9168 4-pack ASIN B00EX5K1GG (not caliper-measured)."
+                    if obstacle_preset == "single_plush"
+                    else (
+                        "guide_4pack (8.55 x 8.2 in) follows Arena Build Guide p. 11 literally."
+                        if obstacle_preset == "guide_4pack"
+                        else "world_default uses the ruleset world catalog obstacle dimensions."
+                    )
+                ),
+            },
+        }
+        policy_text = json.dumps(policy_payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
+        _assert_no_forbidden_tokens(policy_text, "policy JSON")
+
+        out_path = pathlib.Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(policy_text, encoding="utf-8")
+
+        if mjcf_xml is not None and args.emit_mjcf:
+            mjcf_path = pathlib.Path(args.emit_mjcf)
+            mjcf_path.parent.mkdir(parents=True, exist_ok=True)
+            mjcf_path.write_text(mjcf_xml, encoding="utf-8")
+
+        print(
+            f"TRAINED: policy_id={policy_id} world={world_id} "
+            f"robot_config_sha256={robot_config_sha256} mean_eval_reward={eval_summary['mean_reward']}",
+            flush=True,
+        )
+        return 0
+    except ValidationError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print(f"ERROR: Unexpected failure: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

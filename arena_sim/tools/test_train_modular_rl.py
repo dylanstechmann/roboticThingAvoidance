@@ -1,0 +1,669 @@
+"""Unit tests for arena_sim/tools/train_modular_rl.py (TDD: RED -> GREEN)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import mujoco
+import numpy as np
+
+TOOLS_DIR = pathlib.Path(__file__).resolve().parent
+ARENA_SIM_ROOT = TOOLS_DIR.parent
+TRAINER_PATH = TOOLS_DIR / "train_modular_rl.py"
+CATALOG_PATH = ARENA_SIM_ROOT / "project" / "data" / "arena-catalog.json"
+
+FORBIDDEN_PATH_TOKENS = (
+    "/" + "workspace/",
+    "/" + "home/" + "vscode/",
+    "/" + "Users/",
+)
+
+
+def _make_full_robot_config(
+    catalog_sha256: str,
+    *,
+    chassis_id: str = "round_10in",
+    motor_id: str = "high_speed_50to1",
+    wheel_id: str = "90mm_wide",
+    mechanism_id: str = "fork_and_54mm_gate",
+    sensor_suite_id: str = "tof_5ray_plus_cam",
+    track_mm: float = 205.0,
+) -> dict:
+    chassis_presets = {
+        "square_10in": {
+            "chassis_shape": "square",
+            "chassis_width_in": 10.0,
+            "chassis_length_in": 10.0,
+            "deck_height_mm": 28.6,
+            "chassis_mass_kg": 0.32,
+        },
+        "round_10in": {
+            "chassis_shape": "round",
+            "chassis_width_in": 10.0,
+            "chassis_length_in": 10.0,
+            "deck_height_mm": 28.6,
+            "chassis_mass_kg": 0.29,
+        },
+    }
+    motor_presets = {
+        "pololu_4754_70to1": {
+            "motor_voltage_v": 12.0,
+            "motor_no_load_rpm": 150.0,
+            "motor_stall_kg_cm": 27.0,
+            "motor_stall_a": 5.5,
+            "motor_no_load_a": 0.2,
+            "motor_mass_g": 205.0,
+            "motor_gear_ratio": 70.0,
+            "motor_d_mm": 37.0,
+            "motor_l_mm": 70.0,
+            "motor_shaft_d_mm": 6.0,
+            "motor_shaft_l_mm": 16.0,
+            "motor_output_cpr": 4480,
+        },
+        "high_speed_50to1": {
+            "motor_voltage_v": 12.0,
+            "motor_no_load_rpm": 200.0,
+            "motor_stall_kg_cm": 19.0,
+            "motor_stall_a": 5.5,
+            "motor_no_load_a": 0.2,
+            "motor_mass_g": 200.0,
+            "motor_gear_ratio": 50.0,
+            "motor_d_mm": 37.0,
+            "motor_l_mm": 68.0,
+            "motor_shaft_d_mm": 6.0,
+            "motor_shaft_l_mm": 16.0,
+            "motor_output_cpr": 3200,
+        },
+        "high_torque_100to1": {
+            "motor_voltage_v": 12.0,
+            "motor_no_load_rpm": 100.0,
+            "motor_stall_kg_cm": 38.0,
+            "motor_stall_a": 5.5,
+            "motor_no_load_a": 0.2,
+            "motor_mass_g": 215.0,
+            "motor_gear_ratio": 100.0,
+            "motor_d_mm": 37.0,
+            "motor_l_mm": 73.0,
+            "motor_shaft_d_mm": 6.0,
+            "motor_shaft_l_mm": 16.0,
+            "motor_output_cpr": 6400,
+        },
+    }
+    wheel_presets = {
+        "80mm_rubber": {
+            "wheel_diameter_mm": 80.0,
+            "wheel_width_mm": 13.5,
+            "wheel_mass_g": 36.0,
+            "hub_offset_mm": 21.1,
+            "surface_mu": 0.35,
+        },
+        "60mm_high_grip": {
+            "wheel_diameter_mm": 60.0,
+            "wheel_width_mm": 14.0,
+            "wheel_mass_g": 28.0,
+            "hub_offset_mm": 21.1,
+            "surface_mu": 0.55,
+        },
+        "90mm_wide": {
+            "wheel_diameter_mm": 90.0,
+            "wheel_width_mm": 22.0,
+            "wheel_mass_g": 52.0,
+            "hub_offset_mm": 23.5,
+            "surface_mu": 0.42,
+        },
+    }
+    mech_presets = {
+        "fork_and_54mm_gate": {
+            "mechanism_mass_kg": 0.26,
+            "mechanism_length_extra_in": 0.0,
+            "mechanism_height_in": 8.2,
+            "has_pickup": True,
+            "gate_travel_mm": 54.0,
+            "lift_max_force_n": 18.0,
+            "intake_width_mm": 126.0,
+            "mechanism_com_x_m": 0.032,
+            "mechanism_com_y_m": 0.075,
+        },
+        "none_race_only": {
+            "mechanism_mass_kg": 0.0,
+            "mechanism_length_extra_in": 0.0,
+            "mechanism_height_in": 3.5,
+            "has_pickup": False,
+            "gate_travel_mm": 0.0,
+            "lift_max_force_n": 0.0,
+            "intake_width_mm": 0.0,
+            "mechanism_com_x_m": 0.0,
+            "mechanism_com_y_m": 0.0,
+        },
+    }
+    sensor_presets = {
+        "tof_5ray_plus_cam": {
+            "sensor_mass_kg": 0.09,
+            "tof_ray_count": 5,
+            "has_camera": True,
+            "has_reflectance": True,
+            "sensor_height_in": 4.5,
+        },
+        "tof_9ray_wide_plus_cam": {
+            "sensor_mass_kg": 0.13,
+            "tof_ray_count": 9,
+            "has_camera": True,
+            "has_reflectance": True,
+            "sensor_height_in": 4.8,
+        },
+    }
+
+    cfg = {
+        "schema": "robot-config/1",
+        "catalog_sha256": catalog_sha256,
+        "chassis_id": chassis_id,
+        "motor_id": motor_id,
+        "wheel_id": wheel_id,
+        "mechanism_id": mechanism_id,
+        "sensor_suite_id": sensor_suite_id,
+        "electronics_mass_kg": 0.2,
+        "source_voltage_v": 12.0,
+        "source_resistance_ohm": 0.25,
+        "driver_current_limit_a": 5.5,
+        "track_mm": track_mm,
+        "driven_weight_fraction": 0.8,
+        "rolling_resistance_coeff": 0.03,
+        "uturn_radius_in": 7.5,
+    }
+    cfg.update(chassis_presets[chassis_id])
+    cfg.update(motor_presets[motor_id])
+    cfg.update(wheel_presets[wheel_id])
+    cfg.update(mech_presets[mechanism_id])
+    cfg.update(sensor_presets[sensor_suite_id])
+    return cfg
+
+
+def _canonical_sha256(cfg: dict) -> str:
+    canonical = json.dumps(cfg, separators=(",", ":"), sort_keys=True, ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _run_cli(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-B", str(TRAINER_PATH), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+class TrainModularRlTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.catalog_sha256 = hashlib.sha256(CATALOG_PATH.read_bytes()).hexdigest()
+
+    def test_custom_config_training_determinism_disjoint_seeds_and_purity(self) -> None:
+        cfg = _make_full_robot_config(
+            self.catalog_sha256,
+            chassis_id="round_10in",
+            motor_id="high_speed_50to1",
+            wheel_id="90mm_wide",
+            track_mm=205.0,
+        )
+        expected_sha = _canonical_sha256(cfg)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg_path = tmp / "robot-config.json"
+            cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+            out1 = tmp / "policy1.json"
+            out2 = tmp / "policy2.json"
+            xml1 = tmp / "robot1.xml"
+            xml2 = tmp / "robot2.xml"
+
+            common_args = [
+                "--config",
+                str(cfg_path),
+                "--world",
+                "world-ccw-line-rd-adv-align",
+                "--generations",
+                "4",
+                "--seed",
+                "20261204",
+            ]
+            res1 = _run_cli([*common_args, "--out", str(out1), "--emit-mjcf", str(xml1)])
+            self.assertEqual(res1.returncode, 0, f"Run 1 failed: {res1.stderr}")
+            res2 = _run_cli([*common_args, "--out", str(out2), "--emit-mjcf", str(xml2)])
+            self.assertEqual(res2.returncode, 0, f"Run 2 failed: {res2.stderr}")
+
+            # Byte-identical reproducibility
+            bytes1 = out1.read_bytes()
+            bytes2 = out2.read_bytes()
+            self.assertEqual(bytes1, bytes2, "Policy JSON must be byte-identical across repeat runs")
+            self.assertEqual(xml1.read_bytes(), xml2.read_bytes(), "Emitted MJCF must be byte-identical across repeat runs")
+
+            raw_text = bytes1.decode("utf-8")
+            xml_text = xml1.read_text(encoding="utf-8")
+            for token in FORBIDDEN_PATH_TOKENS:
+                self.assertNotIn(token, raw_text, f"Forbidden host path token {token!r} in policy JSON")
+                self.assertNotIn(token, xml_text, f"Forbidden host path token {token!r} in MJCF XML")
+
+            policy = json.loads(raw_text)
+            self.assertEqual(policy.get("schema"), "rl-policy/1")
+            self.assertEqual(policy.get("robot_config_sha256"), expected_sha)
+            self.assertEqual(policy.get("world_id"), "world-ccw-line-rd-adv-align")
+            self.assertEqual(policy.get("training_world_id"), "world-ccw-line-rd-adv-align")
+
+            weights = policy.get("weights")
+            self.assertIsInstance(weights, list)
+            self.assertEqual(len(weights), 38)
+            for idx, w in enumerate(weights):
+                self.assertFalse(isinstance(w, bool), f"Weight[{idx}] must not be bool")
+                self.assertIsInstance(w, (int, float), f"Weight[{idx}] must be numeric")
+                self.assertTrue(math.isfinite(float(w)), f"Weight[{idx}] must be finite")
+
+            # Strictly disjoint train/eval seeds
+            train_seeds = policy.get("train_seeds")
+            eval_seeds = policy.get("eval_seeds")
+            self.assertIsInstance(train_seeds, list)
+            self.assertIsInstance(eval_seeds, list)
+            self.assertGreater(len(train_seeds), 0)
+            self.assertGreater(len(eval_seeds), 0)
+            self.assertTrue(set(train_seeds).isdisjoint(set(eval_seeds)), "train_seeds and eval_seeds must be strictly disjoint")
+
+            # Explicit domain randomization coverage
+            dr = policy.get("domain_randomization", {})
+            self.assertIsInstance(dr, dict)
+            self.assertAlmostEqual(float(dr.get("traction_mu_pct", 0.0)), 20.0, places=3)
+            self.assertAlmostEqual(float(dr.get("motor_torque_pct", 0.0)), 15.0, places=3)
+            self.assertAlmostEqual(float(dr.get("mass_pct", 0.0)), 10.0, places=3)
+            self.assertGreater(float(dr.get("obstacle_yaw_jitter_rad", 0.0)), 0.0)
+            self.assertGreater(float(dr.get("tof_noise_in", 0.0)), 0.0)
+            self.assertGreater(float(dr.get("gyro_noise_rad_s", 0.0)), 0.0)
+
+            # Eval summary finite & honest provenance disclaimer
+            eval_summary = policy.get("eval_summary", {})
+            self.assertIsInstance(eval_summary, dict)
+            self.assertEqual(int(eval_summary.get("episode_count", 0)), len(eval_seeds))
+            self.assertTrue(math.isfinite(float(eval_summary.get("mean_reward", math.nan))))
+            self.assertTrue(math.isfinite(float(eval_summary.get("mean_score", math.nan))))
+            self.assertGreater(float(eval_summary.get("mean_progress_in", 0.0)), 10.0)
+
+            prov_str = json.dumps(policy.get("provenance", "")).lower()
+            self.assertIn("simulation", prov_str)
+            self.assertIn("not", prov_str)
+            self.assertIn("calibrat", prov_str)
+
+            # Policy produces forward start drive (non-reversing) at ENTER initial observation
+            obs_enter_start = [
+                19.479 / 96.0, 39.0 / 48.0, 0.0, 1.0, 0.0, 0.0,
+                0.4, 0.002, 0.001, 25.0 / 200.0, 2.0 / 9.0, 0.0, 2.0 / 3.0,
+                0.0, 0.65 / 180.0, 0.5, 1.0, 0.0,
+            ]
+            z_v = float(weights[18]) + sum(float(weights[i]) * obs_enter_start[i] for i in range(18))
+            self.assertGreater(math.tanh(z_v), 0.1, f"Policy should command forward start motion (got v_cmd={math.tanh(z_v):.3f})")
+
+            # Minimal preset-only robot-config/1 also works and matches canonical SHA-256
+            minimal_cfg = {
+                "schema": "robot-config/1",
+                "chassis_id": "round_10in",
+                "motor_id": "high_speed_50to1",
+                "wheel_id": "90mm_wide",
+                "mechanism_id": "fork_and_54mm_gate",
+                "sensor_suite_id": "tof_5ray_plus_cam",
+                "track_mm": 205.0,
+            }
+            min_cfg_path = tmp / "minimal-robot-config.json"
+            min_out_path = tmp / "minimal-policy.json"
+            min_cfg_path.write_text(json.dumps(minimal_cfg), encoding="utf-8")
+            res_min = _run_cli([
+                "--config", str(min_cfg_path),
+                "--out", str(min_out_path),
+                "--world", "world-ccw-line-rd-adv-align",
+                "--generations", "4",
+                "--seed", "20261204",
+            ])
+            self.assertEqual(res_min.returncode, 0, f"Minimal config failed: {res_min.stderr}")
+            self.assertEqual(min_out_path.read_bytes(), bytes1, "Minimal config matching full preset expansion must produce identical output")
+
+    def test_emit_mjcf_compiles_matches_parameters_and_steps_cleanly(self) -> None:
+        configs = [
+            _make_full_robot_config(
+                self.catalog_sha256,
+                chassis_id="round_10in",
+                motor_id="high_speed_50to1",
+                wheel_id="90mm_wide",
+                mechanism_id="fork_and_54mm_gate",
+                track_mm=210.0,
+            ),
+            _make_full_robot_config(
+                self.catalog_sha256,
+                chassis_id="square_10in",
+                motor_id="high_torque_100to1",
+                wheel_id="60mm_high_grip",
+                mechanism_id="none_race_only",
+                track_mm=195.0,
+            ),
+            {
+                **_make_full_robot_config(
+                    self.catalog_sha256,
+                    chassis_id="square_10in",
+                    motor_id="pololu_4754_70to1",
+                    wheel_id="60mm_high_grip",
+                    mechanism_id="fork_and_54mm_gate",
+                    track_mm=60.0,
+                ),
+                "chassis_id": "custom",
+                "chassis_shape": "square",
+                "chassis_width_in": 3.0,
+                "chassis_length_in": 3.0,
+                "wheel_diameter_mm": 20.0,
+            },
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            for idx, cfg in enumerate(configs):
+                cfg_path = tmp / f"cfg_{idx}.json"
+                out_path = tmp / f"policy_{idx}.json"
+                xml_path = tmp / f"robot_{idx}.xml"
+                cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+                res = _run_cli([
+                    "--config", str(cfg_path),
+                    "--out", str(out_path),
+                    "--emit-mjcf", str(xml_path),
+                    "--generations", "2",
+                    "--seed", str(42 + idx),
+                ])
+                self.assertEqual(res.returncode, 0, f"MJCF run {idx} failed: {res.stderr}")
+
+                xml_text = xml_path.read_text(encoding="utf-8")
+                self.assertTrue(xml_text.isascii())
+                for token in FORBIDDEN_PATH_TOKENS:
+                    self.assertNotIn(token, xml_text)
+
+                model = mujoco.MjModel.from_xml_string(xml_text)
+                model_file = mujoco.MjModel.from_xml_path(str(xml_path))
+                self.assertEqual(model.nbody, model_file.nbody)
+                self.assertEqual(model.ngeom, model_file.ngeom)
+
+                data = mujoco.MjData(model)
+                mujoco.mj_forward(model, data)
+                self.assertEqual(int(data.ncon), 0, f"Config {idx} must have ncon == 0 at qpos0")
+
+                # Parameterization checks
+                expected_r_m = 0.5 * cfg["wheel_diameter_mm"] * 0.001
+                expected_half_track_m = 0.5 * cfg["track_mm"] * 0.001
+                lw_bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "left_drive_wheel")
+                rw_bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "right_drive_wheel")
+                self.assertGreater(lw_bid, 0)
+                self.assertGreater(rw_bid, 0)
+                self.assertAlmostEqual(float(model.body_pos[lw_bid][1]), expected_half_track_m, places=5)
+                self.assertAlmostEqual(float(model.body_pos[rw_bid][1]), -expected_half_track_m, places=5)
+
+                lw_gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "left_wheel_col")
+                self.assertGreaterEqual(lw_gid, 0)
+                self.assertAlmostEqual(float(model.geom_size[lw_gid][0]), expected_r_m, places=5)
+                self.assertAlmostEqual(float(model.geom_friction[lw_gid][0]), float(cfg["surface_mu"]), places=4)
+
+                deck_gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "chassis_deck_col")
+                self.assertGreaterEqual(deck_gid, 0)
+                expected_geom_type = (
+                    int(mujoco.mjtGeom.mjGEOM_CYLINDER)
+                    if cfg["chassis_shape"] == "round"
+                    else int(mujoco.mjtGeom.mjGEOM_BOX)
+                )
+                self.assertEqual(int(model.geom_type[deck_gid]), expected_geom_type)
+
+                gate_bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "front_retention_gate")
+                if cfg["has_pickup"]:
+                    self.assertGreater(gate_bid, 0, "Pickup config should emit front_retention_gate body")
+                else:
+                    self.assertEqual(gate_bid, -1, "none_race_only config should omit pickup gate body")
+
+                # Sum of robot body masses matches RobotConfig total mass
+                expected_mass = (
+                    cfg["chassis_mass_kg"]
+                    + cfg["electronics_mass_kg"]
+                    + 2.0 * cfg["motor_mass_g"] * 0.001
+                    + 2.0 * cfg["wheel_mass_g"] * 0.001
+                    + cfg["mechanism_mass_kg"]
+                    + cfg["sensor_mass_kg"]
+                )
+                root_bid = 1
+                robot_mass = sum(
+                    float(model.body_mass[b])
+                    for b in range(2, int(model.nbody))
+                    if int(model.body_rootid[b]) == root_bid or b >= 2
+                )
+                self.assertAlmostEqual(robot_mass, expected_mass, places=3)
+
+                # Finite stepping under wheel torque
+                x0 = float(data.body("robot_chassis").xpos[0])
+                for _ in range(250):
+                    data.actuator("left_wheel_motor").ctrl = 0.6
+                    data.actuator("right_wheel_motor").ctrl = 0.6
+                    mujoco.mj_step(model, data)
+                    self.assertTrue(np.all(np.isfinite(data.qpos)))
+                    self.assertTrue(np.all(np.isfinite(data.qvel)))
+                x1 = float(data.body("robot_chassis").xpos[0])
+                self.assertGreater(x1 - x0, 0.02, f"Config {idx} robot should roll forward cleanly")
+
+    def test_rejects_corrupt_or_invalid_robot_configs_without_writing_outputs(self) -> None:
+        base_cfg = _make_full_robot_config(self.catalog_sha256)
+
+        bad_payloads: list[tuple[str, str, str]] = []
+        # 1. Missing schema
+        no_schema = dict(base_cfg)
+        no_schema.pop("schema")
+        bad_payloads.append(("missing_schema", json.dumps(no_schema), "schema"))
+
+        # 2. Wrong schema
+        bad_schema = dict(base_cfg)
+        bad_schema["schema"] = "robot-config/99"
+        bad_payloads.append(("wrong_schema", json.dumps(bad_schema), "schema"))
+
+        # 3. Negative chassis mass
+        neg_mass = dict(base_cfg)
+        neg_mass["chassis_mass_kg"] = -0.5
+        bad_payloads.append(("negative_mass", json.dumps(neg_mass), "chassis_mass_kg"))
+
+        # 4. Zero chassis mass
+        zero_mass = dict(base_cfg)
+        zero_mass["chassis_mass_kg"] = 0.0
+        bad_payloads.append(("zero_mass", json.dumps(zero_mass), "chassis_mass_kg"))
+
+        # 5. Negative wheel diameter
+        neg_wheel = dict(base_cfg)
+        neg_wheel["wheel_diameter_mm"] = -80.0
+        bad_payloads.append(("negative_wheel", json.dumps(neg_wheel), "wheel_diameter_mm"))
+
+        # 6. NaN track_mm (bare JSON NaN)
+        nan_raw = json.dumps(base_cfg).replace('"track_mm": 205.0', '"track_mm": NaN')
+        bad_payloads.append(("nan_track", nan_raw, "finite"))
+
+        # 7. Infinity surface_mu
+        inf_raw = json.dumps(base_cfg).replace('"surface_mu": 0.42', '"surface_mu": Infinity')
+        bad_payloads.append(("inf_mu", inf_raw, "finite"))
+
+        # 8. Boolean disguised as numeric field
+        bool_track = dict(base_cfg)
+        bool_track["track_mm"] = True
+        bad_payloads.append(("bool_track", json.dumps(bool_track), "track_mm"))
+
+        # 9. Missing required preset key
+        no_motor = dict(base_cfg)
+        no_motor.pop("motor_id")
+        bad_payloads.append(("missing_motor_id", json.dumps(no_motor), "motor_id"))
+
+        # 10. Non-positive motor RPM
+        zero_rpm = dict(base_cfg)
+        zero_rpm["motor_no_load_rpm"] = 0.0
+        bad_payloads.append(("zero_rpm", json.dumps(zero_rpm), "motor_no_load_rpm"))
+
+        # 11. Malformed JSON
+        bad_payloads.append(("malformed_json", "{not valid json", "json"))
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            for label, payload_text, err_token in bad_payloads:
+                cfg_path = tmp / f"bad_{label}.json"
+                out_path = tmp / f"out_{label}" / "policy.json"
+                xml_path = tmp / f"xml_{label}" / "robot.xml"
+                cfg_path.write_text(payload_text, encoding="utf-8")
+
+                res = _run_cli([
+                    "--config", str(cfg_path),
+                    "--out", str(out_path),
+                    "--emit-mjcf", str(xml_path),
+                    "--generations", "2",
+                ])
+                self.assertNotEqual(res.returncode, 0, f"Case {label} must exit non-zero")
+                self.assertIn(err_token.lower(), res.stderr.lower(), f"Case {label} stderr missing {err_token!r}: {res.stderr}")
+                self.assertFalse(out_path.exists(), f"Case {label} must NOT write --out file")
+                self.assertFalse(xml_path.exists(), f"Case {label} must NOT write --emit-mjcf file")
+                self.assertFalse(out_path.parent.exists(), f"Case {label} must NOT create --out directory")
+
+            # Also reject unknown --world cleanly without writing outputs
+            good_cfg_path = tmp / "good.json"
+            good_cfg_path.write_text(json.dumps(base_cfg), encoding="utf-8")
+            bad_world_out = tmp / "bad_world" / "policy.json"
+            bad_world_res = _run_cli([
+                "--config", str(good_cfg_path),
+                "--out", str(bad_world_out),
+                "--world", "world-does-not-exist",
+            ])
+            self.assertNotEqual(bad_world_res.returncode, 0)
+            self.assertIn("world", bad_world_res.stderr.lower())
+            self.assertFalse(bad_world_out.exists())
+
+            # Reject unknown --obstacle-preset and reserved eval seeds in --train-seeds
+            bad_preset_out = tmp / "bad_preset" / "policy.json"
+            bad_preset_res = _run_cli([
+                "--config", str(good_cfg_path),
+                "--out", str(bad_preset_out),
+                "--obstacle-preset", "nonexistent_preset",
+            ])
+            self.assertNotEqual(bad_preset_res.returncode, 0)
+            self.assertIn("obstacle-preset", bad_preset_res.stderr.lower())
+            self.assertFalse(bad_preset_out.exists())
+
+            bad_seeds_out = tmp / "bad_seeds" / "policy.json"
+            bad_seeds_res = _run_cli([
+                "--config", str(good_cfg_path),
+                "--out", str(bad_seeds_out),
+                "--train-seeds", "0,1,100",
+            ])
+            self.assertNotEqual(bad_seeds_res.returncode, 0)
+            self.assertIn("evaluation split", bad_seeds_res.stderr.lower())
+            self.assertFalse(bad_seeds_out.exists())
+
+    def test_single_plush_preset_rigid_walls_and_bundled_policy_contract(self) -> None:
+        cfg = _make_full_robot_config(
+            self.catalog_sha256,
+            chassis_id="square_10in",
+            motor_id="pololu_4754_70to1",
+            wheel_id="80mm_rubber",
+            track_mm=190.0,
+        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg_path = tmp / "default-cfg.json"
+            out_path = tmp / "sp-policy.json"
+            cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+            res = _run_cli([
+                "--config", str(cfg_path),
+                "--out", str(out_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0,1",
+                "--generations", "2",
+                "--population", "8",
+                "--max-steps", "400",
+                "--seed", "20261205",
+            ])
+            self.assertEqual(res.returncode, 0, f"single_plush training failed: {res.stderr}")
+            pol = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(pol.get("obstacle_preset"), "single_plush")
+            self.assertTrue(pol.get("rigid_walls"))
+            self.assertEqual(pol.get("train_seeds"), [0, 1])
+            self.assertIn("appendix e", str(pol.get("provenance", {}).get("obstacle_preset_note", "")).lower())
+
+        # Validate checked-in bundled single_plush CEM policy asset
+        bundled_path = ARENA_SIM_ROOT / "project" / "data" / "rl_single_plush_cem.json"
+        self.assertTrue(bundled_path.exists(), "Bundled rl_single_plush_cem.json must exist")
+        bundled_text = bundled_path.read_text(encoding="utf-8")
+        for token in FORBIDDEN_PATH_TOKENS:
+            self.assertNotIn(token, bundled_text)
+        bundled = json.loads(bundled_text)
+        self.assertEqual(bundled.get("schema"), "rl-policy/1")
+        self.assertEqual(bundled.get("obstacle_preset"), "single_plush")
+        self.assertTrue(bundled.get("rigid_walls"))
+        self.assertEqual(len(bundled.get("weights", [])), 38)
+        self.assertTrue(set(bundled.get("train_seeds", [])).isdisjoint(set(bundled.get("eval_seeds", []))))
+        self.assertEqual(bundled.get("catalog_sha256"), self.catalog_sha256)
+
+    def test_also_worlds_ego_symmetric_and_parallel_workers_determinism(self) -> None:
+        cfg = _make_full_robot_config(
+            self.catalog_sha256,
+            chassis_id="square_10in",
+            motor_id="pololu_4754_70to1",
+            wheel_id="80mm_rubber",
+            track_mm=190.0,
+        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg_path = tmp / "cfg.json"
+            out_w1 = tmp / "pol_w1.json"
+            out_w2 = tmp / "pol_w2.json"
+            cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+            common = [
+                "--config", str(cfg_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--also-worlds", "world-cw-line-sq-adv-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0,1",
+                "--ego-symmetric",
+                "--generations", "2",
+                "--population", "6",
+                "--max-steps", "300",
+                "--seed", "20261205",
+            ]
+            r1 = _run_cli([*common, "--workers", "1", "--out", str(out_w1)])
+            self.assertEqual(r1.returncode, 0, f"workers=1 run failed: {r1.stderr}")
+            r2 = _run_cli([*common, "--workers", "2", "--out", str(out_w2)])
+            self.assertEqual(r2.returncode, 0, f"workers=2 run failed: {r2.stderr}")
+
+            self.assertEqual(
+                out_w1.read_bytes(),
+                out_w2.read_bytes(),
+                "Parallel --workers 2 must be byte-identical to sequential --workers 1",
+            )
+            pol = json.loads(out_w1.read_text(encoding="utf-8"))
+            self.assertEqual(
+                pol.get("training_world_ids"),
+                ["world-ccw-line-sq-adv-align", "world-cw-line-sq-adv-align"],
+            )
+            self.assertTrue(pol.get("ego_symmetric"))
+            self.assertEqual(int(pol.get("eval_summary", {}).get("episode_count", 0)), 8)
+
+            # Verify strict mirror symmetry: non-primary nuisance/asymmetric weights are strictly 0.0
+            active_idxs = {4, 6, 15, 17, 18, 19 + 5, 19 + 7, 19 + 8}
+            weights = pol.get("weights", [])
+            self.assertEqual(len(weights), 38)
+            for idx, wv in enumerate(weights):
+                if idx not in active_idxs:
+                    self.assertEqual(float(wv), 0.0, f"ego-symmetric nuisance weight[{idx}] must be strictly 0.0")
+
+            # Reject unknown --also-worlds id
+            bad_also = _run_cli([*common, "--also-worlds", "no-such-world", "--out", str(tmp / "bad.json")])
+            self.assertNotEqual(bad_also.returncode, 0)
+            self.assertIn("also-worlds", bad_also.stderr.lower())
+
+
+if __name__ == "__main__":
+    unittest.main()

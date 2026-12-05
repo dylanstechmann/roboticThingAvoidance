@@ -1,0 +1,200 @@
+<mujoco model="tire_acquisition_bench">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast" cone="elliptic" impratio="10"/>
+
+  <default>
+    <default class="tire_acquisition_bench">
+      <joint damping="12.0" armature="0.25" frictionloss="0.05" solreflimit="0.005 1"/>
+      <default class="visual">
+        <geom group="2" contype="0" conaffinity="0" density="0" mass="0"/>
+      </default>
+      <default class="collision">
+        <geom group="3" contype="1" conaffinity="1" condim="4" margin="0" gap="0"
+              friction="0.80 0.02 0.005" solref="0.015 1" solimp="0.88 0.96 0.002"
+              rgba="0.20 0.70 0.90 0.45"/>
+      </default>
+      <default class="site_anchor">
+        <site group="4"/>
+      </default>
+    </default>
+  </default>
+
+  <asset>
+    <material name="mat_bench_plywood" rgba="0.34 0.30 0.25 1.0" metallic="0.0" roughness="0.78"/>
+    <material name="mat_pit_rail_steel" rgba="0.52 0.58 0.65 1.0" metallic="0.65" roughness="0.38"/>
+    <material name="mat_fork_amber" rgba="0.92 0.62 0.14 1.0" metallic="0.40" roughness="0.42"/>
+    <material name="mat_gate_crimson" rgba="0.88 0.24 0.24 1.0" metallic="0.25" roughness="0.45"/>
+    <material name="mat_elastomer_tire" rgba="0.16 0.46 0.86 1.0" metallic="0.0" roughness="0.70"/>
+  </asset>
+
+  <worldbody>
+    <!-- Semantic root body at exact zero transform, static bench frame (no freejoint) -->
+    <body name="tire_acquisition_bench_root" pos="0 0 0" quat="1 0 0 0"
+          childclass="tire_acquisition_bench">
+      <!-- Arena pit-zone plywood plinth (bottom flush z=0.000, top z=0.020) -->
+      <geom name="pit_bench_plinth_vis" class="visual" type="box"
+            pos="0.010 0 0.010" size="0.340 0.340 0.010" material="mat_bench_plywood"/>
+      <geom name="pit_bench_plinth_col" class="collision" type="box"
+            pos="0.010 0 0.010" size="0.340 0.340 0.010" mass="7.50"
+            friction="0.60 0.01 0.002" rgba="0.20 0.75 0.35 0.50"/>
+
+      <!-- Proposed 52 mm center-span pit rails (height 14 mm: z=0.020..0.034, y=+/-0.026) -->
+      <geom name="source_rail_left_vis" class="visual" type="box"
+            pos="0.015 0.026 0.027" size="0.042 0.003 0.007" material="mat_pit_rail_steel"/>
+      <geom name="source_rail_left_col" class="collision" type="box"
+            pos="0.015 0.026 0.027" size="0.042 0.003 0.007" mass="0.08"
+            friction="0.55 0.01 0.002" rgba="0.25 0.55 0.90 0.45"/>
+      <geom name="source_rail_right_vis" class="visual" type="box"
+            pos="0.015 -0.026 0.027" size="0.042 0.003 0.007" material="mat_pit_rail_steel"/>
+      <geom name="source_rail_right_col" class="collision" type="box"
+            pos="0.015 -0.026 0.027" size="0.042 0.003 0.007" mass="0.08"
+            friction="0.55 0.01 0.002" rgba="0.25 0.55 0.90 0.45"/>
+
+      <!-- Destination rail target marker ahead (+X) for placement reference -->
+      <geom name="dest_rail_left_vis" class="visual" type="box"
+            pos="0.115 0.026 0.027" size="0.032 0.003 0.007" material="mat_pit_rail_steel"/>
+      <geom name="dest_rail_left_col" class="collision" type="box"
+            pos="0.115 0.026 0.027" size="0.032 0.003 0.007" mass="0.06"
+            rgba="0.25 0.55 0.90 0.45"/>
+      <geom name="dest_rail_right_vis" class="visual" type="box"
+            pos="0.115 -0.026 0.027" size="0.032 0.003 0.007" material="mat_pit_rail_steel"/>
+      <geom name="dest_rail_right_col" class="collision" type="box"
+            pos="0.115 -0.026 0.027" size="0.032 0.003 0.007" mass="0.06"
+            rgba="0.25 0.55 0.90 0.45"/>
+
+      <site name="pit_source_cradle_site" class="site_anchor" type="box"
+            pos="0 0 0.048" size="0.036 0.036 0.015" rgba="0.15 0.80 0.85 0.30"/>
+
+      <!-- Compliant 0.08 kg elastomer spare tire (OD 68.18 mm, H 27.6 mm; 0.25 mm above rails at qpos0) -->
+      <body name="spare_tire" pos="0 0 0.04805">
+        <joint name="spare_tire_x" type="slide" axis="1 0 0" limited="false" damping="0.02" armature="0.0005" frictionloss="0"/>
+        <joint name="spare_tire_y" type="slide" axis="0 1 0" limited="false" damping="0.02" armature="0.0005" frictionloss="0"/>
+        <joint name="spare_tire_z" type="slide" axis="0 0 1" limited="false" damping="0.02" armature="0.0005" frictionloss="0"/>
+        <joint name="spare_tire_rot" type="ball" limited="false" damping="0.001" armature="0.0001" frictionloss="0"/>
+        <geom name="spare_tire_vis" class="visual" type="cylinder"
+              pos="0 0 0" size="0.03409 0.0138" material="mat_elastomer_tire"/>
+        <geom name="spare_tire_col" class="collision" type="cylinder"
+              pos="0 0 0" size="0.03409 0.0138" mass="0.08"
+              solref="0.016 1" solimp="0.88 0.96 0.002" friction="0.85 0.02 0.005"
+              rgba="0.90 0.80 0.15 0.55"/>
+        <site name="tire_center_site" class="site_anchor" type="cylinder"
+              pos="0 0 0" size="0.0350 0.0145" rgba="0.15 0.80 0.85 0.30"/>
+      </body>
+
+      <!-- Fork lateral alignment stage (models approach lateral misalignment before engagement) -->
+      <body name="fork_lateral_stage" pos="-0.068 0 0.0315">
+        <joint name="fork_lateral_y" type="slide" axis="0 1 0" range="-0.060 0.060"
+               damping="18.0" armature="0.4" frictionloss="0.02" solreflimit="0.005 1"/>
+        <geom name="lateral_slider_vis" class="visual" type="box"
+              pos="-0.072 0 0.050" size="0.008 0.050 0.008" material="mat_pit_rail_steel"/>
+        <geom name="lateral_slider_col" class="collision" type="box"
+              pos="-0.072 0 0.050" size="0.008 0.050 0.008" mass="0.08"
+              rgba="0.25 0.55 0.90 0.45"/>
+
+        <!-- Longitudinal insertion slide (moves tines from x=-0.068 under tire at x=0) -->
+        <body name="fork_approach_carriage" pos="0 0 0">
+          <joint name="fork_approach_x" type="slide" axis="1 0 0" range="-0.010 0.075"
+                 damping="14.0" armature="0.3" frictionloss="0.02" solreflimit="0.005 1"/>
+          <geom name="approach_mast_vis" class="visual" type="box"
+                pos="-0.052 0 0.045" size="0.006 0.030 0.045" material="mat_pit_rail_steel"/>
+          <geom name="approach_mast_col" class="collision" type="box"
+                pos="-0.052 0 0.045" size="0.006 0.030 0.045" mass="0.12"
+                rgba="0.25 0.55 0.90 0.45"/>
+
+          <!-- Vertical lift carriage with dual inner tines + backstop + outer side guides -->
+          <body name="fork_lift_carriage" pos="0 0 0">
+            <joint name="fork_lift_z" type="slide" axis="0 0 1" range="-0.002 0.055"
+                   damping="42.0" armature="0.45" frictionloss="0.55" solreflimit="0.010 1"/>
+
+            <!-- Dual inner tines (y=+/-0.010, thickness 4 mm, clear inside 52 mm rails) -->
+            <geom name="fork_tine_left_vis" class="visual" type="box"
+                  pos="0.002 0.010 0" size="0.036 0.004 0.002" material="mat_fork_amber"/>
+            <geom name="fork_tine_left_col" class="collision" type="box"
+                  pos="0.002 0.010 0" size="0.036 0.004 0.002" mass="0.03"
+                  solref="0.015 1" solimp="0.88 0.96 0.002" friction="0.70 0.02 0.005"
+                  rgba="0.95 0.55 0.15 0.50"/>
+            <geom name="fork_tine_right_vis" class="visual" type="box"
+                  pos="0.002 -0.010 0" size="0.036 0.004 0.002" material="mat_fork_amber"/>
+            <geom name="fork_tine_right_col" class="collision" type="box"
+                  pos="0.002 -0.010 0" size="0.036 0.004 0.002" mass="0.03"
+                  solref="0.015 1" solimp="0.88 0.96 0.002" friction="0.70 0.02 0.005"
+                  rgba="0.95 0.55 0.15 0.50"/>
+
+            <!-- Rear backstop plate (faces +X) -->
+            <geom name="fork_backstop_vis" class="visual" type="box"
+                  pos="-0.037 0 0.016" size="0.003 0.044 0.018" material="mat_fork_amber"/>
+            <geom name="fork_backstop_col" class="collision" type="box"
+                  pos="-0.037 0 0.016" size="0.003 0.044 0.018" mass="0.04"
+                  rgba="0.95 0.55 0.15 0.50"/>
+
+            <!-- Side retaining walls (z_bottom = 0.005 -> world z = 0.0365 > 0.034 rail top) -->
+            <geom name="fork_guide_left_vis" class="visual" type="box"
+                  pos="0 0.044 0.020" size="0.038 0.003 0.015" material="mat_fork_amber"/>
+            <geom name="fork_guide_left_col" class="collision" type="box"
+                  pos="0 0.044 0.020" size="0.038 0.003 0.015" mass="0.03"
+                  rgba="0.95 0.55 0.15 0.50"/>
+            <geom name="fork_guide_right_vis" class="visual" type="box"
+                  pos="0 -0.044 0.020" size="0.038 0.003 0.015" material="mat_fork_amber"/>
+            <geom name="fork_guide_right_col" class="collision" type="box"
+                  pos="0 -0.044 0.020" size="0.038 0.003 0.015" mass="0.03"
+                  rgba="0.95 0.55 0.15 0.50"/>
+
+            <site name="fork_tine_touch_site" class="site_anchor" type="box"
+                  pos="0.002 0 0.001" size="0.038 0.016 0.004" rgba="0.95 0.25 0.25 0.35"/>
+
+            <!-- Continuous 54 mm prismatic front retention gate (closes inward/down onto tire front rim) -->
+            <body name="front_retention_gate" pos="0.052 0 0.050">
+              <joint name="gate_stroke_slide" type="slide" axis="-0.40 0 -0.9165" range="-0.005 0.054"
+                     stiffness="40.0" springref="0.0" damping="18.0" armature="0.2"
+                     frictionloss="0.05" solreflimit="0.005 1"/>
+              <geom name="gate_bar_vis" class="visual" type="box"
+                    pos="0 0 0.010" size="0.004 0.044 0.014" material="mat_gate_crimson"/>
+              <geom name="gate_bar_col" class="collision" type="box"
+                    pos="0 0 0.010" size="0.004 0.044 0.014" mass="0.03"
+                    solref="0.015 1" solimp="0.88 0.96 0.002" friction="0.75 0.02 0.005"
+                    rgba="0.95 0.55 0.15 0.50"/>
+              <geom name="gate_pad_vis" class="visual" type="box"
+                    pos="-0.004 0 0.004" size="0.003 0.030 0.008" material="mat_gate_crimson"/>
+              <geom name="gate_pad_col" class="collision" type="box"
+                    pos="-0.004 0 0.004" size="0.003 0.030 0.008" mass="0.01"
+                    solref="0.014 1" solimp="0.86 0.96 0.002" friction="0.85 0.02 0.005"
+                    rgba="0.90 0.80 0.15 0.55"/>
+              <site name="gate_pad_touch_site" class="site_anchor" type="box"
+                    pos="-0.004 0 0.004" size="0.005 0.032 0.010" rgba="0.95 0.25 0.25 0.35"/>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <contact>
+    <pair name="tire_plinth_pair" geom1="spare_tire_col" geom2="pit_bench_plinth_col" condim="4" friction="0.80 0.02 0.005" solref="0.015 1" solimp="0.88 0.96 0.002"/>
+    <pair name="tire_source_rail_l_pair" geom1="spare_tire_col" geom2="source_rail_left_col" condim="4" friction="0.65 0.02 0.005" solref="0.015 1" solimp="0.88 0.96 0.002"/>
+    <pair name="tire_source_rail_r_pair" geom1="spare_tire_col" geom2="source_rail_right_col" condim="4" friction="0.65 0.02 0.005" solref="0.015 1" solimp="0.88 0.96 0.002"/>
+    <pair name="tire_dest_rail_l_pair" geom1="spare_tire_col" geom2="dest_rail_left_col" condim="4" friction="0.65 0.02 0.005" solref="0.015 1" solimp="0.88 0.96 0.002"/>
+    <pair name="tire_dest_rail_r_pair" geom1="spare_tire_col" geom2="dest_rail_right_col" condim="4" friction="0.65 0.02 0.005" solref="0.015 1" solimp="0.88 0.96 0.002"/>
+    <exclude name="root_lateral_exclude" body1="tire_acquisition_bench_root" body2="fork_lateral_stage"/>
+    <exclude name="root_approach_exclude" body1="tire_acquisition_bench_root" body2="fork_approach_carriage"/>
+    <exclude name="lateral_lift_exclude" body1="fork_lateral_stage" body2="fork_lift_carriage"/>
+    <exclude name="approach_gate_exclude" body1="fork_approach_carriage" body2="front_retention_gate"/>
+    <exclude name="lateral_gate_exclude" body1="fork_lateral_stage" body2="front_retention_gate"/>
+  </contact>
+
+  <actuator>
+    <position name="fork_lateral_servo" joint="fork_lateral_y" kp="800.0" kv="45.0"
+              ctrllimited="true" ctrlrange="-0.060 0.060" forcelimited="true" forcerange="-80 80"/>
+    <position name="fork_approach_servo" joint="fork_approach_x" kp="600.0" kv="45.0"
+              ctrllimited="true" ctrlrange="-0.010 0.075" forcelimited="true" forcerange="-60 60"/>
+    <motor name="fork_lift_motor" joint="fork_lift_z" gear="1.0"
+           ctrllimited="true" ctrlrange="0 100" forcelimited="true" forcerange="-100 100"/>
+    <motor name="gate_pinch_motor" joint="gate_stroke_slide" gear="1.0"
+           ctrllimited="true" ctrlrange="-20 120" forcelimited="true" forcerange="-120 120"/>
+  </actuator>
+
+  <sensor>
+    <touch name="fork_tine_touch" site="fork_tine_touch_site"/>
+    <touch name="gate_pad_touch" site="gate_pad_touch_site"/>
+    <force name="tire_reaction_force" site="tire_center_site"/>
+  </sensor>
+</mujoco>
