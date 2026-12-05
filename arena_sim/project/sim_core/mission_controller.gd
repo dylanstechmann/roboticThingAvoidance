@@ -29,7 +29,7 @@ const STALL_SPOT_RADIUS_IN := 6.0
 const MAX_RECOVERIES_PER_SPOT := 6
 const TIPPED_TILT_DEG := 45.0
 const TIPPED_HOLD_S := 0.25
-const EXCHANGE_TILT_ABORT_DEG := 8.0
+const EXCHANGE_TILT_ABORT_DEG := 12.0
 const BLUE_BACKOFF_S := 0.6
 const FORK_POCKET_OFFSET_IN := 0.082 * RobotConfig.M_TO_IN
 const BLUE_STAGE_X_IN := 15.2
@@ -308,7 +308,10 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 		_ekf.configure_wheel(wr_in, cpr_x1)
 	_ekf.init_pose(_sim_pose_in)
 
-	_vmap = SensorSuite.VehicleMap.new(3, 6.0)
+	var v_len := float(_world.shape.get("length_in", 8.55)) if (contact_aware_lanes and _world != null and not _world.shape.is_empty()) else 8.55
+	var v_wid := float(_world.shape.get("width_in", 8.2)) if (contact_aware_lanes and _world != null and not _world.shape.is_empty()) else 8.2
+	var v_cluster := minf(6.0, maxf(4.2, 0.85 * maxf(v_len, v_wid))) if contact_aware_lanes else 6.0
+	_vmap = SensorSuite.VehicleMap.new(3, v_cluster, v_len, v_wid)
 	_replanned_vehicle_count = 0
 	_replan_count = 0
 
@@ -525,6 +528,9 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		if step_dt > 0.0:
 			_run_ekf_step(state, cur_pose, cur_v_in_s, cur_w_rad_s, tof_hits, plush_obstacles, step_dt)
 		ekf_pose = _ekf.get_pose_in()
+		if contact_aware_lanes and controller_mode == "sensed_recovery":
+			if _vmap.prune_ray_cleared(tof_hits) > 0:
+				_replanned_vehicle_count = mini(_replanned_vehicle_count, maxi(0, _vmap.vehicles().size() - 1))
 		_vmap.add(tof_hits, ekf_pose)
 		var ctrl_pose := ekf_pose if controller_mode == "sensed_recovery" else cur_pose
 		_apply_post_motion(state, prev_pose, cur_pose, ctrl_pose, cur_lift_m, cur_gate_open, cam_read, plush_obstacles, step_dt)
@@ -578,6 +584,9 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		if step_dt > 0.0:
 			_run_ekf_step(state, cur_pose, cur_v_in_s, cur_w_rad_s, tof_hits, plush_obstacles, step_dt)
 		ekf_pose = _ekf.get_pose_in()
+		if contact_aware_lanes and controller_mode == "sensed_recovery":
+			if _vmap.prune_ray_cleared(tof_hits) > 0:
+				_replanned_vehicle_count = mini(_replanned_vehicle_count, maxi(0, _vmap.vehicles().size() - 1))
 		_vmap.add(tof_hits, ekf_pose)
 		_apply_post_motion(state, prev_pose, cur_pose, cur_pose, cur_lift_m, cur_gate_open, cam_read, plush_obstacles, step_dt)
 		if _phase in ["DONE", "STOPPED"]:
@@ -1970,10 +1979,15 @@ func _update_supervisor_and_exchange(
 				else:
 					_exchange_result = "skipped"
 			if _phase == "LAP":
-				# Replan next lap from live displaced plush positions in live classical runs so
-				# cars bumped aside on Lap 1 are cleanly bypassed on Laps 2-3.
+				# Replan next lap from live displaced plush positions in live classical runs, or
+				# from ray-cleared VehicleMap clusters in live sensed_recovery, so cars bumped aside
+				# on Lap 1 are cleanly bypassed on Laps 2-3.
 				if contact_aware_lanes and controller_mode == "classical" and state.has("plush_obstacles_live"):
 					_rebuild_lap_route(state["plush_obstacles_live"] as Array)
+				elif contact_aware_lanes and controller_mode == "sensed_recovery":
+					var cur_sensed := _vmap.vehicles()
+					_replanned_vehicle_count = cur_sensed.size()
+					_rebuild_lap_route(cur_sensed)
 				_route_index = 0
 				_route_done = false
 
@@ -2001,6 +2015,10 @@ func _update_supervisor_and_exchange(
 				_flag_servo_up = true
 			if contact_aware_lanes and controller_mode == "classical" and state.has("plush_obstacles_live"):
 				_rebuild_lap_route(state["plush_obstacles_live"] as Array)
+			elif contact_aware_lanes and controller_mode == "sensed_recovery":
+				var cur_sensed_exit := _vmap.vehicles()
+				_replanned_vehicle_count = cur_sensed_exit.size()
+				_rebuild_lap_route(cur_sensed_exit)
 			_phase = "LAP"
 
 	elif _phase == "PARK":
@@ -2119,7 +2137,8 @@ func _step_exchange_machine(state: Dictionary, pose_in: Vector3, lift_m: float, 
 			_exchange_subphase = "lift_blue"
 			_subphase_t = 0.0
 	elif _exchange_subphase == "lift_blue":
-		if live_tire and float(state.get("tilt_deg", 0.0)) > EXCHANGE_TILT_ABORT_DEG:
+		var already_carried := bool(state.get("blue_tire_carried", false))
+		if live_tire and not already_carried and float(state.get("tilt_deg", 0.0)) > EXCHANGE_TILT_ABORT_DEG:
 			_exchange_result = "bailed out"
 			_exchange_subphase = "back_off_blue_bail"
 			_subphase_t = 0.0

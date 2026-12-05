@@ -135,6 +135,7 @@ var _last_diag: Dictionary = {}
 var _last_synced_robot_sig: String = ""
 var _last_synced_build_item_sig: String = ""
 var _last_synced_world_sig: String = ""
+var _last_hud_phase: String = ""
 
 # Touch control state (-1 = auto, 0 = forced off, 1 = forced on)
 var _touch_auto_enabled: bool = false
@@ -1821,6 +1822,19 @@ func _refresh_top_bar(diag: Dictionary) -> void:
 		_lbl_top_status.text = "%s%s (%s) | t=%.1fs | %s | L%d/3 | Box #%d | %d/390 pts | W:%d V:%d | EKF %.2fin%s%s%s" % [
 			wid, exp_tag, preset_short, t_s, phase_disp, laps, box_num, total_pts, w_laps, v_laps, rms, recov_tag, recov_active_tag, pause_tag
 		]
+	if phase != _last_hud_phase:
+		if phase == "DONE" and not _last_hud_phase.is_empty():
+			show_toast(
+				"MATCH COMPLETE — %d/390 pts | %d/3 Laps | Box #%d Parked | W:%d V:%d (%.1fs)" % [
+					total_pts, laps, box_num, w_laps, v_laps, t_s
+				],
+				false
+			)
+		elif phase == "STOPPED" and not _last_hud_phase.is_empty():
+			show_toast("RUN STOPPED (%s) — %d/390 pts | L%d/3" % [stop_reason if not stop_reason.is_empty() else "halted", total_pts, laps], true)
+		elif phase == "WAIT_START" and (_last_hud_phase in ["DONE", "STOPPED"]):
+			show_toast("", false)
+		_last_hud_phase = phase
 	if _btn_top_pause != null:
 		var paused := bool(diag.get("paused", false))
 		_btn_top_pause.text = "Resume" if paused else "Pause"

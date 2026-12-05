@@ -1582,3 +1582,25 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 	var spans_112 := mc_clean._build_spans("low", pair_112, 44.0, 80.0, 10.0)
 	t.assert_eq(spans_112.size(), 1, "shared 18.25 in inner-divider lane collapses into 1 flat span (no unnecessary swerve)")
 	t.assert_near(float(spans_112[0]["y"]), 18.25, 1e-4, "shared 18.25 in inner-divider lane stays flat at 18.25 in")
+
+	# 7. Preset-accurate VehicleMap sizing + ToF free-space ray clearing + EKF corner-discontinuity guard
+	t.assert_near(mc_clean._vmap.guide_length_in, 5.0, 1e-4, "live VehicleMap adopts single_plush length (5.0 in)")
+	t.assert_near(mc_clean._vmap.guide_width_in, 4.2, 1e-4, "live VehicleMap adopts single_plush width (4.2 in)")
+	var vm_test := SensorSuite.VehicleMap.new(2, 4.5, 5.0, 4.2)
+	vm_test.add([{"is_vehicle": true, "dropped": false, "world_xy": Vector2(55.0, 15.0)}], Vector3(40.0, 15.0, 0.0))
+	vm_test.add([{"is_vehicle": true, "dropped": false, "world_xy": Vector2(55.1, 15.1)}], Vector3(40.0, 15.0, 0.0))
+	t.assert_eq(vm_test.vehicles().size(), 1, "VehicleMap creates 1 cluster after 2 hits")
+	var clear_ray := [{"is_vehicle": false, "dropped": false, "origin_world_in": Vector2(40.0, 15.0), "world_xy": Vector2(95.0, 15.0), "range_in": 55.0}]
+	for _r in range(6):
+		vm_test.prune_ray_cleared(clear_ray, 6)
+	t.assert_eq(vm_test.vehicles().size(), 0, "VehicleMap.prune_ray_cleared removes stale ghost cluster traversed by 6 clear ToF rays")
+
+	# EKF corner-grazing discontinuity guard: ray aimed right at center divider east corner (80.0, 24.5) must not teleport pose
+	var ekf_c := EkfEstimator.new()
+	ekf_c.init_pose(Vector3(70.0, 24.5, 0.0))
+	ekf_c.inflate_contact_uncertainty(2.0)
+	var before_c := ekf_c.get_pose_in()
+	var ok_c := ekf_c.update_range_wall(Vector2(0.0, 0.0), 0.0, 25.0, w_single.barriers_in)
+	var after_c := ekf_c.get_pose_in()
+	t.assert_false(ok_c, "EKF rejects corner-grazing finite-difference Jacobian discontinuity")
+	t.assert_lt(Vector2(after_c.x - before_c.x, after_c.y - before_c.y).length(), 1e-6, "EKF pose unchanged on rejected corner ray")

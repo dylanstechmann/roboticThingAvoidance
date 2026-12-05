@@ -128,6 +128,7 @@ class VehicleMap extends RefCounted:
 				var sx := float(c["sx"]) + pt.x
 				var sy := float(c["sy"]) + pt.y
 				c["count"] = count
+				c["clear_hits"] = 0
 				c["sx"] = sx
 				c["sy"] = sy
 				c["cx"] = sx / float(count)
@@ -141,8 +142,50 @@ class VehicleMap extends RefCounted:
 					"sx": pt.x,
 					"sy": pt.y,
 					"count": 1,
+					"clear_hits": 0,
 					"points": [pt],
 				})
+
+	func prune_ray_cleared(hits: Array, clear_threshold: int = 6) -> int:
+		if clusters.is_empty() or hits.is_empty():
+			return 0
+		var removed := 0
+		for h in hits:
+			if not (h is Dictionary):
+				continue
+			var hit: Dictionary = h
+			if bool(hit.get("dropped", false)):
+				continue
+			var r_in := float(hit.get("range_in", -1.0))
+			if r_in <= 5.5:
+				continue
+			var orig_v: Variant = hit.get("origin_world_in", null)
+			var end_v: Variant = hit.get("world_xy", null)
+			if not (orig_v is Vector2) or not (end_v is Vector2):
+				continue
+			var orig: Vector2 = orig_v
+			var ray_vec: Vector2 = (end_v as Vector2) - orig
+			var ray_len := ray_vec.length()
+			if ray_len <= 5.5:
+				continue
+			var dir := ray_vec / ray_len
+			for c in clusters:
+				var rel := Vector2(float(c["cx"]), float(c["cy"])) - orig
+				var along := rel.dot(dir)
+				if along < 3.0 or along > ray_len - 2.5:
+					continue
+				var perp := absf(rel.cross(dir))
+				if perp < 1.5:
+					c["clear_hits"] = int(c.get("clear_hits", 0)) + 1
+		var kept: Array[Dictionary] = []
+		for c in clusters:
+			if int(c.get("clear_hits", 0)) >= clear_threshold:
+				removed += 1
+			else:
+				kept.append(c)
+		if removed > 0:
+			clusters = kept
+		return removed
 
 	func vehicles() -> Array[Dictionary]:
 		var out: Array[Dictionary] = []

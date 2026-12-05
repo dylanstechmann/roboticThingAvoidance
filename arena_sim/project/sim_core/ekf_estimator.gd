@@ -194,6 +194,12 @@ func update_range_wall(
 			return false
 		H[i] = (hp - h0) / eps[i]
 
+	# Reject corner-grazing finite-difference discontinuities (a ray skipping past a divider/wall corner
+	# yields |H| >> 100 and can destabilize or teleport the EKF across the arena).
+	if absf(H[0]) > 25.0 or absf(H[1]) > 25.0 or absf(H[2]) > 400.0:
+		range_rejected += 1
+		return false
+
 	var ok := _scalar_update(H, measured_in - h0, range_noise_in * range_noise_in, gate_sigma)
 	if ok:
 		range_updates += 1
