@@ -12,6 +12,9 @@ var _main: Node = null
 var _frames: int = 0
 var _seed: int = 100
 var _world_id: String = "world-ccw-line-sq-adv-align"
+var _controller_mode: String = ""
+var _chassis_id: String = ""
+var _mechanism_id: String = ""
 
 var _has_prev_sample: bool = false
 var _last_sample_pos: Vector2 = Vector2.ZERO
@@ -25,6 +28,12 @@ func _initialize() -> void:
 			_seed = int(arg.substr(7))
 		elif arg.begins_with("--world="):
 			_world_id = arg.substr(8).strip_edges()
+		elif arg.begins_with("--mode="):
+			_controller_mode = arg.substr(7).strip_edges()
+		elif arg.begins_with("--chassis="):
+			_chassis_id = arg.substr(10).strip_edges()
+		elif arg.begins_with("--mechanism="):
+			_mechanism_id = arg.substr(12).strip_edges()
 	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
 	if packed == null:
 		printerr("ERROR: failed to load res://scenes/main.tscn")
@@ -44,6 +53,23 @@ func _physics_process(_delta: float) -> bool:
 			printerr("ERROR: set_world(%s, %d) failed: %s" % [_world_id, _seed, str(res.get("error", ""))])
 			_cleanup_and_quit(1)
 			return false
+		if not _controller_mode.is_empty():
+			var mres: Dictionary = _main.set_controller(_controller_mode)
+			if not bool(mres.get("ok", false)):
+				printerr("ERROR: set_controller(%s) failed: %s" % [_controller_mode, str(mres.get("error", ""))])
+				_cleanup_and_quit(1)
+				return false
+		var patch := {}
+		if not _chassis_id.is_empty():
+			patch["chassis_id"] = _chassis_id
+		if not _mechanism_id.is_empty():
+			patch["mechanism_id"] = _mechanism_id
+		if not patch.is_empty():
+			var pres: Dictionary = _main.apply_robot_patch(patch)
+			if not bool(pres.get("ok", false)):
+				printerr("ERROR: apply_robot_patch(%s) failed: %s" % [str(patch), str(pres.get("error", ""))])
+				_cleanup_and_quit(1)
+				return false
 		_has_prev_sample = false
 		_cur_still_s = 0.0
 		_longest_still_s = 0.0

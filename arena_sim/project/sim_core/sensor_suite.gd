@@ -146,7 +146,8 @@ class VehicleMap extends RefCounted:
 
 	func vehicles() -> Array[Dictionary]:
 		var out: Array[Dictionary] = []
-		for c in clusters:
+		for idx in range(clusters.size()):
+			var c: Dictionary = clusters[idx]
 			var cnt := int(c.get("count", 0))
 			if cnt < min_hits:
 				continue
@@ -154,6 +155,7 @@ class VehicleMap extends RefCounted:
 			var cy := snappedf(float(c["cy"]), 0.01)
 			var pts: Array = c.get("points", [])
 			out.append({
+				"id": "vmap_%d" % idx,
 				"cx_in": cx,
 				"cy_in": cy,
 				"cx": cx,

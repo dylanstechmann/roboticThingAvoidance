@@ -122,6 +122,14 @@ func predict(encoder_delta: Vector2, gyro_rad_s: float, dt: float) -> void:
 	_P = _symmetrize4(FPFt)
 
 
+func inflate_contact_uncertainty(dt: float) -> void:
+	if not is_finite(dt) or dt <= 0.0 or _P.size() < 4:
+		return
+	_P[0][0] = minf(16.0, float(_P[0][0]) + 6.0 * dt)
+	_P[1][1] = minf(16.0, float(_P[1][1]) + 6.0 * dt)
+	_P[2][2] = minf(0.25, float(_P[2][2]) + 0.15 * dt)
+
+
 func update_stillness(
 	gyro_rad_s: float,
 	gyro_noise_rad_s: float = GYRO_NOISE_RAD_S,

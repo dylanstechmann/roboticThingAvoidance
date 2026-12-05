@@ -16,6 +16,7 @@ func run(t: TestHarness) -> void:
 	_test_choose_arc_radius(t)
 	_test_exit_pit_avoids_displaced_plush_and_red_tire(t)
 	_test_to_pit_north_bypass_and_outer_fillet(t)
+	_test_cw_west_arc_south_exit_and_ekf_contact_relock(t)
 
 
 func _assert_all_finite_array(t: TestHarness, arr: Array, label: String) -> void:
@@ -1425,3 +1426,90 @@ func _test_to_pit_north_bypass_and_outer_fillet(t: TestHarness) -> void:
 			used_north_near_human = true
 			break
 	t.assert_false(used_north_near_human, "TO_PIT never routes through north doorway when a human disc sits there")
+
+
+func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-cw-line-sq-adv-align", "cad_1x1", 1.0, 103)
+	var cfg := RobotConfig.default_config(catalog)
+	if world == null or cfg == null:
+		return
+	var layout := ArenaLayoutModel.from_world(world)
+
+	# 1. EKF contact covariance inflation allows 3-sigma relock after a 3.0 in sideways shove
+	var ekf := EkfEstimator.new(0.1, 0.01, 0.01)
+	ekf.init_pose(Vector3(60.0, 12.0, 0.0), 0.1, 0.01, 0.01)
+	var ok_before := ekf.update_range_wall(Vector2.ZERO, -PI * 0.5, 14.0, world.barriers_in)
+	t.assert_false(ok_before, "tight EKF rejects 3.0 in sideways-shoved wall range before contact inflation")
+	ekf.inflate_contact_uncertainty(0.5)
+	var ok_after := ekf.update_range_wall(Vector2.ZERO, -PI * 0.5, 14.0, world.barriers_in)
+	t.assert_true(ok_after, "EKF accepts wall range after inflate_contact_uncertainty")
+	t.assert_gt(ekf.get_pose_in().y, 14.0, "inflated EKF relocks y toward 15.0 (got %.2f)" % ekf.get_pose_in().y)
+
+	# 2. West arc radius selects 8.75 around center-divider plush and 5.5 around pit-divider plush
+	var cd_plush := [{
+		"id": "p_cd",
+		"kind": "plush_guide",
+		"cx_in": 42.5,
+		"cy_in": 25.5,
+		"yaw_rad": 0.0,
+		"length_in": 8.55,
+		"width_in": 8.2,
+	}]
+	t.assert_near(
+		MissionController._choose_arc_radius(Vector2(44.0, 24.0), false, cd_plush, 10.0),
+		8.75,
+		1e-6,
+		"west arc selects 8.75 around center-divider west-end plush"
+	)
+	var pd_plush := [{
+		"id": "p_pd",
+		"kind": "plush_guide",
+		"cx_in": 32.1,
+		"cy_in": 16.5,
+		"yaw_rad": 0.0,
+		"length_in": 8.55,
+		"width_in": 8.2,
+	}]
+	t.assert_near(
+		MissionController._choose_arc_radius(Vector2(44.0, 24.0), false, pd_plush, 10.0),
+		5.5,
+		1e-6,
+		"west arc selects 5.5 around pit-divider pinned plush"
+	)
+
+	# 3. EXIT_PIT uses south doorway when both standard north merge and x=33.3 channel are pinched
+	var mc := MissionController.new()
+	mc.reset(world, cfg, layout, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc._resolved_box = 2
+	mc._box_source = "tag"
+	mc._phase = "EXIT_PIT"
+	mc._set_route_for_phase("EXIT_PIT")
+	var north_pincher := {
+		"id": "obs_pinch",
+		"kind": "plush_guide",
+		"cx_in": 38.0,
+		"cy_in": 31.0,
+		"yaw_rad": 0.0,
+		"length_in": 8.55,
+		"width_in": 8.2,
+	}
+	mc._rebuild_exit_pit_route_for_live_obstacles(Vector3(8.6, 22.0, PI), [north_pincher])
+	var r_exit: MissionController.RoutePath = mc._routes["EXIT_PIT"]
+	var saw_south_door := false
+	var entered_north_pinch := false
+	for p in r_exit.pts:
+		if p.x >= 22.0 and p.x <= 35.0 and p.y <= 15.0:
+			saw_south_door = true
+		if p.x >= 22.0 and p.x <= 36.0 and p.y >= 30.0:
+			entered_north_pinch = true
+	t.assert_true(saw_south_door, "EXIT_PIT routes via south doorway when north channel is pinched")
+	t.assert_false(entered_north_pinch, "EXIT_PIT south exit avoids pinched north channel")
+	t.assert_lt(r_exit.pts[r_exit.pts.size() - 1].distance_to(MissionController.GATE), 1e-4, "south EXIT_PIT terminates at GATE")
