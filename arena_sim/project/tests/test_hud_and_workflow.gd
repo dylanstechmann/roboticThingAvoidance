@@ -337,6 +337,29 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	var b_clr: Variant = main.invoke_bridge_method("clearRunHistory", [])
 	t.assert_true(bool((b_clr as Dictionary).get("ok", false)), "bridge clearRunHistory succeeds")
 
+	# Wave 24 UX: LiveModePill cockpit telemetry auto-shows in Manual Drive & Walk Camera, hides in Autonomous Orbit and Mobile Touch
+	var mode_pill := hud.find_child("LiveModePill", true, false) as PanelContainer
+	var mode_pill_lbl := hud.find_child("LiveModePillLabel", true, false) as Label
+	t.assert_not_null(mode_pill, "LiveModePill present in HUD")
+	t.assert_not_null(mode_pill_lbl, "LiveModePillLabel present in HUD")
+	if mode_pill != null and mode_pill_lbl != null:
+		main.apply_preset("run_match")
+		t.assert_false(mode_pill.visible, "LiveModePill stays hidden during autonomous Orbit Run Match")
+		main.apply_preset("drive_manually")
+		t.assert_true(mode_pill.visible, "LiveModePill appears in Manual Drive mode")
+		t.assert_contains(mode_pill_lbl.text, "MANUAL DRIVE", "LiveModePill shows MANUAL DRIVE telemetry")
+		t.assert_contains(mode_pill_lbl.text, "Lift:", "LiveModePill shows fork lift height in mm")
+		t.assert_contains(mode_pill_lbl.text, "Gate:", "LiveModePill shows 54 mm gate state")
+		main.set_camera_mode("walk")
+		t.assert_true(mode_pill.visible, "LiveModePill remains visible in Walk Camera")
+		t.assert_contains(mode_pill_lbl.text, "WORKSHOP WALK", "LiveModePill shows WORKSHOP WALK controls in Walk Camera")
+		hud.set_touch_controls_forced(true)
+		hud.refresh_from_diagnostics(main.get_diagnostics())
+		t.assert_false(mode_pill.visible, "LiveModePill auto-hides when mobile touch controls are visible")
+		hud.set_touch_controls_forced(false)
+		main.apply_preset("run_match")
+		t.assert_false(mode_pill.visible, "LiveModePill hides again upon returning to autonomous Run Match")
+
 	# Wave 20 UX: High-contrast procedural CheckBox theme icons, 0.05 in BuildSize precision, and live PARK (XX%) top bar readout
 	var hud_root := hud.find_child("HudRoot", true, false) as Control
 	t.assert_not_null(hud_root, "HudRoot control present")

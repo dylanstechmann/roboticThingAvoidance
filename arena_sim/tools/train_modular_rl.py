@@ -1293,19 +1293,39 @@ class WorldInstance:
 
         self.assigned_box = layout_rng.randint(1, 3)
 
-        # Build routes matching MissionController._build_routes
+        # Build routes matching MissionController._build_routes (including Wave 14 tangential CW routing)
         box = self.pit_boxes[self.assigned_box]
         bc = (box[0] + 7.6, 0.5 * (box[1] + box[3]))
         high_exit = [(31.0, 39.25), (34.0, 36.5), (35.8, 33.0), (36.5, 29.0), GATE]
-        enter_pts = [self.start_center] + _polyline([self.start_center, (24.0, 39.25)] + high_exit)
-
         lane_x = 16.6
-        approach = [(lane_x, 9.0)]
-        if self.assigned_box != 1:
-            approach.append((lane_x, bc[1]))
-        approach.append(bc)
-        to_box_pts = [GATE] + _polyline([GATE, (36.5, 16.0), (34.0, 11.0), (28.0, 9.0)] + approach)
-        from_box_pts = _polyline([bc, (lane_x, bc[1]), (lane_x, 39.25), (24.0, 39.25)] + high_exit)
+        if self.direction == "cw":
+            enter_pts = [self.start_center] + _polyline(
+                [self.start_center, (24.0, 39.25), (31.0, 39.25), (35.5, 37.0), (39.5, 34.0), (42.5, 31.5)]
+            )
+            cw_pit_in = [
+                GATE,
+                (36.5, 29.0),
+                (35.8, 33.0),
+                (34.0, 36.5),
+                (31.0, 39.25),
+                (24.0, 39.25),
+                (lane_x, 39.25),
+            ]
+            if abs(bc[1] - 39.25) > 0.2:
+                cw_pit_in.append((lane_x, bc[1]))
+            cw_pit_in.append(bc)
+            to_box_pts = [GATE] + _polyline(cw_pit_in)
+            from_box_pts = _polyline(
+                [bc, (lane_x, bc[1]), (lane_x, 9.0), (28.0, 9.0), (34.0, 11.0), (36.5, 16.0), GATE]
+            )
+        else:
+            enter_pts = [self.start_center] + _polyline([self.start_center, (24.0, 39.25)] + high_exit)
+            approach = [(lane_x, 9.0)]
+            if self.assigned_box != 1:
+                approach.append((lane_x, bc[1]))
+            approach.append(bc)
+            to_box_pts = [GATE] + _polyline([GATE, (36.5, 16.0), (34.0, 11.0), (28.0, 9.0)] + approach)
+            from_box_pts = _polyline([bc, (lane_x, bc[1]), (lane_x, 39.25), (24.0, 39.25)] + high_exit)
 
         robot_w = float(gates["overall_width_in"])
         low_obs = [o for o in self.obstacles if o["side"] == "low"]
@@ -1804,7 +1824,10 @@ def run_episode(
         if phase != prev_phase and phase in world_inst.routes:
             route_name = phase
             route = world_inst.routes[route_name]
-            route_idx = 0
+            if phase == "LAP" and prev_phase == "ENTER" and world_inst.direction == "cw":
+                route_idx = route.nearest(x, y, 0)
+            else:
+                route_idx = 0
             route_done = False
 
         if phase != "EXCHANGE":

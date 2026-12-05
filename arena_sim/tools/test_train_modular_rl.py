@@ -664,6 +664,32 @@ class TrainModularRlTests(unittest.TestCase):
             self.assertNotEqual(bad_also.returncode, 0)
             self.assertIn("also-worlds", bad_also.stderr.lower())
 
+    def test_cw_surrogate_uses_tangential_routes_while_preserving_ccw(self) -> None:
+        from arena_sim.tools import train_modular_rl as tmr
+
+        catalog, catalog_sha = tmr.load_catalog(CATALOG_PATH)
+        cfg = _make_full_robot_config(
+            catalog_sha,
+            chassis_id="square_10in",
+            motor_id="pololu_4754_70to1",
+            wheel_id="80mm_rubber",
+            track_mm=190.0,
+        )
+        gates = tmr.evaluate_robot_gates(cfg)
+        cw_w = tmr.WorldInstance(catalog, "world-cw-line-sq-adv-align", cfg, gates, 100, 20261205, "single_plush")
+        ccw_w = tmr.WorldInstance(catalog, "world-ccw-line-sq-adv-align", cfg, gates, 100, 20261205, "single_plush")
+
+        # CW tangential ENTER ends on high straight entry (42.5, 31.5), TO_PIT exits GATE north (y > 29), EXIT_PIT uses south doorway (y < 12)
+        self.assertAlmostEqual(cw_w.routes["ENTER"].pts[-1][0], 42.5, places=2)
+        self.assertAlmostEqual(cw_w.routes["ENTER"].pts[-1][1], 31.5, places=2)
+        self.assertGreater(cw_w.routes["TO_PIT"].at(8.0)[1], 29.0)
+        self.assertLess(min(p[1] for p in cw_w.routes["EXIT_PIT"].pts), 12.0)
+
+        # CCW retains standard GATE entry and south TO_PIT / north EXIT_PIT
+        self.assertAlmostEqual(ccw_w.routes["ENTER"].pts[-1][0], 36.5, places=2)
+        self.assertAlmostEqual(ccw_w.routes["ENTER"].pts[-1][1], 24.0, places=2)
+        self.assertLess(ccw_w.routes["TO_PIT"].at(8.0)[1], 19.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -167,6 +167,8 @@ var _drawer_pages: Dictionary = {}
 var _drawer_tab_buttons: Dictionary = {}
 var _preset_buttons: Dictionary = {}
 var _bottom_strip: PanelContainer = null
+var _live_mode_pill: PanelContainer = null
+var _live_mode_pill_label: Label = null
 var _status_toast: PanelContainer = null
 var _status_toast_label: Label = null
 
@@ -717,6 +719,7 @@ func refresh_from_diagnostics(diag: Dictionary) -> void:
 	_refresh_build_tab(diag)
 	_refresh_soft_contact_slot(diag)
 	_refresh_save_rl_tab(diag)
+	_refresh_live_mode_pill(diag)
 
 	set_active_preset_highlight(str(diag.get("active_preset", "")))
 	var wanted_drawer := str(diag.get("active_drawer", _active_drawer))
@@ -758,6 +761,7 @@ func _ensure_ui_built() -> void:
 	_build_top_bar()
 	_build_side_drawer()
 	_build_bottom_strip()
+	_build_live_mode_pill()
 	_build_status_toast()
 	_build_mobile_touch_hud()
 
@@ -1797,6 +1801,65 @@ func _build_bottom_strip() -> void:
 
 	_bottom_keys_lbl = _make_label("1-4 Cam | WASD Drive/Walk | Q/E Lift | F Gate | B Build | [/] Seed | +/- Speed | R Reset | P Pause", COL_CYAN, 11)
 	hb.add_child(_bottom_keys_lbl)
+
+
+func _build_live_mode_pill() -> void:
+	_live_mode_pill = PanelContainer.new()
+	_live_mode_pill.name = "LiveModePill"
+	_live_mode_pill.anchor_left = 0.5
+	_live_mode_pill.anchor_right = 0.5
+	_live_mode_pill.anchor_top = 1.0
+	_live_mode_pill.anchor_bottom = 1.0
+	_live_mode_pill.offset_left = -310.0
+	_live_mode_pill.offset_right = 310.0
+	_live_mode_pill.offset_top = -72.0
+	_live_mode_pill.offset_bottom = -40.0
+	_live_mode_pill.visible = false
+	_live_mode_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_live_mode_pill.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.13, 0.90), COL_CYAN, 8, 1, 12, 4))
+	_root.add_child(_live_mode_pill)
+
+	_live_mode_pill_label = _make_label("", COL_TEXT, 12)
+	_live_mode_pill_label.name = "LiveModePillLabel"
+	_live_mode_pill_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_live_mode_pill_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_live_mode_pill.add_child(_live_mode_pill_label)
+
+
+func _refresh_live_mode_pill(diag: Dictionary) -> void:
+	if _live_mode_pill == null or _live_mode_pill_label == null:
+		return
+	if is_touch_controls_visible() or _portrait_layout_active:
+		_live_mode_pill.visible = false
+		return
+	var cam_mode := str(diag.get("camera_mode", "orbit"))
+	var ctrl_mode := str(diag.get("controller_mode", "classical"))
+	if cam_mode == "walk":
+		var persp := "3rd-Person" if str(diag.get("walk_perspective", "first_person")) == "third_person" else "1st-Person"
+		_live_mode_pill_label.text = "WORKSHOP WALK (%s) | WASD Move | Shift Sprint | C Crouch | V Toggle 1P/3P" % persp
+		_live_mode_pill.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.13, 0.90), COL_CYAN, 8, 1, 12, 4))
+		_live_mode_pill.visible = true
+	elif ctrl_mode == "manual_teleop":
+		var rs: Dictionary = diag.get("robot_state", {})
+		var rc: Dictionary = diag.get("robot_config", {})
+		var spd_in := absf(float(rs.get("v_in_s", 0.0)))
+		var has_pick := bool(rc.get("has_pickup", true))
+		if has_pick:
+			var lift_mm := float(rs.get("lift_height_m", 0.0)) * 1000.0
+			var gate_open := float(rs.get("gate_open", 0.0)) > 0.5
+			_live_mode_pill_label.text = "MANUAL DRIVE | Speed: %.1f in/s | Lift: %.0f mm (Q/E) | Gate: %s (F) | Space: Brake" % [
+				spd_in, lift_mm, "OPEN" if gate_open else "CLOSED"
+			]
+			_live_mode_pill.add_theme_stylebox_override(
+				"panel",
+				_make_panel_style(Color(0.05, 0.08, 0.13, 0.90), COL_AMBER if gate_open else COL_EMERALD, 8, 1, 12, 4)
+			)
+		else:
+			_live_mode_pill_label.text = "MANUAL DRIVE | Speed: %.1f in/s | WASD/Arrows Steer | Space: Brake" % spd_in
+			_live_mode_pill.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.13, 0.90), COL_EMERALD, 8, 1, 12, 4))
+		_live_mode_pill.visible = true
+	else:
+		_live_mode_pill.visible = false
 
 
 func _build_status_toast() -> void:
