@@ -114,12 +114,16 @@ All runs below are **agent-run synthetic Jolt simulations** on reserved evaluati
 
 | World, Obstacle Preset & Controller | Seeds | `DONE` (3 laps + parked) | Physical Pit Exchange (`25+40`) | Mean Score | Notes |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `ccw-line-sq-adv-align` · `single_plush` · `classical` | `100–119` (20) | `20/20` (100%) | `20/20` (100%) | `317.8/390` | `0` recoveries, `4/20` perfect `390/390` |
-| `ccw-line-sq-adv-align` · `single_plush` · `rl_single_plush_policy` | `100–119` (20) | `20/20` (100%) | `20/20` (100%) | `315.2/390` | Trained on disjoint seeds `0..5`; `0` recoveries, `3/20` `390/390` |
-| `ccw-line-sq-adv-align` · `single_plush` · `sensed_recovery` | `100–109` (10) | `10/10` (100%) | `10/10` (100%) | `315.0/390` | Online ToF `VehicleMap` + 4-state EKF |
-| `ccw-line-sq-adv-align` · `single_plush` · `round_10in` + `roller_scoop` | `100–109` (10) | `10/10` (100%) | `10/10` (100%) | `343.5/390` | `0` recoveries, `9/10` zero-wall-contact |
+| `ccw-line-sq-adv-align` · `single_plush` · `classical` | `100–119` (20) | `20/20` (100%) | `20/20` (100%) | `319.8/390` | `0` recoveries, `4/20` perfect `390/390`, Box 1 south-wall safe |
+| `ccw-line-sq-adv-align` · `single_plush` · `rl_single_plush_policy` | `100–119` (20) | `20/20` (100%) | `20/20` (100%) | `317.2/390` | Trained on disjoint seeds `0..5`; `0` recoveries, `5/20` `wc=0`, `3/20` `390/390` |
+| `ccw-line-sq-adv-align` · `single_plush` · `sensed_recovery` | `100–109` (10) | `10/10` (100%) | `10/10` (100%) | `315.0/390` | Online ToF `VehicleMap` + 4-state EKF (`327.0/390` on `100–104` post-Wave 13) |
+| `ccw-line-sq-adv-align` · `single_plush` · `round_10in` + `roller_scoop` (`classical`) | `100–109` (10) | `10/10` (100%) | `10/10` (100%) | `343.5/390` | `0` recoveries, `9/10` zero-wall-contact (`5/5` `wc=0` on `100–104`) |
+| `ccw-line-sq-adv-align` · `single_plush` · `round_10in` + `roller_scoop` (`rl_single_plush_policy` zero-shot) | `100–104` (5) | `5/5` (100%) | `5/5` (100%) | `344.0/390` | `0` recoveries, `4/5` `wc=0`, `1/5` `390/390` (~20 s faster than classical) |
 | `cw-line-sq-adv-align` · `single_plush` · `classical` | `100–109` (10) | `10/10` (100%) | `10/10` (100%) | `319.5/390` | Clockwise routing |
-| `ccw-line-sq-enf-align` *(placeholder)* · `single_plush` · `classical` | `100–109` (10) | `10/10` (100%) | `10/10` (100%) | `313.5/390` | `4/10` zero line violations (`23` total across 10 seeds) |
+| `ccw-line-sq-adv-yaw` · `single_plush` · `classical` / `rl_single_plush_policy` | `100–104` (5 ea) | `5/5` / `5/5` (100%) | `5/5` / `5/5` (100%) | `312.0` / `304.0` | Random-yaw plush cars (`0` recoveries, `1/5` `390/390` each) |
+| `ccw-gate-sq-adv-align` · `single_plush` · `classical` | `100–104` (5) | `5/5` (100%) | `5/5` (100%) | `323.0/390` | Gate lap model (`0` recoveries, `1/5` `390/390`) |
+| `ccw-line-rd-adv-align` & `ccw-gate-rd-adv-align` · `single_plush` · `round_10in` | `100–104` (5 ea) | `5/5` / `5/5` (100%) | `5/5` / `5/5` (100%) | `330.0/390` | `10/10` zero-wall-contact (`wc=0`), `0` recoveries |
+| `ccw-line-sq-enf-align` *(placeholder)* · `single_plush` · `classical` | `100–109` (10) | `10/10` (100%) | `10/10` (100%) | `313.5/390` | `4/10` zero line violations (`23` total across 10 seeds); RL zero-shot `5/5` (`303.0`) |
 | `ccw-line-sq-adv-small` *(placeholder)* · `world_default` · `classical` | `100–104` (5) | `5/5` (100%) | `5/5` (100%) | `280.0/390` | `8.0 × 4.0 in` toys |
 | `ccw-line-sq-adv-align` · `guide_4pack` (`8.55×8.2 in`) · `classical` | `100–119` (20) | `19/20` (95%) | `19/20` (95%) | `266.0/390` | Stress case (oversized 4-pack boxes); CW `5/5` DONE |
 

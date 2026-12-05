@@ -561,7 +561,11 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		if controller_mode == "sensed_recovery" and _phase == "LAP":
 			_maybe_replan_sensed(ctrl_pose)
 		cmd = _compute_command(state, ctrl_pose, cur_v_in_s, cur_w_rad_s, cur_lift_m, cur_gate_open, step_dt)
-		if step_dt > 0.0 and (controller_mode in ["classical", "sensed_recovery"]) and (_phase in DRIVE_PHASES):
+		var watchdog_active := (
+			(controller_mode in ["classical", "sensed_recovery"])
+			or (pit_align_entry and (_phase in ["TO_PIT", "PARK"]) and (_pit_stage in ["to_corner", "align", "enter"]))
+		)
+		if step_dt > 0.0 and watchdog_active and (_phase in DRIVE_PHASES):
 			var prev_rec := _recovery_phase
 			_update_stall_watchdog(state, cur_pose, cmd, step_dt)
 			if _phase in ["DONE", "STOPPED"]:
@@ -2017,7 +2021,10 @@ func _pit_corner_and_goal() -> Array:
 			var drop_y := (box_cy + 1.5) if _resolved_box != 3 else minf(box_cy + 0.25, 39.25)
 			return [Vector2(PIT_LANE_X, drop_y), Vector2(drop_x, drop_y)]
 		if _phase == "PARK":
-			var park_y := box_cy - 2.0
+			# Park along box_cy - 0.5: 1.5 in north of the 14 mm pit rails (box_cy - 2.0), clear of the
+			# dropped red tire (box_cy + 1.5), and >= 1.4 in clear of both Box 1 south wall (y=1) and
+			# Box 3 north wall (y=47) when a 10x10 in square chassis (half-diagonal 7.07 in) rotates.
+			var park_y := box_cy - 0.5
 			var park_x := float(box["x0"]) + 6.4
 			return [Vector2(PIT_LANE_X, park_y), Vector2(park_x, park_y)]
 	var goal := Vector2(float(box["x0"]) + 7.6, box_cy)
@@ -2368,7 +2375,8 @@ func _compute_command(
 	_gate_open: float,
 	_dt: float
 ) -> Dictionary:
-	var lift_target_m := 0.045 if (_red_tire_carried or _blue_tire_carried) else 0.0
+	var has_pickup_cfg := _cfg == null or _cfg.has_pickup
+	var lift_target_m := 0.045 if (_red_tire_carried or _blue_tire_carried or (_phase == "PARK" and has_pickup_cfg)) else 0.0
 	var gate_target_open := 0.0
 
 	if _phase in ["DONE", "STOPPED"]:
@@ -2432,16 +2440,20 @@ func _compute_command(
 		if not pc.is_empty():
 			return pc
 
-	# In EXIT_PIT after physical exchange, reverse straight east out of the pit box and off the 14 mm
+	# In EXIT_PIT after physical exchange, reverse east out of the pit box and off the 14 mm
 	# pit rails before spinning toward the exit doorway (prevents rail snags, red-tire kicks, and box wall clips).
+	# For Box 1 (blue tire at y=7.0, south wall at y=1.0), after clearing the rails (x >= 14.0), arc gently
+	# east-north in reverse to y >= 8.55 so a 10 in square chassis (half-diag 7.07 in) never clips y=1.0 on pivot.
 	if pit_align_entry and physical_exchange and _phase == "EXIT_PIT" and not _route_done and not _exit_pit_cleared_rails:
-		if pose_in.x >= 15.0 or cos(pose_in.z) >= -0.5:
+		var need_box1_lift := (_resolved_box == 1) and (pose_in.y < 8.55) and (pose_in.x < 20.5)
+		if (pose_in.x >= 15.0 and not need_box1_lift) or cos(pose_in.z) >= -0.5:
 			_exit_pit_cleared_rails = true
 		else:
-			var rev_err := SensorSuite.wrap_angle(PI - pose_in.z)
+			var target_rev_yaw := (-PI + deg_to_rad(18.0)) if (need_box1_lift and pose_in.x >= 14.0) else PI
+			var rev_err := SensorSuite.wrap_angle(target_rev_yaw - pose_in.z)
 			return {
 				"v_cmd": -0.35,
-				"w_cmd": clampf(1.2 * rev_err, -0.3, 0.3),
+				"w_cmd": clampf(1.5 * rev_err, -0.45, 0.45),
 				"lift_target_m": lift_target_m,
 				"gate_target_open": gate_target_open,
 			}
@@ -2579,7 +2591,8 @@ func _pit_entry_command(pose_in: Vector3, lift: float, gate: float) -> Dictionar
 		var u := (g_pt - c_pt).normalized()
 		var along := (pos - c_pt).dot(u)
 		var lateral := absf((pos - c_pt).cross(u))
-		if lateral > 1.8:
+		var lat_lim := 1.15 if _phase == "PARK" else 1.8
+		if lateral > lat_lim:
 			_pit_stage = "to_corner"
 			return _drive_to_pit_corner(pose_in, c_pt, lift, gate)
 		var dist_g := pos.distance_to(g_pt)
@@ -2843,7 +2856,31 @@ func _exchange_subphase_command(state: Dictionary, pose_in: Vector3) -> Dictiona
 		var d_stage := Vector2(pose_in.x, pose_in.y).distance_to(stage_pt)
 		var v_stage := 0.0
 		var w_stage := 0.0
-		if d_stage > 0.65 or absf(pose_in.y - blue_target.y) > 0.40:
+		# Box 1 (blue_target.y ~ 7.0, south wall at y=1.0): avoid spinning a 10 in square chassis
+		# through -135 deg at y=7.0 (corner radius 7.07 in clips y=1.0). Use a shallow reverse east-south
+		# arc to (20.4, 8.6) followed by a shallow forward west-south approach to (15.5, 7.0).
+		if blue_target.y < 8.4:
+			var err_pi_b1 := SensorSuite.wrap_angle(PI - pose_in.z)
+			if pose_in.y > blue_target.y + 1.2 and pose_in.x < 20.4:
+				var rev_yaw_b1 := PI - deg_to_rad(17.0)
+				var rev_err_b1 := SensorSuite.wrap_angle(rev_yaw_b1 - pose_in.z)
+				v_stage = -0.28
+				w_stage = clampf(1.6 * rev_err_b1, -0.45, 0.45)
+			elif pose_in.x > stage_pt.x + 0.5 and absf(pose_in.y - blue_target.y) > 0.30:
+				var dx_b1 := maxf(1.5, pose_in.x - (stage_pt.x - 1.5))
+				var dy_b1 := blue_target.y - pose_in.y
+				var slope_rad := clampf(atan2(-dy_b1, dx_b1), -deg_to_rad(14.0), deg_to_rad(14.0))
+				var fwd_yaw_b1 := SensorSuite.wrap_angle(PI + slope_rad)
+				var fwd_err_b1 := SensorSuite.wrap_angle(fwd_yaw_b1 - pose_in.z)
+				v_stage = clampf(0.18 * d_stage, 0.14, 0.25)
+				w_stage = clampf(2.0 * fwd_err_b1, -0.55, 0.55)
+			elif absf(err_pi_b1) > 0.04:
+				v_stage = 0.0
+				w_stage = signf(err_pi_b1) * clampf(2.0 * absf(err_pi_b1), 0.25, 0.65)
+			elif d_stage > 0.65:
+				v_stage = 0.16 if pose_in.x > stage_pt.x else -0.16
+				w_stage = clampf(1.5 * err_pi_b1, -0.35, 0.35)
+		elif d_stage > 0.65 or absf(pose_in.y - blue_target.y) > 0.40:
 			var ang_stage := SensorSuite.wrap_angle(atan2(stage_pt.y - pose_in.y, stage_pt.x - pose_in.x) - pose_in.z)
 			if absf(ang_stage) > deg_to_rad(45.0):
 				v_stage = 0.0

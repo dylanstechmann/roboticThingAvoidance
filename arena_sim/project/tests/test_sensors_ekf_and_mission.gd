@@ -1705,3 +1705,40 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 	t.assert_true(mc_sp_rl._exit_pit_cleared_rails, "rail-clear latch sets once x >= 15.0")
 	var cmd_after_clear := mc_sp_rl._compute_command({}, Vector3(14.6, 22.0, PI), 0.0, 0.0, 0.045, 0.0, 1.0 / 120.0)
 	t.assert_ne(float(cmd_after_clear.get("v_cmd", 0.0)), -0.35, "rail-clear latch prevents reverse ping-pong if robot drifts back below x=15.0")
+
+	# 10. Wave 13 regressions: Box 1 wall-safe stage_blue S-curve, Box 1 EXIT_PIT east-north lift
+	#     reverse, and PARK lane clearance (box_cy - 0.5) + raised forks across all 3 pit boxes.
+	var mc_b1 := MissionController.new()
+	mc_b1.reset(w_single, cfg, l_single, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc_b1._resolved_box = 1
+	mc_b1._phase = "EXCHANGE"
+	mc_b1._exchange_subphase = "stage_blue"
+	var cmd_b1_rev := mc_b1._exchange_subphase_command({"blue_tire_pos_in": Vector2(5.5, 7.0)}, Vector3(15.5, 10.5, PI))
+	t.assert_lt(float(cmd_b1_rev.get("v_cmd", 0.0)), -0.1, "Box 1 stage_blue reverses east-south instead of spinning south at y=7.0")
+	var cmd_b1_fwd := mc_b1._exchange_subphase_command({"blue_tire_pos_in": Vector2(5.5, 7.0)}, Vector3(20.5, 8.6, PI))
+	t.assert_gt(float(cmd_b1_fwd.get("v_cmd", 0.0)), 0.1, "Box 1 stage_blue drives shallow west-south from x>=20.4 toward (15.5, 7.0)")
+
+	mc_b1._phase = "EXIT_PIT"
+	mc_b1._set_route_for_phase("EXIT_PIT")
+	var cmd_b1_lift := mc_b1._compute_command({}, Vector3(15.2, 7.1, PI), 0.0, 0.0, 0.045, 0.0, 1.0 / 120.0)
+	t.assert_lt(float(cmd_b1_lift.get("v_cmd", 0.0)), -0.2, "Box 1 EXIT_PIT keeps reversing north-east past x=15.0 while y < 8.55")
+	t.assert_false(mc_b1._exit_pit_cleared_rails, "Box 1 EXIT_PIT does not unlatch pivot until y >= 8.55")
+	mc_b1._compute_command({}, Vector3(18.5, 8.7, PI), 0.0, 0.0, 0.045, 0.0, 1.0 / 120.0)
+	t.assert_true(mc_b1._exit_pit_cleared_rails, "Box 1 EXIT_PIT latches rail-clear once y >= 8.55 (safe square pivot margin)")
+
+	for b_idx in [1, 2, 3]:
+		mc_b1._resolved_box = b_idx
+		mc_b1._phase = "PARK"
+		mc_b1._set_route_for_phase("PARK")
+		var cg_p := mc_b1._pit_corner_and_goal()
+		var exp_y := float(w_single.get_pit_box(b_idx)["center_in"].y) - 0.5
+		t.assert_near((cg_p[1] as Vector2).y, exp_y, 1e-4, "Box %d PARK targets box_cy - 0.5 (clear of pit rails and walls)" % b_idx)
+	mc_b1._red_tire_carried = false
+	mc_b1._blue_tire_carried = false
+	var cmd_park_lift := mc_b1._compute_command({}, Vector3(16.6, 23.5, PI), 0.0, 0.0, 0.0, 0.0, 1.0 / 120.0)
+	t.assert_near(float(cmd_park_lift.get("lift_target_m", 0.0)), 0.045, 1e-4, "PARK keeps forks raised (45 mm) above 14 mm pit rails even if tire dropped")
