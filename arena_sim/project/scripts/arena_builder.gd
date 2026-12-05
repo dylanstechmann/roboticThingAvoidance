@@ -686,7 +686,8 @@ func _build_zone_outline(
 		lbl.pixel_size = 0.0022
 		lbl.modulate = (color if white_fill and color.b > color.r + 0.2 else Color.html("#1e293b")) if white_fill else color
 		lbl.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
-		lbl.position = Vector3(0.0, 0.0024, 0.0)
+		var lbl_z := (-0.32 * d_m) if (white_fill and node_name.begins_with("PitBox_")) else 0.0
+		lbl.position = Vector3(0.0, 0.0024, lbl_z)
 		root_n.add_child(lbl)
 
 	parent.add_child(root_n)

@@ -1308,11 +1308,12 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 	var half := 0.5 * robot_w + CORRIDOR_MARGIN_IN
 	var eastbound := x1 > x0
 
-	# In sensed_recovery, test widest_open_band across full straight as before.
-	# In live contact_aware_lanes, only collapse >= 2 obstacles to a shared lane when it stays
-	# wall-safe (>= 6.7 in from walls/divider) and bound the span to the actual obstacle X-extent
-	# so hairpin turn joins at x=44 and x=80 aren't dragged onto the outer walls.
-	if controller_mode == "sensed_recovery":
+	# In offline sensed_recovery (contact_aware_lanes == false), keep legacy full-straight widest_open_band.
+	# In live contact_aware_lanes (both classical and sensed_recovery), collapse >= 2 obstacles to a shared
+	# straight lane whenever it stays clear of the OUTER wall (which wraps around the hairpins; the inner
+	# center divider stops at x=44/x=80 so inner shared lanes stay straight without swerving into the divider),
+	# and bound the span to the actual obstacle X-extent so hairpin turn joins aren't dragged onto outer walls.
+	if controller_mode == "sensed_recovery" and not contact_aware_lanes:
 		var wide_y := _widest_open_band(band, obs_list, robot_w, CORRIDOR_MARGIN_IN)
 		if is_finite(wide_y):
 			return [{"x_near": x0, "x_far": x1, "y": wide_y}]
@@ -1320,8 +1321,8 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 		var wide_iv := _widest_open_band_interval(band, obs_list, robot_w, CORRIDOR_MARGIN_IN)
 		if wide_iv.x <= wide_iv.y:
 			var safe_y := _wall_safe_interval_center(band, wide_iv, robot_w)
-			var wall_lo := band.x + 0.5 * robot_w + 1.5
-			var wall_hi := band.y - 0.5 * robot_w - 1.5
+			var wall_lo := band.x + 0.5 * robot_w + (1.5 if side == "low" else 0.7)
+			var wall_hi := band.y - 0.5 * robot_w - (0.7 if side == "low" else 1.5)
 			if safe_y >= wall_lo and safe_y <= wall_hi:
 				var all_xmin := INF
 				var all_xmax := -INF
@@ -1565,7 +1566,7 @@ static func _profile_straight(
 		if (
 			hold_end_dodge
 			and absf(target_y - prev_y) > 1.5
-			and (near - prev_d) < blend_in
+			and (near - prev_d) < 4.5
 			and not pieces.is_empty()
 		):
 			var last_pc: Array = pieces[pieces.size() - 1]
@@ -1769,9 +1770,11 @@ func _pit_corner_and_goal() -> Array:
 	if pit_align_entry:
 		if _phase == "TO_PIT" and _attempt_exchange and physical_exchange and (_cfg == null or _cfg.has_pickup):
 			var drop_x := float(box["x0"]) + 10.8
-			# Box 3 center is y=39.0 (north wall inner face y=47.0); keep pivot <= 39.25 so
+			# Boxes 1-2: drop at box_cy + 1.5 (4.5 in inside north box boundary so entering for the
+			# blue tire at box_cy - 2.0 never nudges the red tire outside the box).
+			# Box 3: center is y=39.0 (north wall inner face y=47.0); keep pivot <= 39.25 so
 			# a 10x10 in square robot (half-diagonal 7.07 in) rotates cleanly without touching y=47.
-			var drop_y := (box_cy + 4.5) if _resolved_box != 3 else minf(box_cy + 0.25, 39.25)
+			var drop_y := (box_cy + 1.5) if _resolved_box != 3 else minf(box_cy + 0.25, 39.25)
 			return [Vector2(PIT_LANE_X, drop_y), Vector2(drop_x, drop_y)]
 		if _phase == "PARK":
 			var park_y := box_cy - 2.0
@@ -2190,6 +2193,18 @@ func _compute_command(
 		var pc := _pit_entry_command(pose_in, lift_target_m, gate_target_open)
 		if not pc.is_empty():
 			return pc
+
+	# In EXIT_PIT after physical exchange, reverse straight east out of the pit box and off the 14 mm
+	# pit rails before spinning toward the exit doorway (prevents rail snags, red-tire kicks, and box wall clips).
+	if pit_align_entry and physical_exchange and _phase == "EXIT_PIT" and not _route_done:
+		if pose_in.x < 14.0 and cos(pose_in.z) < -0.5:
+			var rev_err := SensorSuite.wrap_angle(PI - pose_in.z)
+			return {
+				"v_cmd": -0.35,
+				"w_cmd": clampf(1.2 * rev_err, -0.3, 0.3),
+				"lift_target_m": lift_target_m,
+				"gate_target_open": gate_target_open,
+			}
 
 	# Classical & sensed_recovery route follower
 	if _route_name.is_empty() or _route_done or not _routes.has(_route_name):

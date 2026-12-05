@@ -1546,3 +1546,25 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 	mc_clean._record_wall_and_vehicle_contacts({"wall_contact": true, "vehicle_contact": true}, PackedVector2Array(), [])
 	t.assert_eq(mc_clean._wall_contacts, [0, 0, 0], "PARK contacts after 3 laps do not penalize Lap 3 wall_contacts")
 	t.assert_eq(mc_clean._vehicle_contacts, [0, 0, 0], "PARK contacts after 3 laps do not penalize Lap 3 vehicle_contacts")
+
+	# 5. Shared inner-divider straight lane kept without unnecessary swerve + wall-safe pit drop & reverse-first EXIT_PIT
+	var pair_inner := [
+		{"id": "obs_lw", "kind": "plush_single", "cx_in": 50.0, "cy_in": 5.5, "yaw_rad": 0.0, "length_in": 5.0, "width_in": 4.2},
+		{"id": "obs_le", "kind": "plush_single", "cx_in": 70.9, "cy_in": 9.8, "yaw_rad": 0.0, "length_in": 5.0, "width_in": 4.2},
+	]
+	var spans_pair := mc_clean._build_spans("low", pair_inner, 44.0, 80.0, 10.0)
+	t.assert_eq(spans_pair.size(), 1, "two low obstacles sharing inner-divider lane collapse into 1 straight span")
+	t.assert_near(float(spans_pair[0]["y"]), 17.575, 1e-4, "shared inner-divider lane stays straight and wall-safe at 17.575 in")
+
+	mc_clean._phase = "TO_PIT"
+	mc_clean._resolved_box = 2
+	var cg_b2 := mc_clean._pit_corner_and_goal()
+	t.assert_near((cg_b2[1] as Vector2).y, 25.5, 1e-4, "Pit Box 2 red drop centers at box_cy + 1.5 (4.5 in inside box edge)")
+	mc_clean._resolved_box = 3
+	var cg_b3 := mc_clean._pit_corner_and_goal()
+	t.assert_lt((cg_b3[1] as Vector2).y, 39.26, "Pit Box 3 red drop stays <= 39.25 in for wall-safe rotation")
+
+	mc_clean._phase = "EXIT_PIT"
+	mc_clean._set_route_for_phase("EXIT_PIT")
+	var exit_cmd := mc_clean._compute_command({}, Vector3(8.7, 22.0, PI), 0.0, 0.0, 0.045, 0.0, 1.0 / 120.0)
+	t.assert_lt(float(exit_cmd.get("v_cmd", 0.0)), -0.2, "EXIT_PIT reverses straight out of pit box and off rails before turning")
