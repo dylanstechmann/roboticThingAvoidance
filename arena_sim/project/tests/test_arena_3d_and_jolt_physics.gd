@@ -14,6 +14,7 @@ func run(t: TestHarness) -> void:
 	await _test_front_divider_blocking_and_pit_rail_clearance(t)
 	await _test_main_scene_loads(t)
 	await _test_live_mission_progress_seed_100(t)
+	await _test_live_mission_controller_physical_exchange(t)
 
 
 func _test_coordinate_mapping(t: TestHarness) -> void:
@@ -717,6 +718,106 @@ func _test_live_mission_progress_seed_100(t: TestHarness) -> void:
 	inst.free()
 	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
 	t.assert_eq(int(end_orphans), int(base_orphans), "live regression main.tscn cleanup leaks zero orphan nodes")
+
+
+func _test_live_mission_controller_physical_exchange(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 101)
+	var cfg := RobotConfig.default_config(catalog)
+	if world == null or cfg == null:
+		return
+	var layout := ArenaLayoutModel.from_world(world)
+
+	var arena := ArenaBuilder.new()
+	t.tree.root.add_child(arena)
+	arena.rebuild_arena(world, layout, true, true)
+
+	var mc := MissionController.new()
+	mc.reset(world, cfg, layout, {
+		"controller_mode": "classical",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc._resolved_box = world.assigned_box
+	mc._box_source = "tag"
+	mc._laps = 2
+	mc._phase = "TO_PIT"
+	mc._set_route_for_phase("TO_PIT")
+	var cg := mc._pit_corner_and_goal()
+	var c_pt: Vector2 = cg[0]
+	var spawn_pose := Vector3(c_pt.x, maxf(9.0, c_pt.y - 4.5), PI * 0.5)
+
+	var robot := RobotRig3D.new()
+	t.tree.root.add_child(robot)
+	robot.set_arena_refs(arena)
+	robot.rebuild_from_config(cfg, spawn_pose, arena.get_arena_surface_y())
+	arena.seat_red_tire_on_robot(robot)
+
+	var dt := 1.0 / 120.0
+	for _s in range(12):
+		robot.apply_drive_command(0.0, 0.0, 0.045, 0.0, dt)
+		await t.tree.physics_frame
+
+	var sim_t := 40.0
+	mc._t = sim_t
+	mc._t0 = 1.0
+	var max_tilt_deg := 0.0
+	for _frame in range(1800):
+		sim_t += dt
+		var snap := robot.get_state_snapshot()
+		max_tilt_deg = maxf(max_tilt_deg, float(snap.get("tilt_deg", 0.0)))
+		var state_dict := {
+			"pose_in": snap.get("pose_in", Vector3.ZERO),
+			"v_in_s": float(snap.get("v_in_s", 0.0)),
+			"w_rad_s": float(snap.get("w_rad_s", 0.0)),
+			"tilt_deg": float(snap.get("tilt_deg", 0.0)),
+			"lift_height_m": float(snap.get("lift_height_m", 0.0)),
+			"gate_open": float(snap.get("gate_open", 0.0)),
+			"wall_contact": bool(snap.get("wall_contact", false)),
+			"vehicle_contact": bool(snap.get("vehicle_contact", false)),
+			"human_contact": bool(snap.get("human_contact", false)),
+			"red_tire_pos_in": snap.get("red_tire_pos_in", Vector2.ZERO),
+			"red_tire_carried": bool(snap.get("red_tire_carried", false)),
+			"blue_tire_pos_in": snap.get("blue_tire_pos_in", Vector2.ZERO),
+			"blue_tire_in_intake": bool(snap.get("blue_tire_in_intake", false)),
+			"blue_tire_carried": bool(snap.get("blue_tire_carried", false)),
+			"blue_tire_source_box": int(snap.get("blue_tire_source_box", 0)),
+			"plush_obstacles_live": arena.get_live_plush_obstacles(),
+			"sim_time_s": sim_t,
+			"flag_up": true,
+		}
+		var out := mc.step(state_dict, dt)
+		robot.apply_drive_command(
+			float(out.get("v_cmd", 0.0)),
+			float(out.get("w_cmd", 0.0)),
+			float(out.get("lift_target_m", 0.045)),
+			float(out.get("gate_target_open", 0.0)),
+			dt
+		)
+		await t.tree.physics_frame
+		if mc._phase == "EXIT_PIT" or mc._phase in ["DONE", "STOPPED"]:
+			break
+
+	var final_snap := robot.get_state_snapshot()
+	var score := mc.compute_score()
+	t.assert_eq(mc._phase, "EXIT_PIT", "live MissionController physical exchange reaches EXIT_PIT (phase=%s sub=%s)" % [mc._phase, mc._exchange_subphase])
+	t.assert_eq(mc._exchange_result, "done", "live MissionController physical exchange succeeds (got '%s')" % mc._exchange_result)
+	t.assert_eq(int(score.get("red_drop_pts", 0)), 25, "NW red drop earns full 25 assigned-box points")
+	t.assert_eq(int(score.get("blue_pickup_pts", 0)), 40, "two-stage blue pickup earns full 40 assigned-box points")
+	t.assert_true(bool(final_snap.get("blue_tire_carried", false)), "blue tire is physically carried after exchange")
+	t.assert_lt(max_tilt_deg, 8.0, "robot remains level during physical exchange (max_tilt=%.2f deg)" % max_tilt_deg)
+
+	t.tree.root.remove_child(robot)
+	robot.free()
+	t.tree.root.remove_child(arena)
+	arena.free()
+	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	t.assert_eq(int(end_orphans), int(base_orphans), "live physical exchange test leaks zero orphan nodes")
 
 
 func _count_physics_nodes(root_node: Node) -> int:

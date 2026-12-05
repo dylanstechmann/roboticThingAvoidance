@@ -31,6 +31,8 @@ const TIPPED_TILT_DEG := 45.0
 const TIPPED_HOLD_S := 0.25
 const EXCHANGE_TILT_ABORT_DEG := 8.0
 const BLUE_BACKOFF_S := 0.6
+const FORK_POCKET_OFFSET_IN := 0.082 * RobotConfig.M_TO_IN
+const BLUE_STAGE_X_IN := 15.2
 const DRIVE_PHASES: Array[String] = ["ENTER", "LAP", "TO_PIT", "EXIT_PIT", "PARK"]
 
 const PHASE_ORDER: Array[String] = [
@@ -216,6 +218,7 @@ var _stall_spot_count: int = 0
 var _lane_flip_ids: Dictionary = {}
 var _pit_stage: String = ""
 var _tipped_t: float = 0.0
+var _exit_pit_replanned: bool = false
 
 var _sim_pose_in: Vector3 = Vector3(19.479, 39.0, 0.0)
 var _prev_pose_in: Vector3 = Vector3(19.479, 39.0, 0.0)
@@ -378,6 +381,7 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_lane_flip_ids.clear()
 	_pit_stage = ""
 	_tipped_t = 0.0
+	_exit_pit_replanned = false
 
 	_build_routes()
 
@@ -515,6 +519,11 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		ekf_pose = _ekf.get_pose_in()
 		_vmap.add(tof_hits, ekf_pose)
 		_apply_post_motion(state, prev_pose, cur_pose, cur_lift_m, cur_gate_open, cam_read, plush_obstacles, step_dt)
+		if (contact_aware_lanes or pit_align_entry) and _phase == "EXIT_PIT" and not _exit_pit_replanned:
+			var raw_exit_obs: Variant = state.get("plush_obstacles_live", plush_obstacles)
+			var exit_obs: Array = (raw_exit_obs as Array) if (raw_exit_obs is Array) else []
+			_rebuild_exit_pit_route_for_live_obstacles(cur_pose, exit_obs)
+			_exit_pit_replanned = true
 		if controller_mode == "sensed_recovery" and _phase == "LAP":
 			_maybe_replan_sensed(cur_pose)
 		var ctrl_pose := ekf_pose if controller_mode == "sensed_recovery" else cur_pose
@@ -993,25 +1002,118 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 		r_west = _choose_arc_radius(Vector2(44.0, 24.0), false, obs_list, robot_w)
 
 	var loop_pts := PackedVector2Array([GATE])
-	if direction == "cw":
+	if not contact_aware_lanes:
+		if direction == "cw":
+			var high_spans := _build_spans("high", high_obs, 44.0, 80.0, robot_w)
+			var low_spans := _build_spans("low", low_obs, 80.0, 44.0, robot_w)
+			loop_pts.append_array(_arc_pts(Vector2(44.0, 24.0), PI, 0.5 * PI))
+			loop_pts.append_array(_profile_straight(44.0, 80.0, HIGH_LANE, high_spans, HIGH_LANE))
+			loop_pts.append_array(_arc_pts(Vector2(80.0, 24.0), 0.5 * PI, -0.5 * PI))
+			loop_pts.append_array(_profile_straight(80.0, 44.0, LOW_LANE, low_spans, LOW_LANE))
+			loop_pts.append_array(_arc_pts(Vector2(44.0, 24.0), 1.5 * PI, PI))
+		else:
+			var low_spans := _build_spans("low", low_obs, 44.0, 80.0, robot_w)
+			var high_spans := _build_spans("high", high_obs, 80.0, 44.0, robot_w)
+			loop_pts.append_array(_arc_pts(Vector2(44.0, 24.0), PI, 1.5 * PI))
+			loop_pts.append_array(_profile_straight(44.0, 80.0, LOW_LANE, low_spans, LOW_LANE))
+			loop_pts.append_array(_arc_pts(Vector2(80.0, 24.0), -0.5 * PI, 0.5 * PI))
+			loop_pts.append_array(_profile_straight(80.0, 44.0, HIGH_LANE, high_spans, HIGH_LANE))
+			loop_pts.append_array(_arc_pts(Vector2(44.0, 24.0), 0.5 * PI, PI))
+	elif direction == "cw":
 		var high_spans := _build_spans("high", high_obs, 44.0, 80.0, robot_w)
 		var low_spans := _build_spans("low", low_obs, 80.0, 44.0, robot_w)
-		loop_pts.append_array(_arc_pts_r(Vector2(44.0, 24.0), PI, 0.5 * PI, r_west))
-		loop_pts.append_array(_profile_straight(44.0, 80.0, HIGH_LANE, high_spans, HIGH_LANE))
-		loop_pts.append_array(_arc_pts_r(Vector2(80.0, 24.0), 0.5 * PI, -0.5 * PI, r_east))
-		loop_pts.append_array(_profile_straight(80.0, 44.0, LOW_LANE, low_spans, LOW_LANE))
-		loop_pts.append_array(_arc_pts_r(Vector2(44.0, 24.0), 1.5 * PI, PI, r_west))
+		var high_pts := _profile_straight(44.0, 80.0, 24.0 + r_west, high_spans, 24.0 + r_east, 8.0, 2.0, true)
+		var low_pts := _profile_straight(80.0, 44.0, 24.0 - r_east, low_spans, 24.0 - r_west, 8.0, 2.0, true)
+		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_west)
+		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_east)
+		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_east)
+		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_west)
+		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), PI, 0.5 * PI, r_west, maxf(5.75, high_y0 - 24.0)))
+		loop_pts.append_array(high_pts)
+		loop_pts.append_array(_quarter_ellipse_pts(Vector2(80.0, 24.0), 0.5 * PI, 0.0, r_east, maxf(5.75, high_y1 - 24.0)))
+		loop_pts.append_array(_quarter_ellipse_pts(Vector2(80.0, 24.0), 0.0, -0.5 * PI, r_east, maxf(5.75, 24.0 - low_y0)))
+		loop_pts.append_array(low_pts)
+		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), 1.5 * PI, PI, r_west, maxf(5.75, 24.0 - low_y1)))
 	else:
 		var low_spans := _build_spans("low", low_obs, 44.0, 80.0, robot_w)
 		var high_spans := _build_spans("high", high_obs, 80.0, 44.0, robot_w)
-		loop_pts.append_array(_arc_pts_r(Vector2(44.0, 24.0), PI, 1.5 * PI, r_west))
-		loop_pts.append_array(_profile_straight(44.0, 80.0, LOW_LANE, low_spans, LOW_LANE))
-		loop_pts.append_array(_arc_pts_r(Vector2(80.0, 24.0), -0.5 * PI, 0.5 * PI, r_east))
-		loop_pts.append_array(_profile_straight(80.0, 44.0, HIGH_LANE, high_spans, HIGH_LANE))
-		loop_pts.append_array(_arc_pts_r(Vector2(44.0, 24.0), 0.5 * PI, PI, r_west))
+		var low_pts := _profile_straight(44.0, 80.0, 24.0 - r_west, low_spans, 24.0 - r_east, 8.0, 2.0, true)
+		var high_pts := _profile_straight(80.0, 44.0, 24.0 + r_east, high_spans, 24.0 + r_west, 8.0, 2.0, true)
+		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_west)
+		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_east)
+		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_east)
+		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_west)
+		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), PI, 1.5 * PI, r_west, maxf(5.75, 24.0 - low_y0)))
+		loop_pts.append_array(low_pts)
+		loop_pts.append_array(_quarter_ellipse_pts(Vector2(80.0, 24.0), -0.5 * PI, 0.0, r_east, maxf(5.75, 24.0 - low_y1)))
+		loop_pts.append_array(_quarter_ellipse_pts(Vector2(80.0, 24.0), 0.0, 0.5 * PI, r_east, maxf(5.75, high_y0 - 24.0)))
+		loop_pts.append_array(high_pts)
+		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), 0.5 * PI, PI, r_west, maxf(5.75, high_y1 - 24.0)))
 
 	_routes["LAP"] = RoutePath.new(loop_pts)
 	_lap_length_in = (_routes["LAP"] as RoutePath).length
+
+
+func _rebuild_exit_pit_route_for_live_obstacles(pose_in: Vector3, live_obs: Array) -> void:
+	var box := {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0, "center_in": Vector2(7.0, 9.0)}
+	if _world != null:
+		var found := _world.get_pit_box(_resolved_box)
+		if not found.is_empty():
+			box = found
+	var box_cy := 0.5 * (float(box["y0"]) + float(box["y1"]))
+	var exit_y := (box_cy - 2.0) if pit_align_entry else box_cy
+
+	var merge_probes: Array[Vector2] = [
+		Vector2(34.0, 36.5),
+		Vector2(35.8, 33.0),
+		Vector2(36.5, 29.0),
+	]
+	var merge_blocked := false
+	for obs_v in live_obs:
+		if not (obs_v is Dictionary):
+			continue
+		var poly := SensorSuite.obstacle_to_polygon(obs_v as Dictionary)
+		if poly.size() < 3:
+			continue
+		for mp in merge_probes:
+			if SensorSuite.circle_polygon_distance(mp.x, mp.y, 0.0, poly) < 6.5:
+				merge_blocked = true
+				break
+		if merge_blocked:
+			break
+
+	var merge_pts: Array = [
+		Vector2(31.0, 39.25),
+		Vector2(34.0, 36.5),
+		Vector2(35.8, 33.0),
+		Vector2(36.5, 29.0),
+		GATE,
+	]
+	if merge_blocked:
+		merge_pts = [
+			Vector2(30.5, 39.25),
+			Vector2(33.3, 36.5),
+			Vector2(33.3, 25.5),
+			GATE,
+		]
+
+	var waypoints: Array = []
+	if pose_in.x < PIT_LANE_X - 2.0:
+		var exit_start := Vector2(maxf(float(box["x0"]) + 7.6, pose_in.x), exit_y)
+		waypoints.append(exit_start)
+		waypoints.append(Vector2(PIT_LANE_X, exit_y))
+	else:
+		waypoints.append(Vector2(PIT_LANE_X, clampf(pose_in.y, 7.0, 39.25)))
+	waypoints.append(Vector2(PIT_LANE_X, 39.25))
+	waypoints.append(Vector2(24.0, 39.25))
+	waypoints.append_array(merge_pts)
+
+	var from_box_pts := _polyline(waypoints)
+	var new_r := RoutePath.new(from_box_pts)
+	_routes["EXIT_PIT"] = new_r
+	if _route_name == "EXIT_PIT":
+		_route_index = new_r.nearest(pose_in.x, pose_in.y, 0, new_r.pts.size())
+		_route_done = false
 
 
 func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: float) -> Array:
@@ -1151,7 +1253,8 @@ static func _profile_straight(
 	spans: Array,
 	y_end: float,
 	blend_in: float = 8.0,
-	min_blend_in: float = 2.0
+	min_blend_in: float = 2.0,
+	hold_end_dodge: bool = false
 ) -> PackedVector2Array:
 	var sign := 1.0 if x1 > x0 else -1.0
 	var total := absf(x1 - x0)
@@ -1161,7 +1264,8 @@ static func _profile_straight(
 	if spans.is_empty():
 		for k in range(1, n + 1):
 			var d := total * float(k) / float(n)
-			pts.append(Vector2(x0 + sign * d, y_start))
+			var y_val := (y_start + (y_end - y_start) * _cosine_blend(d / maxf(1e-9, total))) if hold_end_dodge else y_start
+			pts.append(Vector2(x0 + sign * d, y_val))
 		return pts
 
 	var items: Array = []
@@ -1174,10 +1278,35 @@ static func _profile_straight(
 	var pieces: Array = []
 	var prev_d := 0.0
 	var prev_y := y_start
+	var eff_y_end := y_end
+	if hold_end_dodge and not items.is_empty():
+		if float(items[0]["near"]) < 10.0:
+			prev_y = float(items[0]["y"])
+		if total - float(items[items.size() - 1]["far"]) < 10.0:
+			eff_y_end = float(items[items.size() - 1]["y"])
 	for it in items:
 		var near := float(it["near"])
 		var far := float(it["far"])
 		var target_y := float(it["y"])
+		if (
+			hold_end_dodge
+			and absf(target_y - prev_y) > 1.5
+			and (near - prev_d) < blend_in
+			and not pieces.is_empty()
+		):
+			var last_pc: Array = pieces[pieces.size() - 1]
+			if absf(float(last_pc[2]) - float(last_pc[3])) <= 1e-6:
+				var last_start := float(last_pc[0])
+				var bl_s := clampf(prev_d - 2.0, last_start + 1.0, prev_d)
+				var bl_e := clampf(bl_s + 7.5, bl_s + 2.0, maxf(bl_s + 2.0, far - 1.0))
+				if bl_e <= far and bl_s >= last_start:
+					last_pc[1] = bl_s
+					pieces.append([bl_s, bl_e, prev_y, target_y])
+					if far > bl_e:
+						pieces.append([bl_e, far, target_y, target_y])
+					prev_d = far
+					prev_y = target_y
+					continue
 		if near - prev_d < min_blend_in:
 			if far > prev_d:
 				pieces.append([prev_d, far, prev_y, target_y])
@@ -1196,13 +1325,13 @@ static func _profile_straight(
 		prev_y = target_y
 
 	if total > prev_d:
-		pieces.append([prev_d, total, prev_y, y_end])
+		pieces.append([prev_d, total, prev_y, eff_y_end])
 	if pieces.is_empty():
-		pieces.append([0.0, total, y_start, y_end])
+		pieces.append([0.0, total, prev_y, eff_y_end])
 
 	for k in range(1, n + 1):
 		var d := total * float(k) / float(n)
-		var y_val := y_end
+		var y_val := eff_y_end
 		for pc in pieces:
 			if d >= float(pc[0]) - 1e-9 and d <= float(pc[1]) + 1e-9:
 				var span := maxf(1e-9, float(pc[1]) - float(pc[0]))
@@ -1210,13 +1339,14 @@ static func _profile_straight(
 				break
 		pts.append(Vector2(x0 + sign * d, y_val))
 
-	var exit_n := maxi(1, int(roundf(blend_in / ROUTE_STEP)))
-	if pts.size() > exit_n:
-		var anchor_y := pts[pts.size() - exit_n - 1].y
-		for j in range(exit_n):
-			var idx := pts.size() - exit_n + j
-			var t := float(j + 1) / float(exit_n)
-			pts[idx] = Vector2(pts[idx].x, anchor_y + (y_end - anchor_y) * _cosine_blend(t))
+	if not hold_end_dodge:
+		var exit_n := maxi(1, int(roundf(blend_in / ROUTE_STEP)))
+		if pts.size() > exit_n:
+			var anchor_y := pts[pts.size() - exit_n - 1].y
+			for j in range(exit_n):
+				var idx := pts.size() - exit_n + j
+				var t := float(j + 1) / float(exit_n)
+				pts[idx] = Vector2(pts[idx].x, anchor_y + (y_end - anchor_y) * _cosine_blend(t))
 
 	return pts
 
@@ -1254,10 +1384,20 @@ static func _arc_pts_r(center: Vector2, a0: float, a1: float, radius: float) -> 
 	return out
 
 
+static func _quarter_ellipse_pts(center: Vector2, a0: float, a1: float, rx: float, ry: float) -> PackedVector2Array:
+	var r_eff := maxf(rx, ry)
+	var n := maxi(2, int(absf(a1 - a0) * r_eff / ROUTE_STEP))
+	var out := PackedVector2Array()
+	for k in range(1, n + 1):
+		var a := a0 + (a1 - a0) * float(k) / float(n)
+		out.append(Vector2(center.x + rx * cos(a), center.y + ry * sin(a)))
+	return out
+
+
 static func _choose_arc_radius(center: Vector2, east: bool, obs_list: Array, robot_w: float) -> float:
-	var candidates: Array[float] = [7.5, 6.0, 8.75]
+	var candidates: Array[float] = [7.5, 8.75, 6.75]
 	if not east:
-		candidates = [7.5, 6.0]
+		candidates = [7.5, 6.75]
 	var h := 0.5 * robot_w + CORRIDOR_MARGIN_IN
 	var zone_intervals: Array[Vector2] = []
 	for obs in obs_list:
@@ -1322,6 +1462,8 @@ func _set_route_for_phase(p: String) -> void:
 				_pit_stage = "approach"
 			else:
 				_pit_stage = ""
+			if p == "EXIT_PIT":
+				_exit_pit_replanned = false
 	else:
 		_pit_stage = ""
 
@@ -1333,6 +1475,15 @@ func _pit_corner_and_goal() -> Array:
 		if not found.is_empty():
 			box = found
 	var box_cy := 0.5 * (float(box["y0"]) + float(box["y1"]))
+	if pit_align_entry:
+		if _phase == "TO_PIT" and _attempt_exchange and physical_exchange and (_cfg == null or _cfg.has_pickup):
+			var drop_x := float(box["x0"]) + 10.8
+			var drop_y := (box_cy + 4.5) if _resolved_box != 3 else (box_cy + 2.2)
+			return [Vector2(PIT_LANE_X, drop_y), Vector2(drop_x, drop_y)]
+		if _phase == "PARK":
+			var park_y := box_cy - 2.0
+			var park_x := float(box["x0"]) + 6.4
+			return [Vector2(PIT_LANE_X, park_y), Vector2(park_x, park_y)]
 	var goal := Vector2(float(box["x0"]) + 7.6, box_cy)
 	var corner := Vector2(PIT_LANE_X, box_cy)
 	return [corner, goal]
@@ -1554,20 +1705,43 @@ func _step_exchange_machine(state: Dictionary, pose_in: Vector3, lift_m: float, 
 			_subphase_t = 0.0
 	elif _exchange_subphase == "back_off_red":
 		var backed_dist := Vector2(pose_in.x, pose_in.y).distance_to(_exchange_drop_anchor_in)
-		var red_released := not bool(state["red_tire_carried"]) if state.has("red_tire_carried") else (backed_dist >= 2.5 or _subphase_t >= 0.65)
-		if red_released:
-			if not state.has("red_tire_carried"):
-				_red_tire_carried = false
-				_red_dropped = true
-				_red_tire_last_pos_in = _exchange_drop_anchor_in
-				_evaluate_red_drop_credit(_red_tire_last_pos_in, state)
+		if live_tire:
+			var red_clear := (not bool(state.get("red_tire_carried", false))) and (
+				pose_in.x >= BLUE_STAGE_X_IN
+				or backed_dist >= 3.6
+				or _subphase_t >= 1.15
+			)
+			if red_clear:
+				_exchange_subphase = "stage_blue"
+				_subphase_t = 0.0
+		else:
+			var red_released := not bool(state["red_tire_carried"]) if state.has("red_tire_carried") else (backed_dist >= 2.5 or _subphase_t >= 0.65)
+			if red_released:
+				if not state.has("red_tire_carried"):
+					_red_tire_carried = false
+					_red_dropped = true
+					_red_tire_last_pos_in = _exchange_drop_anchor_in
+					_evaluate_red_drop_credit(_red_tire_last_pos_in, state)
+				_exchange_subphase = "align_blue"
+				_subphase_t = 0.0
+	elif _exchange_subphase == "stage_blue":
+		var stage_pt := Vector2(BLUE_STAGE_X_IN, blue_target.y)
+		var heading_err := absf(SensorSuite.wrap_angle(PI - pose_in.z))
+		var staged := (
+			absf(pose_in.y - blue_target.y) <= 0.45
+			and absf(pose_in.x - stage_pt.x) <= 2.2
+			and heading_err <= 0.10
+		)
+		if staged or _subphase_t >= 3.2:
 			_exchange_subphase = "align_blue"
 			_subphase_t = 0.0
 	elif _exchange_subphase == "align_blue":
 		var dist_to_blue := Vector2(pose_in.x, pose_in.y).distance_to(blue_target)
 		var in_intake := bool(state.get("blue_tire_in_intake", false))
 		if live_tire:
-			if in_intake:
+			var local_blue := SensorSuite.to_local(pose_in, blue_target)
+			var pocket_seated := (not state.has("blue_tire_pos_in")) or (local_blue.x <= 3.35 and absf(local_blue.y) <= 1.35)
+			if in_intake and pocket_seated:
 				_exchange_subphase = "close_gate"
 				_subphase_t = 0.0
 			elif _subphase_t >= 2.5:
@@ -1584,7 +1758,7 @@ func _step_exchange_machine(state: Dictionary, pose_in: Vector3, lift_m: float, 
 				_subphase_t = 0.0
 	elif _exchange_subphase == "back_off_blue":
 		if _subphase_t >= BLUE_BACKOFF_S:
-			_exchange_subphase = "align_blue"
+			_exchange_subphase = "stage_blue" if live_tire else "align_blue"
 			_subphase_t = 0.0
 	elif _exchange_subphase == "back_off_blue_bail":
 		if _subphase_t >= BLUE_BACKOFF_S:
@@ -1834,11 +2008,12 @@ func _pit_entry_command(pose_in: Vector3, lift: float, gate: float) -> Dictionar
 		var u := (g_pt - c_pt).normalized()
 		var along := (pos - c_pt).dot(u)
 		var lateral := absf((pos - c_pt).cross(u))
-		if lateral > 2.5:
+		if lateral > 1.8:
 			_pit_stage = "to_corner"
 			return _drive_to_pit_corner(pose_in, c_pt, lift, gate)
 		var dist_g := pos.distance_to(g_pt)
-		if dist_g < 1.25:
+		var stop_d := 0.55 if _phase == "PARK" else 1.25
+		if dist_g < stop_d:
 			_route_done = true
 			return {
 				"v_cmd": 0.0,
@@ -1970,6 +2145,10 @@ func _update_stall_watchdog(state: Dictionary, pose_in: Vector3, cmd: Dictionary
 						best_i = i
 				_route_index = new_r.nearest(pose_in.x, pose_in.y, maxi(0, best_i - 20), 40)
 				_route_done = false
+		elif _phase == "EXIT_PIT" and (contact_aware_lanes or pit_align_entry) and state.has("plush_obstacles_live"):
+			var raw_exit_live: Variant = state["plush_obstacles_live"]
+			var exit_live: Array = (raw_exit_live as Array) if (raw_exit_live is Array) else []
+			_rebuild_exit_pit_route_for_live_obstacles(pose_in, exit_live)
 
 
 func _exchange_subphase_command(state: Dictionary, pose_in: Vector3) -> Dictionary:
@@ -1985,7 +2164,34 @@ func _exchange_subphase_command(state: Dictionary, pose_in: Vector3) -> Dictiona
 		return {"v_cmd": -0.35, "w_cmd": 0.0, "lift_target_m": 0.0, "gate_target_open": 1.0}
 	if _exchange_subphase == "back_off_blue" or _exchange_subphase == "back_off_blue_bail":
 		return {"v_cmd": -0.30, "w_cmd": 0.0, "lift_target_m": 0.0, "gate_target_open": 1.0}
+	if _exchange_subphase == "stage_blue":
+		var stage_pt := Vector2(BLUE_STAGE_X_IN, blue_target.y)
+		var d_stage := Vector2(pose_in.x, pose_in.y).distance_to(stage_pt)
+		var v_stage := 0.0
+		var w_stage := 0.0
+		if d_stage > 0.65 or absf(pose_in.y - blue_target.y) > 0.40:
+			var ang_stage := SensorSuite.wrap_angle(atan2(stage_pt.y - pose_in.y, stage_pt.x - pose_in.x) - pose_in.z)
+			if absf(ang_stage) > deg_to_rad(45.0):
+				v_stage = 0.0
+				w_stage = clampf(ang_stage * 1.8, -0.75, 0.75)
+			else:
+				v_stage = clampf(0.18 * d_stage, 0.12, 0.25)
+				w_stage = clampf(ang_stage * 1.8, -0.75, 0.75)
+		else:
+			var err_pi := SensorSuite.wrap_angle(PI - pose_in.z)
+			v_stage = 0.0
+			w_stage = signf(err_pi) * clampf(2.0 * absf(err_pi), 0.25, 0.75) if absf(err_pi) > 0.02 else 0.0
+		return {"v_cmd": v_stage, "w_cmd": w_stage, "lift_target_m": 0.004, "gate_target_open": 1.0}
 	if _exchange_subphase == "align_blue":
+		if state.has("blue_tire_in_intake"):
+			var goal_x := maxf(6.1, blue_target.x + FORK_POCKET_OFFSET_IN - 0.35)
+			if pose_in.x <= goal_x - 0.2:
+				return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.004, "gate_target_open": 1.0}
+			var aim_x := maxf(goal_x - 0.8, pose_in.x - 2.8)
+			var ang_live := SensorSuite.wrap_angle(atan2(blue_target.y - pose_in.y, aim_x - pose_in.x) - pose_in.z)
+			var v_live := 0.0 if absf(ang_live) > 0.38 else 0.28
+			var w_live := clampf(ang_live * 1.8, -0.7, 0.7)
+			return {"v_cmd": v_live, "w_cmd": w_live, "lift_target_m": 0.004, "gate_target_open": 1.0}
 		var ang := SensorSuite.wrap_angle(atan2(blue_target.y - pose_in.y, blue_target.x - pose_in.x) - pose_in.z)
 		var v_cmd := 0.0 if absf(ang) > 0.35 else 0.30
 		var w_cmd := clampf(ang * 1.5, -0.8, 0.8)

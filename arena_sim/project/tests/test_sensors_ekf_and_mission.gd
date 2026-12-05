@@ -14,6 +14,7 @@ func run(t: TestHarness) -> void:
 	_test_park_acceptance_near_goal(t)
 	_test_exchange_live_align_timeout_and_tilt_abort(t)
 	_test_choose_arc_radius(t)
+	_test_exit_pit_avoids_displaced_plush_and_red_tire(t)
 
 
 func _assert_all_finite_array(t: TestHarness, arr: Array, label: String) -> void:
@@ -1090,9 +1091,10 @@ func _test_exchange_live_align_timeout_and_tilt_abort(t: TestHarness) -> void:
 	t.assert_lt(float(out_26.get("v_cmd", 0.0)), 0.0, "back_off_blue commands negative v_cmd")
 	t.assert_near(float(out_26.get("gate_target_open", 0.0)), 1.0, 1e-6, "back_off_blue keeps gate open (1.0)")
 
+	var saw_stage_blue := false
 	var saw_bail := false
 	var out_bail := {}
-	for _j in range(1200):
+	for _j in range(2200):
 		sim_t += dt
 		out_bail = mc.step({
 			"pose_in": fixed_pose,
@@ -1104,26 +1106,47 @@ func _test_exchange_live_align_timeout_and_tilt_abort(t: TestHarness) -> void:
 			"sim_time_s": sim_t,
 		}, dt)
 		var sub := str(out_bail.get("exchange_subphase", ""))
+		if sub == "stage_blue":
+			saw_stage_blue = true
 		if sub == "close_gate":
 			saw_close_gate = true
 		if sub == "back_off_blue_bail":
 			saw_bail = true
 		if str(out_bail.get("phase", "")) == "EXIT_PIT":
 			break
+	t.assert_true(saw_stage_blue, "live back_off_blue retries return through stage_blue")
 	t.assert_true(saw_bail, "third live align_blue timeout enters back_off_blue_bail")
 	t.assert_eq(str(out_bail.get("phase", "")), "EXIT_PIT", "back_off_blue_bail transitions to EXIT_PIT")
 	t.assert_eq(mc._exchange_result, "bailed out", "exhausted align_blue retries record bailed out")
 	t.assert_false(saw_close_gate, "live align_blue timeouts never enter close_gate")
 
-	# blue_tire_in_intake == true during align_blue enters close_gate
+	# live align_blue stops forward motion once robot reaches pocket goal_x floor
+	var mc_stop := MissionController.new()
+	mc_stop.reset(world, cfg, layout, {"controller_mode": "classical", "physical_exchange": true, "catalog": catalog})
+	mc_stop._phase = "EXCHANGE"
+	mc_stop._exchange_subphase = "align_blue"
+	mc_stop._exchange_started_s = 0.0
+	mc_stop._subphase_t = 0.0
+	var out_stop := mc_stop.step({
+		"pose_in": Vector3(blue_pos.x + MissionController.FORK_POCKET_OFFSET_IN - 0.6, blue_pos.y, PI),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"blue_tire_in_intake": false,
+		"blue_tire_pos_in": blue_pos,
+		"tilt_deg": 0.0,
+		"sim_time_s": dt,
+	}, dt)
+	t.assert_near(float(out_stop.get("v_cmd", 9.0)), 0.0, 1e-6, "live align_blue zeroes v_cmd past pocket goal_x floor")
+
+	# blue_tire_in_intake == true waits until tire is seated clear of front gate before close_gate
 	var mc_in := MissionController.new()
 	mc_in.reset(world, cfg, layout, {"controller_mode": "classical", "physical_exchange": true, "catalog": catalog})
 	mc_in._phase = "EXCHANGE"
 	mc_in._exchange_subphase = "align_blue"
 	mc_in._exchange_started_s = 0.0
 	mc_in._subphase_t = 0.0
-	var out_in := mc_in.step({
-		"pose_in": fixed_pose,
+	var out_edge := mc_in.step({
+		"pose_in": Vector3(blue_pos.x + 3.65, blue_pos.y, PI),
 		"v_in_s": 0.0,
 		"w_rad_s": 0.0,
 		"blue_tire_in_intake": true,
@@ -1131,7 +1154,17 @@ func _test_exchange_live_align_timeout_and_tilt_abort(t: TestHarness) -> void:
 		"tilt_deg": 0.0,
 		"sim_time_s": dt,
 	}, dt)
-	t.assert_eq(str(out_in.get("exchange_subphase", "")), "close_gate", "blue_tire_in_intake=true enters close_gate")
+	t.assert_eq(str(out_edge.get("exchange_subphase", "")), "align_blue", "blue_tire_in_intake=true at local_x=3.65 stays in align_blue clear of gate pinch")
+	var out_in := mc_in.step({
+		"pose_in": Vector3(blue_pos.x + MissionController.FORK_POCKET_OFFSET_IN, blue_pos.y, PI),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"blue_tire_in_intake": true,
+		"blue_tire_pos_in": blue_pos,
+		"tilt_deg": 0.0,
+		"sim_time_s": 2.0 * dt,
+	}, dt)
+	t.assert_eq(str(out_in.get("exchange_subphase", "")), "close_gate", "blue_tire_in_intake=true once pocket-seated enters close_gate")
 
 	# lift_blue with tilt_deg = 15.0 (live) aborts to back_off_blue_bail
 	var mc_tilt := MissionController.new()
@@ -1166,9 +1199,9 @@ func _test_choose_arc_radius(t: TestHarness) -> void:
 	}]
 	t.assert_near(
 		MissionController._choose_arc_radius(Vector2(80.0, 24.0), true, east_plush, 10.0),
-		6.0,
+		6.75,
 		1e-6,
-		"east arc with plush at (90.9, 12.35) selects inner radius 6.0"
+		"east arc with plush at (90.9, 12.35) selects divider-safe inner radius 6.75"
 	)
 
 	var pts_ref := MissionController._arc_pts(Vector2(80.0, 24.0), -0.5 * PI, 0.5 * PI)
@@ -1180,3 +1213,118 @@ func _test_choose_arc_radius(t: TestHarness) -> void:
 			all_equal = false
 			break
 	t.assert_true(all_equal, "_arc_pts_r at 7.5 matches _arc_pts point by point")
+
+	# Continuous quarter-ellipse LAP route around x=80 with divider clearance >= 5.20 in
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 103)
+	var cfg := RobotConfig.default_config(catalog)
+	if world == null or cfg == null:
+		return
+	var layout := ArenaLayoutModel.from_world(world)
+	var mc := MissionController.new()
+	mc.reset(world, cfg, layout, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"catalog": catalog,
+	})
+	mc._rebuild_lap_route(east_plush)
+	var lap_r: MissionController.RoutePath = mc._routes["LAP"]
+	var divider_poly := SensorSuite.axis_rect_polygon(44.0, 23.5, 80.0, 24.5)
+	var max_step_near_80 := 0.0
+	var min_div_dist := INF
+	for i in range(lap_r.pts.size()):
+		var p := lap_r.pts[i]
+		min_div_dist = minf(min_div_dist, SensorSuite.circle_polygon_distance(p.x, p.y, 0.0, divider_poly))
+		if i > 0:
+			var prev_p := lap_r.pts[i - 1]
+			if absf(p.x - 80.0) <= 3.0 or absf(prev_p.x - 80.0) <= 3.0:
+				max_step_near_80 = maxf(max_step_near_80, prev_p.distance_to(p))
+	t.assert_lt(max_step_near_80, 1.2, "contact-aware LAP route has no step jump around x=80 (max=%.3f in)" % max_step_near_80)
+	t.assert_true(min_div_dist >= 5.20, "contact-aware LAP route clears center divider by >= 5.20 in (min=%.3f in)" % min_div_dist)
+
+	# Tight opposite-lane chicane completes symmetric S-blend before second obstacle
+	var chicane_obs := [
+		{
+			"id": "obs_low_west",
+			"kind": "plush_guide",
+			"side": "low",
+			"cx_in": 54.19,
+			"cy_in": 10.0,
+			"yaw_rad": PI * 0.5,
+			"length_in": 8.55,
+			"width_in": 8.2,
+		},
+		{
+			"id": "obs_low_east",
+			"kind": "plush_guide",
+			"side": "low",
+			"cx_in": 69.72,
+			"cy_in": 14.30,
+			"yaw_rad": PI * 0.5,
+			"length_in": 8.55,
+			"width_in": 8.2,
+		},
+	]
+	mc._rebuild_lap_route(chicane_obs)
+	var chicane_r: MissionController.RoutePath = mc._routes["LAP"]
+	var y_at_58 := 0.0
+	var y_at_69_5 := INF
+	for p in chicane_r.pts:
+		if p.y < 24.0 and absf(p.x - 58.0) <= 0.3:
+			y_at_58 = maxf(y_at_58, p.y)
+		if p.y < 24.0 and absf(p.x - 69.5) <= 0.3:
+			y_at_69_5 = minf(y_at_69_5, p.y)
+	t.assert_true(y_at_58 >= 18.0, "tight chicane holds first dodge lane past obstacle 1 rear face at x=58 (got y=%.3f)" % y_at_58)
+	t.assert_true(y_at_69_5 <= 6.5, "tight chicane S-blend reaches outer lane (y<=6.5) before obstacle 2 center at x=69.5 (got y=%.3f)" % y_at_69_5)
+
+
+func _test_exit_pit_avoids_displaced_plush_and_red_tire(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100)
+	var cfg := RobotConfig.default_config(catalog)
+	if world == null or cfg == null:
+		return
+	var layout := ArenaLayoutModel.from_world(world)
+	var mc := MissionController.new()
+	mc.reset(world, cfg, layout, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc._resolved_box = 2
+	mc._box_source = "tag"
+	mc._phase = "EXIT_PIT"
+	mc._set_route_for_phase("EXIT_PIT")
+
+	var displaced := {
+		"id": "obs_high_west",
+		"kind": "plush_guide",
+		"cx_in": 42.9,
+		"cy_in": 28.6,
+		"yaw_rad": 0.0,
+		"length_in": 8.55,
+		"width_in": 8.2,
+	}
+	mc._rebuild_exit_pit_route_for_live_obstacles(Vector3(8.6, 22.0, PI), [displaced])
+	var r: MissionController.RoutePath = mc._routes["EXIT_PIT"]
+	t.assert_gt(r.pts.size(), 10, "rebuilt EXIT_PIT route is non-empty")
+	var displaced_poly := SensorSuite.obstacle_to_polygon(displaced)
+	var saw_south_lane := false
+	var min_merge_x := INF
+	var min_plush_dist := INF
+	for p in r.pts:
+		if p.x < MissionController.PIT_LANE_X - 1.0 and p.y < 24.0:
+			saw_south_lane = true
+			t.assert_near(p.y, 22.0, 1e-4, "EXIT_PIT exits Box 2 along y = box_cy - 2.0 (22.0) clear of NW red tire")
+		if p.x >= 28.0 and p.y >= 25.5 and p.y <= 36.5:
+			min_merge_x = minf(min_merge_x, p.x)
+			min_plush_dist = minf(min_plush_dist, SensorSuite.circle_polygon_distance(p.x, p.y, 0.0, displaced_poly))
+	t.assert_true(saw_south_lane, "EXIT_PIT route includes south-lane exit out of pit box")
+	t.assert_true(min_merge_x >= 33.25, "EXIT_PIT merge stays >= 33.25 in east of pit_divider x=28 (min=%.3f)" % min_merge_x)
+	t.assert_true(min_plush_dist >= 5.0, "EXIT_PIT merge clears displaced plush at (42.9, 28.6) by >= 5.0 in (min=%.3f)" % min_plush_dist)
+	t.assert_lt(r.pts[r.pts.size() - 1].distance_to(MissionController.GATE), 1e-4, "EXIT_PIT route terminates at GATE")
