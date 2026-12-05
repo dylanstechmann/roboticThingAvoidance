@@ -535,6 +535,7 @@ func _build_table_and_surface(world: RulesetWorld) -> void:
 
 	_build_white_track_ring(markings)
 	if world != null:
+		_build_track_direction_chevrons(markings, world)
 		_build_checker_band(markings, world.checker_band_in)
 		_build_zone_outline(markings, "StartBox", world.start_box_in, Color.html("#16a34a"), "START", true)
 
@@ -579,6 +580,54 @@ func _build_white_track_ring(parent: Node3D) -> void:
 	mat.albedo_color = Color.html("#f0f3f7")
 	mat.roughness = 0.72
 	mat.vertex_color_use_as_albedo = false
+	mi.material_override = mat
+	parent.add_child(mi)
+
+
+func _build_track_direction_chevrons(parent: Node3D, world: RulesetWorld) -> void:
+	# Subtle painted direction chevrons on dark track asphalt between the white oval and
+	# center divider so CCW vs CW ruleset worlds are immediately distinguishable in 3D.
+	var dir_str := world.direction if world != null else "ccw"
+	var low_sign := -1.0 if dir_str == "cw" else 1.0
+	var high_sign := -low_sign
+	var specs: Array = [
+		[56.0, 17.8, low_sign],
+		[68.0, 17.8, low_sign],
+		[56.0, 30.2, high_sign],
+		[68.0, 30.2, high_sign],
+	]
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var y_top := ARENA_SURFACE_Y + 0.0006
+	var half_len := 1.45
+	var half_w := 1.40
+	var stroke := 0.52
+	for sp in specs:
+		var cx := float(sp[0])
+		var cy := float(sp[1])
+		var sgn := float(sp[2])
+		var tip_f := Vector2(cx + sgn * half_len, cy)
+		var tip_b := Vector2(cx + sgn * (half_len - stroke), cy)
+		var top_f := Vector2(cx - sgn * (half_len - stroke), cy + half_w)
+		var top_b := Vector2(cx - sgn * half_len, cy + half_w)
+		var bot_f := Vector2(cx - sgn * (half_len - stroke), cy - half_w)
+		var bot_b := Vector2(cx - sgn * half_len, cy - half_w)
+		for quad in [[tip_f, tip_b, top_b, top_f], [tip_f, bot_f, bot_b, tip_b]]:
+			var q0 := arena_in_to_world((quad[0] as Vector2).x, (quad[0] as Vector2).y, 0.0, y_top)
+			var q1 := arena_in_to_world((quad[1] as Vector2).x, (quad[1] as Vector2).y, 0.0, y_top)
+			var q2 := arena_in_to_world((quad[2] as Vector2).x, (quad[2] as Vector2).y, 0.0, y_top)
+			var q3 := arena_in_to_world((quad[3] as Vector2).x, (quad[3] as Vector2).y, 0.0, y_top)
+			_add_world_quad_up(st, q0, q1, q2, q3)
+
+	var mi := MeshInstance3D.new()
+	mi.name = "TrackDirectionChevrons"
+	mi.mesh = st.commit()
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.set_meta("track_direction", dir_str)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color.html("#7b8ea6")
+	mat.roughness = 0.78
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mi.material_override = mat
 	parent.add_child(mi)
 

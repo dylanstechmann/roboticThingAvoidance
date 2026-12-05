@@ -5,6 +5,7 @@ const LAYER_KEYS: Array[String] = [
 	"tof_rays",
 	"camera_cone",
 	"planned_path",
+	"driven_trail",
 	"clearance_gaps",
 	"colliders",
 ]
@@ -17,16 +18,23 @@ const COLOR_CAM_TAG_LOCK := Color(0.32, 1.0, 0.45, 0.98)
 const COLOR_CAM_FLAG_UP := Color(0.98, 0.88, 0.20, 0.98)
 const COLOR_CAM_FLAG_DOWN := Color(0.95, 0.58, 0.22, 0.85)
 const COLOR_PATH_LINE := Color(0.24, 0.72, 1.0, 0.95)
+const COLOR_DRIVEN_TRAIL := Color(0.20, 0.96, 0.70, 0.92)
+const COLOR_CONTACT_WALL := Color(1.0, 0.74, 0.16, 0.98)
+const COLOR_CONTACT_VEHICLE := Color(1.0, 0.28, 0.28, 0.98)
 const COLOR_LOOKAHEAD := Color(1.0, 0.90, 0.22, 1.0)
 const COLOR_CLEARANCE_WARN := Color(1.0, 0.26, 0.22, 0.98)
 const COLOR_COLLIDER_ROBOT := Color(0.20, 1.0, 0.62, 0.90)
 const COLOR_COLLIDER_ARENA := Color(0.96, 0.45, 0.88, 0.82)
 const COLOR_COLLIDER_ROOM := Color(0.42, 0.52, 0.65, 0.45)
 
+const MAX_TRAIL_POINTS: int = 600
+const MAX_CONTACT_PINS: int = 64
+
 var _flags: Dictionary = {
 	"tof_rays": true,
 	"camera_cone": true,
 	"planned_path": true,
+	"driven_trail": true,
 	"clearance_gaps": true,
 	"colliders": false,
 }
@@ -36,6 +44,10 @@ var _layers: Dictionary = {}
 var _meshes: Dictionary = {}
 var _collider_roots: Array[Node] = []
 var _layout_ref: ArenaLayoutModel = null
+var _trail_points: PackedVector2Array = PackedVector2Array()
+var _contact_pins: Array[Dictionary] = []
+var _prev_wall_contact: bool = false
+var _prev_veh_contact: bool = false
 
 
 func _init() -> void:
@@ -115,6 +127,55 @@ func set_layout_model(layout: ArenaLayoutModel) -> void:
 	_layout_ref = layout
 
 
+func clear_driven_trail() -> void:
+	_trail_points.clear()
+	_contact_pins.clear()
+	_prev_wall_contact = false
+	_prev_veh_contact = false
+	var im := get_layer_mesh("driven_trail")
+	if im != null:
+		im.clear_surfaces()
+
+
+func record_trail_sample(pose_in: Vector3, wall_contact: bool, vehicle_contact: bool, phase: String = "") -> void:
+	var pt := Vector2(pose_in.x, pose_in.y)
+	if not is_finite(pt.x) or not is_finite(pt.y):
+		return
+	if _trail_points.is_empty():
+		_trail_points.append(pt)
+	elif _trail_points[_trail_points.size() - 1].distance_to(pt) >= 1.0:
+		if _trail_points.size() >= MAX_TRAIL_POINTS:
+			_trail_points.remove_at(0)
+		_trail_points.append(pt)
+
+	var active_drive := phase in ["ENTER", "LAP", "TO_PIT", "EXIT_PIT"]
+	if active_drive:
+		if wall_contact and not _prev_wall_contact:
+			_append_contact_pin(pt, "wall")
+		if vehicle_contact and not _prev_veh_contact:
+			_append_contact_pin(pt, "vehicle")
+	_prev_wall_contact = wall_contact and active_drive
+	_prev_veh_contact = vehicle_contact and active_drive
+
+
+func _append_contact_pin(pt: Vector2, kind: String) -> void:
+	if not _contact_pins.is_empty():
+		var last: Dictionary = _contact_pins[_contact_pins.size() - 1]
+		if str(last.get("kind", "")) == kind and (last.get("pos", Vector2.ZERO) as Vector2).distance_to(pt) < 1.5:
+			return
+	if _contact_pins.size() >= MAX_CONTACT_PINS:
+		_contact_pins.remove_at(0)
+	_contact_pins.append({"pos": pt, "kind": kind})
+
+
+func get_trail_point_count() -> int:
+	return _trail_points.size()
+
+
+func get_contact_pin_count() -> int:
+	return _contact_pins.size()
+
+
 func update_overlays(
 	robot_state: Dictionary,
 	mission_out: Dictionary,
@@ -128,6 +189,7 @@ func update_overlays(
 	_update_tof_rays(robot_state, mission_out, surf_y, inv_self)
 	_update_camera_cone(robot_state, mission_out, world, surf_y, inv_self)
 	_update_planned_path(robot_state, mission_out, surf_y, inv_self)
+	_update_driven_trail(surf_y, inv_self)
 	_update_clearance_gaps(robot_state, warnings, world, surf_y, inv_self)
 	_update_colliders(robot_state, inv_self)
 
@@ -307,6 +369,36 @@ func _update_planned_path(
 	if robot_state.has("pose_in") or mission_out.has("pose_in"):
 		var r_w := inv_self * ArenaBuilder.arena_in_to_world(pose_in.x, pose_in.y, z_in + 0.4, surf_y)
 		_push_seg(segs, r_w, look_w, COLOR_LOOKAHEAD)
+
+	_commit_segments(im, segs)
+
+
+func _update_driven_trail(surf_y: float, inv_self: Transform3D) -> void:
+	var im := _prepare_layer("driven_trail")
+	if im == null:
+		return
+	if _trail_points.size() < 2 and _contact_pins.is_empty():
+		return
+
+	var segs: Array[Array] = []
+	var z_trail := 0.42
+	for i in range(_trail_points.size() - 1):
+		var a := _trail_points[i]
+		var b := _trail_points[i + 1]
+		var pa := inv_self * ArenaBuilder.arena_in_to_world(a.x, a.y, z_trail, surf_y)
+		var pb := inv_self * ArenaBuilder.arena_in_to_world(b.x, b.y, z_trail, surf_y)
+		_push_seg(segs, pa, pb, COLOR_DRIVEN_TRAIL)
+
+	for pin in _contact_pins:
+		var pos: Vector2 = pin.get("pos", Vector2.ZERO)
+		var is_veh := str(pin.get("kind", "wall")) == "vehicle"
+		var col := COLOR_CONTACT_VEHICLE if is_veh else COLOR_CONTACT_WALL
+		var h_in := 3.2 if is_veh else 2.6
+		var base_w := inv_self * ArenaBuilder.arena_in_to_world(pos.x, pos.y, 0.35, surf_y)
+		var top_w := inv_self * ArenaBuilder.arena_in_to_world(pos.x, pos.y, h_in, surf_y)
+		_push_seg(segs, base_w, top_w, col)
+		_add_cross_marker(segs, base_w, 0.028, col)
+		_add_cross_marker(segs, top_w, 0.022, col)
 
 	_commit_segments(im, segs)
 

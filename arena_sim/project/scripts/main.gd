@@ -173,7 +173,12 @@ var _manual_flag_override: int = -1 # -1 = auto, 0 = down, 1 = up
 var _manual_lift_target_m: float = RobotRig3D.FORK_CARRY_LIFT_M
 var _manual_gate_open: float = 0.0
 
+const MAX_RUN_HISTORY: int = 10
+
 var _last_mission_out: Dictionary = {}
+var _run_history: Array[Dictionary] = []
+var _run_history_seq: int = 0
+var _run_recorded_this_match: bool = false
 var _saved_body_velocities: Dictionary = {}
 var _hud_refresh_accum: float = 0.0
 var _hud_dirty: bool = false
@@ -422,7 +427,16 @@ func get_diagnostics() -> Dictionary:
 		"orphan_node_count": int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)),
 		"soft_contact_slot_ready": mujoco_bridge != null,
 		"soft_contact_state": get_soft_contact_state(),
+		"run_history": _run_history.duplicate(true),
+		"driven_trail_points": sensor_overlay.get_trail_point_count() if sensor_overlay != null else 0,
+		"contact_pin_count": sensor_overlay.get_contact_pin_count() if sensor_overlay != null else 0,
 	}
+
+
+func clear_run_history() -> Dictionary:
+	_run_history.clear()
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "run_history_count": 0}
 
 
 func apply_preset(preset_id: String) -> Dictionary:
@@ -947,6 +961,7 @@ func export_run_telemetry_json() -> String:
 		"robot_config_sha256": diag.get("robot_config_sha256", ""),
 		"custom_policy_meta": diag.get("custom_policy_meta", {}),
 		"clearance_warnings": diag.get("clearance_warnings", []),
+		"session_run_history": _run_history.duplicate(true),
 	}
 	return JSON.stringify(_to_json_safe(payload), "\t")
 
@@ -972,6 +987,10 @@ func step_headless_ticks(n: int) -> Dictionary:
 			for tk in teleop.keys():
 				step_state[tk] = teleop[tk]
 		_last_mission_out = _mission.step(step_state, FIXED_DT)
+		if sensor_overlay != null:
+			var sp_pose: Vector3 = _last_mission_out.get("pose_in", Vector3.ZERO)
+			sensor_overlay.record_trail_sample(sp_pose, false, false, str(_last_mission_out.get("phase", "")))
+		_maybe_record_run_history()
 
 	var final_pose: Vector3 = _last_mission_out.get("pose_in", robot_rig.get_pose_in())
 	var surf_y := arena_builder.get_arena_surface_y() if arena_builder != null else ArenaBuilder.ARENA_SURFACE_Y
@@ -1105,6 +1124,14 @@ func _step_live_physics_tick(dt: float) -> void:
 			state_dict[tk] = teleop[tk]
 
 	_last_mission_out = _mission.step(state_dict, dt)
+	if sensor_overlay != null:
+		sensor_overlay.record_trail_sample(
+			state_dict["pose_in"] as Vector3,
+			bool(state_dict["wall_contact"]),
+			bool(state_dict["vehicle_contact"]),
+			str(_last_mission_out.get("phase", ""))
+		)
+	_maybe_record_run_history()
 	robot_rig.apply_drive_command(
 		float(_last_mission_out.get("v_cmd", 0.0)),
 		float(_last_mission_out.get("w_cmd", 0.0)),
@@ -1129,9 +1156,12 @@ func _rebuild_simulation_state(
 		_sim_time_s = 0.0
 		_sim_ticks = 0
 		_sim_accum = 0.0
+		_run_recorded_this_match = false
 		_manual_flag_override = -1
 		_manual_lift_target_m = RobotRig3D.FORK_CARRY_LIFT_M if (_robot_cfg != null and _robot_cfg.has_pickup) else 0.0
 		_manual_gate_open = 0.0
+		if sensor_overlay != null:
+			sensor_overlay.clear_driven_trail()
 
 	var start_c := Vector2(19.479, 39.0)
 	if _world != null and _world.start_box_in.has("center_in"):
@@ -1352,7 +1382,61 @@ func _handle_hotkey(ke: InputEventKey) -> bool:
 	elif ke.keycode == KEY_R and not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed:
 		reset_match()
 		return true
+	elif ke.keycode == KEY_BRACKETLEFT and not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed:
+		var wid_p := _world.world_id if _world != null else "world-ccw-line-sq-adv-align"
+		var cur_sp := _world.seed if _world != null else 100
+		var prv_s := 119 if (cur_sp <= 100 or cur_sp > 119) else (cur_sp - 1)
+		set_world(wid_p, prv_s)
+		return true
+	elif ke.keycode == KEY_BRACKETRIGHT and not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed:
+		var wid_n := _world.world_id if _world != null else "world-ccw-line-sq-adv-align"
+		var cur_sn := _world.seed if _world != null else 100
+		var nxt_s := 100 if (cur_sn < 100 or cur_sn >= 119) else (cur_sn + 1)
+		set_world(wid_n, nxt_s)
+		return true
 	return false
+
+
+func _maybe_record_run_history() -> void:
+	if _run_recorded_this_match or _sim_ticks <= 0 or _mission == null:
+		return
+	var ph := str(_last_mission_out.get("phase", ""))
+	if not (ph in ["DONE", "STOPPED"]):
+		return
+	_run_recorded_this_match = true
+	_run_history_seq += 1
+	var sc: Dictionary = _last_mission_out.get("score_breakdown", {})
+	var wc_arr: Array = sc.get("wall_contacts", [0, 0, 0])
+	var vc_arr: Array = sc.get("vehicle_contacts", [0, 0, 0])
+	var w_laps := 0
+	var v_laps := 0
+	for c in wc_arr:
+		if int(c) > 0:
+			w_laps += 1
+	for c in vc_arr:
+		if int(c) > 0:
+			v_laps += 1
+	var rec := {
+		"run_num": _run_history_seq,
+		"world_id": _world.world_id if _world != null else "",
+		"obstacle_preset": _obstacle_preset,
+		"seed": _world.seed if _world != null else 100,
+		"controller_mode": _controller_mode,
+		"chassis_id": _robot_cfg.chassis_id if _robot_cfg != null else "square_10in",
+		"mechanism_id": _robot_cfg.mechanism_id if _robot_cfg != null else "fork_and_54mm_gate",
+		"phase": ph,
+		"stop_reason": str(_last_mission_out.get("stop_reason", "")),
+		"sim_time_s": snappedf(_sim_time_s, 0.1),
+		"laps": int(_last_mission_out.get("laps", 0)),
+		"total_pts": int(sc.get("total_pts", 0)),
+		"wall_contact_laps": w_laps,
+		"vehicle_contact_laps": v_laps,
+		"line_violations": int(sc.get("line_violations", 0)),
+		"stall_recoveries": int(_last_mission_out.get("stall_recoveries", 0)),
+	}
+	_run_history.append(rec)
+	if _run_history.size() > MAX_RUN_HISTORY:
+		_run_history.remove_at(0)
 
 
 func _handle_build_pointer_input(event: InputEvent) -> bool:

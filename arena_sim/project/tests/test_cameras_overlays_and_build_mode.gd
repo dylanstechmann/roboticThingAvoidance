@@ -265,9 +265,16 @@ func _test_sensor_overlay_3d_five_layers(t: TestHarness) -> void:
 		]),
 	}
 
+	overlay.record_trail_sample(Vector3(19.479, 39.0, 0.0), false, false, "ENTER")
+	overlay.record_trail_sample(Vector3(24.0, 39.0, 0.0), true, false, "ENTER")
+	overlay.record_trail_sample(Vector3(30.0, 39.0, 0.0), true, false, "ENTER")
+	overlay.record_trail_sample(Vector3(36.5, 24.0, -PI * 0.5), false, true, "LAP")
+	t.assert_eq(overlay.get_trail_point_count(), 4, "driven_trail records 4 spaced pose samples")
+	t.assert_eq(overlay.get_contact_pin_count(), 2, "driven_trail records 2 rising-edge contact pins (1 wall + 1 vehicle)")
+
 	overlay.update_overlays(robot_state, mission_out, warnings, world, arena.get_arena_surface_y())
 
-	for layer in ["tof_rays", "camera_cone", "planned_path", "clearance_gaps", "colliders"]:
+	for layer in ["tof_rays", "camera_cone", "planned_path", "driven_trail", "clearance_gaps", "colliders"]:
 		var mi := overlay.get_layer_node(layer)
 		t.assert_not_null(mi, "overlay layer '%s' node exists" % layer)
 		if mi != null:
@@ -276,6 +283,22 @@ func _test_sensor_overlay_3d_five_layers(t: TestHarness) -> void:
 			var vcount := overlay.get_layer_vertex_count(layer)
 			t.assert_gt(vcount, 0, "overlay layer '%s' rendered finite line vertices (%d)" % [layer, vcount])
 			_assert_mesh_vertices_finite(t, mi.mesh, layer)
+
+	overlay.clear_driven_trail()
+	t.assert_eq(overlay.get_trail_point_count(), 0, "clear_driven_trail resets trail samples")
+	t.assert_eq(overlay.get_contact_pin_count(), 0, "clear_driven_trail resets contact pins")
+
+	var chevrons := arena.find_child("TrackDirectionChevrons", true, false) as MeshInstance3D
+	t.assert_not_null(chevrons, "ArenaBuilder builds TrackDirectionChevrons floor markings")
+	if chevrons != null:
+		t.assert_eq(str(chevrons.get_meta("track_direction", "")), "ccw", "CCW world paints CCW direction chevrons")
+	var cw_world := RulesetWorld.build(catalog, "world-cw-line-sq-adv-align", "cad_1x1", 1.0, 100)
+	arena.rebuild_arena(cw_world, ArenaLayoutModel.from_world(cw_world), true, false)
+	var cw_chevrons := arena.find_child("TrackDirectionChevrons", true, false) as MeshInstance3D
+	t.assert_not_null(cw_chevrons, "CW world builds TrackDirectionChevrons floor markings")
+	if cw_chevrons != null:
+		t.assert_eq(str(cw_chevrons.get_meta("track_direction", "")), "cw", "CW world updates direction chevrons to cw")
+	arena.rebuild_arena(world, layout, true, false)
 
 	# Verify wall vs vehicle vs dropout color distinction on tof_rays
 	var tof_mesh := overlay.get_layer_mesh("tof_rays")

@@ -254,11 +254,51 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	main.set_build_mode(false)
 	main.step_headless_ticks(30)
 	t.assert_eq(int(main.get_diagnostics().get("sim_ticks", 0)), 30, "stepped 30 ticks before R reset hotkey")
+	t.assert_gt(int(main.get_diagnostics().get("driven_trail_points", 0)), 0, "step_headless_ticks records driven_trail points")
 	var r_ev := InputEventKey.new()
 	r_ev.keycode = KEY_R
 	r_ev.pressed = true
 	t.assert_true(bool(main._handle_hotkey(r_ev)), "KEY_R handled outside Build Mode")
 	t.assert_eq(int(main.get_diagnostics().get("sim_ticks", -1)), 0, "KEY_R outside Build Mode resets sim_ticks to 0")
+	t.assert_eq(int(main.get_diagnostics().get("driven_trail_points", -1)), 0, "reset_match clears driven_trail points")
+
+	# Wave 17 UX: [/] eval-seed hotkeys outside Build Mode, OverlayChk_driven_trail, and Session Run Ledger
+	main.set_world("world-ccw-line-sq-adv-align", 100)
+	var br_r := InputEventKey.new()
+	br_r.keycode = KEY_BRACKETRIGHT
+	br_r.pressed = true
+	t.assert_true(bool(main._handle_hotkey(br_r)), "KEY_BRACKETRIGHT handled outside Build Mode")
+	t.assert_eq(int(main.get_diagnostics().get("seed", -1)), 101, "KEY_BRACKETRIGHT steps eval seed 100 -> 101")
+	var br_l := InputEventKey.new()
+	br_l.keycode = KEY_BRACKETLEFT
+	br_l.pressed = true
+	t.assert_true(bool(main._handle_hotkey(br_l)), "KEY_BRACKETLEFT handled outside Build Mode")
+	t.assert_eq(int(main.get_diagnostics().get("seed", -1)), 100, "KEY_BRACKETLEFT steps eval seed 101 -> 100")
+
+	var chk_trail := hud.find_child("OverlayChk_driven_trail", true, false) as CheckBox
+	t.assert_not_null(chk_trail, "OverlayChk_driven_trail checkbox present in World & Run tab")
+	var lbl_hist := hud.find_child("RunHistoryLabel", true, false) as RichTextLabel
+	var clr_hist := hud.find_child("ClearLedgerBtn", true, false) as Button
+	t.assert_not_null(lbl_hist, "RunHistoryLabel present in Session Run Ledger card")
+	t.assert_not_null(clr_hist, "ClearLedgerBtn present in Session Run Ledger card")
+	if lbl_hist != null and clr_hist != null:
+		main._sim_ticks = 120
+		main._sim_time_s = 67.8
+		main._last_mission_out["phase"] = "DONE"
+		main._last_mission_out["laps"] = 3
+		main._last_mission_out["score_breakdown"] = {"total_pts": 390, "wall_contacts": [0, 0, 0], "vehicle_contacts": [0, 0, 0], "line_violations": 0}
+		main._maybe_record_run_history()
+		main._maybe_record_run_history()
+		var d_hist: Dictionary = main.get_diagnostics()
+		var hist_arr: Array = d_hist.get("run_history", [])
+		t.assert_eq(hist_arr.size(), 1, "Session Run Ledger records completed run exactly once per match")
+		hud.refresh_from_diagnostics(d_hist)
+		t.assert_contains(lbl_hist.text, "#1 | ccw-line-sq #100", "RunHistoryLabel renders logged run summary row")
+		t.assert_contains(lbl_hist.text, "390/390", "RunHistoryLabel renders logged score")
+		var telem_j: Variant = JSON.parse_string(main.export_run_telemetry_json())
+		t.assert_true(telem_j is Dictionary and (telem_j as Dictionary).has("session_run_history"), "telemetry export includes session_run_history")
+		clr_hist.pressed.emit()
+		t.assert_eq((main.get_diagnostics().get("run_history", []) as Array).size(), 0, "ClearLedgerBtn clears Session Run Ledger")
 
 	t.tree.root.remove_child(inst)
 	inst.free()

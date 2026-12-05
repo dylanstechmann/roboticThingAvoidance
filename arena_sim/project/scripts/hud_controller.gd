@@ -62,6 +62,7 @@ const OVERLAY_DEFS: Array[Dictionary] = [
 	{"id": "camera_cone", "label": "Camera Cone"},
 	{"id": "ekf_ghost", "label": "EKF Ghost"},
 	{"id": "planned_path", "label": "Planned Path"},
+	{"id": "driven_trail", "label": "Driven Trail"},
 	{"id": "clearance_gaps", "label": "Clearance Gaps"},
 	{"id": "sizing_box", "label": "10 in Sizing Box"},
 	{"id": "colliders", "label": "Jolt Colliders"},
@@ -208,6 +209,7 @@ var _tier_buttons: Dictionary = {}
 var _quality_buttons: Dictionary = {}
 var _lbl_score_breakdown: RichTextLabel = null
 var _lbl_ekf_errors: RichTextLabel = null
+var _lbl_run_history: RichTextLabel = null
 
 # Swap Parts Configurator controls
 var _chassis_opt: OptionButton = null
@@ -1141,6 +1143,13 @@ func _build_world_tab(parent: Control) -> void:
 	_lbl_ekf_errors = _make_rich_label("EkfErrorsLabel", 72.0)
 	score_card.add_child(_lbl_ekf_errors)
 
+	var hist_card := _make_section_card(page, "Session Run Ledger (A/B Compare)")
+	_lbl_run_history = _make_rich_label("RunHistoryLabel", 84.0)
+	hist_card.add_child(_lbl_run_history)
+	var clr_hist_btn := _make_chip_button("Clear Ledger", "ClearLedgerBtn", COL_BORDER, false)
+	clr_hist_btn.pressed.connect(func() -> void: _call_main("clear_run_history", []))
+	hist_card.add_child(clr_hist_btn)
+
 
 func _build_parts_tab(parent: Control) -> void:
 	var page := _make_drawer_page(parent, "parts")
@@ -1701,7 +1710,7 @@ func _build_bottom_strip() -> void:
 	_bottom_prov_lbl.clip_text = true
 	hb.add_child(_bottom_prov_lbl)
 
-	_bottom_keys_lbl = _make_label("1-4 Cam | WASD Drive/Walk | Q/E Lift | F Gate | B Build | R Reset | P Pause", COL_CYAN, 11)
+	_bottom_keys_lbl = _make_label("1-4 Cam | WASD Drive/Walk | Q/E Lift | F Gate | B Build | [/] Seed | R Reset | P Pause", COL_CYAN, 11)
 	hb.add_child(_bottom_keys_lbl)
 
 
@@ -2048,6 +2057,40 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 			int(ee.get("range_rejected", 0)),
 			int(ee.get("line_updates", 0)),
 		]
+
+	if _lbl_run_history != null:
+		var raw_hist: Variant = diag.get("run_history", [])
+		var hist: Array = (raw_hist as Array) if (raw_hist is Array) else []
+		if hist.is_empty():
+			_lbl_run_history.text = "Complete or stop a match to log runs here for side-by-side comparison across controllers, parts, and seeds."
+		else:
+			var rows: Array[String] = []
+			for i in range(hist.size() - 1, -1, -1):
+				var item: Variant = hist[i]
+				if not (item is Dictionary):
+					continue
+				var r: Dictionary = item as Dictionary
+				var swid := str(r.get("world_id", "")).trim_prefix("world-").replace("-adv-align", "").replace("-adv-", "-").replace("-align", "")
+				var cm := str(r.get("controller_mode", "classical")).replace("_policy", "").replace("rl_single_plush", "rl_cem")
+				var ch := str(r.get("chassis_id", "square_10in")).replace("_10in", "")
+				var ph := str(r.get("phase", "DONE"))
+				var sr := str(r.get("stop_reason", ""))
+				var status_s := "%s(%s)" % [ph, sr] if (ph == "STOPPED" and not sr.is_empty()) else ph
+				rows.append(
+					"#%d | %s #%d | %s · %s | %s %.1fs | %d/390 | W:%d V:%d" % [
+						int(r.get("run_num", i + 1)),
+						swid,
+						int(r.get("seed", 100)),
+						cm,
+						ch,
+						status_s,
+						float(r.get("sim_time_s", 0.0)),
+						int(r.get("total_pts", 0)),
+						int(r.get("wall_contact_laps", 0)),
+						int(r.get("vehicle_contact_laps", 0)),
+					]
+				)
+			_lbl_run_history.text = "\n".join(rows)
 
 
 func _refresh_parts_tab(diag: Dictionary) -> void:
