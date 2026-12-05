@@ -125,9 +125,9 @@ All runs below are **agent-run synthetic Jolt simulations** on reserved evaluati
 | `ccw-line-sq-adv-yaw` · `single_plush` · `classical` / `rl_single_plush_policy` | `100–104` (5 ea) | `5/5` / `5/5` (100%) | `5/5` / `5/5` (100%) | `312.0` / `304.0` | Random-yaw plush cars (`0` recoveries, `1/5` `390/390` each) |
 | `ccw-gate-sq-adv-align` · `single_plush` · `classical` | `100–104` (5) | `5/5` (100%) | `5/5` (100%) | `323.0/390` | Gate lap model (`0` recoveries, `1/5` `390/390`) |
 | `ccw-line-rd-adv-align` & `ccw-gate-rd-adv-align` · `single_plush` · `round_10in` | `100–104` (5 ea) | `5/5` / `5/5` (100%) | `5/5` / `5/5` (100%) | `330.0/390` | `10/10` zero-wall-contact (`wc=0`), `0` recoveries |
-| `ccw-line-sq-enf-align` *(placeholder)* · `single_plush` · `classical` | `100–109` (10) | `10/10` (100%) | `10/10` (100%) | `308.5/390` | `4/10` zero line violations (`20` total across 10 seeds, down from `35` → `23` → `20`); RL zero-shot `5/5` (`303.0`) |
+| `ccw-line-sq-enf-align` *(placeholder)* · `single_plush` · `classical` | `100–109` (10) | `10/10` (100%) | `10/10` (100%) | `309.5/390` | `4/10` zero line violations (`16` total across 10 seeds — geometric lower bound, down from `35` → `23` → `20` → `16`); RL zero-shot `5/5` (`303.0`) |
 | `ccw-line-sq-adv-small` *(placeholder)* · `world_default` · `classical` | `100–104` (5) | `5/5` (100%) | `5/5` (100%) | `280.0/390` | `8.0 × 4.0 in` toys |
-| `ccw-line-sq-adv-align` · `guide_4pack` (`8.55×8.2 in`) · `classical` | `100–119` (20) | `19/20` (95%) | `19/20` (95%) | `271.8/390` | Stress case (oversized 4-pack boxes); CW `5/5` DONE |
+| `ccw-line-sq-adv-align` · `guide_4pack` (`8.55×8.2 in`) · `classical` | `100–119` (20) | `20/20` (100%) | `20/20` (100%) | `284.8/390` | Stress case (oversized 4-pack boxes — up from `19/20`, `266.0`); CW `5/5` DONE (`280.0/390`) |
 
 ## Dual WebAssembly & Desktop Builds + Local Verification
 

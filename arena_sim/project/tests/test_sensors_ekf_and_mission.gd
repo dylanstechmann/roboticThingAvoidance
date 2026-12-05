@@ -1820,3 +1820,55 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 	})
 	var sp_fs_sensed := mc_sensed_w15._build_spans("low", forced_single, 44.0, 80.0, 10.0)
 	t.assert_near(float(sp_fs_sensed[0]["y"]), 18.25, 1e-4, "sensed_recovery preserves 0.25 in least-contact lane for uncertain ToF clusters")
+
+	# 13. Wave 18 regressions: enforced-lane hairpin-aligned straightaway entry/exit (zero illegal x=44..80 edge crossings),
+	#     repeat-stall yaw alternation + deeper reverse, and repeat-stall tight east-hairpin escape radius (5.5 in).
+	var w_enf_109 := RulesetWorld.build(catalog, "world-ccw-line-sq-enf-align", "cad_1x1", 1.0, 109, "single_plush")
+	var l_enf_109 := ArenaLayoutModel.from_world(w_enf_109)
+	var mc_enf_109 := MissionController.new()
+	mc_enf_109.reset(w_enf_109, cfg, l_enf_109, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	var enf_lap_r: MissionController.RoutePath = mc_enf_109._routes["LAP"]
+	var enf_entry_y := INF
+	for p in enf_lap_r.pts:
+		if absf(p.x - 44.0) < 0.35 and p.y < 24.0:
+			enf_entry_y = minf(enf_entry_y, p.y)
+	t.assert_lt(enf_entry_y, 10.5, "enforced seed=109 enters low straightaway already south of y=11.98 white band (y=%.2f)" % enf_entry_y)
+
+	var pinned_east_box := [{"id": "p_east", "kind": "plush_guide", "cx_in": 90.7, "cy_in": 11.9, "yaw_rad": 0.0, "length_in": 8.55, "width_in": 8.2}]
+	t.assert_near(
+		MissionController._choose_arc_radius(Vector2(80.0, 24.0), true, pinned_east_box, 10.0, false),
+		6.75,
+		1e-6,
+		"normal east hairpin keeps 6.75 in divider-safe radius when allow_tight_east=false"
+	)
+	t.assert_near(
+		MissionController._choose_arc_radius(Vector2(80.0, 24.0), true, pinned_east_box, 10.0, true),
+		5.5,
+		1e-6,
+		"repeat-stall east hairpin unlocks 5.5 in tight inner radius around east-wall-pinned 4-pack box"
+	)
+
+	var mc_rep := MissionController.new()
+	mc_rep.reset(w_single, cfg, l_single, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc_rep._phase = "LAP"
+	mc_rep._stall_spot = Vector2(80.0, 18.0)
+	mc_rep._stall_spot_count = 1
+	mc_rep._last_recovery_w_sign = 1.0
+	mc_rep._stall_anchor_pos = Vector2(80.0, 18.0)
+	mc_rep._stall_anchor_heading = 0.0
+	mc_rep._stall_anchor_t = 0.0
+	mc_rep._t = 5.0
+	mc_rep._update_stall_watchdog({"plush_obstacles_live": pinned_east_box}, Vector3(80.0, 18.0, 0.0), {"v_cmd": 0.5, "w_cmd": 0.0}, 0.01)
+	t.assert_eq(mc_rep._stall_spot_count, 2, "repeat stall at same spot increments _stall_spot_count to 2")
+	t.assert_near(mc_rep._recovery_v, -0.50, 1e-4, "repeat stall deepens reverse command to -0.50")
+	t.assert_lt(mc_rep._recovery_w, -0.5, "repeat stall alternates _recovery_w sign opposite to _last_recovery_w_sign")

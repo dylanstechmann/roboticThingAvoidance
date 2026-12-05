@@ -1110,7 +1110,8 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 	var r_east := R_TURN
 	var r_west := R_TURN
 	if contact_aware_lanes:
-		r_east = _choose_arc_radius(Vector2(80.0, 24.0), true, obs_list, robot_w)
+		var allow_tight_east := _stall_spot_count >= 2
+		r_east = _choose_arc_radius(Vector2(80.0, 24.0), true, obs_list, robot_w, allow_tight_east)
 		r_west = _choose_arc_radius(Vector2(44.0, 24.0), false, obs_list, robot_w)
 
 	var loop_pts := PackedVector2Array([GATE])
@@ -1140,8 +1141,19 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 		var high_spans := _build_spans("high", high_obs, 44.0, x_east, robot_w)
 		var low_spans := _build_spans("low", low_obs, x_east, 44.0, robot_w)
 		var straight_blend := 12.0 if controller_mode == "sensed_recovery" else 18.0
-		var high_pts := _profile_straight(44.0, x_east, 24.0 + r_west, high_spans, 24.0 + r_east_eff, straight_blend, 2.0, true)
-		var low_pts := _profile_straight(x_east, 44.0, 24.0 - r_east_eff, low_spans, 24.0 - r_west, straight_blend, 2.0, true)
+		var high_y_in := 24.0 + r_west
+		var high_y_out := 24.0 + r_east_eff
+		var low_y_in := 24.0 - r_east_eff
+		var low_y_out := 24.0 - r_west
+		if _world != null and _world.lane_rule == "enforced":
+			if not high_spans.is_empty():
+				high_y_in = float(high_spans[0]["y"])
+				high_y_out = float(high_spans[high_spans.size() - 1]["y"])
+			if not low_spans.is_empty():
+				low_y_in = float(low_spans[0]["y"])
+				low_y_out = float(low_spans[low_spans.size() - 1]["y"])
+		var high_pts := _profile_straight(44.0, x_east, high_y_in, high_spans, high_y_out, straight_blend, 2.0, true)
+		var low_pts := _profile_straight(x_east, 44.0, low_y_in, low_spans, low_y_out, straight_blend, 2.0, true)
 		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_west)
 		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_east_eff)
 		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_east_eff)
@@ -1163,8 +1175,19 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 		var low_spans := _build_spans("low", low_obs, 44.0, x_east, robot_w)
 		var high_spans := _build_spans("high", high_obs, x_east, 44.0, robot_w)
 		var straight_blend := 12.0 if controller_mode == "sensed_recovery" else 18.0
-		var low_pts := _profile_straight(44.0, x_east, 24.0 - r_west, low_spans, 24.0 - r_east_eff, straight_blend, 2.0, true)
-		var high_pts := _profile_straight(x_east, 44.0, 24.0 + r_east_eff, high_spans, 24.0 + r_west, straight_blend, 2.0, true)
+		var low_y_in := 24.0 - r_west
+		var low_y_out := 24.0 - r_east_eff
+		var high_y_in := 24.0 + r_east_eff
+		var high_y_out := 24.0 + r_west
+		if _world != null and _world.lane_rule == "enforced":
+			if not low_spans.is_empty():
+				low_y_in = float(low_spans[0]["y"])
+				low_y_out = float(low_spans[low_spans.size() - 1]["y"])
+			if not high_spans.is_empty():
+				high_y_in = float(high_spans[0]["y"])
+				high_y_out = float(high_spans[high_spans.size() - 1]["y"])
+		var low_pts := _profile_straight(44.0, x_east, low_y_in, low_spans, low_y_out, straight_blend, 2.0, true)
+		var high_pts := _profile_straight(x_east, 44.0, high_y_in, high_spans, high_y_out, straight_blend, 2.0, true)
 		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_west)
 		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_east_eff)
 		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_east_eff)
@@ -2059,9 +2082,9 @@ static func _quarter_ellipse_pts(center: Vector2, a0: float, a1: float, rx: floa
 	return out
 
 
-static func _choose_arc_radius(center: Vector2, east: bool, obs_list: Array, robot_w: float) -> float:
+static func _choose_arc_radius(center: Vector2, east: bool, obs_list: Array, robot_w: float, allow_tight_east: bool = false) -> float:
 	var candidates: Array[float] = [7.5, 8.75, 6.75]
-	if not east:
+	if (not east) or allow_tight_east:
 		candidates = [7.5, 8.75, 6.75, 5.5]
 	var h := 0.5 * robot_w + CORRIDOR_MARGIN_IN
 	var zone_intervals: Array[Vector2] = []
@@ -2856,8 +2879,12 @@ func _update_stall_watchdog(state: Dictionary, pose_in: Vector3, cmd: Dictionary
 				_recovery_w = -0.65 * _last_recovery_w_sign
 				_last_recovery_w_sign = -_last_recovery_w_sign
 		else:
-			_recovery_v = -0.35
-			if not nearest_obs.is_empty():
+			_recovery_v = -0.50 if _stall_spot_count >= 2 else -0.35
+			if _stall_spot_count >= 2:
+				# Repeat stall at the same spot: alternate reverse yaw sign instead of repeating
+				# the exact same reverse-and-re-wedge trajectory against a jammed plush box.
+				_recovery_w = -0.65 * _last_recovery_w_sign
+			elif not nearest_obs.is_empty():
 				var obs_c := Vector2(float(nearest_obs.get("cx_in", 0.0)), float(nearest_obs.get("cy_in", 0.0)))
 				var cross := hv.cross(obs_c - pos)
 				_recovery_w = -0.5 * signf(cross) if absf(cross) > 1e-9 else 0.5
