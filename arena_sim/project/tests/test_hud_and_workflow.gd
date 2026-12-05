@@ -308,6 +308,9 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 		t.assert_contains(lbl_hist.text, "390/390 [BEST]", "Session Run Ledger tags highest-scoring run [BEST]")
 		var telem_j: Variant = JSON.parse_string(main.export_run_telemetry_json())
 		t.assert_true(telem_j is Dictionary and (telem_j as Dictionary).has("session_run_history"), "telemetry export includes session_run_history")
+		t.assert_true(telem_j is Dictionary and (telem_j as Dictionary).has("soft_contact_state"), "telemetry export includes soft_contact_state")
+		var chk_smap := hud.find_child("OverlayChk_sensed_map", true, false) as CheckBox
+		t.assert_not_null(chk_smap, "OverlayChk_sensed_map present in World & Run Overlays")
 		clr_hist.pressed.emit()
 		t.assert_eq((main.get_diagnostics().get("run_history", []) as Array).size(), 0, "ClearLedgerBtn clears Session Run Ledger")
 
@@ -594,6 +597,19 @@ func _test_badges_bom_build_sync_paused_walk_and_js_bridge(t: TestHarness) -> vo
 		t.assert_contains(md_sheet, "Motor Gap", "build sheet includes 8 mm Motor Gap compliance gate")
 		t.assert_contains(md_sheet.to_lower(), "not a physically measured", "build sheet includes non-qualification notice")
 		chk0.button_pressed = false
+
+	# Wave 26: Soft Bench one-tap Nominal Test restores nominal commands and clears overload hazards
+	main.apply_preset("soft_contact_bench")
+	var sb_over := hud.find_child("SoftBenchOverloadBtn", true, false) as Button
+	var sb_nom := hud.find_child("SoftBenchNominalBtn", true, false) as Button
+	t.assert_not_null(sb_over, "SoftBenchOverloadBtn present")
+	t.assert_not_null(sb_nom, "SoftBenchNominalBtn present")
+	if sb_over != null and sb_nom != null:
+		sb_over.pressed.emit()
+		t.assert_true(bool((main.get_soft_contact_state() as Dictionary).get("hazard_triggered", false)), "SoftBenchOverloadBtn fires overload hazard")
+		sb_nom.pressed.emit()
+		t.assert_false(bool((main.get_soft_contact_state() as Dictionary).get("hazard_triggered", true)), "SoftBenchNominalBtn resets to nominal command with zero hazards")
+	main.apply_preset("run_match")
 
 	# Oversize chassis 11.0 in fails 10 in sizing box badge
 	main.apply_robot_patch({"chassis_id": "custom", "chassis_width_in": 11.0, "chassis_length_in": 10.0})

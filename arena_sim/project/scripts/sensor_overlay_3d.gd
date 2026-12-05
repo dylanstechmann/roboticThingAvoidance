@@ -6,6 +6,7 @@ const LAYER_KEYS: Array[String] = [
 	"camera_cone",
 	"planned_path",
 	"driven_trail",
+	"sensed_map",
 	"clearance_gaps",
 	"colliders",
 ]
@@ -19,6 +20,7 @@ const COLOR_CAM_FLAG_UP := Color(0.98, 0.88, 0.20, 0.98)
 const COLOR_CAM_FLAG_DOWN := Color(0.95, 0.58, 0.22, 0.85)
 const COLOR_PATH_LINE := Color(0.24, 0.72, 1.0, 0.95)
 const COLOR_DRIVEN_TRAIL := Color(0.20, 0.96, 0.70, 0.92)
+const COLOR_SENSED_MAP := Color(0.86, 0.34, 1.0, 0.94)
 const COLOR_CONTACT_WALL := Color(1.0, 0.74, 0.16, 0.98)
 const COLOR_CONTACT_VEHICLE := Color(1.0, 0.28, 0.28, 0.98)
 const COLOR_LOOKAHEAD := Color(1.0, 0.90, 0.22, 1.0)
@@ -35,6 +37,7 @@ var _flags: Dictionary = {
 	"camera_cone": true,
 	"planned_path": true,
 	"driven_trail": true,
+	"sensed_map": true,
 	"clearance_gaps": true,
 	"colliders": false,
 }
@@ -190,6 +193,7 @@ func update_overlays(
 	_update_camera_cone(robot_state, mission_out, world, surf_y, inv_self)
 	_update_planned_path(robot_state, mission_out, surf_y, inv_self)
 	_update_driven_trail(surf_y, inv_self)
+	_update_sensed_map(robot_state, mission_out, surf_y, inv_self)
 	_update_clearance_gaps(robot_state, warnings, world, surf_y, inv_self)
 	_update_colliders(robot_state, inv_self)
 
@@ -401,6 +405,49 @@ func _update_driven_trail(surf_y: float, inv_self: Transform3D) -> void:
 		_push_seg(segs, base_w, top_w, col)
 		_add_cross_marker(segs, base_w, 0.028, col)
 		_add_cross_marker(segs, top_w, 0.022, col)
+
+	_commit_segments(im, segs)
+
+
+func _update_sensed_map(
+	robot_state: Dictionary,
+	mission_out: Dictionary,
+	surf_y: float,
+	inv_self: Transform3D
+) -> void:
+	var im := _prepare_layer("sensed_map")
+	if im == null:
+		return
+	var ctrl_mode := str(robot_state.get("controller_mode", ""))
+	if not ctrl_mode.is_empty() and ctrl_mode != "sensed_recovery":
+		return
+	var raw_sv: Variant = mission_out.get("sensed_vehicles", [])
+	if not (raw_sv is Array) or (raw_sv as Array).is_empty():
+		return
+
+	var segs: Array[Array] = []
+	var z_lo := 0.55
+	var z_hi := 4.35
+	for item in (raw_sv as Array):
+		if not (item is Dictionary):
+			continue
+		var sv: Dictionary = item as Dictionary
+		var cx := float(sv.get("cx_in", sv.get("cx", 0.0)))
+		var cy := float(sv.get("cy_in", sv.get("cy", 0.0)))
+		var half_l := 0.5 * maxf(2.0, float(sv.get("length_in", 5.0)))
+		var half_w := 0.5 * maxf(2.0, float(sv.get("width_in", 4.2)))
+		var x0 := cx - half_l
+		var x1 := cx + half_l
+		var y0 := cy - half_w
+		var y1 := cy + half_w
+		_add_footprint_box(segs, x0, x1, y0, y1, z_lo, surf_y, inv_self, COLOR_SENSED_MAP)
+		_add_footprint_box(segs, x0, x1, y0, y1, z_hi, surf_y, inv_self, COLOR_SENSED_MAP)
+		for corner in [Vector2(x0, y0), Vector2(x1, y0), Vector2(x1, y1), Vector2(x0, y1)]:
+			var p_lo := inv_self * ArenaBuilder.arena_in_to_world(corner.x, corner.y, z_lo, surf_y)
+			var p_hi := inv_self * ArenaBuilder.arena_in_to_world(corner.x, corner.y, z_hi, surf_y)
+			_push_seg(segs, p_lo, p_hi, COLOR_SENSED_MAP)
+		var c_w := inv_self * ArenaBuilder.arena_in_to_world(cx, cy, z_hi + 0.35, surf_y)
+		_add_cross_marker(segs, c_w, 0.032, COLOR_SENSED_MAP)
 
 	_commit_segments(im, segs)
 

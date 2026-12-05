@@ -63,6 +63,7 @@ const OVERLAY_DEFS: Array[Dictionary] = [
 	{"id": "ekf_ghost", "label": "EKF Ghost"},
 	{"id": "planned_path", "label": "Planned Path"},
 	{"id": "driven_trail", "label": "Driven Trail"},
+	{"id": "sensed_map", "label": "Sensed Map"},
 	{"id": "clearance_gaps", "label": "Clearance Gaps"},
 	{"id": "sizing_box", "label": "10 in Sizing Box"},
 	{"id": "colliders", "label": "Jolt Colliders"},
@@ -270,6 +271,7 @@ var _soft_cmd_sliders: Dictionary = {}
 var _soft_cmd_spins: Dictionary = {}
 var _soft_chk_max_torque: CheckBox = null
 var _soft_step_btn: Button = null
+var _soft_nominal_btn: Button = null
 var _soft_overload_btn: Button = null
 var _soft_reset_btn: Button = null
 var _soft_hazard_banner: PanelContainer = null
@@ -1624,6 +1626,10 @@ func _build_soft_contact_tab(parent: Control) -> void:
 	_soft_step_btn.pressed.connect(_on_soft_step_pressed)
 	act_row.add_child(_soft_step_btn)
 
+	_soft_nominal_btn = _make_chip_button("Nominal Test", "SoftBenchNominalBtn", COL_CYAN, false)
+	_soft_nominal_btn.pressed.connect(_on_soft_nominal_pressed)
+	act_row.add_child(_soft_nominal_btn)
+
 	_soft_overload_btn = _make_chip_button("Overload Test", "SoftBenchOverloadBtn", COL_RED, false)
 	_soft_overload_btn.pressed.connect(_on_soft_overload_pressed)
 	act_row.add_child(_soft_overload_btn)
@@ -2176,9 +2182,11 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 			if park_ov > 0.005
 			else "+%d" % int(sc.get("final_parking_pts", 0))
 		)
+		var cm_disp := str(diag.get("controller_mode", "classical"))
+		var sensed_extra := (" | Sensed: %d" % int(diag.get("sensed_vehicle_count", 0))) if cm_disp == "sensed_recovery" else ""
 		_lbl_score_breakdown.text = (
 			"Total: %d / 390 pts (Box #%d) | Laps: %d/3 | Phase: %s (%s)\n"
-			+ "Mode: %s | Obstacles: %s\n"
+			+ "Mode: %s | Obstacles: %s%s\n"
 			+ "Start: %+d | Entry: +%d | Finish: +%d | Speed(<165s): +%d | Park: %s\n"
 			+ "%s | Flag: +%d\n"
 			+ "Wall Clean: +%d %s | Veh Clean: +%d %s | Line Viol: %d\n"
@@ -2189,8 +2197,9 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 			int(diag.get("laps", 0)),
 			str(diag.get("phase", "WAIT_START")),
 			str(diag.get("exchange_subphase", "none")),
-			str(diag.get("controller_mode", "classical")),
+			cm_disp,
 			str(diag.get("obstacle_preset", "single_plush")),
+			sensed_extra,
 			int(sc.get("green_start_pts", 0)),
 			int(sc.get("course_entry_pts", 0)),
 			int(sc.get("finish_3_laps_pts", 0)),
@@ -2646,6 +2655,25 @@ func _on_soft_step_pressed() -> void:
 		return
 	var cmd := _collect_soft_cmd_from_controls()
 	_main.call("step_soft_contact_bench", cmd, 200)
+
+
+func _on_soft_nominal_pressed() -> void:
+	if _main == null:
+		return
+	var cur_bench := "tire_acquisition_bench"
+	if _soft_bench_opt != null and _soft_bench_opt.selected >= 0 and _soft_bench_opt.selected < SOFT_BENCH_DEFS.size():
+		cur_bench = str(SOFT_BENCH_DEFS[_soft_bench_opt.selected]["id"])
+	var cmd := {}
+	match cur_bench:
+		"tire_acquisition_bench":
+			cmd = {"lift_force_n": 8.0, "gate_force_n": 4.0, "gate_stroke_mm": 54.0, "lateral_offset_mm": 0.0}
+		"plush_obstacle_contact_bench":
+			cmd = {"approach_speed_m_s": 0.25, "lateral_offset_mm": 15.0}
+		"drivetrain_traction_curb_bench":
+			cmd = {"approach_speed_m_s": 0.30, "surface_mu": 0.35, "curb_height_mm": 0.0, "max_torque_mode": false}
+	_apply_soft_cmd_to_controls(cmd)
+	if _main.has_method("step_soft_contact_bench"):
+		_main.call("step_soft_contact_bench", cmd, 200, true)
 
 
 func _on_soft_overload_pressed() -> void:

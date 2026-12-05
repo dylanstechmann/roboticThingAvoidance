@@ -288,6 +288,18 @@ func _test_sensor_overlay_3d_five_layers(t: TestHarness) -> void:
 	t.assert_eq(overlay.get_trail_point_count(), 0, "clear_driven_trail resets trail samples")
 	t.assert_eq(overlay.get_contact_pin_count(), 0, "clear_driven_trail resets contact pins")
 
+	# Wave 26: Online perceived VehicleMap 3D wireframe overlay (sensed_map) renders in sensed_recovery and stays clean in classical
+	var sm_state := robot_state.duplicate(true)
+	sm_state["controller_mode"] = "sensed_recovery"
+	var sm_mission := mission_out.duplicate(true)
+	sm_mission["sensed_vehicles"] = [{"id": "vmap_0", "cx_in": 62.0, "cy_in": 13.0, "length_in": 5.0, "width_in": 4.2, "hits": 6}]
+	overlay.update_overlays(sm_state, sm_mission, warnings, world, arena.get_arena_surface_y())
+	t.assert_gt(overlay.get_layer_vertex_count("sensed_map"), 0, "sensed_map renders 3D wireframe vertices for discovered VehicleMap clusters in sensed_recovery")
+	_assert_mesh_vertices_finite(t, overlay.get_layer_mesh("sensed_map"), "sensed_map")
+	sm_state["controller_mode"] = "classical"
+	overlay.update_overlays(sm_state, sm_mission, warnings, world, arena.get_arena_surface_y())
+	t.assert_eq(overlay.get_layer_vertex_count("sensed_map"), 0, "sensed_map stays visually uncluttered in classical mode")
+
 	# Onboard FPV camera hides robot's own camera_cone frustum wireframe without mutating overlay flags
 	var onboard_state := robot_state.duplicate(true)
 	onboard_state["camera_mode"] = "onboard"

@@ -435,6 +435,7 @@ func get_diagnostics() -> Dictionary:
 		"run_history": _run_history.duplicate(true),
 		"driven_trail_points": sensor_overlay.get_trail_point_count() if sensor_overlay != null else 0,
 		"contact_pin_count": sensor_overlay.get_contact_pin_count() if sensor_overlay != null else 0,
+		"sensed_vehicle_count": (_last_mission_out.get("sensed_vehicles", []) as Array).size() if (_last_mission_out.get("sensed_vehicles", []) is Array) else 0,
 	}
 
 
@@ -966,6 +967,7 @@ func export_run_telemetry_json() -> String:
 		"robot_config_sha256": diag.get("robot_config_sha256", ""),
 		"custom_policy_meta": diag.get("custom_policy_meta", {}),
 		"clearance_warnings": diag.get("clearance_warnings", []),
+		"soft_contact_state": diag.get("soft_contact_state", {}),
 		"session_run_history": _run_history.duplicate(true),
 	}
 	return JSON.stringify(_to_json_safe(payload), "\t")
@@ -1279,6 +1281,7 @@ func _update_overlays() -> void:
 	snap["sensor_height_in"] = _robot_cfg.sensor_height_in if _robot_cfg != null else 4.5
 	snap["has_camera"] = _robot_cfg.has_camera if _robot_cfg != null else true
 	snap["camera_mode"] = camera_rig.get_mode() if camera_rig != null else "orbit"
+	snap["controller_mode"] = _controller_mode
 	snap["layout"] = _layout
 	var warnings := build_mode.get_clearance_warnings() if build_mode != null else []
 	var surf_y := arena_builder.get_arena_surface_y() if arena_builder != null else ArenaBuilder.ARENA_SURFACE_Y
