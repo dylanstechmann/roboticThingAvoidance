@@ -117,6 +117,9 @@ class BenchmarkSuiteTests(unittest.TestCase):
         noise_audit = bs.build_preset_suites("noise_audit")
         self.assertEqual(len(noise_audit), 4)
         self.assertEqual([s.noise_profile for s in noise_audit], ["nominal", "bench_conservative", "harsh_floor", "bench_conservative"])
+        compact_audit = bs.build_preset_suites("compact_audit")
+        self.assertEqual(len(compact_audit), 7)
+        self.assertTrue(all(s.chassis_id == "round_8_5in" and s.track_mm == 202.0 for s in compact_audit))
         with self.assertRaises(ValueError):
             bs.build_preset_suites("nonexistent")
 

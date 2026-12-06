@@ -402,7 +402,18 @@ def build_preset_suites(preset_name: str, trace_contacts: bool = False) -> list[
             SuiteSpec("r85_cls_harsh", "world-ccw-line-sq-adv-align", "single_plush", s10, "classical", chassis_id="round_8_5in", mechanism_id="compliant_roller_scoop", track_mm=202.0, noise_profile="harsh_floor", trace_contacts=trace_contacts),
             SuiteSpec("sensed_bench", "world-ccw-line-sq-adv-align", "single_plush", s10, "sensed_recovery", chassis_id="round_8_5in", mechanism_id="compliant_roller_scoop", track_mm=202.0, noise_profile="bench_conservative", trace_contacts=trace_contacts),
         ]
-    raise ValueError(f"Unknown preset {preset_name!r}; expected one of: quick, core, all8, showcase, noise_audit")
+    if clean == "compact_audit":
+        s10 = tuple(range(100, 110))
+        return [
+            SuiteSpec("r85_cw_cls", "world-cw-line-sq-adv-align", "single_plush", s10, "classical", chassis_id="round_8_5in", mechanism_id="compliant_roller_scoop", track_mm=202.0, trace_contacts=trace_contacts),
+            SuiteSpec("r85_cw_rl", "world-cw-line-sq-adv-align", "single_plush", s10, "rl_compact_8_5_policy", chassis_id="round_8_5in", mechanism_id="compliant_roller_scoop", track_mm=202.0, trace_contacts=trace_contacts),
+            SuiteSpec("r85_cw_sensed", "world-cw-line-sq-adv-align", "single_plush", s10, "sensed_recovery", chassis_id="round_8_5in", mechanism_id="compliant_roller_scoop", track_mm=202.0, trace_contacts=trace_contacts),
+            SuiteSpec("r85_yaw_cls", "world-ccw-line-sq-adv-yaw", "single_plush", s10, "classical", chassis_id="round_8_5in", mechanism_id="compliant_roller_scoop", track_mm=202.0, trace_contacts=trace_contacts),
+            SuiteSpec("r85_yaw_rl", "world-ccw-line-sq-adv-yaw", "single_plush", s10, "rl_compact_8_5_policy", chassis_id="round_8_5in", mechanism_id="compliant_roller_scoop", track_mm=202.0, trace_contacts=trace_contacts),
+            SuiteSpec("r85_enf_cls", "world-ccw-line-sq-enf-align", "single_plush", s10, "classical", chassis_id="round_8_5in", mechanism_id="compliant_roller_scoop", track_mm=202.0, trace_contacts=trace_contacts),
+            SuiteSpec("r85_4pack_cls", "world-ccw-line-sq-adv-align", "guide_4pack", s10, "classical", chassis_id="round_8_5in", mechanism_id="compliant_roller_scoop", track_mm=202.0, trace_contacts=trace_contacts),
+        ]
+    raise ValueError(f"Unknown preset {preset_name!r}; expected one of: quick, core, all8, showcase, noise_audit, compact_audit")
 
 
 def resolve_godot_bin(explicit: str = "") -> str:
@@ -693,7 +704,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Parallel headless 120 Hz Jolt benchmark runner & CRN comparator for arena_sim."
     )
-    p.add_argument("--preset", choices=["quick", "core", "all8", "showcase", "noise_audit"], default="", help="Named multi-suite preset")
+    p.add_argument("--preset", choices=["quick", "core", "all8", "showcase", "noise_audit", "compact_audit"], default="", help="Named multi-suite preset")
     p.add_argument("--label", default="", help="Custom suite label (when not using --preset)")
     p.add_argument("--world", default="world-ccw-line-sq-adv-align", help="Ruleset world ID")
     p.add_argument("--obstacle-preset", default="single_plush", choices=["single_plush", "guide_4pack", "world_default"])
