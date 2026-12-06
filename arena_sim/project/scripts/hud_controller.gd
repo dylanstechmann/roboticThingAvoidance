@@ -293,6 +293,16 @@ var _lbl_motor_gap: Label = null
 var _btn_auto_fix_motor_gap: Button = null
 var _quick_profile_buttons: Dictionary = {}
 var _lbl_parts_envelope: RichTextLabel = null
+var _btn_bench_cal_toggle: Button = null
+var _bench_cal_panel: VBoxContainer = null
+var _spin_bench_wheel_dia: SpinBox = null
+var _spin_bench_track: SpinBox = null
+var _spin_bench_motor_rpm: SpinBox = null
+var _spin_bench_bus_v: SpinBox = null
+var _spin_bench_mu: SpinBox = null
+var _spin_bench_mass: SpinBox = null
+var _bench_cal_dirty: bool = false
+var _last_bench_rc_sha: String = ""
 
 # Assembly & BOM controls
 var _exploded_slider: HSlider = null
@@ -367,7 +377,10 @@ var _btn_replay_play: Button = null
 var _btn_replay_speed: Button = null
 var _btn_replay_prev_contact: Button = null
 var _btn_replay_next_contact: Button = null
+var _btn_replay_prev_event: Button = null
+var _btn_replay_next_event: Button = null
 var _lbl_replay_info: Label = null
+var _replay_timeline_bar: ReplayTimelineBar = null
 var _replay_slider: HSlider = null
 var _btn_replay_exit: Button = null
 
@@ -1786,6 +1799,70 @@ func _build_parts_tab(parent: Control) -> void:
 	exp_btn.pressed.connect(_on_export_robot_config_pressed)
 	env_card.add_child(exp_btn)
 
+	# Wave 65: Collapsible Interactive Workbench Calibration Editor (E02/E03 caliper & bench overrides)
+	var cal_card := _make_section_card(page, "Workbench Calibration Overrides (E02/E03)")
+	_btn_bench_cal_toggle = _make_chip_button("Show Bench Fit Editor", "BenchCalToggleBtn", COL_AMBER, false)
+	_btn_bench_cal_toggle.tooltip_text = "Expand interactive E02/E03 caliper & floor trial overrides (wheel OD, track, RPM, bus V, mu, chassis mass)"
+	_btn_bench_cal_toggle.pressed.connect(func() -> void:
+		if _bench_cal_panel != null:
+			_bench_cal_panel.visible = not _bench_cal_panel.visible
+			_btn_bench_cal_toggle.text = "Hide Bench Fit Editor" if _bench_cal_panel.visible else "Show Bench Fit Editor"
+			_style_chip_button(_btn_bench_cal_toggle, COL_AMBER, _bench_cal_panel.visible)
+	)
+	cal_card.add_child(_btn_bench_cal_toggle)
+
+	_bench_cal_panel = VBoxContainer.new()
+	_bench_cal_panel.name = "BenchCalPanel"
+	_bench_cal_panel.visible = false
+	_bench_cal_panel.add_theme_constant_override("separation", 6)
+	cal_card.add_child(_bench_cal_panel)
+
+	var cal_note := _make_label(
+		"UNMEASURED / USER BENCH OVERRIDE — enter caliper & E02/E03 trial numbers; never overwrites repo files.",
+		COL_MUTED,
+		10
+	)
+	cal_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	cal_note.custom_minimum_size = Vector2(40.0, 0.0)
+	cal_note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_bench_cal_panel.add_child(cal_note)
+
+	var cal_grid := GridContainer.new()
+	cal_grid.columns = 2
+	cal_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cal_grid.add_theme_constant_override("h_separation", 6)
+	cal_grid.add_theme_constant_override("v_separation", 4)
+	_bench_cal_panel.add_child(cal_grid)
+
+	_spin_bench_wheel_dia = _add_grid_spin(cal_grid, "Wheel OD (mm)", 30.0, 120.0, 0.2, 80.0, "BenchWheelDiaSpin")
+	_spin_bench_track = _add_grid_spin(cal_grid, "Track (mm)", 120.0, 240.0, 0.5, 190.0, "BenchTrackSpin")
+	_spin_bench_motor_rpm = _add_grid_spin(cal_grid, "Motor RPM", 30.0, 600.0, 1.0, 150.0, "BenchMotorRpmSpin")
+	_spin_bench_bus_v = _add_grid_spin(cal_grid, "Bus Volts (V)", 6.0, 18.0, 0.1, 12.0, "BenchBusVoltSpin")
+	_spin_bench_mu = _add_grid_spin(cal_grid, "Surface mu", 0.10, 1.20, 0.02, 0.35, "BenchMuSpin")
+	_spin_bench_mass = _add_grid_spin(cal_grid, "Chassis (kg)", 0.20, 3.00, 0.02, 0.45, "BenchMassSpin")
+	for bsp in [_spin_bench_wheel_dia, _spin_bench_track, _spin_bench_motor_rpm, _spin_bench_bus_v, _spin_bench_mu, _spin_bench_mass]:
+		(bsp as SpinBox).value_changed.connect(func(_v: float) -> void:
+			if not _syncing_ui:
+				_bench_cal_dirty = true
+		)
+
+	var cal_btn_row := HFlowContainer.new()
+	cal_btn_row.add_theme_constant_override("h_separation", 6)
+	cal_btn_row.add_theme_constant_override("v_separation", 4)
+	_bench_cal_panel.add_child(cal_btn_row)
+
+	var apply_cal_btn := _make_chip_button("Apply Bench Fit", "ApplyBenchFitBtn", COL_EMERALD, true)
+	apply_cal_btn.pressed.connect(_on_apply_bench_fit_pressed)
+	cal_btn_row.add_child(apply_cal_btn)
+
+	var exp_cal_btn := _make_chip_button("Export caliper-bench/1", "ExportBenchJsonBtn", COL_CYAN, false)
+	exp_cal_btn.pressed.connect(_on_export_caliper_bench_pressed)
+	cal_btn_row.add_child(exp_cal_btn)
+
+	var rst_cal_btn := _make_chip_button("Reset Nominal", "ResetBenchNominalBtn", COL_AMBER, false)
+	rst_cal_btn.pressed.connect(_on_reset_bench_nominal_pressed)
+	cal_btn_row.add_child(rst_cal_btn)
+
 
 func _build_assembly_tab(parent: Control) -> void:
 	var page := _make_drawer_page(parent, "assembly")
@@ -1907,6 +1984,16 @@ func _build_assembly_tab(parent: Control) -> void:
 	exp_stl_btn.tooltip_text = "Download watertight closed 2-manifold binary STL of the active parametric deck directly from the browser (synthetic/unmeasured — verify with calipers before printing)"
 	exp_stl_btn.pressed.connect(_on_export_deck_stl_pressed)
 	asm_exp_row.add_child(exp_stl_btn)
+
+	var exp_riser_stl_btn := _make_chip_button("Export Caster Riser (.stl)", "ExportCasterRiserStlBtn", COL_EMERALD, false)
+	exp_riser_stl_btn.tooltip_text = "Download watertight shaft-down rear ball-caster riser binary STL (exact caster_riser_mm spacer — synthetic/unmeasured)"
+	exp_riser_stl_btn.pressed.connect(_on_export_caster_riser_stl_pressed)
+	asm_exp_row.add_child(exp_riser_stl_btn)
+
+	var exp_scoop_stl_btn := _make_chip_button("Export Scoop Bracket (.stl)", "ExportScoopBracketStlBtn", COL_EMERALD, false)
+	exp_scoop_stl_btn.tooltip_text = "Download watertight 5.0 mm front recessed-intake scoop mount bracket binary STL (synthetic/unmeasured)"
+	exp_scoop_stl_btn.pressed.connect(_on_export_scoop_bracket_stl_pressed)
+	asm_exp_row.add_child(exp_scoop_stl_btn)
 
 	var imp_cal_open_btn := _make_chip_button("Import Caliper / Bench JSON", "OpenBenchImportBtn", COL_AMBER, false)
 	imp_cal_open_btn.tooltip_text = "Open Save & RL tab with a caliper-bench/1 template (also accepts tools/bench/fit_motor.py motor-calibration/v1)"
@@ -2268,6 +2355,11 @@ func _build_save_rl_tab(parent: Control) -> void:
 	exp_mlog_btn.pressed.connect(_on_export_mission_log_pressed)
 	btn_row.add_child(exp_mlog_btn)
 
+	var imp_mlog_btn := _make_chip_button("Import Mission Log (.jsonl)", "ImportMissionLogBtn", COL_CYAN, false)
+	imp_mlog_btn.tooltip_text = "Reconstruct and scrub a canonical schemas/mission-log-v1.json JSONL run in 3D via EKF replay"
+	imp_mlog_btn.pressed.connect(_on_import_mission_log_pressed)
+	btn_row.add_child(imp_mlog_btn)
+
 	_lbl_custom_policy_meta = _make_label("Custom RL: none loaded", COL_MUTED, 11)
 	_lbl_custom_policy_meta.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_lbl_custom_policy_meta.custom_minimum_size = Vector2(40.0, 0.0)
@@ -2362,9 +2454,9 @@ func _build_replay_bar() -> void:
 	_replay_bar.anchor_right = 0.5
 	_replay_bar.anchor_top = 1.0
 	_replay_bar.anchor_bottom = 1.0
-	_replay_bar.offset_left = -360.0
-	_replay_bar.offset_right = 360.0
-	_replay_bar.offset_top = -108.0
+	_replay_bar.offset_left = -380.0
+	_replay_bar.offset_right = 380.0
+	_replay_bar.offset_top = -142.0
 	_replay_bar.offset_bottom = -40.0
 	_replay_bar.visible = false
 	_replay_bar.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -2410,6 +2502,16 @@ func _build_replay_bar() -> void:
 	_btn_replay_next_contact.pressed.connect(func() -> void: _call_main("jump_replay_contact", [1]))
 	row.add_child(_btn_replay_next_contact)
 
+	_btn_replay_prev_event = _make_chip_button("< Event", "ReplayPrevEventBtn", COL_CYAN, false)
+	_btn_replay_prev_event.tooltip_text = "Jump to previous lap, exchange, park, or contact event"
+	_btn_replay_prev_event.pressed.connect(func() -> void: _call_main("jump_replay_event", [-1]))
+	row.add_child(_btn_replay_prev_event)
+
+	_btn_replay_next_event = _make_chip_button("Event >", "ReplayNextEventBtn", COL_CYAN, false)
+	_btn_replay_next_event.tooltip_text = "Jump to next lap, exchange, park, or contact event"
+	_btn_replay_next_event.pressed.connect(func() -> void: _call_main("jump_replay_event", [1]))
+	row.add_child(_btn_replay_next_event)
+
 	_lbl_replay_info = _make_label("REPLAY 0.0s / 0.0s | WAIT_START | L0 | 0/390", COL_TEXT, 12)
 	_lbl_replay_info.name = "ReplayInfoLabel"
 	_lbl_replay_info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2426,6 +2528,13 @@ func _build_replay_bar() -> void:
 	_btn_replay_exit.tooltip_text = "Exit replay and restore exact live physics state (Esc)"
 	_btn_replay_exit.pressed.connect(func() -> void: _call_main("set_replay_active", [false]))
 	row.add_child(_btn_replay_exit)
+
+	_replay_timeline_bar = ReplayTimelineBar.new()
+	_replay_timeline_bar.scrub_requested.connect(func(idx: int) -> void:
+		if not _syncing_ui:
+			_call_main("scrub_replay_index", [idx])
+	)
+	vb.add_child(_replay_timeline_bar)
 
 	_replay_slider = HSlider.new()
 	_replay_slider.name = "ReplayTimelineSlider"
@@ -2656,10 +2765,18 @@ func _refresh_replay_bar(diag: Dictionary) -> void:
 			_btn_replay_speed.text = "%.1fx" % rep_sp
 		else:
 			_btn_replay_speed.text = "%dx" % int(roundf(rep_sp))
+	var rmarkers: Array = diag.get("replay_markers", []) as Array
+	var rspans: Array = diag.get("replay_phase_spans", []) as Array
 	if _btn_replay_prev_contact != null:
 		_btn_replay_prev_contact.disabled = (c_cnt <= 0)
 	if _btn_replay_next_contact != null:
 		_btn_replay_next_contact.disabled = (c_cnt <= 0)
+	if _btn_replay_prev_event != null:
+		_btn_replay_prev_event.disabled = rmarkers.is_empty()
+	if _btn_replay_next_event != null:
+		_btn_replay_next_event.disabled = rmarkers.is_empty()
+	if _replay_timeline_bar != null:
+		_replay_timeline_bar.set_timeline_data(fcnt, rep_idx, rmarkers, rspans)
 	if _replay_slider != null:
 		_replay_slider.max_value = float(maxi(1, fcnt - 1))
 		_replay_slider.set_value_no_signal(float(clampi(rep_idx, 0, fcnt - 1)))
@@ -3530,6 +3647,17 @@ func _refresh_parts_tab(diag: Dictionary) -> void:
 			"YES" if bool(rc.get("has_pickup", true)) else "NO",
 		]
 
+	var rc_sha_now := str(diag.get("robot_config_sha256", ""))
+	if _spin_bench_wheel_dia != null and (not _bench_cal_dirty or rc_sha_now != _last_bench_rc_sha):
+		_last_bench_rc_sha = rc_sha_now
+		_bench_cal_dirty = false
+		_spin_bench_wheel_dia.set_value_no_signal(float(rc.get("wheel_diameter_mm", 80.0)))
+		_spin_bench_track.set_value_no_signal(float(rc.get("track_mm", 190.0)))
+		_spin_bench_motor_rpm.set_value_no_signal(float(rc.get("motor_no_load_rpm", 150.0)))
+		_spin_bench_bus_v.set_value_no_signal(float(rc.get("source_voltage_v", 12.0)))
+		_spin_bench_mu.set_value_no_signal(float(rc.get("surface_mu", 0.35)))
+		_spin_bench_mass.set_value_no_signal(float(rc.get("chassis_mass_kg", 0.45)))
+
 
 func _refresh_assembly_tab(diag: Dictionary) -> void:
 	var exp_f := float(diag.get("exploded_factor", 0.0))
@@ -4302,6 +4430,34 @@ func _on_export_deck_stl_pressed() -> void:
 	show_toast("Exported watertight %s (%d tris, %d B) — synthetic/unmeasured template." % [fname, tri_n, stl_bytes.size()], false)
 
 
+func _on_export_caster_riser_stl_pressed() -> void:
+	if _main == null or not _main.has_method("export_caster_riser_stl_bytes"):
+		return
+	var stl_bytes: PackedByteArray = _main.call("export_caster_riser_stl_bytes")
+	if stl_bytes.size() < 84:
+		show_toast("Failed to build rear caster riser binary STL.", true)
+		return
+	_trigger_binary_download("rear_caster_riser.stl", stl_bytes, "model/stl")
+	var tri_n := (stl_bytes.size() - 84) / 50
+	show_toast("Exported watertight rear_caster_riser.stl (%d tris, %d B) — synthetic/unmeasured." % [tri_n, stl_bytes.size()], false)
+
+
+func _on_export_scoop_bracket_stl_pressed() -> void:
+	if _main == null or not _main.has_method("export_scoop_bracket_stl_bytes"):
+		return
+	var stl_bytes: PackedByteArray = _main.call("export_scoop_bracket_stl_bytes")
+	if stl_bytes.size() < 84:
+		show_toast("Failed to build scoop mount bracket binary STL.", true)
+		return
+	_trigger_binary_download("scoop_mount_bracket.stl", stl_bytes, "model/stl")
+	var tri_n := (stl_bytes.size() - 84) / 50
+	show_toast("Exported watertight scoop_mount_bracket.stl (%d tris, %d B) — synthetic/unmeasured." % [tri_n, stl_bytes.size()], false)
+
+
+func get_replay_timeline_bar() -> ReplayTimelineBar:
+	return _replay_timeline_bar
+
+
 func _on_export_mission_log_pressed() -> void:
 	if _main == null or not _main.has_method("export_mission_log_jsonl"):
 		return
@@ -4311,6 +4467,66 @@ func _on_export_mission_log_pressed() -> void:
 	_trigger_download_or_clipboard("arena-sim-mission-log-v1.jsonl", jsonl)
 	var line_cnt := maxi(0, jsonl.split("\n", false).size() - 1)
 	show_toast("Exported schemas/mission-log-v1.json JSONL (%d records — compatible with tools/replay-log.py)." % line_cnt, false)
+
+
+func _on_import_mission_log_pressed() -> void:
+	if _main == null or not _main.has_method("import_mission_log_jsonl"):
+		return
+	var raw_txt := _json_text_edit.text if _json_text_edit != null else ""
+	var res: Variant = _main.call("import_mission_log_jsonl", raw_txt)
+	if res is Dictionary and not bool((res as Dictionary).get("ok", false)):
+		show_toast("Mission log import failed: %s" % str((res as Dictionary).get("error", "invalid JSONL")), true)
+
+
+func _on_apply_bench_fit_pressed() -> void:
+	if _spin_bench_wheel_dia == null:
+		return
+	var patch := {
+		"wheel_diameter_mm": snappedf(_spin_bench_wheel_dia.value, 0.1),
+		"track_mm": snappedf(_spin_bench_track.value, 0.1),
+		"motor_no_load_rpm": snappedf(_spin_bench_motor_rpm.value, 0.1),
+		"source_voltage_v": snappedf(_spin_bench_bus_v.value, 0.05),
+		"surface_mu": snappedf(_spin_bench_mu.value, 0.01),
+		"chassis_mass_kg": snappedf(_spin_bench_mass.value, 0.005),
+	}
+	_bench_cal_dirty = false
+	if _main == null or not _main.has_method("apply_robot_patch"):
+		return
+	var res: Variant = _main.call("apply_robot_patch", patch)
+	if res is Dictionary and bool((res as Dictionary).get("ok", false)):
+		show_toast("Applied E02/E03 bench overrides (wheel=%.1fmm, track=%.1fmm, mu=%.2f)." % [
+			float(patch["wheel_diameter_mm"]), float(patch["track_mm"]), float(patch["surface_mu"])
+		], false)
+	elif res is Dictionary:
+		show_toast("Bench override rejected: %s" % str((res as Dictionary).get("error", "invalid")), true)
+
+
+func _on_export_caliper_bench_pressed() -> void:
+	if _main == null or not _main.has_method("export_caliper_bench_json"):
+		return
+	var txt := str(_main.call("export_caliper_bench_json"))
+	if _json_text_edit != null:
+		_json_text_edit.text = txt
+	_trigger_download_or_clipboard("arena-sim-caliper-bench-v1.json", txt)
+	show_toast("Exported caliper-bench/1 JSON (%d bytes) — user bench override." % txt.length(), false)
+
+
+func _on_reset_bench_nominal_pressed() -> void:
+	var rc: Dictionary = _last_diag.get("robot_config", {})
+	var ch_id := str(rc.get("chassis_id", "square_10in"))
+	var m_id := str(rc.get("motor_id", "pololu_4754_70to1"))
+	var w_id := str(rc.get("wheel_id", "pololu_80mm"))
+	if m_id == "custom":
+		m_id = "pololu_4754_70to1"
+	_bench_cal_dirty = false
+	_call_main("apply_robot_patch", [{
+		"chassis_id": ch_id,
+		"motor_id": m_id,
+		"wheel_id": w_id,
+		"surface_mu": 0.35,
+		"source_voltage_v": 12.0,
+	}])
+	show_toast("Restored active preset to nominal catalog specs.", false)
 
 
 func _infer_mime_type(filename: String) -> String:

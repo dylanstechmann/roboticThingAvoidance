@@ -1812,7 +1812,84 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass 3: Wave 60 mission-log-v1 JSONL schema check failed: ${JSON.stringify({ mlogHdr, mlogRec0 })}`
     );
 
-    // Restore clean baseline defaults after Waves 47-60 checks
+    // Wave 63-65: ReplayTimelineBar + mission-log-v1 3D EKF import, 3-part browser STL pack & caliper-bench/1 export
+    const w63 = await page.evaluate(() => {
+      const synthMlog = [
+        JSON.stringify({ v: 1, log: 'mission', sensing: 'full', start_pose: [20.0, 39.0, 0.0] }),
+        JSON.stringify({ v: 1, seq: 0, t_s: 0.0, enc: [0, 0], gyro: 0.0, white: [false, false, false, false, false, false, false, false], changes: [], tof: [null, null, null, null], obs: {} }),
+        JSON.stringify({ v: 1, seq: 1, t_s: 0.05, enc: [14, 14], gyro: 0.0, white: [false, false, false, false, false, false, false, false], changes: [], tof: [null, null, null, null], obs: { flag_up: true } }),
+        JSON.stringify({ v: 1, seq: 2, t_s: 0.1, enc: [16, 16], gyro: 0.0, white: [false, false, false, false, false, false, false, false], changes: [], tof: [null, null, null, null], obs: { checker_crossing: true } }),
+        JSON.stringify({ v: 1, seq: 3, t_s: 0.15, enc: [16, 16], gyro: 0.0, white: [false, false, false, false, false, false, false, false], changes: [], tof: [null, null, null, null], obs: { checker_crossing: true } }),
+        JSON.stringify({ v: 1, seq: 4, t_s: 0.2, enc: [16, 16], gyro: 0.0, white: [false, false, false, false, false, false, false, false], changes: [], tof: [null, null, null, null], obs: { checker_crossing: true } }),
+        JSON.stringify({ v: 1, seq: 5, t_s: 0.25, enc: [12, 12], gyro: 0.0, white: [false, false, false, false, false, false, false, false], changes: [], tof: [null, null, null, null], obs: { at_pit_box: true } }),
+        JSON.stringify({ v: 1, seq: 6, t_s: 0.3, enc: [0, 0], gyro: 0.0, white: [false, false, false, false, false, false, false, false], changes: [], tof: [null, null, null, null], obs: { exchange_done: true } }),
+        JSON.stringify({ v: 1, seq: 7, t_s: 0.35, enc: [14, 14], gyro: 0.0, white: [false, false, false, false, false, false, false, false], changes: [], tof: [null, null, null, null], obs: { checker_crossing: true } }),
+        JSON.stringify({ v: 1, seq: 8, t_s: 0.4, enc: [14, 14], gyro: 0.0, white: [false, false, false, false, false, false, false, false], changes: [], tof: [null, null, null, null], obs: { checker_crossing: true } }),
+        JSON.stringify({ v: 1, seq: 9, t_s: 0.45, enc: [8, 8], gyro: 0.0, white: [false, false, false, false, false, false, false, false], changes: [], tof: [null, null, null, null], obs: { in_assigned_box: true } }),
+      ].join('\n') + '\n';
+      window.__ARENA_SIM__.setActiveDrawer('');
+      const impRes = window.__ARENA_SIM__.importMissionLogJsonl(synthMlog);
+      const jmpRes = window.__ARENA_SIM__.jumpReplayEvent(1);
+      const repDiag = window.__ARENA_SIM__.getState() || {};
+      return { impRes, jmpRes, repDiag };
+    });
+    assert(
+      w63.impRes &&
+        w63.impRes.ok === true &&
+        w63.impRes.source_schema === 'mission-log-v1' &&
+        w63.impRes.final_phase === 'DONE' &&
+        Number(w63.impRes.laps || 0) === 3 &&
+        w63.jmpRes &&
+        w63.jmpRes.ok === true &&
+        Number(w63.jmpRes.replay_index || 0) > 0 &&
+        w63.repDiag.replay_active === true &&
+        Array.isArray(w63.repDiag.replay_markers) &&
+        w63.repDiag.replay_markers.length >= 5,
+      `Pass 3: Wave 63 mission-log-v1 3D EKF replay import / ReplayTimelineBar failed: ${JSON.stringify({
+        impRes: w63.impRes,
+        jmpRes: w63.jmpRes,
+        replayActive: w63.repDiag.replay_active,
+        markers: (w63.repDiag.replay_markers || []).length,
+      })}`
+    );
+    await waitFrames(page, 300);
+    const replayTimelineShot = await captureAndVerify(page, opts.shotsDir, '09-replay-timeline.png');
+    assert(!replayTimelineShot.buf.equals(rlInspectorShot.buf), 'Pass 3: Wave 63 replay timeline shot must differ from RL inspector shot');
+
+    const w64to65 = await page.evaluate(() => {
+      window.__ARENA_SIM__.setReplayActive(false);
+      const riserB64 = String(window.__ARENA_SIM__.exportCasterRiserStlBase64() || '');
+      const scoopB64 = String(window.__ARENA_SIM__.exportScoopBracketStlBase64() || '');
+      const benchExp = String(window.__ARENA_SIM__.exportCaliperBenchJson() || '');
+      const benchImp = window.__ARENA_SIM__.importCaliperBenchJson(benchExp);
+      return { riserB64, scoopB64, benchExp, benchImp };
+    });
+    const w63to65 = { ...w63, ...w64to65 };
+
+    const riserBuf = Buffer.from(w63to65.riserB64, 'base64');
+    const scoopBuf = Buffer.from(w63to65.scoopB64, 'base64');
+    const riserTris = riserBuf.length >= 84 ? riserBuf.readUInt32LE(80) : 0;
+    const scoopTris = scoopBuf.length >= 84 ? scoopBuf.readUInt32LE(80) : 0;
+    assert(
+      riserTris >= 150 &&
+        riserBuf.length === 84 + 50 * riserTris &&
+        riserBuf.subarray(0, 80).toString('ascii').includes('SYNTHETIC/UNMEASURED') &&
+        scoopTris >= 200 &&
+        scoopBuf.length === 84 + 50 * scoopTris &&
+        scoopBuf.subarray(0, 80).toString('ascii').includes('SYNTHETIC/UNMEASURED'),
+      `Pass 3: Wave 64 3-part browser STL check failed (riserTris=${riserTris}, scoopTris=${scoopTris})`
+    );
+    const benchParsed65 = JSON.parse(w63to65.benchExp);
+    assert(
+      benchParsed65.schema === 'caliper-bench/1' &&
+        benchParsed65.robot &&
+        benchParsed65.obstacle &&
+        w63to65.benchImp &&
+        w63to65.benchImp.ok === true,
+      `Pass 3: Wave 65 caliper-bench/1 export/re-import round-trip failed: ${JSON.stringify(w63to65.benchImp)}`
+    );
+
+    // Restore clean baseline defaults after Waves 47-65 checks
     await page.evaluate(() => {
       window.__ARENA_SIM__.setActiveDrawer('');
       window.__ARENA_SIM__.setPipFpvEnabled(false);
@@ -1925,6 +2002,7 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         mujocoSoftContact: mujocoShot.stats,
         compactPitWall: compactPitShot.stats,
         rlInspector: rlInspectorShot.stats,
+        replayTimeline: replayTimelineShot.stats,
       },
       waves47to55: {
         compactChassis: w47to50Setup.stC.robot_config.chassis_id,
@@ -1946,6 +2024,14 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         stlTriCount,
         stlBytes: stlBuf.length,
         missionLogLines: mlogLines.length,
+      },
+      waves63to65: {
+        missionLogImportPhase: w63to65.impRes.final_phase,
+        missionLogImportLaps: w63to65.impRes.laps,
+        replayMarkerCount: w63to65.repDiag.replay_markers.length,
+        riserStlTris: riserTris,
+        scoopBracketStlTris: scoopTris,
+        caliperBenchRoundTripOk: Boolean(w63to65.benchImp && w63to65.benchImp.ok),
       },
       errors: guards.counts(),
     };

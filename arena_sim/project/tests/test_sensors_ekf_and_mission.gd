@@ -2010,3 +2010,52 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 	var tf_spans := mc_tf._build_spans("low", tight_yaw_obs, 44.0, 80.0, 8.5)
 	t.assert_eq(tf_spans.size(), 1, "Wave 57: tight rotated obstacle produces 1 valid span")
 	t.assert_lt(float(tf_spans[0]["y"]), 19.12, "Wave 57: compact round tight fallback keeps >= 0.13 in off rigid divider y=23.5 (got %.2f)" % float(tf_spans[0]["y"]))
+
+	# 17. Wave 62: VehicleMap split-cluster merge, noise-outlier extent trim & zero-oracle S-curve lead
+	var vm_w62 := SensorSuite.VehicleMap.new(2, 4.25, 5.0, 4.2, SensorSuite.CENTRE_Y_IN, true)
+	# Opposite-corner hits on a single 5.0 x 4.2 in obstacle centered at (53.5, 31.6) start > 4.25 in apart
+	vm_w62.add([
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(68.0, 30.0), "world_xy": Vector2(56.0, 29.5)},
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(68.0, 30.0), "world_xy": Vector2(56.0, 30.8)},
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(40.0, 34.0), "world_xy": Vector2(51.0, 33.7)},
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(40.0, 34.0), "world_xy": Vector2(51.0, 32.4)},
+	], Vector3(68.0, 30.0, PI))
+	var w62_vehs := vm_w62.vehicles()
+	t.assert_eq(w62_vehs.size(), 1, "Wave 62: overlapping split clusters on one 5.0x4.2 car merge into 1 cluster")
+	t.assert_near(float(w62_vehs[0]["cx_in"]), 53.5, 0.35, "Wave 62: merged cluster center x stays at 53.5")
+	t.assert_near(float(w62_vehs[0]["cy_in"]), 31.6, 0.35, "Wave 62: merged cluster center y stays at 31.6")
+	# Distinct cars >= 8 in apart stay separate
+	vm_w62.add([
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(55.0, 38.0), "world_xy": Vector2(64.4, 38.9)},
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(55.0, 38.0), "world_xy": Vector2(64.4, 39.5)},
+	], Vector3(55.0, 38.0, 0.0))
+	t.assert_eq(vm_w62.vehicles().size(), 2, "Wave 62: distinct obstacles >= 8 in apart remain separate clusters")
+	# Noisy -3sigma outlier inflating raw span_x > guide + 0.30 is trimmed cleanly
+	var vm_noisy := SensorSuite.VehicleMap.new(2, 4.25, 5.0, 4.2, SensorSuite.CENTRE_Y_IN, true)
+	var noisy_hits: Array = []
+	for k_n in range(18):
+		noisy_hits.append({"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(50.0, 5.2), "world_xy": Vector2(64.4 + 0.25 * float(k_n % 5), 4.0 + 0.5 * float(k_n % 5))})
+	noisy_hits.append({"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(50.0, 5.2), "world_xy": Vector2(69.4, 5.2)})
+	noisy_hits.append({"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(50.0, 5.2), "world_xy": Vector2(62.2, 5.2)}) # extreme -2.2 in noise outlier
+	vm_noisy.add(noisy_hits, Vector3(50.0, 5.2, 0.0))
+	var nv := vm_noisy.vehicles()
+	t.assert_eq(nv.size(), 1, "Wave 62: noisy cluster produces 1 obstacle")
+	t.assert_gt(float(nv[0]["cx_in"]), 66.3, "Wave 62: 5%% outlier trim prevents -2.2 in ToF spike from dragging est_x west (got %.2f)" % float(nv[0]["cx_in"]))
+	# Zero-oracle compact S-curve lead shifts midpoint slightly earlier vs classical (lead=0)
+	var sc_spans := [
+		{"x_near": 48.0, "x_far": 62.0, "y": 17.2},
+		{"x_near": 61.8, "x_far": 75.8, "y": 7.1},
+	]
+	var pts_cls := MissionController._profile_straight(44.0, 80.0, 16.5, sc_spans, 16.5, 18.0, 2.0, true, true, 0.0)
+	var pts_snd := MissionController._profile_straight(44.0, 80.0, 16.5, sc_spans, 16.5, 12.0, 2.0, true, true, 0.14)
+	var y_cls_mid := 0.0
+	var y_snd_mid := 0.0
+	for p in pts_cls:
+		if absf(p.x - 61.9) < 0.25:
+			y_cls_mid = p.y
+			break
+	for p in pts_snd:
+		if absf(p.x - 61.9) < 0.25:
+			y_snd_mid = p.y
+			break
+	t.assert_lt(y_snd_mid, y_cls_mid - 0.15, "Wave 62: sensed S-curve lead=0.14 shifts dive slightly earlier (snd=%.2f < cls=%.2f)" % [y_snd_mid, y_cls_mid])

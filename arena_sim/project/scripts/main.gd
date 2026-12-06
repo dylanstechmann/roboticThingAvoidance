@@ -167,12 +167,17 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     importReplayJson: function(text) { return this._call("importReplayJson", [String(text || "")]); },
     setHardwareNoiseProfile: function(profileId) { return this._call("setHardwareNoiseProfile", [profileId]); },
     importCaliperBenchJson: function(text) { return this._call("importCaliperBenchJson", [text]); },
+    exportCaliperBenchJson: function() { return this._call("exportCaliperBenchJson", []); },
     exportPico2ConfigPy: function() { return this._call("exportPico2ConfigPy", []); },
     exportFirmwareParamsJson: function() { return this._call("exportFirmwareParamsJson", []); },
     exportDeckDrillSvg: function() { return this._call("exportDeckDrillSvg", []); },
     exportPico2WiringSvg: function() { return this._call("exportPico2WiringSvg", []); },
     exportDeckStlBase64: function() { return this._call("exportDeckStlBase64", []); },
+    exportCasterRiserStlBase64: function() { return this._call("exportCasterRiserStlBase64", []); },
+    exportScoopBracketStlBase64: function() { return this._call("exportScoopBracketStlBase64", []); },
     exportMissionLogJsonl: function() { return this._call("exportMissionLogJsonl", []); },
+    importMissionLogJsonl: function(jsonlText) { return this._call("importMissionLogJsonl", [jsonlText === undefined ? "" : String(jsonlText)]); },
+    jumpReplayEvent: function(dir) { return this._call("jumpReplayEvent", [dir === undefined ? 1 : Number(dir)]); },
     startBatchSweep: function(seeds, noiseProfile, label) { return this._call("startBatchSweep", [seeds === undefined ? null : seeds, noiseProfile === undefined ? "" : String(noiseProfile), label === undefined ? "" : String(label)]); },
     cancelBatchSweep: function() { return this._call("cancelBatchSweep", []); },
     getBatchSweepState: function() { return this._call("getBatchSweepState", []); },
@@ -583,6 +588,8 @@ func get_diagnostics() -> Dictionary:
 		"replay_index": _replay_index,
 		"replay_speed": _replay_speed,
 		"replay_summary": _replay.get_summary() if _replay != null else {},
+		"replay_markers": _replay.get_timeline_markers() if (_replay_active and _replay != null) else [],
+		"replay_phase_spans": _replay.get_phase_spans() if (_replay_active and _replay != null) else [],
 		"replay_frame": _summarize_replay_frame(_replay.get_frame(_replay_index)) if (_replay_active and _replay != null and _replay.get_frame_count() > 0) else {},
 		"hardware_noise_profile": _hardware_noise_profile,
 		"hardware_noise_realized": _hardware_noise_realized.duplicate(true),
@@ -1594,6 +1601,19 @@ func jump_replay_contact(direction: int = 1) -> Dictionary:
 	return scrub_replay_index(target_idx)
 
 
+func jump_replay_event(direction: int = 1) -> Dictionary:
+	if _replay == null or _replay.get_frame_count() <= 0:
+		return {"ok": false, "error": "No recorded replay frames available yet"}
+	var cur_idx := _replay_index if _replay_active else (-1 if direction >= 0 else _replay.get_frame_count())
+	var target_idx := _replay.find_adjacent_event_frame(cur_idx, direction)
+	if target_idx < 0:
+		if hud != null:
+			hud.show_toast("No milestone or contact events recorded in this run.", false)
+		return {"ok": false, "error": "No timeline events recorded", "marker_count": 0}
+	_replay_playing = false
+	return scrub_replay_index(target_idx)
+
+
 func set_replay_playing(playing: bool) -> Dictionary:
 	if playing:
 		if not _replay_active:
@@ -1661,6 +1681,16 @@ func import_caliper_bench_json(text: String) -> Dictionary:
 	return out
 
 
+func export_caliper_bench_json() -> String:
+	var obs_sz := Vector2(5.0, 4.2)
+	if _layout != null:
+		var obs_list := _layout.get_plush_obstacles()
+		if not obs_list.is_empty():
+			var o0: Dictionary = obs_list[0]
+			obs_sz = Vector2(float(o0.get("length_in", 5.0)), float(o0.get("width_in", 4.2)))
+	return HardwareBridge.format_caliper_bench_json(_robot_cfg, obs_sz)
+
+
 func export_pico2_config_py() -> String:
 	var cat_sha := _catalog.get_catalog_sha256() if _catalog != null else ""
 	return HardwareBridge.format_pico2_config_py(_robot_cfg, _hardware_noise_profile, cat_sha)
@@ -1688,10 +1718,49 @@ func export_deck_stl_base64() -> String:
 	return HardwareBridge.build_deck_stl_base64(_robot_cfg)
 
 
+func export_caster_riser_stl_bytes() -> PackedByteArray:
+	return HardwareBridge.build_caster_riser_stl_bytes(_robot_cfg)
+
+
+func export_caster_riser_stl_base64() -> String:
+	return HardwareBridge.build_caster_riser_stl_base64(_robot_cfg)
+
+
+func export_scoop_bracket_stl_bytes() -> PackedByteArray:
+	return HardwareBridge.build_scoop_bracket_stl_bytes(_robot_cfg)
+
+
+func export_scoop_bracket_stl_base64() -> String:
+	return HardwareBridge.build_scoop_bracket_stl_base64(_robot_cfg)
+
+
 func export_mission_log_jsonl() -> String:
 	if _mission == null:
 		return ""
 	return _mission.export_mission_log_jsonl()
+
+
+func import_mission_log_jsonl(jsonl_text: String) -> Dictionary:
+	if _replay == null:
+		return {"ok": false, "error": "Replay recorder unavailable"}
+	var res := _replay.import_mission_log_jsonl(jsonl_text, _robot_cfg, _world)
+	if not bool(res.get("ok", false)):
+		return res
+	var act_res := set_replay_active(true)
+	if bool(act_res.get("ok", false)):
+		scrub_replay_index(0)
+	_refresh_overlays_and_hud(true)
+	if hud != null:
+		var sm: Dictionary = res.get("summary", {}) as Dictionary
+		hud.show_toast(
+			"Loaded mission-log-v1 (%d frames, %.1fs, %s) — EKF-reconstructed 3D replay." % [
+				int(sm.get("frame_count", 0)),
+				float(sm.get("duration_s", 0.0)),
+				str(res.get("final_phase", "WAIT_START")),
+			],
+			false
+		)
+	return res
 
 
 func _capture_replay_live_snapshot() -> void:
@@ -3442,6 +3511,7 @@ func _build_js_bridge_state() -> Dictionary:
 		"replayIndex": int(d.get("replay_index", 0)),
 		"replaySpeed": float(d.get("replay_speed", 1.0)),
 		"replaySummary": d.get("replay_summary", {}),
+		"replayMarkers": d.get("replay_markers", []),
 		"hardwareNoiseProfile": str(d.get("hardware_noise_profile", "nominal")),
 		"hardwareNoiseRealized": d.get("hardware_noise_realized", {}),
 		"robotState": d.get("robot_state", {}),
@@ -3645,6 +3715,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = set_hardware_noise_profile(_arg_str(args, 0, "nominal"))
 		"importCaliperBenchJson":
 			result = import_caliper_bench_json(_arg_str(args, 0, ""))
+		"exportCaliperBenchJson":
+			result = export_caliper_bench_json()
 		"exportPico2ConfigPy":
 			result = export_pico2_config_py()
 		"exportFirmwareParamsJson":
@@ -3655,8 +3727,16 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_pico2_wiring_svg()
 		"exportDeckStlBase64":
 			result = export_deck_stl_base64()
+		"exportCasterRiserStlBase64":
+			result = export_caster_riser_stl_base64()
+		"exportScoopBracketStlBase64":
+			result = export_scoop_bracket_stl_base64()
 		"exportMissionLogJsonl":
 			result = export_mission_log_jsonl()
+		"importMissionLogJsonl":
+			result = import_mission_log_jsonl(_arg_str(args, 0, ""))
+		"jumpReplayEvent":
+			result = jump_replay_event(_arg_int(args, 0, 1))
 		"startBatchSweep":
 			result = start_batch_sweep(
 				args[0] if args.size() > 0 else null,
