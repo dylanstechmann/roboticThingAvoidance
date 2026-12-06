@@ -1724,6 +1724,24 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 	t.assert_gt(act_l.y, 0.2, "bundled rl_single_plush_policy steers left (+w) for left waypoint")
 	t.assert_lt(act_r.y, -0.2, "bundled rl_single_plush_policy steers right (-w) for right waypoint")
 
+	# Wave 47: bundled rl_compact_8_5_policy loads 38 finite ego-symmetric weights and steers symmetrically
+	t.assert_true("rl_compact_8_5_policy" in MissionController.VALID_MODES, "Wave 47: rl_compact_8_5_policy registered in VALID_MODES")
+	var mc_c85_rl := MissionController.new()
+	mc_c85_rl.reset(w_single, cfg, l_single, {
+		"controller_mode": "rl_compact_8_5_policy",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	var c85_w := mc_c85_rl._active_policy_weights()
+	t.assert_eq(c85_w.size(), MissionController.POLICY_WEIGHT_COUNT, "Wave 47: bundled rl_compact_8_5_policy loads 38 weights")
+	var c85_act_l := MissionController._eval_linear_policy(c85_w, obs_left)
+	var c85_act_r := MissionController._eval_linear_policy(c85_w, obs_right)
+	t.assert_gt(c85_act_l.x, 0.1, "Wave 47: rl_compact_8_5_policy commands forward throttle for ahead waypoint")
+	t.assert_near(c85_act_l.x, c85_act_r.x, 1e-4, "Wave 47: ego-symmetric rl_compact_8_5_policy throttle is mirror-symmetric")
+	t.assert_gt(c85_act_l.y, 0.2, "Wave 47: rl_compact_8_5_policy steers left (+w) for left waypoint")
+	t.assert_near(c85_act_l.y, -c85_act_r.y, 1e-4, "Wave 47: ego-symmetric rl_compact_8_5_policy steering is odd mirror-symmetric")
+
 	# EXIT_PIT rail-clear latch prevents reversing again after clearing x >= 15.0
 	mc_sp_rl._phase = "EXIT_PIT"
 	mc_sp_rl._set_route_for_phase("EXIT_PIT")

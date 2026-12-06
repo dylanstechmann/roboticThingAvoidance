@@ -93,7 +93,7 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_false(bool(bad_preset.get("ok", true)), "unknown preset returns ok == false")
 
 	# 2. Review Focus #3: Step 60 ticks in each autonomous mode, then swap parts mid-run
-	for auto_mode in ["classical", "sensed_recovery", "rl_single_plush_policy", "rl_v2_policy", "rl_v3_primary_policy"]:
+	for auto_mode in ["classical", "sensed_recovery", "rl_single_plush_policy", "rl_compact_8_5_policy", "rl_v2_policy", "rl_v3_primary_policy"]:
 		main.set_world("world-ccw-line-sq-adv-align", 100)
 		var ctrl_res: Dictionary = main.set_controller(auto_mode)
 		t.assert_true(bool(ctrl_res.get("ok", false)), "set_controller('%s') succeeds" % auto_mode)
@@ -724,9 +724,12 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_not_null(demo_85_btn, "Wave 43: DemoBtn_compact_8_5_round present in World & Run")
 	var d85_res: Dictionary = main.apply_demo_scenario("compact_8_5_round")
 	t.assert_true(bool(d85_res.get("ok", false)), "Wave 43: compact_8_5_round demo scenario loads cleanly")
-	var d85_rc: Dictionary = main.get_diagnostics().get("robot_config", {})
+	var d85_diag: Dictionary = main.get_diagnostics()
+	var d85_rc: Dictionary = d85_diag.get("robot_config", {})
 	t.assert_eq(str(d85_rc.get("chassis_id", "")), "round_8_5in", "Wave 43: compact_8_5_round sets round_8_5in chassis")
+	t.assert_eq(str(d85_diag.get("controller_mode", "")), "rl_compact_8_5_policy", "Wave 47: compact_8_5_round activates dedicated rl_compact_8_5_policy")
 	t.assert_contains(main.build_share_query(), "profile=compact_round_8_5", "Wave 43: share query encodes profile=compact_round_8_5")
+	t.assert_contains(main.build_share_query(), "ctrl=rl_compact_8_5_policy", "Wave 47: share query encodes ctrl=rl_compact_8_5_policy")
 
 	# Wave 44: PiP Onboard FPV SubViewport hygiene, 20 Hz MatchReplay recording/scrubbing/contact-jumping & live restore
 	var pip_vp := hud.get_pip_fpv_viewport()
@@ -823,6 +826,80 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_contains(pico_py, "HALF_TRACK_M = 0.1010", "Wave 45: Pico 2 export matches 0.1010 m mule half-track")
 	var fw_json_s: String = str(main.invoke_bridge_method("exportFirmwareParamsJson", []))
 	t.assert_contains(fw_json_s, "\"arena-sim/firmware-params/1\"", "Wave 45: firmware params export uses arena-sim/firmware-params/1 schema")
+
+	# Wave 48: Pit-Wall 4-channel Telemetry Sparklines & Non-Blocking Browser Batch Sweep Lab
+	var chart: TelemetryChartPanel = hud.get_telemetry_chart()
+	t.assert_not_null(chart, "Wave 48: HudController mounts TelemetryChartPanel in World & Run")
+	if chart != null:
+		chart.clear_samples()
+		for si in range(160):
+			chart.push_sample(float(si) * 0.1, 10.0 + sin(float(si) * 0.2) * 4.0, 11.8 - float(si) * 0.005, 0.12, 0.25)
+		t.assert_eq(chart.get_sample_count(), TelemetryChartPanel.MAX_SAMPLES, "Wave 48: TelemetryChartPanel caps rolling window at 150 samples (15 s @ 10 Hz)")
+		var latest_c: Dictionary = chart.get_latest_values()
+		t.assert_gt(float(latest_c.get("bus_v", 0.0)), 10.0, "Wave 48: TelemetryChartPanel tracks finite bus voltage")
+		chart.push_sample(0.1, 0.0, 12.0, 0.0, 0.0)
+		t.assert_eq(chart.get_sample_count(), 1, "Wave 48: TelemetryChartPanel auto-clears on match time rewind")
+	var rs_w48: Dictionary = main.get_diagnostics().get("robot_state", {})
+	t.assert_true(rs_w48.has("bus_v") and rs_w48.has("current_a") and rs_w48.has("slip_ratio"), "Wave 48: robot_state exposes bus_v, current_a, and slip_ratio")
+	t.assert_gt(float(rs_w48.get("bus_v", 0.0)), 8.0, "Wave 48: robot_state bus_v starts near nominal battery voltage")
+
+	var bs_start: Dictionary = main.invoke_bridge_method("startBatchSweep", [[100, 101], "nominal", "Test 2-Seed"])
+	t.assert_true(bool(bs_start.get("ok", false)), "Wave 48: startBatchSweep starts cleanly via bridge")
+	t.assert_true(bool((bs_start.get("state", {}) as Dictionary).get("active", false)), "Wave 48: batch sweep is active after start")
+	for _bk in range(60):
+		var bst: Dictionary = main.step_batch_sweep_budget(200)
+		if not bool(bst.get("active", false)):
+			break
+	var bs_done: Dictionary = main.invoke_bridge_method("getBatchSweepState", [])
+	t.assert_false(bool(bs_done.get("active", true)), "Wave 48: 2-seed batch sweep completes within frame budget")
+	t.assert_eq(int(bs_done.get("completed", 0)), 2, "Wave 48: batch sweep completed both requested seeds (100, 101)")
+	t.assert_eq(int((bs_done.get("summary", {}) as Dictionary).get("done", 0)), 2, "Wave 48: both batch sweep seeds reached DONE")
+	t.assert_gt(float((bs_done.get("summary", {}) as Dictionary).get("mean_pts", 0.0)), 250.0, "Wave 48: batch sweep computes valid mean GM2 score")
+	var bs_csv: String = str(main.invoke_bridge_method("exportBatchSweepCsv", []))
+	t.assert_contains(bs_csv, "browser_20hz_fast_kinematics_synthetic_not_hardware", "Wave 48: batch sweep CSV includes honest 20 Hz synthetic provenance")
+	var bs_md: String = str(main.invoke_bridge_method("exportBatchSweepMarkdown", []))
+	t.assert_contains(bs_md, "Browser 20 Hz Fast-Kinematics Multi-Seed Sweep", "Wave 48: batch sweep Markdown includes honest header")
+	main.invoke_bridge_method("startBatchSweep", [[100, 101, 102], "harsh_floor", "Cancel Test"])
+	var bs_can: Dictionary = main.invoke_bridge_method("cancelBatchSweep", [])
+	t.assert_true(bool(bs_can.get("ok", false)) and not bool((bs_can.get("state", {}) as Dictionary).get("active", true)), "Wave 48: cancelBatchSweep stops active sweep cleanly")
+
+	# Wave 49: FPV Reticle Overlay (PiP + Onboard), Camera Viewpoints, Lighting Mood & Contact Heatmap checkbox
+	var pip_ret := hud.find_child("PipFpvReticleOverlay", true, false) as FpvReticleOverlay
+	var onb_ret := hud.find_child("OnboardFpvReticleOverlay", true, false) as FpvReticleOverlay
+	t.assert_not_null(pip_ret, "Wave 49: PipFpvReticleOverlay mounted over PiP FPV")
+	t.assert_not_null(onb_ret, "Wave 49: OnboardFpvReticleOverlay mounted for full-screen Onboard FPV")
+	if onb_ret != null:
+		main.set_camera_mode("orbit")
+		hud.refresh_from_diagnostics(main.get_diagnostics())
+		t.assert_false(onb_ret.visible, "Wave 49: OnboardFpvReticleOverlay hidden in orbit mode")
+		main.set_camera_mode("onboard")
+		hud.refresh_from_diagnostics(main.get_diagnostics())
+		t.assert_true(onb_ret.visible, "Wave 49: OnboardFpvReticleOverlay visible in onboard FPV mode")
+		onb_ret.update_reticle({"tag_visible": true, "tag_id": 2, "tag_range_in": 18.5, "tag_bearing_rad": 0.15, "flag_visible": true, "flag_up": true}, 1.0, 12.0)
+		var rst: Dictionary = onb_ret.get_reticle_state()
+		t.assert_true(bool(rst.get("tag_visible", false)) and int(rst.get("tag_id", 0)) == 2, "Wave 49: FpvReticleOverlay tracks live AprilTag lock-on")
+	var vp_res: Dictionary = main.invoke_bridge_method("setOrbitViewpoint", ["pit_exchange"])
+	t.assert_true(bool(vp_res.get("ok", false)) and str(vp_res.get("orbit_viewpoint", "")) == "pit_exchange", "Wave 49: setOrbitViewpoint('pit_exchange') works via bridge")
+	var lm_res: Dictionary = main.invoke_bridge_method("setLightingMood", ["pit_contrast"])
+	t.assert_true(bool(lm_res.get("ok", false)) and str(lm_res.get("lighting_mood", "")) == "pit_contrast", "Wave 49: setLightingMood('pit_contrast') works via bridge")
+	main.invoke_bridge_method("setLightingMood", ["studio_bright"])
+	main.invoke_bridge_method("setOrbitViewpoint", ["overview"])
+	var chk_hm := hud.find_child("OverlayChk_contact_heatmap", true, false) as CheckBox
+	t.assert_not_null(chk_hm, "Wave 49: OverlayChk_contact_heatmap checkbox present in World & Run")
+
+	# Wave 50: In-app 1:1 printable deck drill SVG export (Assembly & BOM + JS bridge)
+	var exp_svg_btn := hud.find_child("ExportDeckDrillSvgBtn", true, false) as Button
+	t.assert_not_null(exp_svg_btn, "Wave 50: ExportDeckDrillSvgBtn present in Assembly & BOM drawer")
+	var svg_sq := str(main.invoke_bridge_method("exportDeckDrillSvg", []))
+	t.assert_contains(svg_sq, "<svg ", "Wave 50: exportDeckDrillSvg returns valid SVG document")
+	t.assert_contains(svg_sq, "calibration_bar_100mm", "Wave 50: drill SVG includes exact 100.0 mm calibration check bar")
+	t.assert_contains(svg_sq, "SYNTHETIC / UNMEASURED TEMPLATE", "Wave 50: drill SVG carries honest unmeasured disclaimer")
+	t.assert_contains(svg_sq, "square_10in", "Wave 50: drill SVG reflects active chassis_id")
+	main.apply_robot_patch({"chassis_id": "round_8_5in", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0})
+	var svg_r85 := str(main.invoke_bridge_method("exportDeckDrillSvg", []))
+	t.assert_contains(svg_r85, "round_8_5in", "Wave 50: drill SVG updates dynamically for compact round_8_5in deck")
+	t.assert_contains(svg_r85, "track=202.0 mm", "Wave 50: drill SVG reflects 202.0 mm compact track")
+	main.apply_robot_patch({"chassis_id": "square_10in", "mechanism_id": "fork_and_54mm_gate", "track_mm": 190.0})
 
 	main.reset_build_layout()
 	main.set_build_mode(false)

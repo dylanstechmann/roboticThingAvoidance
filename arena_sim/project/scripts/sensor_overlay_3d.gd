@@ -7,6 +7,7 @@ const LAYER_KEYS: Array[String] = [
 	"planned_path",
 	"driven_trail",
 	"sensed_map",
+	"contact_heatmap",
 	"clearance_gaps",
 	"colliders",
 ]
@@ -31,6 +32,9 @@ const COLOR_COLLIDER_ROOM := Color(0.42, 0.52, 0.65, 0.45)
 
 const MAX_TRAIL_POINTS: int = 600
 const MAX_CONTACT_PINS: int = 64
+const MAX_CONTACT_PULSES: int = 16
+const PULSE_DURATION_S: float = 0.85
+const HEATMAP_CELL_IN: float = 4.0
 
 var _flags: Dictionary = {
 	"tof_rays": true,
@@ -38,6 +42,7 @@ var _flags: Dictionary = {
 	"planned_path": true,
 	"driven_trail": true,
 	"sensed_map": true,
+	"contact_heatmap": false,
 	"clearance_gaps": true,
 	"colliders": false,
 }
@@ -49,6 +54,8 @@ var _collider_roots: Array[Node] = []
 var _layout_ref: ArenaLayoutModel = null
 var _trail_points: PackedVector2Array = PackedVector2Array()
 var _contact_pins: Array[Dictionary] = []
+var _contact_pulses: Array[Dictionary] = []
+var _batch_heatmap_points: Array[Dictionary] = []
 var _prev_wall_contact: bool = false
 var _prev_veh_contact: bool = false
 
@@ -133,11 +140,46 @@ func set_layout_model(layout: ArenaLayoutModel) -> void:
 func clear_driven_trail() -> void:
 	_trail_points.clear()
 	_contact_pins.clear()
+	_contact_pulses.clear()
 	_prev_wall_contact = false
 	_prev_veh_contact = false
 	var im := get_layer_mesh("driven_trail")
 	if im != null:
 		im.clear_surfaces()
+
+
+func set_batch_heatmap_points(pts: Array) -> void:
+	_batch_heatmap_points.clear()
+	for p in pts:
+		if p is Dictionary:
+			_batch_heatmap_points.append((p as Dictionary).duplicate())
+
+
+func clear_batch_heatmap_points() -> void:
+	_batch_heatmap_points.clear()
+	var im := get_layer_mesh("contact_heatmap")
+	if im != null:
+		im.clear_surfaces()
+
+
+func advance_pulses(dt: float) -> void:
+	if _contact_pulses.is_empty() or not is_finite(dt) or dt <= 0.0:
+		return
+	var kept: Array[Dictionary] = []
+	for p in _contact_pulses:
+		var age := float(p.get("age_s", 0.0)) + dt
+		if age < PULSE_DURATION_S:
+			p["age_s"] = age
+			kept.append(p)
+	_contact_pulses = kept
+
+
+func get_active_pulse_count() -> int:
+	return _contact_pulses.size()
+
+
+func get_heatmap_source_count() -> int:
+	return _contact_pins.size() + _batch_heatmap_points.size()
 
 
 func record_trail_sample(pose_in: Vector3, wall_contact: bool, vehicle_contact: bool, phase: String = "") -> void:
@@ -162,6 +204,9 @@ func record_trail_sample(pose_in: Vector3, wall_contact: bool, vehicle_contact: 
 
 
 func _append_contact_pin(pt: Vector2, kind: String) -> void:
+	if _contact_pulses.size() >= MAX_CONTACT_PULSES:
+		_contact_pulses.remove_at(0)
+	_contact_pulses.append({"pos": pt, "kind": kind, "age_s": 0.0})
 	if not _contact_pins.is_empty():
 		var last: Dictionary = _contact_pins[_contact_pins.size() - 1]
 		if str(last.get("kind", "")) == kind and (last.get("pos", Vector2.ZERO) as Vector2).distance_to(pt) < 1.5:
@@ -194,6 +239,7 @@ func update_overlays(
 	_update_planned_path(robot_state, mission_out, surf_y, inv_self)
 	_update_driven_trail(surf_y, inv_self)
 	_update_sensed_map(robot_state, mission_out, surf_y, inv_self)
+	_update_contact_heatmap(surf_y, inv_self)
 	_update_clearance_gaps(robot_state, warnings, world, surf_y, inv_self)
 	_update_colliders(robot_state, inv_self)
 
@@ -383,7 +429,7 @@ func _update_driven_trail(surf_y: float, inv_self: Transform3D) -> void:
 	var im := _prepare_layer("driven_trail")
 	if im == null:
 		return
-	if _trail_points.size() < 2 and _contact_pins.is_empty():
+	if _trail_points.size() < 2 and _contact_pins.is_empty() and _contact_pulses.is_empty():
 		return
 
 	var segs: Array[Array] = []
@@ -406,6 +452,84 @@ func _update_driven_trail(surf_y: float, inv_self: Transform3D) -> void:
 		_add_cross_marker(segs, base_w, 0.028, col)
 		_add_cross_marker(segs, top_w, 0.022, col)
 
+	# Wave 49: Animated expanding contact impact pulse rings (0.85 s fade-out)
+	for pulse in _contact_pulses:
+		var ppos: Vector2 = pulse.get("pos", Vector2.ZERO)
+		var frac := clampf(float(pulse.get("age_s", 0.0)) / PULSE_DURATION_S, 0.0, 1.0)
+		var is_veh_p := str(pulse.get("kind", "wall")) == "vehicle"
+		var base_c := COLOR_CONTACT_VEHICLE if is_veh_p else COLOR_CONTACT_WALL
+		var fade_c := Color(base_c.r, base_c.g, base_c.b, (1.0 - frac) * 0.92)
+		var rad_in := 1.2 + 5.2 * frac
+		var ring_steps := 16
+		var prev_p := Vector3.ZERO
+		for s in range(ring_steps + 1):
+			var ang := TAU * float(s) / float(ring_steps)
+			var rx := ppos.x + cos(ang) * rad_in
+			var ry := ppos.y + sin(ang) * rad_in
+			var cur_p := inv_self * ArenaBuilder.arena_in_to_world(rx, ry, 0.55 + 0.6 * frac, surf_y)
+			if s > 0:
+				_push_seg(segs, prev_p, cur_p, fade_c)
+			prev_p = cur_p
+
+	_commit_segments(im, segs)
+
+
+func _update_contact_heatmap(surf_y: float, inv_self: Transform3D) -> void:
+	var im := _prepare_layer("contact_heatmap")
+	if im == null:
+		return
+	var cells: Dictionary = {}
+	var max_hits := 1
+	for pin in _contact_pins:
+		var pos: Vector2 = pin.get("pos", Vector2.ZERO)
+		var gx := int(floorf(clampf(pos.x, 0.0, 95.9) / HEATMAP_CELL_IN))
+		var gy := int(floorf(clampf(pos.y, 0.0, 47.9) / HEATMAP_CELL_IN))
+		var key := Vector2i(gx, gy)
+		var entry: Dictionary = cells.get(key, {"hits": 0, "veh": 0})
+		entry["hits"] = int(entry["hits"]) + 1
+		if str(pin.get("kind", "wall")) == "vehicle":
+			entry["veh"] = int(entry["veh"]) + 1
+		cells[key] = entry
+		max_hits = maxi(max_hits, int(entry["hits"]))
+	for bp in _batch_heatmap_points:
+		var bx := float(bp.get("x_in", 0.0))
+		var by := float(bp.get("y_in", 0.0))
+		var gx := int(floorf(clampf(bx, 0.0, 95.9) / HEATMAP_CELL_IN))
+		var gy := int(floorf(clampf(by, 0.0, 47.9) / HEATMAP_CELL_IN))
+		var key := Vector2i(gx, gy)
+		var entry: Dictionary = cells.get(key, {"hits": 0, "veh": 0})
+		entry["hits"] = int(entry["hits"]) + 1
+		if str(bp.get("kind", "wall")) == "vehicle":
+			entry["veh"] = int(entry["veh"]) + 1
+		cells[key] = entry
+		max_hits = maxi(max_hits, int(entry["hits"]))
+	if cells.is_empty():
+		return
+
+	var segs: Array[Array] = []
+	var z_hm := 0.36
+	var pad := 0.25
+	for key in cells.keys():
+		var k: Vector2i = key as Vector2i
+		var e: Dictionary = cells[key]
+		var hits := int(e["hits"])
+		var intensity := clampf(float(hits) / float(maxi(1, max_hits)), 0.25, 1.0)
+		var col := COLOR_CONTACT_WALL.lerp(COLOR_CONTACT_VEHICLE, intensity)
+		col.a = lerpf(0.55, 0.96, intensity)
+		var x0 := float(k.x) * HEATMAP_CELL_IN + pad
+		var y0 := float(k.y) * HEATMAP_CELL_IN + pad
+		var x1 := float(k.x + 1) * HEATMAP_CELL_IN - pad
+		var y1 := float(k.y + 1) * HEATMAP_CELL_IN - pad
+		var p0 := inv_self * ArenaBuilder.arena_in_to_world(x0, y0, z_hm, surf_y)
+		var p1 := inv_self * ArenaBuilder.arena_in_to_world(x1, y0, z_hm, surf_y)
+		var p2 := inv_self * ArenaBuilder.arena_in_to_world(x1, y1, z_hm, surf_y)
+		var p3 := inv_self * ArenaBuilder.arena_in_to_world(x0, y1, z_hm, surf_y)
+		_push_seg(segs, p0, p1, col)
+		_push_seg(segs, p1, p2, col)
+		_push_seg(segs, p2, p3, col)
+		_push_seg(segs, p3, p0, col)
+		_push_seg(segs, p0, p2, col)
+		_push_seg(segs, p1, p3, col)
 	_commit_segments(im, segs)
 
 

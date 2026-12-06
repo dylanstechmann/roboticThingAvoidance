@@ -5,6 +5,7 @@ signal mode_changed(mode: String)
 signal walk_perspective_changed(perspective: String)
 
 const VALID_MODES: Array[String] = ["orbit", "chase", "onboard", "walk"]
+const VALID_ORBIT_VIEWPOINTS: Array[String] = ["overview", "pit_exchange", "east_hairpin", "start_box"]
 
 const ORBIT_DEFAULT_TARGET := Vector3(0.0, ArenaBuilder.ARENA_SURFACE_Y + 0.02, 0.0)
 const ORBIT_DEFAULT_YAW := 0.16
@@ -53,6 +54,7 @@ var _orbit_pitch_goal: float = ORBIT_DEFAULT_PITCH
 var _orbit_pitch_cur: float = ORBIT_DEFAULT_PITCH
 var _orbit_dist_goal: float = ORBIT_DEFAULT_DISTANCE
 var _orbit_dist_cur: float = ORBIT_DEFAULT_DISTANCE
+var _active_orbit_viewpoint: String = "overview"
 
 var _chase_pivot: Node3D = null
 var _chase_spring: SpringArm3D = null
@@ -163,7 +165,54 @@ func reset_orbit() -> void:
 	_orbit_pitch_cur = ORBIT_DEFAULT_PITCH
 	_orbit_dist_goal = ORBIT_DEFAULT_DISTANCE
 	_orbit_dist_cur = ORBIT_DEFAULT_DISTANCE
+	_active_orbit_viewpoint = "overview"
 	_apply_orbit_transforms()
+
+
+func set_orbit_viewpoint(preset_id: String, snap: bool = false) -> bool:
+	var key := preset_id.strip_edges().to_lower()
+	if not (key in VALID_ORBIT_VIEWPOINTS):
+		return false
+	var target := ORBIT_DEFAULT_TARGET
+	var yaw := ORBIT_DEFAULT_YAW
+	var pitch := ORBIT_DEFAULT_PITCH
+	var dist := ORBIT_DEFAULT_DISTANCE
+	match key:
+		"pit_exchange":
+			target = ArenaBuilder.arena_in_to_world(10.0, 24.0, 2.0, ArenaBuilder.ARENA_SURFACE_Y)
+			yaw = 0.62
+			pitch = -0.62
+			dist = 1.15
+		"east_hairpin":
+			target = ArenaBuilder.arena_in_to_world(76.0, 24.0, 2.0, ArenaBuilder.ARENA_SURFACE_Y)
+			yaw = -0.58
+			pitch = -0.58
+			dist = 1.32
+		"start_box":
+			target = ArenaBuilder.arena_in_to_world(23.5, 38.5, 2.5, ArenaBuilder.ARENA_SURFACE_Y)
+			yaw = -0.32
+			pitch = -0.46
+			dist = 0.98
+		_:
+			pass
+	if _mode != "orbit":
+		set_mode("orbit")
+	_active_orbit_viewpoint = key
+	_orbit_target_goal = target
+	_orbit_yaw_goal = yaw
+	_orbit_pitch_goal = clampf(pitch, ORBIT_MIN_PITCH, ORBIT_MAX_PITCH)
+	_orbit_dist_goal = clampf(dist, ORBIT_MIN_DISTANCE, ORBIT_MAX_DISTANCE)
+	if snap:
+		_orbit_target_cur = _orbit_target_goal
+		_orbit_yaw_cur = _orbit_yaw_goal
+		_orbit_pitch_cur = _orbit_pitch_goal
+		_orbit_dist_cur = _orbit_dist_goal
+		_apply_orbit_transforms()
+	return true
+
+
+func get_orbit_viewpoint() -> String:
+	return _active_orbit_viewpoint
 
 
 func reset_walk() -> void:

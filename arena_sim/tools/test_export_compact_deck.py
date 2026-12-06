@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Unit and geometry verification tests for arena_sim/tools/export_compact_deck.py."""
+from __future__ import annotations
+
+import json
+import pathlib
+import struct
+import tempfile
+import unittest
+
+from arena_sim.tools import export_compact_deck as ecd
+
+
+class ExportCompactDeckTests(unittest.TestCase):
+    def test_default_round_8_5in_bundle_is_watertight_and_passes_all_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = pathlib.Path(td) / "deck_out"
+            res = ecd.export_bundle(out_dir)
+
+            self.assertTrue(res["all_checks_pass"])
+            mv = res["mesh_verification"]
+            self.assertTrue(mv["watertight_manifold"])
+            self.assertEqual(mv["unpaired_half_edges"], 0)
+            self.assertEqual(mv["non_manifold_half_edges"], 0)
+            self.assertGreater(mv["triangle_count"], 400)
+            self.assertGreater(mv["volume_mm3"], 100000.0)
+
+            # Bounding box fits strictly inside 8.5 in (215.9 mm) diameter and 5.0 mm thickness
+            bb = mv["bbox_mm"]
+            self.assertLessEqual(bb["x_max_mm"] - bb["x_min_mm"], 216.0)
+            self.assertLessEqual(bb["y_max_mm"] - bb["y_min_mm"], 216.0)
+            self.assertAlmostEqual(bb["z_min_mm"], 0.0, places=3)
+            self.assertAlmostEqual(bb["z_max_mm"], 5.0, places=3)
+
+            # Binary STL file size matches exact 84 + 50 * N specification
+            stl_bytes = pathlib.Path(res["stl"]).read_bytes()
+            tri_cnt = struct.unpack("<I", stl_bytes[80:84])[0]
+            self.assertEqual(tri_cnt, mv["triangle_count"])
+            self.assertEqual(len(stl_bytes), 84 + 50 * tri_cnt)
+
+            # True-scale 1:1 SVG contains mm dimensions, 100.0 mm check bar, and unmeasured disclaimer
+            svg_txt = pathlib.Path(res["svg"]).read_text(encoding="utf-8")
+            self.assertIn('calibration_bar_100mm', svg_txt)
+            self.assertIn('x1="-50.000"', svg_txt)
+            self.assertIn('x2="50.000"', svg_txt)
+            self.assertIn("100.0 mm SCALE CHECK BAR", svg_txt)
+            self.assertIn("SYNTHETIC / UNMEASURED TEMPLATE", svg_txt)
+
+            # ASCII R12 DXF contains OUTLINE and HOLES layers with EOF
+            dxf_txt = pathlib.Path(res["dxf"]).read_text(encoding="utf-8")
+            self.assertIn("OUTLINE", dxf_txt)
+            self.assertIn("HOLES", dxf_txt)
+            self.assertIn("POLYLINE", dxf_txt)
+            self.assertIn("CIRCLE", dxf_txt)
+            self.assertTrue(dxf_txt.strip().endswith("EOF"))
+
+            # Fit report matches shaft-down stack-up (28.6 mm top, 6.91 mm riser, 19.8 mm motor gap)
+            fit = json.loads(pathlib.Path(res["fit_report"]).read_text(encoding="utf-8"))
+            self.assertEqual(fit["schema"], "arena-sim/compact-deck-fit/1")
+            self.assertAlmostEqual(fit["deck"]["top_above_floor_mm"], 28.6, places=2)
+            self.assertAlmostEqual(fit["stack"]["caster_riser_mm"], 6.91, places=2)
+            self.assertAlmostEqual(fit["lateral"]["motor_gap_mm"], 19.8, places=2)
+            self.assertTrue(fit["all_checks_pass"])
+
+            # Checklist references E02/E03 and fit_motor.py
+            chk_txt = pathlib.Path(res["checklist"]).read_text(encoding="utf-8")
+            self.assertIn("fit_motor.py", chk_txt)
+            self.assertIn("100.0 mm", chk_txt)
+
+    def test_motor_gap_fail_on_190mm_and_square_10in_watertight(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = pathlib.Path(td) / "sq190.json"
+            cfg_path.write_text(
+                json.dumps({
+                    "schema": "robot-config/1",
+                    "chassis_id": "square_10in",
+                    "motor_id": "pololu_4754_70to1",
+                    "wheel_id": "80mm_rubber",
+                    "mechanism_id": "fork_and_54mm_gate",
+                    "track_mm": 190.0,
+                }),
+                encoding="utf-8",
+            )
+            out_dir = pathlib.Path(td) / "out_sq"
+            res = ecd.export_bundle(out_dir, config_path=cfg_path)
+            self.assertTrue(res["mesh_verification"]["watertight_manifold"])
+            self.assertFalse(res["all_checks_pass"])
+            fit = json.loads(pathlib.Path(res["fit_report"]).read_text(encoding="utf-8"))
+            gap_chk = [c for c in fit["checks"] if c["id"] == "motor-body-gap"][0]
+            self.assertAlmostEqual(gap_chk["value_mm"], 7.8, places=2)
+            self.assertFalse(gap_chk["pass"])
+
+
+if __name__ == "__main__":
+    unittest.main()

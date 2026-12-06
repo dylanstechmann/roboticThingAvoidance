@@ -92,6 +92,7 @@ class BenchmarkSuiteTests(unittest.TestCase):
             track_mm=202.0,
             divider_variant="v3_1x2_on_edge_actual",
             wall_thickness_in=0.75,
+            noise_profile="bench_conservative",
             trace_contacts=True,
         )
         cmd = bs.build_sweep_cmd("/usr/bin/godot", spec, 101)
@@ -100,6 +101,7 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertIn("--track-mm=202.000", cmd)
         self.assertIn("--divider=v3_1x2_on_edge_actual", cmd)
         self.assertIn("--wall-in=0.750", cmd)
+        self.assertIn("--noise-profile=bench_conservative", cmd)
         self.assertIn("--trace-contacts", cmd)
 
         self.assertEqual(len(bs.build_preset_suites("quick")), 2)
@@ -110,6 +112,9 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertEqual([s.label for s in showcase], ["demo_rl_cem", "demo_sensed", "demo_cw", "demo_round_scoop", "demo_4pack"])
         self.assertEqual(showcase[3].chassis_id, "round_10in")
         self.assertEqual(showcase[3].track_mm, 202.0)
+        noise_audit = bs.build_preset_suites("noise_audit")
+        self.assertEqual(len(noise_audit), 4)
+        self.assertEqual([s.noise_profile for s in noise_audit], ["nominal", "bench_conservative", "harsh_floor", "bench_conservative"])
         with self.assertRaises(ValueError):
             bs.build_preset_suites("nonexistent")
 

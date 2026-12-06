@@ -36,6 +36,7 @@ const CONTROLLER_DEFS: Array[Dictionary] = [
 	{"id": "classical", "label": "Classical Planner"},
 	{"id": "sensed_recovery", "label": "Sensed Recovery (ToF + Cam)"},
 	{"id": "rl_single_plush_policy", "label": "RL CEM (Single Plush 3D-Safe, Synthetic)"},
+	{"id": "rl_compact_8_5_policy", "label": "RL CEM (Compact 8.5\" Bidir, Synthetic)"},
 	{"id": "rl_v2_policy", "label": "RL v2 (Trained on v10 CCW gate)"},
 	{"id": "rl_v3_primary_policy", "label": "RL v3 (Trained on world-ccw-line-sq-adv-align)"},
 	{"id": "custom_rl_policy", "label": "Custom rl-policy/1"},
@@ -64,9 +65,22 @@ const OVERLAY_DEFS: Array[Dictionary] = [
 	{"id": "planned_path", "label": "Planned Path"},
 	{"id": "driven_trail", "label": "Driven Trail"},
 	{"id": "sensed_map", "label": "Sensed Map"},
+	{"id": "contact_heatmap", "label": "Contact Heatmap"},
 	{"id": "clearance_gaps", "label": "Clearance Gaps"},
 	{"id": "sizing_box", "label": "10 in Sizing Box"},
 	{"id": "colliders", "label": "Jolt Colliders"},
+]
+
+const ORBIT_VIEWPOINT_DEFS: Array[Dictionary] = [
+	{"id": "overview", "label": "Overview"},
+	{"id": "pit_exchange", "label": "Pit Box"},
+	{"id": "east_hairpin", "label": "Hairpin"},
+	{"id": "start_box", "label": "Start"},
+]
+
+const LIGHTING_MOOD_DEFS: Array[Dictionary] = [
+	{"id": "studio_bright", "label": "Studio Bright"},
+	{"id": "pit_contrast", "label": "Pit Contrast"},
 ]
 
 const BUILD_PALETTE: Array[Dictionary] = [
@@ -222,15 +236,24 @@ var _btn_start_flag: Button = null
 var _speed_buttons: Dictionary = {}
 var _btn_pause_world: Button = null
 var _cam_buttons: Dictionary = {}
+var _viewpoint_buttons: Dictionary = {}
+var _lighting_buttons: Dictionary = {}
 var _btn_walk_persp: Button = null
 var _btn_pip_fpv: Button = null
 var _btn_replay_toggle: Button = null
+var _pip_reticle_overlay: FpvReticleOverlay = null
+var _onboard_reticle_overlay: FpvReticleOverlay = null
 var _overlay_checks: Dictionary = {}
 var _tier_buttons: Dictionary = {}
 var _quality_buttons: Dictionary = {}
 var _lbl_score_breakdown: RichTextLabel = null
 var _lbl_ekf_errors: RichTextLabel = null
+var _telemetry_chart: TelemetryChartPanel = null
 var _lbl_run_history: RichTextLabel = null
+var _batch_status_lbl: Label = null
+var _batch_progress: ProgressBar = null
+var _batch_summary_lbl: RichTextLabel = null
+var _batch_cancel_btn: Button = null
 
 # Swap Parts Configurator controls
 var _chassis_opt: OptionButton = null
@@ -855,6 +878,12 @@ func _ensure_ui_built() -> void:
 	_root.theme = _build_hud_theme()
 	add_child(_root)
 
+	_onboard_reticle_overlay = FpvReticleOverlay.new()
+	_onboard_reticle_overlay.name = "OnboardFpvReticleOverlay"
+	_onboard_reticle_overlay.compact = false
+	_onboard_reticle_overlay.visible = false
+	_root.add_child(_onboard_reticle_overlay)
+
 	_build_top_bar()
 	_build_side_drawer()
 	_build_bottom_strip()
@@ -1308,6 +1337,19 @@ func _build_world_tab(parent: Control) -> void:
 	)
 	cam_row.add_child(_btn_replay_toggle)
 
+	# Wave 49: Smooth Workshop Camera Tour Viewpoints
+	var vp_row := HFlowContainer.new()
+	vp_row.add_theme_constant_override("h_separation", 4)
+	vp_row.add_theme_constant_override("v_separation", 4)
+	vis_card.add_child(vp_row)
+	for vpdef in ORBIT_VIEWPOINT_DEFS:
+		var vpid := str(vpdef["id"])
+		var vpbtn := _make_chip_button(str(vpdef["label"]), "ViewpointBtn_%s" % vpid, COL_BORDER, false)
+		vpbtn.tooltip_text = "Smoothly glide orbit camera to %s viewpoint" % str(vpdef["label"])
+		vpbtn.pressed.connect(func() -> void: _call_main("set_orbit_viewpoint", [vpid]))
+		vp_row.add_child(vpbtn)
+		_viewpoint_buttons[vpid] = vpbtn
+
 	var ov_grid := GridContainer.new()
 	ov_grid.columns = 2
 	ov_grid.add_theme_constant_override("h_separation", 8)
@@ -1340,6 +1382,13 @@ func _build_world_tab(parent: Control) -> void:
 		qbtn.pressed.connect(func() -> void: _call_main("set_quality_preset", [qid]))
 		tq_row.add_child(qbtn)
 		_quality_buttons[qid] = qbtn
+	for lmdef in LIGHTING_MOOD_DEFS:
+		var lmid := str(lmdef["id"])
+		var lmbtn := _make_chip_button(str(lmdef["label"]), "LightingBtn_%s" % lmid, COL_BORDER, false)
+		lmbtn.tooltip_text = "Switch workshop lighting mood (%s)" % str(lmdef["label"])
+		lmbtn.pressed.connect(func() -> void: _call_main("set_lighting_mood", [lmid]))
+		tq_row.add_child(lmbtn)
+		_lighting_buttons[lmid] = lmbtn
 
 	# Live GM2 V3 Score & EKF Errors
 	var score_card := _make_section_card(page, "Live GM2 V3 Score & 4-State EKF")
@@ -1347,6 +1396,25 @@ func _build_world_tab(parent: Control) -> void:
 	score_card.add_child(_lbl_score_breakdown)
 	_lbl_ekf_errors = _make_rich_label("EkfErrorsLabel", 72.0)
 	score_card.add_child(_lbl_ekf_errors)
+
+	# Wave 48: Pit-Wall 4-Channel Telemetry Sparklines (10 Hz rolling 15 s)
+	var chart_card := _make_section_card(page, "Pit-Wall Telemetry Sparklines (10 Hz)")
+	_telemetry_chart = TelemetryChartPanel.new()
+	chart_card.add_child(_telemetry_chart)
+	var chart_row := HBoxContainer.new()
+	chart_row.add_theme_constant_override("separation", 6)
+	chart_card.add_child(chart_row)
+	var chart_hint := _make_label("15 s rolling: Speed, Bus V (10.5V ref), Slip, EKF Err", COL_MUTED, 11)
+	chart_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	chart_hint.custom_minimum_size = Vector2(40.0, 0.0)
+	chart_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chart_row.add_child(chart_hint)
+	var clr_chart_btn := _make_chip_button("Clear", "ClearSparklinesBtn", COL_BORDER, false)
+	clr_chart_btn.pressed.connect(func() -> void:
+		if _telemetry_chart != null:
+			_telemetry_chart.clear_samples()
+	)
+	chart_row.add_child(clr_chart_btn)
 
 	var hist_card := _make_section_card(page, "Session Run Ledger (A/B Compare)")
 	_lbl_run_history = _make_rich_label("RunHistoryLabel", 84.0)
@@ -1366,6 +1434,76 @@ func _build_world_tab(parent: Control) -> void:
 	var clr_hist_btn := _make_chip_button("Clear Ledger", "ClearLedgerBtn", COL_BORDER, false)
 	clr_hist_btn.pressed.connect(func() -> void: _call_main("clear_run_history", []))
 	hist_row.add_child(clr_hist_btn)
+
+	# Wave 48: Non-Blocking Browser Batch Sweep Lab (20 Hz Fast-Kinematics Surrogate)
+	var batch_card := _make_section_card(page, "Browser Batch Sweep Lab (20 Hz)")
+	var batch_presets := HFlowContainer.new()
+	batch_presets.add_theme_constant_override("h_separation", 6)
+	batch_presets.add_theme_constant_override("v_separation", 4)
+	batch_card.add_child(batch_presets)
+	var b5_btn := _make_chip_button("5-Seed Quick", "BatchSweep5Btn", COL_CYAN, false)
+	b5_btn.tooltip_text = "Run non-blocking 5-seed (100-104) fast-kinematics sweep on current robot & controller"
+	b5_btn.pressed.connect(func() -> void:
+		_call_main("start_batch_sweep", [[100, 101, 102, 103, 104], "", "5-Seed Quick"])
+		show_toast("Started 5-seed browser fast-kinematics sweep (100-104).", false)
+	)
+	batch_presets.add_child(b5_btn)
+	var b20_btn := _make_chip_button("20-Seed Eval", "BatchSweep20Btn", COL_EMERALD, false)
+	b20_btn.tooltip_text = "Run full 20-seed held-out eval (100-119) fast-kinematics sweep without blocking 3D view"
+	b20_btn.pressed.connect(func() -> void:
+		var seeds20: Array[int] = []
+		for si in range(100, 120):
+			seeds20.append(si)
+		_call_main("start_batch_sweep", [seeds20, "", "20-Seed Eval"])
+		show_toast("Started 20-seed browser eval sweep (100-119).", false)
+	)
+	batch_presets.add_child(b20_btn)
+	var bnoise_btn := _make_chip_button("Harsh Noise (5)", "BatchSweepHarshBtn", COL_AMBER, false)
+	bnoise_btn.tooltip_text = "Run 5-seed (100-104) sweep under harsh_floor hardware uncertainty profile"
+	bnoise_btn.pressed.connect(func() -> void:
+		_call_main("start_batch_sweep", [[100, 101, 102, 103, 104], "harsh_floor", "Harsh Noise (5)"])
+		show_toast("Started 5-seed harsh_floor stress sweep (100-104).", false)
+	)
+	batch_presets.add_child(bnoise_btn)
+	_batch_cancel_btn = _make_chip_button("Cancel", "BatchSweepCancelBtn", COL_RED, false)
+	_batch_cancel_btn.visible = false
+	_batch_cancel_btn.pressed.connect(func() -> void:
+		_call_main("cancel_batch_sweep", [])
+		show_toast("Cancelled browser batch sweep.", false)
+	)
+	batch_presets.add_child(_batch_cancel_btn)
+
+	_batch_progress = ProgressBar.new()
+	_batch_progress.name = "BatchSweepProgress"
+	_batch_progress.min_value = 0.0
+	_batch_progress.max_value = 100.0
+	_batch_progress.value = 0.0
+	_batch_progress.show_percentage = false
+	_batch_progress.custom_minimum_size = Vector2(0.0, 8.0)
+	_batch_progress.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	batch_card.add_child(_batch_progress)
+
+	_batch_status_lbl = _make_label("Idle — pick a preset to sweep current robot & controller across eval seeds.", COL_MUTED, 11)
+	_batch_status_lbl.name = "BatchSweepStatusLabel"
+	_batch_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_batch_status_lbl.custom_minimum_size = Vector2(40.0, 0.0)
+	_batch_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	batch_card.add_child(_batch_status_lbl)
+
+	_batch_summary_lbl = _make_rich_label("BatchSweepSummaryLabel", 68.0)
+	_batch_summary_lbl.text = "No sweep results yet. Fast 20 Hz browser surrogate (use benchmark_suite.py for 120 Hz 3D Jolt)."
+	batch_card.add_child(_batch_summary_lbl)
+
+	var batch_exp_row := HFlowContainer.new()
+	batch_exp_row.add_theme_constant_override("h_separation", 6)
+	batch_exp_row.add_theme_constant_override("v_separation", 4)
+	batch_card.add_child(batch_exp_row)
+	var b_csv_btn := _make_chip_button("Export Sweep CSV", "ExportBatchCsvBtn", COL_CYAN, false)
+	b_csv_btn.pressed.connect(_on_export_batch_csv_pressed)
+	batch_exp_row.add_child(b_csv_btn)
+	var b_md_btn := _make_chip_button("Copy Sweep MD", "CopyBatchMdBtn", COL_EMERALD, false)
+	b_md_btn.pressed.connect(_on_copy_batch_md_pressed)
+	batch_exp_row.add_child(b_md_btn)
 
 
 func _build_parts_tab(parent: Control) -> void:
@@ -1700,6 +1838,11 @@ func _build_assembly_tab(parent: Control) -> void:
 	exp_fw_json_btn.tooltip_text = "Export arena-sim/firmware-params/1 JSON matching firmware/pico2/config.py constants"
 	exp_fw_json_btn.pressed.connect(_on_export_firmware_params_pressed)
 	asm_exp_row.add_child(exp_fw_json_btn)
+
+	var exp_svg_btn := _make_chip_button("Export Deck Drill SVG (1:1)", "ExportDeckDrillSvgBtn", COL_EMERALD, false)
+	exp_svg_btn.tooltip_text = "Download true-scale 1:1 mm SVG deck drill template with 100.0 mm calibration check bar (synthetic/unmeasured — verify with calipers; use export_compact_deck.py for watertight STL/DXF)"
+	exp_svg_btn.pressed.connect(_on_export_deck_drill_svg_pressed)
+	asm_exp_row.add_child(exp_svg_btn)
 
 	var imp_cal_open_btn := _make_chip_button("Import Caliper / Bench JSON", "OpenBenchImportBtn", COL_AMBER, false)
 	imp_cal_open_btn.tooltip_text = "Open Save & RL tab with a caliper-bench/1 template (also accepts tools/bench/fit_motor.py motor-calibration/v1)"
@@ -2045,7 +2188,7 @@ func _build_save_rl_tab(parent: Control) -> void:
 	act_card.add_child(_lbl_custom_policy_meta)
 
 	var rl_hint := _make_label(
-		"Built-in rl_single_plush_cem.json: 20/20 DONE (mean 320.8/390) in agent-run synthetic 120 Hz Jolt eval (seeds 100-119, disjoint from train seeds 0-5). Train via train_modular_rl.py or sweep via benchmark_suite.py.",
+		"Built-in synthetic CEM policies (disjoint train seeds 0-5, agent-run 120 Hz Jolt eval 100-119): rl_single_plush_cem.json (10\" sq: 20/20 DONE, mean 320.8/390) & rl_compact_8_5_cem.json (8.5\" round bidir: 20/20 DONE, 18/20 390/390, mean 382.5/390, 62.7s). Train via train_modular_rl.py or sweep via benchmark_suite.py.",
 		COL_MUTED,
 		11
 	)
@@ -2253,12 +2396,17 @@ func _build_pip_fpv_panel() -> void:
 	btn_cls.pressed.connect(func() -> void: _call_main("set_pip_fpv_enabled", [false]))
 	hdr.add_child(btn_cls)
 
+	var pip_frame := Control.new()
+	pip_frame.name = "PipFpvFrame"
+	pip_frame.custom_minimum_size = Vector2(252.0, 142.0)
+	pip_frame.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pip_frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vb.add_child(pip_frame)
+
 	var svc := SubViewportContainer.new()
 	svc.name = "PipFpvContainer"
 	svc.stretch = true
-	svc.custom_minimum_size = Vector2(252.0, 142.0)
-	svc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	svc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	svc.set_anchors_preset(Control.PRESET_FULL_RECT)
 	svc.tooltip_text = "Click to switch to full-screen Onboard FPV (key 3)"
 	svc.gui_input.connect(func(ev: InputEvent) -> void:
 		if ev is InputEventMouseButton:
@@ -2266,7 +2414,12 @@ func _build_pip_fpv_panel() -> void:
 			if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 				_call_main("set_camera_mode", ["onboard"])
 	)
-	vb.add_child(svc)
+	pip_frame.add_child(svc)
+
+	_pip_reticle_overlay = FpvReticleOverlay.new()
+	_pip_reticle_overlay.name = "PipFpvReticleOverlay"
+	_pip_reticle_overlay.compact = true
+	pip_frame.add_child(_pip_reticle_overlay)
 
 	_pip_fpv_viewport = SubViewport.new()
 	_pip_fpv_viewport.name = "PipFpvViewport"
@@ -2853,6 +3006,25 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 	var qpre := str(diag.get("quality_preset", "medium"))
 	for qid in _quality_buttons.keys():
 		_style_chip_button(_quality_buttons[qid], COL_CYAN if str(qid) == qpre else COL_BORDER, str(qid) == qpre)
+	var ovp := str(diag.get("orbit_viewpoint", "overview"))
+	var in_orbit := str(diag.get("camera_mode", "orbit")) == "orbit"
+	for vpid in _viewpoint_buttons.keys():
+		var active_vp := in_orbit and str(vpid) == ovp
+		_style_chip_button(_viewpoint_buttons[vpid], COL_CYAN if active_vp else COL_BORDER, active_vp)
+	var lmood := str(diag.get("lighting_mood", "studio_bright"))
+	for lmid in _lighting_buttons.keys():
+		_style_chip_button(_lighting_buttons[lmid], COL_AMBER if str(lmid) == lmood else COL_BORDER, str(lmid) == lmood)
+
+	var cr_ret: Dictionary = diag.get("camera_read", {}) if (diag.get("camera_read", {}) is Dictionary) else {}
+	var spd_ret := float((diag.get("robot_state", {}) as Dictionary).get("v_in_s", 0.0))
+	var sim_t_ret := float(diag.get("sim_time_s", 0.0))
+	if _pip_reticle_overlay != null:
+		_pip_reticle_overlay.update_reticle(cr_ret, sim_t_ret, spd_ret)
+	if _onboard_reticle_overlay != null:
+		var show_onboard_ret := str(diag.get("camera_mode", "orbit")) == "onboard"
+		_onboard_reticle_overlay.visible = show_onboard_ret
+		if show_onboard_ret:
+			_onboard_reticle_overlay.update_reticle(cr_ret, sim_t_ret, spd_ret)
 
 	if _lbl_score_breakdown != null:
 		var sc: Dictionary = diag.get("score_breakdown", {})
@@ -2967,7 +3139,7 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 					continue
 				var r: Dictionary = item as Dictionary
 				var swid := str(r.get("world_id", "")).trim_prefix("world-").replace("-adv-align", "").replace("-adv-", "-").replace("-align", "")
-				var cm := str(r.get("controller_mode", "classical")).replace("_policy", "").replace("rl_single_plush", "rl_cem")
+				var cm := str(r.get("controller_mode", "classical")).replace("_policy", "").replace("rl_single_plush", "rl_cem").replace("rl_compact_8_5", "rl_8.5")
 				var ch := str(r.get("chassis_id", "square_10in")).replace("_10in", "")
 				var ph := str(r.get("phase", "DONE"))
 				var sr := str(r.get("stop_reason", ""))
@@ -2997,6 +3169,80 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 					]
 				)
 			_lbl_run_history.text = "\n".join(rows)
+
+	if _telemetry_chart != null:
+		var rstate: Dictionary = diag.get("robot_state", {})
+		var ekf_e: Dictionary = diag.get("ekf_errors", {})
+		var sim_t_v := float(diag.get("sim_time_s", 0.0))
+		if bool(diag.get("replay_active", false)):
+			var rf_d: Dictionary = diag.get("replay_frame", {})
+			if not rf_d.is_empty():
+				sim_t_v = float(rf_d.get("t_s", sim_t_v))
+		_telemetry_chart.push_sample(
+			sim_t_v,
+			float(rstate.get("v_in_s", 0.0)),
+			float(rstate.get("bus_v", 12.0)),
+			float(rstate.get("slip_ratio", 0.0)),
+			float(ekf_e.get("pos_err_in", 0.0))
+		)
+
+	if _batch_status_lbl != null and _batch_progress != null and _batch_summary_lbl != null:
+		var bs_raw: Variant = diag.get("batch_sweep", {})
+		var bs: Dictionary = (bs_raw as Dictionary) if (bs_raw is Dictionary) else {}
+		var b_active := bool(bs.get("active", false))
+		var b_comp := int(bs.get("completed", 0))
+		var b_tot := int(bs.get("total", 0))
+		_batch_progress.value = float(bs.get("progress_frac", 0.0)) * 100.0
+		if _batch_cancel_btn != null:
+			_batch_cancel_btn.visible = b_active
+		if b_active:
+			_batch_status_lbl.text = "Running %s: %d/%d seeds (%s · %s)..." % [
+				str(bs.get("label", "Sweep")),
+				b_comp,
+				b_tot,
+				str(bs.get("controller_mode", "")),
+				str(bs.get("noise_profile", "nominal")),
+			]
+			_batch_status_lbl.add_theme_color_override("font_color", COL_CYAN)
+		elif b_comp > 0:
+			var sm: Dictionary = bs.get("summary", {})
+			_batch_status_lbl.text = "Done %s (%d/%d): Mean %.1f/390 · Med %.1f · wc=0 %d/%d · 390 %d/%d" % [
+				str(bs.get("label", "Sweep")),
+				b_comp,
+				b_tot,
+				float(sm.get("mean_pts", 0.0)),
+				float(sm.get("median_pts", 0.0)),
+				int(sm.get("wc0", 0)),
+				b_comp,
+				int(sm.get("perfect_390", 0)),
+				b_comp,
+			]
+			_batch_status_lbl.add_theme_color_override("font_color", COL_EMERALD)
+		else:
+			_batch_status_lbl.text = "Idle — pick a preset to sweep current robot & controller across eval seeds."
+			_batch_status_lbl.add_theme_color_override("font_color", COL_MUTED)
+
+		var b_res: Array = bs.get("results", [])
+		if b_res.is_empty():
+			_batch_summary_lbl.text = "No sweep results yet. Fast 20 Hz browser surrogate (use benchmark_suite.py for 120 Hz 3D Jolt)."
+		else:
+			var chips: Array[String] = []
+			for item in b_res:
+				if item is Dictionary:
+					var rd := item as Dictionary
+					chips.append("#%d:%d" % [int(rd.get("seed", 0)), int(rd.get("total_pts", 0))])
+			var sm2: Dictionary = bs.get("summary", {})
+			_batch_summary_lbl.text = (
+				"DONE %d/%d | Avg %.1fs | Min %d / Max %d | Contacts %d (20 Hz synthetic)\n%s" % [
+					int(sm2.get("done", 0)),
+					b_comp,
+					float(sm2.get("avg_time_s", 0.0)),
+					int(sm2.get("min_pts", 0)),
+					int(sm2.get("max_pts", 0)),
+					int(bs.get("contact_count", 0)),
+					"  ".join(chips),
+				]
+			)
 
 
 func _refresh_parts_tab(diag: Dictionary) -> void:
@@ -3453,7 +3699,7 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 		return
 	var loaded := bool(diag.get("custom_policy_loaded", false))
 	if not loaded:
-		_lbl_custom_policy_meta.text = "Custom RL: none loaded (rl_single_plush 3D-safe CEM, rl_v2 & rl_v3_primary built in)"
+		_lbl_custom_policy_meta.text = "Custom RL: none loaded (rl_single_plush, rl_compact_8_5, rl_v2 & rl_v3_primary built in)"
 		_lbl_custom_policy_meta.add_theme_color_override("font_color", COL_MUTED)
 	else:
 		var meta: Dictionary = diag.get("custom_policy_meta", {})
@@ -3618,6 +3864,16 @@ func _on_export_firmware_params_pressed() -> void:
 	show_toast("Exported arena-sim/firmware-params/1 JSON.", false)
 
 
+func _on_export_deck_drill_svg_pressed() -> void:
+	if _main == null or not _main.has_method("export_deck_drill_svg"):
+		return
+	var svg_str := str(_main.call("export_deck_drill_svg"))
+	_trigger_download_or_clipboard("arena-sim-deck-drill-1to1.svg", svg_str)
+	if _lbl_save_status != null:
+		_lbl_save_status.text = "Exported 1:1 Deck Drill SVG (%d bytes — print at 100%%, verify 100.0 mm bar)" % svg_str.length()
+	show_toast("Exported 1:1 Deck Drill SVG (verify 100.0 mm scale bar before drilling).", false)
+
+
 func _on_import_bench_json_pressed() -> void:
 	if _main == null or not _main.has_method("import_caliper_bench_json") or _json_text_edit == null:
 		return
@@ -3732,6 +3988,10 @@ func _on_export_ledger_csv_pressed() -> void:
 		show_toast("Exported empty Run Ledger CSV header (complete a match to log rows).", false)
 
 
+func get_telemetry_chart() -> TelemetryChartPanel:
+	return _telemetry_chart
+
+
 func _on_copy_ledger_md_pressed() -> void:
 	if _main == null or not _main.has_method("export_run_ledger_markdown"):
 		return
@@ -3741,6 +4001,26 @@ func _on_copy_ledger_md_pressed() -> void:
 	else:
 		DisplayServer.clipboard_set(md_str)
 	show_toast("Copied Session Run Ledger Markdown table.", false)
+
+
+func _on_export_batch_csv_pressed() -> void:
+	if _main == null or not _main.has_method("export_batch_sweep_csv"):
+		return
+	var csv_str := str(_main.call("export_batch_sweep_csv"))
+	_trigger_download_or_clipboard("arena-sim-batch-sweep.csv", csv_str)
+	var rows := maxi(0, csv_str.strip_edges().split("\n", false).size() - 1)
+	show_toast("Exported Browser Batch Sweep CSV (%d seed%s)." % [rows, "" if rows == 1 else "s"], false)
+
+
+func _on_copy_batch_md_pressed() -> void:
+	if _main == null or not _main.has_method("export_batch_sweep_markdown"):
+		return
+	var md_str := str(_main.call("export_batch_sweep_markdown"))
+	if OS.has_feature("web"):
+		JavaScriptBridge.eval("try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(%s); } catch (_) {}" % JSON.stringify(md_str), true)
+	else:
+		DisplayServer.clipboard_set(md_str)
+	show_toast("Copied Browser Batch Sweep Markdown summary.", false)
 
 
 func _on_export_soft_contact_json_pressed() -> void:

@@ -188,6 +188,19 @@ func _test_camera_rig_four_modes_and_walk_inspector(t: TestHarness) -> void:
 		t.assert_eq(rig.reset_active_camera(), "walk", "Wave 31: reset_active_camera resets walk")
 		t.assert_near(walk_body.position.distance_to(CameraRig.WALK_START_POS), 0.0, 1e-4, "Wave 31: walk position restored to WALK_START_POS")
 
+		# Wave 49: Workshop Camera Tour Viewpoints & ArenaBuilder Lighting Mood
+		t.assert_false(rig.set_orbit_viewpoint("nonexistent_vp"), "Wave 49: unknown orbit viewpoint rejected")
+		for vpid in CameraRig.VALID_ORBIT_VIEWPOINTS:
+			t.assert_true(rig.set_orbit_viewpoint(vpid, true), "Wave 49: set_orbit_viewpoint('%s') succeeds" % vpid)
+			t.assert_eq(rig.get_orbit_viewpoint(), vpid, "Wave 49: get_orbit_viewpoint matches '%s'" % vpid)
+			t.assert_eq(rig.get_mode(), "orbit", "Wave 49: viewpoint switches camera mode to orbit")
+		t.assert_eq(arena.get_lighting_mood(), "studio_bright", "Wave 49: ArenaBuilder defaults to studio_bright lighting mood")
+		t.assert_false(arena.set_lighting_mood("bogus_mood"), "Wave 49: invalid lighting mood rejected")
+		t.assert_true(arena.set_lighting_mood("pit_contrast"), "Wave 49: set_lighting_mood('pit_contrast') succeeds")
+		t.assert_near(arena.get_world_environment().environment.tonemap_exposure, 0.88, 1e-3, "Wave 49: pit_contrast adjusts exposure to 0.88")
+		t.assert_true(arena.set_lighting_mood("studio_bright"), "Wave 49: studio_bright restores default lighting mood")
+		t.assert_near(arena.get_world_environment().environment.tonemap_exposure, 0.96, 1e-3, "Wave 49: studio_bright restores 0.96 exposure")
+
 	t.tree.root.remove_child(rig)
 	rig.free()
 	t.tree.root.remove_child(robot)
@@ -289,6 +302,18 @@ func _test_sensor_overlay_3d_five_layers(t: TestHarness) -> void:
 	overlay.record_trail_sample(Vector3(36.5, 24.0, -PI * 0.5), false, true, "LAP")
 	t.assert_eq(overlay.get_trail_point_count(), 4, "driven_trail records 4 spaced pose samples")
 	t.assert_eq(overlay.get_contact_pin_count(), 2, "driven_trail records 2 rising-edge contact pins (1 wall + 1 vehicle)")
+	t.assert_eq(overlay.get_active_pulse_count(), 2, "Wave 49: rising-edge contacts spawn 2 animated impact pulse rings")
+
+	# Wave 49: Contact Heatmap floor overlay aggregates live pins + batch sweep contacts
+	overlay.set_batch_heatmap_points([{"x_in": 60.0, "y_in": 12.0, "kind": "vehicle", "seed": 100}, {"x_in": 61.0, "y_in": 12.5, "kind": "vehicle", "seed": 101}])
+	overlay.set_flag("contact_heatmap", true)
+	overlay.update_overlays(robot_state, mission_out, warnings, world, arena.get_arena_surface_y())
+	t.assert_gt(overlay.get_layer_vertex_count("contact_heatmap"), 0, "Wave 49: contact_heatmap renders finite density grid vertices")
+	_assert_mesh_vertices_finite(t, overlay.get_layer_mesh("contact_heatmap"), "contact_heatmap")
+	overlay.advance_pulses(1.0)
+	t.assert_eq(overlay.get_active_pulse_count(), 0, "Wave 49: pulse rings prune cleanly after 0.85 s decay")
+	overlay.clear_batch_heatmap_points()
+	overlay.set_flag("contact_heatmap", false)
 
 	overlay.update_overlays(robot_state, mission_out, warnings, world, arena.get_arena_surface_y())
 

@@ -22,7 +22,12 @@ var _wheel_id: String = ""
 var _track_mm: float = -1.0
 var _obstacle_preset: String = ""
 var _policy_path: String = ""
+var _noise_profile: String = ""
 var _trace_contacts: bool = false
+var _trace_exchange: bool = false
+var _prev_exch_sub: String = ""
+var _prev_exch_phase: String = ""
+var _prev_blue_revoked: bool = false
 
 var _has_prev_sample: bool = false
 var _last_sample_pos: Vector2 = Vector2.ZERO
@@ -58,8 +63,12 @@ func _initialize() -> void:
 			_obstacle_preset = arg.substr(18).strip_edges()
 		elif arg.begins_with("--policy="):
 			_policy_path = arg.substr(9).strip_edges()
+		elif arg.begins_with("--noise-profile="):
+			_noise_profile = arg.substr(16).strip_edges()
 		elif arg == "--trace-contacts":
 			_trace_contacts = true
+		elif arg == "--trace-exchange":
+			_trace_exchange = true
 	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
 	if packed == null:
 		printerr("ERROR: failed to load res://scenes/main.tscn")
@@ -109,6 +118,12 @@ func _physics_process(_delta: float) -> bool:
 				printerr("ERROR: apply_robot_patch(%s) failed: %s" % [str(patch), str(pres.get("error", ""))])
 				_cleanup_and_quit(1)
 				return false
+		if not _noise_profile.is_empty():
+			var nres: Dictionary = _main.set_hardware_noise_profile(_noise_profile)
+			if not bool(nres.get("ok", false)):
+				printerr("ERROR: set_hardware_noise_profile(%s) failed: %s" % [_noise_profile, str(nres.get("error", ""))])
+				_cleanup_and_quit(1)
+				return false
 		_has_prev_sample = false
 		_cur_still_s = 0.0
 		_longest_still_s = 0.0
@@ -137,6 +152,61 @@ func _physics_process(_delta: float) -> bool:
 			)
 		_prev_wall_contact = cur_wc
 		_prev_vehicle_contact = cur_vc
+
+	if _trace_exchange:
+		var cur_sub := str(m._exchange_subphase)
+		var cur_phase := str(m._phase)
+		var cur_rev := bool(m._blue_revoked)
+		if cur_phase == "EXCHANGE" and (cur_sub != _prev_exch_sub or _frames % 12 == 0):
+			var bt: Vector2 = snap.get("blue_tire_pos_in", Vector2.ZERO)
+			var rt: Vector2 = snap.get("red_tire_pos_in", Vector2.ZERO)
+			var lb := SensorSuite.to_local(pose, bt)
+			var b_cols: Array[String] = []
+			var bt_node: RigidBody3D = _main.arena_builder.get_blue_tire() if _main.arena_builder != null else null
+			if bt_node != null and is_instance_valid(bt_node):
+				for cb in bt_node.get_colliding_bodies():
+					if is_instance_valid(cb):
+						b_cols.append(cb.name)
+			print(
+				"EXCH seed=%d t=%.2f sub=%s pose=(%.2f,%.2f,%.1fdeg) bt=(%.2f,%.2f,h=%.3f) rt=(%.2f,%.2f) lb=(%.2f,%.2f) lift=%.3f gate=%.2f in=%s car=%s bcol=%s"
+				% [
+					_seed,
+					float(_main._sim_time_s),
+					cur_sub,
+					pose.x,
+					pose.y,
+					rad_to_deg(pose.z),
+					bt.x,
+					bt.y,
+					float(snap.get("blue_tire_height_m", 0.0)),
+					rt.x,
+					rt.y,
+					lb.x,
+					lb.y,
+					float(snap.get("lift_height_m", 0.0)),
+					float(snap.get("gate_open", 0.0)),
+					str(bool(snap.get("blue_tire_in_intake", false))),
+					str(bool(snap.get("blue_tire_carried", false))),
+					str(b_cols),
+				]
+			)
+		if cur_rev and not _prev_blue_revoked:
+			print(
+				"BLUE_REVOKED seed=%d t=%.2f phase=%s pose=(%.2f,%.2f,%.1fdeg) b_h=%.3f b_c=%s"
+				% [
+					_seed,
+					float(_main._sim_time_s),
+					cur_phase,
+					pose.x,
+					pose.y,
+					rad_to_deg(pose.z),
+					float(snap.get("blue_tire_height_m", 0.0)),
+					str(bool(snap.get("blue_tire_contact", false))),
+				]
+			)
+		_prev_exch_sub = cur_sub
+		_prev_exch_phase = cur_phase
+		_prev_blue_revoked = cur_rev
 
 	if _frames % 120 == 0:
 		var pos := Vector2(pose.x, pose.y)

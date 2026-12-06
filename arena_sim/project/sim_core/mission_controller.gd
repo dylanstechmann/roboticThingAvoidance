@@ -23,6 +23,7 @@ const RL_POLICY_V2_SCHEMA := "rl-policy/2"
 const MLP_HIDDEN_MIN := 2
 const MLP_HIDDEN_MAX := 64
 const SINGLE_PLUSH_RL_PATH := "res://data/rl_single_plush_cem.json"
+const COMPACT_8_5_RL_PATH := "res://data/rl_compact_8_5_cem.json"
 const MIN_DRIVE_CMD := 0.12
 const STALL_WINDOW_S := 1.5
 const STALL_MIN_PROGRESS_IN := 1.25
@@ -57,6 +58,7 @@ const VALID_MODES: Array[String] = [
 	"classical",
 	"sensed_recovery",
 	"rl_single_plush_policy",
+	"rl_compact_8_5_policy",
 	"rl_v2_policy",
 	"rl_v3_primary_policy",
 	"custom_rl_policy",
@@ -145,6 +147,8 @@ var _custom_policy_hidden_dim: int = 0
 var _custom_policy_meta: Dictionary = {}
 var _rl_single_plush_weights: Array[float] = []
 var _rl_single_plush_meta: Dictionary = {}
+var _rl_compact_8_5_weights: Array[float] = []
+var _rl_compact_8_5_meta: Dictionary = {}
 var _rl_v2_weights: Array[float] = []
 var _rl_v3_weights: Array[float] = []
 
@@ -1044,31 +1048,18 @@ static func evaluate_gm2_v3_score(params: Dictionary) -> Dictionary:
 func _load_catalog_policies() -> void:
 	_rl_single_plush_weights.clear()
 	_rl_single_plush_meta.clear()
+	_rl_compact_8_5_weights.clear()
+	_rl_compact_8_5_meta.clear()
 	_rl_v2_weights.clear()
 	_rl_v3_weights.clear()
-	if FileAccess.file_exists(SINGLE_PLUSH_RL_PATH):
-		var raw_sp := FileAccess.get_file_as_string(SINGLE_PLUSH_RL_PATH)
-		var parsed_sp: Variant = JSON.parse_string(raw_sp)
-		if parsed_sp is Dictionary:
-			var sp_dict := parsed_sp as Dictionary
-			var sp_w: Variant = sp_dict.get("weights", [])
-			if sp_w is Array and (sp_w as Array).size() == POLICY_WEIGHT_COUNT:
-				var valid_sp := true
-				var parsed_w: Array[float] = []
-				for wv in (sp_w as Array):
-					if not _is_finite_number(wv):
-						valid_sp = false
-						break
-					parsed_w.append(float(wv))
-				if valid_sp:
-					_rl_single_plush_weights = parsed_w
-					_rl_single_plush_meta = {
-						"policy_id": str(sp_dict.get("policy_id", "rl_single_plush_cem")),
-						"label": str(sp_dict.get("label", "Modular CEM (single_plush)")),
-						"obstacle_preset": str(sp_dict.get("obstacle_preset", "single_plush")),
-						"training_world_id": str(sp_dict.get("training_world_id", "world-ccw-line-sq-adv-align")),
-						"robot_config_sha256": str(sp_dict.get("robot_config_sha256", "")),
-					}
+	var sp_loaded := _load_bundled_linear_policy(SINGLE_PLUSH_RL_PATH, "rl_single_plush_cem", "Modular CEM (single_plush)")
+	if not sp_loaded.is_empty():
+		_rl_single_plush_weights = sp_loaded["weights"]
+		_rl_single_plush_meta = sp_loaded["meta"]
+	var c85_loaded := _load_bundled_linear_policy(COMPACT_8_5_RL_PATH, "rl_compact_8_5_cem", "Modular CEM (Compact 8.5\" Bidir)")
+	if not c85_loaded.is_empty():
+		_rl_compact_8_5_weights = c85_loaded["weights"]
+		_rl_compact_8_5_meta = c85_loaded["meta"]
 	if _catalog == null or not _catalog.is_valid():
 		return
 	var p2 := _catalog.get_policy("rl_v2")
@@ -1079,6 +1070,34 @@ func _load_catalog_policies() -> void:
 	if p3.has("weights") and (p3["weights"] is Array):
 		for w in p3["weights"]:
 			_rl_v3_weights.append(float(w))
+
+
+static func _load_bundled_linear_policy(path: String, fallback_id: String, fallback_label: String) -> Dictionary:
+	if not FileAccess.file_exists(path):
+		return {}
+	var raw_txt := FileAccess.get_file_as_string(path)
+	var parsed: Variant = JSON.parse_string(raw_txt)
+	if not (parsed is Dictionary):
+		return {}
+	var d := parsed as Dictionary
+	var raw_w: Variant = d.get("weights", [])
+	if not (raw_w is Array) or (raw_w as Array).size() != POLICY_WEIGHT_COUNT:
+		return {}
+	var parsed_w: Array[float] = []
+	for wv in (raw_w as Array):
+		if not _is_finite_number(wv):
+			return {}
+		parsed_w.append(float(wv))
+	return {
+		"weights": parsed_w,
+		"meta": {
+			"policy_id": str(d.get("policy_id", fallback_id)),
+			"label": str(d.get("label", fallback_label)),
+			"obstacle_preset": str(d.get("obstacle_preset", "single_plush")),
+			"training_world_id": str(d.get("training_world_id", "world-ccw-line-sq-adv-align")),
+			"robot_config_sha256": str(d.get("robot_config_sha256", "")),
+		},
+	}
 
 
 func _build_routes() -> void:
@@ -1234,14 +1253,16 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 			if not low_spans.is_empty():
 				low_y_in = float(low_spans[0]["y"])
 				low_y_out = float(low_spans[low_spans.size() - 1]["y"])
-		var high_pts := _profile_straight(44.0, x_east, high_y_in, high_spans, high_y_out, straight_blend, 2.0, true)
-		var low_pts := _profile_straight(x_east, 44.0, low_y_in, low_spans, low_y_out, straight_blend, 2.0, true)
+		var is_compact_round_cw := _cfg != null and _cfg.chassis_shape == "round" and robot_w < 9.5
+		var high_pts := _profile_straight(44.0, x_east, high_y_in, high_spans, high_y_out, straight_blend, 2.0, true, is_compact_round_cw)
+		var low_pts := _profile_straight(x_east, 44.0, low_y_in, low_spans, low_y_out, straight_blend, 2.0, true, is_compact_round_cw)
 		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_west)
 		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_east_eff)
 		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_east_eff)
 		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_west)
-		var min_ry_west := 6.75 if r_west < 6.5 else 5.75
-		var min_ry_east := 6.75 if r_east_eff < 6.5 else 5.75
+		var min_ry_base_cw := 5.15 if is_compact_round_cw else 5.75
+		var min_ry_west := 6.75 if r_west < 6.5 else min_ry_base_cw
+		var min_ry_east := 6.75 if r_east_eff < 6.5 else min_ry_base_cw
 		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), PI, 0.5 * PI, r_west, maxf(min_ry_west, high_y0 - 24.0)))
 		loop_pts.append_array(high_pts)
 		loop_pts.append_array(_quarter_ellipse_pts(Vector2(x_east, 24.0), 0.5 * PI, 0.0, r_east_eff, maxf(min_ry_east, high_y1 - 24.0)))
@@ -1268,14 +1289,16 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 			if not high_spans.is_empty():
 				high_y_in = float(high_spans[0]["y"])
 				high_y_out = float(high_spans[high_spans.size() - 1]["y"])
-		var low_pts := _profile_straight(44.0, x_east, low_y_in, low_spans, low_y_out, straight_blend, 2.0, true)
-		var high_pts := _profile_straight(x_east, 44.0, high_y_in, high_spans, high_y_out, straight_blend, 2.0, true)
+		var is_compact_round_ccw := _cfg != null and _cfg.chassis_shape == "round" and robot_w < 9.5
+		var low_pts := _profile_straight(44.0, x_east, low_y_in, low_spans, low_y_out, straight_blend, 2.0, true, is_compact_round_ccw)
+		var high_pts := _profile_straight(x_east, 44.0, high_y_in, high_spans, high_y_out, straight_blend, 2.0, true, is_compact_round_ccw)
 		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_west)
 		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_east_eff)
 		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_east_eff)
 		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_west)
-		var min_ry_west := 6.75 if r_west < 6.5 else 5.75
-		var min_ry_east := 6.75 if r_east_eff < 6.5 else 5.75
+		var min_ry_base_ccw := 5.15 if is_compact_round_ccw else 5.75
+		var min_ry_west := 6.75 if r_west < 6.5 else min_ry_base_ccw
+		var min_ry_east := 6.75 if r_east_eff < 6.5 else min_ry_base_ccw
 		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), PI, 1.5 * PI, r_west, maxf(min_ry_west, 24.0 - low_y0)))
 		loop_pts.append_array(low_pts)
 		loop_pts.append_array(_quarter_ellipse_pts(Vector2(x_east, 24.0), -0.5 * PI, 0.0, r_east_eff, maxf(min_ry_east, 24.0 - low_y1)))
@@ -1755,8 +1778,9 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 			wide_used_fallback = true
 		if wide_iv.x <= wide_iv.y:
 			var safe_y := (0.5 * (wide_iv.x + wide_iv.y)) if wide_used_fallback else _wall_safe_interval_center(band, wide_iv, robot_w, is_round_chassis)
-			var wall_lo := band.x + 0.5 * robot_w + (1.5 if side == "low" else 0.15)
-			var wall_hi := band.y - 0.5 * robot_w - (0.15 if side == "low" else 1.5)
+			var outer_pad := 0.25 if (is_round_chassis and robot_w < 9.5) else 1.5
+			var wall_lo := band.x + 0.5 * robot_w + (outer_pad if side == "low" else 0.15)
+			var wall_hi := band.y - 0.5 * robot_w - (0.15 if side == "low" else outer_pad)
 			if safe_y >= wall_lo and safe_y <= wall_hi:
 				var all_xmin := INF
 				var all_xmax := -INF
@@ -1800,6 +1824,19 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 				lane_y = _least_contact_lane_y(band, poly, robot_w, lc_margin, flip)
 			elif used_tight_fallback:
 				lane_y = _widest_interval_center(free_ivs)
+			elif is_round_chassis and robot_w < 9.5 and active_obs.size() >= 2:
+				# Multi-obstacle S-curve on compact round deck: keep >= 1.0 in obstacle cushion while
+				# staying near corridor midline so lateral S-curve throw stays minimal between staggered cars.
+				var best_iv_r: Vector2 = free_ivs[0]
+				for iv_r in free_ivs:
+					if (iv_r.y - iv_r.x) > (best_iv_r.y - best_iv_r.x):
+						best_iv_r = iv_r
+				var band_mid := 0.5 * (band.x + band.y)
+				var iv_span := best_iv_r.y - best_iv_r.x
+				if iv_span > 2.0:
+					lane_y = clampf(band_mid, best_iv_r.x + 1.0, best_iv_r.y - 1.0)
+				else:
+					lane_y = _wall_safe_interval_center(band, best_iv_r, robot_w, true)
 			else:
 				lane_y = _wall_safe_widest_center(band, free_ivs, robot_w, is_round_chassis)
 		entries.append({
@@ -1896,9 +1933,9 @@ static func _wall_safe_interval_center(band: Vector2, iv: Vector2, robot_w: floa
 	# Compact cornerless round decks (< 9.5 in) need no square-corner sweep pad: dead-center maximizes
 	# both wall and plush clearance simultaneously. 10 in decks keep >= 0.75 in wall pad on wide spans.
 	var span := iv.y - iv.x
-	if span < 0.25:
+	if span < 0.25 or (is_round and robot_w < 9.5 and span < 0.70):
 		return 0.5 * (iv.x + iv.y)
-	var wall_pad := 0.35 if (is_round and robot_w < 9.5) else (0.75 if span >= 1.4 else (0.50 if span >= 0.60 else 0.65))
+	var wall_pad := 0.25 if (is_round and robot_w < 9.5) else (0.75 if span >= 1.4 else (0.50 if span >= 0.60 else 0.65))
 	var pref_lo := band.x + 0.5 * robot_w + wall_pad
 	var pref_hi := band.y - 0.5 * robot_w - wall_pad
 	var lo := maxf(iv.x, pref_lo)
@@ -2012,7 +2049,8 @@ static func _profile_straight(
 	y_end: float,
 	blend_in: float = 8.0,
 	min_blend_in: float = 2.0,
-	hold_end_dodge: bool = false
+	hold_end_dodge: bool = false,
+	compact_round: bool = false
 ) -> PackedVector2Array:
 	var sign := 1.0 if x1 > x0 else -1.0
 	var total := absf(x1 - x0)
@@ -2061,6 +2099,12 @@ static func _profile_straight(
 				var last_start := float(last_pc[0])
 				var bl_s := clampf(prev_d - 2.0, last_start + 1.0, prev_d)
 				var bl_e := clampf(bl_s + 7.5, bl_s + 2.0, maxf(bl_s + 2.0, far - 1.0))
+				if compact_round:
+					# Center S-curve symmetrically between opposing obstacles so a circular 8.5 in deck
+					# clears both inner corners equally instead of overshooting into the second obstacle.
+					var mid_d := 0.5 * (prev_d + near)
+					bl_s = clampf(mid_d - 3.0, last_start + 1.0, prev_d)
+					bl_e = clampf(mid_d + 3.0, bl_s + 2.0, maxf(bl_s + 2.0, far - 1.0))
 				if bl_e <= far and bl_s >= last_start:
 					last_pc[1] = bl_s
 					pieces.append([bl_s, bl_e, prev_y, target_y])
@@ -2265,9 +2309,11 @@ func _pit_corner_and_goal() -> Array:
 			var drop_x := float(box["x0"]) + 10.8
 			# Boxes 1-2: drop at box_cy + 1.5 (4.5 in inside north box boundary so entering for the
 			# blue tire at box_cy - 2.0 never nudges the red tire outside the box).
-			# Box 3: center is y=39.0 (north wall inner face y=47.0); keep pivot <= 39.25 so
-			# a 10x10 in square robot (half-diagonal 7.07 in) rotates cleanly without touching y=47.
-			var drop_y := (box_cy + 1.5) if _resolved_box != 3 else minf(box_cy + 0.25, 39.25)
+			# Box 3: center is y=39.0 (north wall inner face y=47.0); keep pivot <= 39.25 for 10 in
+			# square decks (half-diagonal 7.07 in), while compact round decks (< 9.5 in, r <= 4.25 in)
+			# rotate cleanly at box_cy + 1.5 (40.5 + 4.25 = 44.75 < 47.0) well north of the blue tire.
+			var compact_round := _cfg != null and _cfg.chassis_shape == "round" and _cfg.chassis_width_in < 9.5
+			var drop_y := (box_cy + 1.5) if (_resolved_box != 3 or compact_round) else minf(box_cy + 0.25, 39.25)
 			return [Vector2(PIT_LANE_X, drop_y), Vector2(drop_x, drop_y)]
 		if _phase == "PARK":
 			# fork_and_54mm_gate (skid_z=2.68 in) and Box 3 park dead-center on box_cy - 2.0 so front
@@ -2430,7 +2476,7 @@ func _update_supervisor_and_exchange(
 				# Replan next lap from live displaced plush positions in live classical/modern-RL runs, or
 				# from ray-cleared VehicleMap clusters in live sensed_recovery, so cars bumped aside
 				# on Lap 1 are cleanly bypassed on Laps 2-3.
-				if contact_aware_lanes and (controller_mode in ["classical", "rl_single_plush_policy", "custom_rl_policy"]) and state.has("plush_obstacles_live"):
+				if contact_aware_lanes and (controller_mode in ["classical", "rl_single_plush_policy", "rl_compact_8_5_policy", "custom_rl_policy"]) and state.has("plush_obstacles_live"):
 					_rebuild_lap_route(state["plush_obstacles_live"] as Array)
 				elif contact_aware_lanes and controller_mode == "sensed_recovery":
 					var cur_sensed := _vmap.vehicles()
@@ -2461,7 +2507,7 @@ func _update_supervisor_and_exchange(
 			_lap_ref_odo_m = _odometry_m
 			if _laps == 2:
 				_flag_servo_up = true
-			if contact_aware_lanes and (controller_mode in ["classical", "rl_single_plush_policy", "custom_rl_policy"]) and state.has("plush_obstacles_live"):
+			if contact_aware_lanes and (controller_mode in ["classical", "rl_single_plush_policy", "rl_compact_8_5_policy", "custom_rl_policy"]) and state.has("plush_obstacles_live"):
 				_rebuild_lap_route(state["plush_obstacles_live"] as Array)
 			elif contact_aware_lanes and controller_mode == "sensed_recovery":
 				var cur_sensed_exit := _vmap.vehicles()
@@ -2520,10 +2566,15 @@ func _step_exchange_machine(state: Dictionary, pose_in: Vector3, lift_m: float, 
 	elif _exchange_subphase == "back_off_red":
 		var backed_dist := Vector2(pose_in.x, pose_in.y).distance_to(_exchange_drop_anchor_in)
 		if live_tire:
+			var red_out := true
+			if _cfg != null and _cfg.chassis_length_in < 9.5 and state.has("red_tire_pos_in"):
+				var local_red := SensorSuite.to_local(pose_in, state["red_tire_pos_in"] as Vector2)
+				var pocket_off_r := minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * _cfg.chassis_length_in - 1.732))
+				red_out = local_red.x > pocket_off_r + 1.9 or absf(local_red.y) > 2.2
 			var red_clear := (not bool(state.get("red_tire_carried", false))) and (
-				pose_in.x >= BLUE_STAGE_X_IN
-				or backed_dist >= 3.6
-				or _subphase_t >= 1.15
+				(pose_in.x >= BLUE_STAGE_X_IN and red_out)
+				or (backed_dist >= 3.6 and red_out)
+				or _subphase_t >= 1.35
 			)
 			if red_clear:
 				_exchange_subphase = "stage_blue"
@@ -2712,7 +2763,7 @@ func _compute_command(
 				"gate_target_open": gate_target_open,
 			}
 
-	if controller_mode in ["rl_single_plush_policy", "rl_v2_policy", "rl_v3_primary_policy", "custom_rl_policy"]:
+	if controller_mode in ["rl_single_plush_policy", "rl_compact_8_5_policy", "rl_v2_policy", "rl_v3_primary_policy", "custom_rl_policy"]:
 		var weights := _active_policy_weights()
 		if controller_mode == "custom_rl_policy" and _custom_policy_arch == "mlp" and _custom_policy_hidden_dim >= MLP_HIDDEN_MIN and weights.size() == _custom_policy_hidden_dim * (OBS_LEN + 3) + 2:
 			var obs_m := build_observation(state)
@@ -3184,6 +3235,8 @@ func _exchange_subphase_command(state: Dictionary, pose_in: Vector3) -> Dictiona
 func _active_policy_weights() -> Array[float]:
 	if controller_mode == "rl_single_plush_policy":
 		return _rl_single_plush_weights
+	if controller_mode == "rl_compact_8_5_policy":
+		return _rl_compact_8_5_weights
 	if controller_mode == "rl_v2_policy":
 		return _rl_v2_weights
 	if controller_mode == "rl_v3_primary_policy":

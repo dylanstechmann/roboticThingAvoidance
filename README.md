@@ -2,7 +2,7 @@
 
 > **Launch Live 3D Arena Simulator:** **[https://dylanstechmann.github.io/roboticThingAvoidance/](https://dylanstechmann.github.io/roboticThingAvoidance/)**
 >
-> Interactive Godot 4.7.2 + Jolt Physics + 24-asset Blender PBR + lazy MuJoCo 4.1.0 WASM build with PiP FPV, 20 Hz replay scrubber, and Pico 2 bench/firmware export (desktop Multi-Threaded WASM via `coi-serviceworker`, automatic iOS Safari Single-Threaded fallback; full guide: [`arena_sim/README.md`](arena_sim/README.md)).
+> Interactive Godot 4.7.2 + Jolt Physics + 24-asset Blender PBR + lazy MuJoCo 4.1.0 WASM build with compact `8.5 in` `390/390` robot & bidirectional CEM RL, live Pit-Wall sparklines, non-blocking Browser Batch Sweep Lab, FPV AprilTag reticle, contact heatmap, workshop camera tours, 20 Hz replay scrubber, Pico 2 bench/firmware export, and pure-Python printable `8.5 in` deck STL/SVG/DXF export (desktop Multi-Threaded WASM via `coi-serviceworker`, automatic iOS Safari Single-Threaded fallback; full guide: [`arena_sim/README.md`](arena_sim/README.md)).
 
 A personal hobby and learning project for the IEEE SoutheastCon 2027 hardware competition (Daytona Beach; hardware matches on April 17, 2027).
 
@@ -105,7 +105,7 @@ It was tested with Node v24.18.1, uv 0.13 and CPython 3.12.16. It checks softwar
 
 | Path | Contents |
 |---|---|
-| `arena_sim/` | Godot 4.7.2 + Jolt Physics + 24-asset Blender 4.0.2 PBR + lazy MuJoCo 4.1.0 WASM 3D arena simulator, modular robot configurator (`square_10in` / `round_10in` / compact `8.5 in`), PiP FPV & 20 Hz replay scrubber, Build Mode, sim-to-real noise/bench import & Pico 2 export, parametric RL trainer (`train_modular_rl.py`), and dual MT/ST WebAssembly + desktop exporters |
+| `arena_sim/` | Godot 4.7.2 + Jolt Physics + 24-asset Blender 4.0.2 PBR + lazy MuJoCo 4.1.0 WASM 3D arena simulator, modular robot configurator (`square_10in` / `round_10in` / `20/20` `390/390` synthetic compact `8.5 in`), live Pit-Wall sparklines & Browser Batch Sweep Lab, PiP FPV AprilTag reticle, contact heatmap & workshop tours, 20 Hz replay scrubber, Build Mode, sim-to-real noise/bench import, Pico 2 export, pure-Python printable `8.5 in` deck STL/SVG/DXF exporter (`export_compact_deck.py`), parametric RL trainer (`train_modular_rl.py`), and dual MT/ST WebAssembly + desktop exporters |
 | `.github/workflows/arena-sim-ci-pages.yml` | CI & GitHub Pages pipeline running Godot/Python/Playwright E2E + `check-all.js` and deploying `arena_sim/dist/web` |
 | `derived/<name>-vN/` | Versioned packages. Most are sealed by a `manifest.json` of input and output hashes and checked by `tools/verify-<name>-vN.js`. To change one, add a new version. |
 | `tools/` | Generators, verifiers, `check-all.js` |

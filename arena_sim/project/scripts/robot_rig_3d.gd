@@ -596,16 +596,17 @@ func _build_chassis_colliders() -> void:
 	var half_track := (_cfg.track_mm * 0.5) * 0.001
 	var half_intake := 0.5 * (_cfg.intake_width_mm * 0.001)
 
-	# Drive wheel ground-contact spheres (radius <= 12 mm so spheres stay strictly inside the 10 in chassis envelope
-	# instead of bulging laterally by wheel_r = 40 mm past the wheels/deck; RobotDynamics governs drive & grip)
+	# Drive wheel ground-contact spheres (radius <= 12 mm and z clamped so spheres stay strictly inside
+	# the chassis envelope instead of bulging past wheel sidewalls; RobotDynamics governs drive & grip)
 	var wheel_contact_r := minf(wheel_r, 0.012)
+	var wheel_sphere_z := minf(half_track, maxf(0.020, 0.5 * width_m - wheel_contact_r))
 	for side in [-1.0, 1.0]:
 		var wcs := CollisionShape3D.new()
 		wcs.name = "Col_Wheel_%s" % ("L" if side < 0.0 else "R")
 		var wsp := SphereShape3D.new()
 		wsp.radius = wheel_contact_r
 		wcs.shape = wsp
-		wcs.position = Vector3(0.0, wheel_contact_r, side * half_track)
+		wcs.position = Vector3(0.0, wheel_contact_r, side * wheel_sphere_z)
 		add_child(wcs)
 		_chassis_colliders.append(wcs)
 
@@ -650,7 +651,7 @@ func _build_chassis_colliders() -> void:
 	# Main chassis hull collider (preserves open front tire bay across full 0..0.12 m lift while blocking 1.0 in dividers)
 	var half_len := 0.5 * length_m
 	var half_wid := 0.5 * width_m
-	var side_z := clampf(half_intake - 0.018, 0.044, 0.074)
+	var side_z := clampf(half_intake - 0.018, 0.044, 0.052 if width_m < 0.240 else 0.074)
 	var skirt_h := 0.080
 	var skirt_y := FRONT_SKIRT_CLEARANCE_M + 0.5 * skirt_h
 
@@ -759,12 +760,18 @@ func _build_chassis_colliders() -> void:
 				add_child(wcs)
 				_chassis_colliders.append(wcs)
 
-	# Front gate nose blocker: clears 14 mm pit rails (y >= 18 mm) and blocks 1.0 in (25.4 mm) dividers at front face
-	var nose_x := minf(gate_x, half_len - 0.002)
+	# Front gate nose blocker: clears 14 mm pit rails (y >= 18 mm) and blocks 1.0 in (25.4 mm) dividers at front face.
+	# On compact round decks (< 9.5 in), clamp chord half-width inside circular radius so nose corners never protrude.
+	var compact_round_nose := _cfg.chassis_shape == "round" and width_m < 0.240
+	var nose_x := minf(gate_x, half_len - (0.004 if compact_round_nose else 0.002))
+	var nose_half_z := side_z + 0.006
+	if compact_round_nose:
+		var chord_lim := sqrt(maxf(0.0001, half_wid * half_wid - (nose_x + 0.003) * (nose_x + 0.003)))
+		nose_half_z = minf(nose_half_z, maxf(0.014, chord_lim))
 	_front_nose_gate_col = CollisionShape3D.new()
 	_front_nose_gate_col.name = "Col_FrontNoseGate"
 	var ng_box := BoxShape3D.new()
-	ng_box.size = Vector3(0.006, 0.046, 2.0 * (side_z + 0.006))
+	ng_box.size = Vector3(0.006, 0.046, 2.0 * nose_half_z)
 	_front_nose_gate_col.shape = ng_box
 	_front_nose_gate_col.position = Vector3(nose_x, FRONT_SKIRT_CLEARANCE_M + 0.023, 0.0)
 	add_child(_front_nose_gate_col)
@@ -1013,13 +1020,15 @@ func _build_mechanism() -> void:
 	_carriage.physics_material_override = fork_phys
 
 	var half_intake := 0.5 * (_cfg.intake_width_mm * 0.001)
-	var side_z := clampf(half_intake - 0.018, 0.044, 0.074)
+	var side_z := clampf(half_intake - 0.018, 0.044, 0.052 if (_cfg.chassis_width_in * IN_TO_M) < 0.240 else 0.074)
 
-	# Dual inner lifting tines (pass between 52 mm pit rails)
+	# Dual inner lifting tines (pass between 52 mm pit rails; roller scoop uses 14 mm cradle tines
+	# staying 5 mm clear inside the +-23 mm rail gap so the 68 mm tire cannot tip sideways in turns)
+	var tine_w := 0.014 if _cfg.mechanism_id == "compliant_roller_scoop" else 0.008
 	for z_tine in [-0.011, 0.011]:
 		var fcs := CollisionShape3D.new()
 		var fbox := BoxShape3D.new()
-		fbox.size = Vector3(0.078, FORK_TINE_THICKNESS_M, 0.008)
+		fbox.size = Vector3(0.078, FORK_TINE_THICKNESS_M, tine_w)
 		fcs.shape = fbox
 		fcs.position = Vector3(pocket_x, 0.5 * FORK_TINE_THICKNESS_M, z_tine)
 		_carriage.add_child(fcs)
@@ -1230,14 +1239,15 @@ func _sync_mechanism_transforms(snap: bool) -> void:
 	if _carriage == null and _gate == null:
 		return
 
-	var gate_travel_m := (_cfg.gate_travel_mm * 0.001) if _cfg != null and _cfg.gate_travel_mm > 0.0 else 0.042
+	var gate_travel_m := (_cfg.gate_travel_mm * 0.001) if _cfg != null and _cfg.gate_travel_mm > 0.0 else 0.054
 	if _front_nose_gate_col != null and is_instance_valid(_front_nose_gate_col):
 		_front_nose_gate_col.position.y = FRONT_SKIRT_CLEARANCE_M + 0.023 + _current_gate_open * gate_travel_m
 
 	var release_blend := clampf((0.003 - _current_lift_m) / 0.003, 0.0, 1.0) * clampf((_current_gate_open - 0.5) / 0.5, 0.0, 1.0)
 	var pitch_rad := -deg_to_rad(14.0) * release_blend
-	var pivot := Vector3(0.121, _current_lift_m + CARRIAGE_BASE_Y_M, 0.0)
-	var fork_local := Transform3D(Basis(Vector3.BACK, pitch_rad), pivot) * Transform3D(Basis.IDENTITY, Vector3(-0.121, 0.0, 0.0))
+	var tip_x := _pocket_x_m() + 0.039
+	var pivot := Vector3(tip_x, _current_lift_m + CARRIAGE_BASE_Y_M, 0.0)
+	var fork_local := Transform3D(Basis(Vector3.BACK, pitch_rad), pivot) * Transform3D(Basis.IDENTITY, Vector3(-tip_x, 0.0, 0.0))
 	var gate_local := Transform3D(Basis.IDENTITY, Vector3(0.0, _current_lift_m + _current_gate_open * gate_travel_m, 0.0))
 
 	var base_xf := global_transform if is_inside_tree() else transform

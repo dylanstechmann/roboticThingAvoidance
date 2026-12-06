@@ -33,6 +33,7 @@ const COL_GRAY_WALL := Color(0.706, 0.745, 0.788, 1.0) # Glidden Winter Chill gr
 const COL_BLACK_WALL := Color(0.133, 0.149, 0.176, 1.0) # Glidden Onyx black
 const COL_PAINTED_WHITE := Color(0.835, 0.858, 0.886, 1.0) # Matte studio white painted pit/start boxes (zero highlight clipping)
 const PIT_RACE_SPLIT_X_IN := 28.0
+const VALID_LIGHTING_MOODS: Array[String] = ["studio_bright", "pit_contrast"]
 const PLUSH_PALETTE := [
 	Color(0.145, 0.388, 0.922, 1.0), # Police Blue (Melissa & Doug #9168)
 	Color(0.910, 0.365, 0.149, 1.0), # Family-Car Orange
@@ -52,6 +53,9 @@ var _flag_up: bool = false
 
 var _world_env: WorldEnvironment = null
 var _sun_light: DirectionalLight3D = null
+var _bay_lights: Array[OmniLight3D] = []
+var _fill_light: OmniLight3D = null
+var _lighting_mood: String = "studio_bright"
 var _table_body: StaticBody3D = null
 var _barrier_bodies: Array[StaticBody3D] = []
 var _plush_bodies: Array[RigidBody3D] = []
@@ -360,6 +364,53 @@ func get_sun_light() -> DirectionalLight3D:
 	return _sun_light
 
 
+func get_lighting_mood() -> String:
+	return _lighting_mood
+
+
+func set_lighting_mood(mood_id: String) -> bool:
+	var key := mood_id.strip_edges().to_lower()
+	if not (key in VALID_LIGHTING_MOODS):
+		return false
+	_lighting_mood = key
+	_apply_lighting_mood()
+	return true
+
+
+func _apply_lighting_mood() -> void:
+	if _world_env == null or not is_instance_valid(_world_env) or _world_env.environment == null:
+		return
+	var env := _world_env.environment
+	if _lighting_mood == "pit_contrast":
+		env.background_color = Color.html("#0e131b")
+		env.ambient_light_energy = 0.34
+		env.tonemap_exposure = 0.88
+		env.glow_intensity = 0.34
+		env.glow_bloom = 0.08
+		if _sun_light != null and is_instance_valid(_sun_light):
+			_sun_light.light_color = Color(1.0, 0.92, 0.82)
+			_sun_light.light_energy = 1.48
+		for bl in _bay_lights:
+			if is_instance_valid(bl):
+				bl.light_energy = 0.42
+		if _fill_light != null and is_instance_valid(_fill_light):
+			_fill_light.light_energy = 0.24
+	else:
+		env.background_color = Color.html("#1a2028")
+		env.ambient_light_energy = 0.62
+		env.tonemap_exposure = 0.96
+		env.glow_intensity = 0.22
+		env.glow_bloom = 0.04
+		if _sun_light != null and is_instance_valid(_sun_light):
+			_sun_light.light_color = Color(1.0, 0.96, 0.90)
+			_sun_light.light_energy = 1.15
+		for bl in _bay_lights:
+			if is_instance_valid(bl):
+				bl.light_energy = 0.72
+		if _fill_light != null and is_instance_valid(_fill_light):
+			_fill_light.light_energy = 0.36
+
+
 func get_workshop_bounds() -> Dictionary:
 	return {
 		"min_x": -4.6,
@@ -491,6 +542,8 @@ func _clear_arena() -> void:
 	_mat_cache.clear()
 	_world_env = null
 	_sun_light = null
+	_bay_lights.clear()
+	_fill_light = null
 	_table_body = null
 	_flag_post_node = null
 	_flag_arm_node = null
@@ -557,6 +610,7 @@ func _build_environment_and_lighting() -> void:
 	_sun_light.shadow_blur = 1.6
 	add_child(_sun_light)
 
+	_bay_lights.clear()
 	for lx in [-0.92, 0.92]:
 		var bay_light := OmniLight3D.new()
 		bay_light.name = "ShopBayLight_%s" % ("W" if lx < 0.0 else "E")
@@ -567,16 +621,18 @@ func _build_environment_and_lighting() -> void:
 		bay_light.shadow_enabled = false
 		bay_light.set_meta("high_tier_shadow", true)
 		add_child(bay_light)
+		_bay_lights.append(bay_light)
 
 	# Cool fill rim light on the pit-wall camera side to sculpt dark chassis & pit details cleanly.
-	var fill_light := OmniLight3D.new()
-	fill_light.name = "ShopFillLight_S"
-	fill_light.position = Vector3(-1.35, 2.05, 2.35)
-	fill_light.light_color = Color(0.84, 0.91, 1.0)
-	fill_light.light_energy = 0.36
-	fill_light.omni_range = 6.5
-	fill_light.shadow_enabled = false
-	add_child(fill_light)
+	_fill_light = OmniLight3D.new()
+	_fill_light.name = "ShopFillLight_S"
+	_fill_light.position = Vector3(-1.35, 2.05, 2.35)
+	_fill_light.light_color = Color(0.84, 0.91, 1.0)
+	_fill_light.light_energy = 0.36
+	_fill_light.omni_range = 6.5
+	_fill_light.shadow_enabled = false
+	add_child(_fill_light)
+	_apply_lighting_mood()
 
 
 func _build_workshop_room() -> void:
