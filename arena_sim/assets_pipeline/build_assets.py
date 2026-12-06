@@ -67,6 +67,12 @@ TIER1_ASSET_IDS: list[str] = [
     "spare_tire_elastomer",
     "pit_rail_fixture",
     "apriltag_flag_post",
+    "electronics_pack",
+    "chassis_risers",
+    "wheel_hub",
+    "camera_module",
+    "flag_servo",
+    "gate_54mm_bar",
 ]
 
 # Verified 9x9 tagStandard41h12 bit matrices (1 = black, 0 = white) for IDs 1-3.
@@ -124,7 +130,13 @@ MATERIAL_SPECS: dict[str, tuple[str, float, float, str | None, float, float]] = 
     "plywood_top": ("#262c34", 0.03, 0.78, None, 0.0, 1.0),
     "plywood_birch": ("#c6a370", 0.0, 0.68, None, 0.0, 1.0),
     "pcb_teal": ("#126270", 0.12, 0.38, None, 0.0, 1.0),
+    "pcb_green": ("#197a42", 0.12, 0.36, None, 0.0, 1.0),
     "pcb_navy": ("#183a5e", 0.12, 0.40, None, 0.0, 1.0),
+    "battery_wrap": ("#1b4978", 0.08, 0.34, None, 0.0, 1.0),
+    "estop_red": ("#dc2626", 0.08, 0.32, None, 0.0, 1.0),
+    "led_emerald": ("#22c55e", 0.05, 0.25, "#22c55e", 1.8, 1.0),
+    "servo_teal": ("#1e8a8a", 0.08, 0.42, None, 0.0, 1.0),
+    "gate_crimson": ("#dc3232", 0.50, 0.34, None, 0.0, 1.0),
     "sensor_lens": ("#0d1520", 0.25, 0.12, None, 0.0, 1.0),
     "sensor_ir_emit": ("#3a1626", 0.14, 0.18, None, 0.0, 1.0),
     "fork_amber": ("#e5921d", 0.42, 0.38, None, 0.0, 1.0),
@@ -1842,6 +1854,185 @@ def build_apriltag_flag_post(_specs: dict[str, Any], tex_paths: dict[int, Path])
     return lods, "open_source_procedural_blender"
 
 
+def build_electronics_pack(_specs: dict[str, Any], _tex_paths: dict[int, Path]) -> tuple[list[bpy.types.Object], str]:
+    """Sculpted Pico 2 MCU, dual motor driver, strapped 12 V LiPo, XT60/wire looms & red E-stop mushroom."""
+    lods: list[bpy.types.Object] = []
+    for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
+        mb = MeshBuilder(f"electronics_pack_{lname}")
+        bev = 0.0008 if detail == 0 else 0.0
+        # 1) Carrier tray plate (0.10 x 0.12 x 0.003)
+        mb.add_box((0.0, 0.0, 0.0015), (0.100, 0.120, 0.003), "chassis_slate", bevel=bev)
+        # 2) Wrapped 12 V LiPo battery pack on -Y side + Velcro strap + yellow XT60 connector
+        mb.add_box((-0.005, -0.028, 0.0115), (0.074, 0.044, 0.017), "battery_wrap", bevel=bev)
+        mb.add_box((-0.005, -0.028, 0.0118), (0.014, 0.046, 0.018), "rubber_black")
+        mb.add_box((0.036, -0.028, 0.0085), (0.010, 0.014, 0.010), "safety_yellow")
+        # 3) Raspberry Pi Pico 2 green PCB + RP2350 QFN + USB-C port + gold pin headers on +Y/+X
+        mb.add_box((0.014, 0.028, 0.0055), (0.052, 0.022, 0.0022), "pcb_green")
+        mb.add_box((0.014, 0.028, 0.0074), (0.011, 0.011, 0.0018), "dark_steel")
+        mb.add_box((0.038, 0.028, 0.0078), (0.008, 0.009, 0.0034), "chrome_steel")
+        # 4) Dual H-bridge motor driver PCB + ribbed aluminum heatsink on +Y/-X
+        mb.add_box((-0.028, 0.026, 0.0055), (0.030, 0.036, 0.0024), "pcb_navy")
+        mb.add_box((-0.028, 0.026, 0.0110), (0.022, 0.028, 0.0088), "anodized_aluminum", bevel=bev * 0.5)
+        # 5) Prominent red GM1 R04 E-stop mushroom switch on yellow bezel (-X, +Y corner)
+        segs = (16, 12, 8)[detail]
+        mb.add_box((-0.036, -0.044, 0.0075), (0.020, 0.020, 0.009), "safety_yellow", bevel=bev)
+        mb.add_cylinder((-0.036, -0.044, 0.0155), 0.0055, 0.008, max(8, segs // 2), "dark_steel")
+        mb.add_cylinder((-0.036, -0.044, 0.0210), 0.0105, 0.006, segs, "estop_red", r_top=0.0095)
+        if detail <= 1:
+            # Dual pin-header rows on Pico 2 + heatsink fins + status LED
+            for hy in (0.0195, 0.0365):
+                mb.add_box((0.012, hy, 0.0088), (0.044, 0.0026, 0.0046), "brass_gold")
+            mb.add_box((0.030, 0.022, 0.0075), (0.003, 0.003, 0.0020), "led_emerald")
+            # Red & black main power harness leads from XT60 to motor driver
+            mb.add_box((0.005, -0.002, 0.0062), (0.056, 0.0032, 0.0032), "estop_red")
+            mb.add_box((0.005, 0.0025, 0.0062), (0.056, 0.0032, 0.0032), "rubber_black")
+        if detail == 0:
+            for fx in (-0.035, -0.030, -0.025, -0.020):
+                mb.add_box((fx, 0.026, 0.0168), (0.0018, 0.027, 0.0034), "chrome_steel")
+            # Electrolytic bulk capacitors + mounting screws
+            for cy in (0.014, 0.038):
+                mb.add_cylinder((-0.015, cy, 0.0105), 0.0035, 0.008, 10, "dark_steel")
+            for sx in (-0.045, 0.045):
+                for sy in (-0.055, 0.055):
+                    mb.add_cylinder((sx, sy, 0.0036), 0.0018, 0.0014, 6, "chrome_steel")
+        lods.append(mb.to_object(lname))
+    return lods, "open_source_procedural_blender"
+
+
+def build_chassis_risers(_specs: dict[str, Any], _tex_paths: dict[int, Path]) -> tuple[list[bpy.types.Object], str]:
+    """Machined hex aluminum standoffs, slotted upper rails & stainless fasteners."""
+    lods: list[bpy.types.Object] = []
+    for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
+        mb = MeshBuilder(f"chassis_risers_{lname}")
+        bev = 0.0007 if detail == 0 else 0.0
+        col_segs = (6, 6, 4)[detail]
+        # 4 corner machined hex standoffs spanning z = 0..0.034
+        for sx in (-0.046, 0.046):
+            for sy in (-0.060, 0.060):
+                mb.add_cylinder((sx, sy, 0.017), 0.0055, 0.034, col_segs, "anodized_aluminum")
+                if detail <= 1:
+                    mb.add_cylinder((sx, sy, 0.0025), 0.0072, 0.004, 8, "brass_gold")
+                    mb.add_cylinder((sx, sy, 0.0345), 0.0035, 0.003, 6, "chrome_steel")
+        # Twin upper & lower mounting cross-rails along Y
+        for sx in (-0.046, 0.046):
+            mb.add_box((sx, 0.0, 0.0325), (0.014, 0.138, 0.005), "chassis_slate", bevel=bev)
+            if detail <= 1:
+                mb.add_box((sx, 0.0, 0.0030), (0.014, 0.132, 0.004), "dark_steel")
+        # Longitudinal side stiffeners along X
+        for sy in (-0.060, 0.060):
+            mb.add_box((0.0, sy, 0.0325), (0.108, 0.012, 0.005), "anodized_aluminum", bevel=bev)
+        if detail == 0:
+            for cy in (-0.025, 0.025):
+                mb.add_box((0.0, cy, 0.0325), (0.088, 0.007, 0.004), "chassis_slate")
+        lods.append(mb.to_object(lname))
+    return lods, "open_source_procedural_blender"
+
+
+def build_wheel_hub(_specs: dict[str, Any], _tex_paths: dict[int, Path]) -> tuple[list[bpy.types.Object], str]:
+    """Anodized 6-bolt aluminum wheel mounting hub with 6 mm shaft clamping boss."""
+    lods: list[bpy.types.Object] = []
+    for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
+        mb = MeshBuilder(f"wheel_hub_{lname}")
+        segs = (20, 14, 8)[detail]
+        # Wide mounting flange (z = 0..0.0045, dia = 0.024)
+        mb.add_cylinder((0.0, 0.0, 0.00225), 0.012, 0.0045, segs, "anodized_aluminum")
+        # Central clamping boss (z = 0.0045..0.012, dia = 0.013)
+        mb.add_cylinder((0.0, 0.0, 0.00825), 0.0065, 0.0075, segs, "brushed_steel")
+        # 6 mm shaft bore core
+        mb.add_cylinder((0.0, 0.0, 0.0060), 0.0032, 0.0122, max(8, segs // 2), "dark_steel")
+        if detail <= 1:
+            n_bolts = 6 if detail == 0 else 4
+            for i in range(n_bolts):
+                ang = (2.0 * math.pi * i) / n_bolts
+                mb.add_cylinder((math.cos(ang) * 0.0088, math.sin(ang) * 0.0088, 0.0052), 0.0014, 0.0018, 6, "chrome_steel")
+        if detail == 0:
+            # Radial M3 set-screw collar on boss
+            mb.add_cylinder((0.0064, 0.0, 0.0085), 0.0016, 0.0024, 6, "dark_steel", axis="X")
+        lods.append(mb.to_object(lname))
+    return lods, "open_source_procedural_blender"
+
+
+def build_camera_module(_specs: dict[str, Any], _tex_paths: dict[int, Path]) -> tuple[list[bpy.types.Object], str]:
+    """Forward-facing (+X) AprilTag/flag vision camera with M12 lens barrel, PCB & status LED."""
+    lods: list[bpy.types.Object] = []
+    for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
+        mb = MeshBuilder(f"camera_module_{lname}")
+        bev = 0.0006 if detail == 0 else 0.0
+        segs = (16, 12, 8)[detail]
+        # Aluminum L-bracket base & vertical backing plate
+        mb.add_box((-0.006, 0.0, 0.002), (0.012, 0.032, 0.004), "anodized_aluminum", bevel=bev)
+        mb.add_box((-0.009, 0.0, 0.014), (0.004, 0.032, 0.024), "chassis_slate", bevel=bev)
+        # Green camera sensor PCB
+        mb.add_box((-0.004, 0.0, 0.014), (0.003, 0.028, 0.022), "pcb_green")
+        # Stepped black M12 lens housing + reflective glass optics facing +X
+        mb.add_box((0.002, 0.0, 0.014), (0.008, 0.015, 0.015), "dark_steel", bevel=bev)
+        mb.add_cylinder((0.009, 0.0, 0.014), 0.0062, 0.0065, segs, "dark_steel", axis="X")
+        mb.add_cylinder((0.0122, 0.0, 0.014), 0.0044, 0.0012, segs, "sensor_lens", axis="X")
+        if detail <= 1:
+            # Gold CSI flex ribbon tab + green active status LED
+            mb.add_box((-0.004, 0.0, 0.0035), (0.002, 0.016, 0.005), "brass_gold")
+            mb.add_box((-0.0015, 0.010, 0.021), (0.0025, 0.0025, 0.0025), "led_emerald")
+        if detail == 0:
+            # Knurled focus ring + 4 corner PCB screws
+            mb.add_cylinder((0.0102, 0.0, 0.014), 0.0068, 0.0022, 16, "chrome_steel", axis="X")
+            for sy in (-0.011, 0.011):
+                for sz in (0.006, 0.022):
+                    mb.add_cylinder((-0.002, sy, sz), 0.0011, 0.0014, 6, "chrome_steel", axis="X")
+        lods.append(mb.to_object(lname))
+    return lods, "open_source_procedural_blender"
+
+
+def build_flag_servo(_specs: dict[str, Any], _tex_paths: dict[int, Path]) -> tuple[list[bpy.types.Object], str]:
+    """Micro-servo actuator housing with mounting ears, brass output spline & horn for victory flag."""
+    lods: list[bpy.types.Object] = []
+    for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
+        mb = MeshBuilder(f"flag_servo_{lname}")
+        bev = 0.0006 if detail == 0 else 0.0
+        segs = (14, 10, 8)[detail]
+        # Main micro-servo body
+        mb.add_box((0.0, 0.0, 0.012), (0.022, 0.014, 0.024), "servo_teal", bevel=bev)
+        # Mounting flange ears along +/-X
+        mb.add_box((0.0, 0.0, 0.018), (0.028, 0.014, 0.003), "dark_steel", bevel=bev * 0.5)
+        # Upper gearbox boss + brass spline + white nylon horn at top (z = 0.024..0.030)
+        mb.add_cylinder((0.005, 0.0, 0.0255), 0.0052, 0.003, segs, "servo_teal")
+        mb.add_cylinder((0.005, 0.0, 0.0282), 0.0024, 0.003, max(8, segs // 2), "brass_gold")
+        if detail <= 1:
+            mb.add_box((0.001, 0.0, 0.0290), (0.012, 0.004, 0.0020), "nylon_rim_white")
+            # 3-wire servo pigtail stub
+            mb.add_box((-0.012, 0.0, 0.005), (0.004, 0.005, 0.003), "rubber_black")
+        if detail == 0:
+            for sx in (-0.0125, 0.0125):
+                mb.add_cylinder((sx, 0.0, 0.0198), 0.0012, 0.0016, 6, "chrome_steel")
+        lods.append(mb.to_object(lname))
+    return lods, "open_source_procedural_blender"
+
+
+def build_gate_54mm_bar(_specs: dict[str, Any], _tex_paths: dict[int, Path]) -> tuple[list[bpy.types.Object], str]:
+    """Anodized crimson 54 mm prismatic tire-retention gate with compliant foam bumper & linear bushings."""
+    lods: list[bpy.types.Object] = []
+    for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
+        mb = MeshBuilder(f"gate_54mm_bar_{lname}")
+        bev = 0.0006 if detail == 0 else 0.0
+        segs = (12, 8, 6)[detail]
+        # Main anodized crimson gate blade (0.006 x 0.090 x 0.034)
+        mb.add_box((0.001, 0.0, 0.018), (0.0055, 0.088, 0.034), "gate_crimson", bevel=bev)
+        # Compliant black elastomer tire-contact bumper strip on inner (-X) face
+        mb.add_box((-0.0025, 0.0, 0.018), (0.0028, 0.074, 0.022), "rubber_grip", bevel=bev * 0.5)
+        # Twin side linear guide bushings engaging the fork carriage vertical rods
+        for sy in (-0.041, 0.041):
+            mb.add_cylinder((0.001, sy, 0.018), 0.0040, 0.036, segs, "anodized_aluminum")
+            if detail <= 1:
+                mb.add_cylinder((0.001, sy, 0.018), 0.0022, 0.0365, max(6, segs // 2), "chrome_steel")
+        if detail == 0:
+            # Top & bottom stiffening ribs + recessed bolts
+            for sz in (0.004, 0.032):
+                mb.add_box((0.0032, 0.0, sz), (0.0022, 0.076, 0.0032), "anodized_aluminum")
+            for sy in (-0.026, 0.0, 0.026):
+                mb.add_cylinder((0.0038, sy, 0.018), 0.0013, 0.0014, 6, "chrome_steel", axis="X")
+        lods.append(mb.to_object(lname))
+    return lods, "open_source_procedural_blender"
+
+
 BUILDERS: dict[str, Callable[[dict[str, Any], dict[int, Path]], tuple[list[bpy.types.Object], str]]] = {
     "workshop_table_4x8": build_workshop_table_4x8,
     "robot_chassis_square10": build_robot_chassis_square10,
@@ -1861,6 +2052,12 @@ BUILDERS: dict[str, Callable[[dict[str, Any], dict[int, Path]], tuple[list[bpy.t
     "spare_tire_elastomer": build_spare_tire_elastomer,
     "pit_rail_fixture": build_pit_rail_fixture,
     "apriltag_flag_post": build_apriltag_flag_post,
+    "electronics_pack": build_electronics_pack,
+    "chassis_risers": build_chassis_risers,
+    "wheel_hub": build_wheel_hub,
+    "camera_module": build_camera_module,
+    "flag_servo": build_flag_servo,
+    "gate_54mm_bar": build_gate_54mm_bar,
 }
 
 
@@ -1883,6 +2080,12 @@ SHAPE_HINTS: dict[str, str] = {
     "spare_tire_elastomer": "torus",
     "pit_rail_fixture": "box",
     "apriltag_flag_post": "box",
+    "electronics_pack": "box",
+    "chassis_risers": "box",
+    "wheel_hub": "cylinder",
+    "camera_module": "box",
+    "flag_servo": "box",
+    "gate_54mm_bar": "box",
 }
 
 

@@ -36,6 +36,7 @@ var _cmd_gate_target_open: float = 0.0
 var _cmd_updated_this_tick: bool = false
 
 var _wheel_angles_rad: Vector2 = Vector2.ZERO
+var _roller_angle_rad: float = 0.0
 var _last_drive_forces: Dictionary = {}
 
 var _carriage: AnimatableBody3D = null
@@ -209,6 +210,7 @@ func rebuild_from_config(cfg: RobotConfig, spawn_pose_in: Vector3, arena_y: floa
 	_cmd_gate_target_open = 0.0
 	_cmd_updated_this_tick = false
 	_wheel_angles_rad = Vector2.ZERO
+	_roller_angle_rad = 0.0
 	_last_drive_forces = {}
 
 	_build_chassis_colliders()
@@ -328,6 +330,38 @@ func _apply_wheel_dynamics_and_grip(dt: float) -> void:
 		(_part_nodes["wheel_left"] as Node3D).rotation = Vector3(0.0, 0.0, -_wheel_angles_rad.x)
 	if _part_nodes.has("wheel_right") and is_instance_valid(_part_nodes["wheel_right"]):
 		(_part_nodes["wheel_right"] as Node3D).rotation = Vector3(0.0, 0.0, -_wheel_angles_rad.y)
+	if _part_nodes.has("roller_scoop") and is_instance_valid(_part_nodes["roller_scoop"]):
+		var roller_omega := maxf(2.5, absf(current_v) * 18.0) if (_current_gate_open > 0.15 or absf(current_v) > 0.03) else 0.0
+		_roller_angle_rad = wrapf(_roller_angle_rad + roller_omega * dt, -PI, PI)
+		(_part_nodes["roller_scoop"] as Node3D).rotation = Vector3(0.0, 0.0, _roller_angle_rad)
+
+
+func apply_replay_pose(
+	pose_in: Vector3,
+	wheel_angles: Vector2,
+	lift_m: float,
+	gate_open: float,
+	flag_up: bool
+) -> void:
+	var wpos := ArenaBuilder.arena_in_to_world(pose_in.x, pose_in.y, 0.0, _arena_y)
+	var xf := Transform3D(Basis(Vector3.UP, pose_in.z), wpos)
+	transform = xf
+	if is_inside_tree():
+		global_transform = xf
+		PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, xf)
+		PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_LINEAR_VELOCITY, Vector3.ZERO)
+		PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_ANGULAR_VELOCITY, Vector3.ZERO)
+	_wheel_angles_rad = wheel_angles
+	if _part_nodes.has("wheel_left") and is_instance_valid(_part_nodes["wheel_left"]):
+		(_part_nodes["wheel_left"] as Node3D).rotation = Vector3(0.0, 0.0, -_wheel_angles_rad.x)
+	if _part_nodes.has("wheel_right") and is_instance_valid(_part_nodes["wheel_right"]):
+		(_part_nodes["wheel_right"] as Node3D).rotation = Vector3(0.0, 0.0, -_wheel_angles_rad.y)
+	_current_lift_m = clampf(lift_m, 0.0, 0.12)
+	_current_gate_open = clampf(gate_open, 0.0, 1.0)
+	_victory_flag_up = flag_up
+	_victory_flag_blend = 1.0 if flag_up else 0.0
+	_sync_victory_flag_transform()
+	_sync_mechanism_transforms(true)
 
 
 func set_exploded_factor(t: float) -> void:

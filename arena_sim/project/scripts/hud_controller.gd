@@ -220,6 +220,8 @@ var _speed_buttons: Dictionary = {}
 var _btn_pause_world: Button = null
 var _cam_buttons: Dictionary = {}
 var _btn_walk_persp: Button = null
+var _btn_pip_fpv: Button = null
+var _btn_replay_toggle: Button = null
 var _overlay_checks: Dictionary = {}
 var _tier_buttons: Dictionary = {}
 var _quality_buttons: Dictionary = {}
@@ -310,6 +312,24 @@ var _mobile_act_grid: GridContainer = null
 var _mobile_act_buttons: Array[Button] = []
 var _mobile_btn_pause: Button = null
 
+# Picture-in-Picture (PiP) Onboard FPV viewport (opt-in, default OFF)
+var _pip_fpv_panel: PanelContainer = null
+var _pip_fpv_viewport: SubViewport = null
+var _pip_fpv_camera: Camera3D = null
+var _pip_fpv_tag_lbl: Label = null
+var _pip_refresh_accum: float = 0.0
+const PIP_REFRESH_INTERVAL_S := 1.0 / 30.0
+
+# Match Replay & Contact-Event Scrubber bar
+var _replay_bar: PanelContainer = null
+var _btn_replay_play: Button = null
+var _btn_replay_speed: Button = null
+var _btn_replay_prev_contact: Button = null
+var _btn_replay_next_contact: Button = null
+var _lbl_replay_info: Label = null
+var _replay_slider: HSlider = null
+var _btn_replay_exit: Button = null
+
 
 func _ready() -> void:
 	layer = 10
@@ -364,6 +384,11 @@ func _process(delta: float) -> void:
 			_status_toast.modulate.a = clampf(_toast_remaining_s / TOAST_FADE_S, 0.0, 1.0)
 		else:
 			_status_toast.modulate.a = 1.0
+	if _pip_fpv_panel != null and _pip_fpv_panel.visible and _pip_fpv_viewport != null:
+		_pip_refresh_accum += real_dt
+		if _pip_refresh_accum >= PIP_REFRESH_INTERVAL_S:
+			_pip_refresh_accum = 0.0
+			_sync_pip_fpv_camera_and_render()
 
 
 # ==============================================================================
@@ -415,6 +440,18 @@ func is_experimental_badge_visible() -> bool:
 
 func is_touch_controls_visible() -> bool:
 	return _mobile_touch_hud != null and _mobile_touch_hud.visible
+
+
+func is_pip_fpv_visible() -> bool:
+	return _pip_fpv_panel != null and _pip_fpv_panel.visible
+
+
+func get_pip_fpv_viewport() -> SubViewport:
+	return _pip_fpv_viewport
+
+
+func is_replay_bar_visible() -> bool:
+	return _replay_bar != null and _replay_bar.visible
 
 
 func set_touch_controls_forced(forced: Variant) -> void:
@@ -773,7 +810,10 @@ func refresh_from_diagnostics(diag: Dictionary) -> void:
 	_refresh_build_tab(diag)
 	_refresh_soft_contact_slot(diag)
 	_refresh_save_rl_tab(diag)
+	_refresh_replay_bar(diag)
+	_refresh_pip_fpv(diag)
 	_refresh_live_mode_pill(diag)
+	_sync_center_overlay_bounds()
 
 	set_active_preset_highlight(str(diag.get("active_preset", "")))
 	var wanted_drawer := str(diag.get("active_drawer", _active_drawer))
@@ -816,6 +856,8 @@ func _ensure_ui_built() -> void:
 	_build_side_drawer()
 	_build_bottom_strip()
 	_build_live_mode_pill()
+	_build_replay_bar()
+	_build_pip_fpv_panel()
 	_build_status_toast()
 	_build_mobile_touch_hud()
 	_build_help_modal()
@@ -1231,6 +1273,22 @@ func _build_world_tab(parent: Control) -> void:
 	_btn_walk_persp = _make_chip_button("V: 1P/3P", "WalkPerspBtn", COL_BORDER, false)
 	_btn_walk_persp.pressed.connect(func() -> void: _call_main("toggle_walk_perspective", []))
 	cam_row.add_child(_btn_walk_persp)
+
+	_btn_pip_fpv = _make_chip_button("PiP FPV (I)", "PipFpvToggleBtn", COL_CYAN, false)
+	_btn_pip_fpv.tooltip_text = "Toggle bottom-right Picture-in-Picture Onboard FPV camera feed (key I)"
+	_btn_pip_fpv.pressed.connect(func() -> void:
+		var cur_pip := bool(_last_diag.get("pip_fpv_enabled", false))
+		_call_main("set_pip_fpv_enabled", [not cur_pip])
+	)
+	cam_row.add_child(_btn_pip_fpv)
+
+	_btn_replay_toggle = _make_chip_button("Replay", "ReplayToggleBtn", COL_AMBER, false)
+	_btn_replay_toggle.tooltip_text = "Open 20 Hz Match Replay & Contact-Event Scrubber"
+	_btn_replay_toggle.pressed.connect(func() -> void:
+		var cur_rep := bool(_last_diag.get("replay_active", false))
+		_call_main("set_replay_active", [not cur_rep])
+	)
+	cam_row.add_child(_btn_replay_toggle)
 
 	var ov_grid := GridContainer.new()
 	ov_grid.columns = 2
@@ -1977,7 +2035,7 @@ func _build_bottom_strip() -> void:
 	_bottom_prov_lbl.clip_text = true
 	hb.add_child(_bottom_prov_lbl)
 
-	_bottom_keys_lbl = _make_label("1-4 Cam | WASD Drive/Walk | Q/E Lift | F Gate | B Build | [/] Seed | +/- Speed | R Reset | P Pause | ? Help", COL_CYAN, 11)
+	_bottom_keys_lbl = _make_label("1-4 Cam | I PiP | WASD Drive | Q/E Lift | F Gate | B Build | [/] Seed | +/- Spd | R Reset | P Pause | ? Help", COL_CYAN, 11)
 	hb.add_child(_bottom_keys_lbl)
 
 
@@ -2006,10 +2064,260 @@ func _build_live_mode_pill() -> void:
 	_live_mode_pill.add_child(_live_mode_pill_label)
 
 
+func _build_replay_bar() -> void:
+	_replay_bar = PanelContainer.new()
+	_replay_bar.name = "ReplayScrubberBar"
+	_replay_bar.anchor_left = 0.5
+	_replay_bar.anchor_right = 0.5
+	_replay_bar.anchor_top = 1.0
+	_replay_bar.anchor_bottom = 1.0
+	_replay_bar.offset_left = -360.0
+	_replay_bar.offset_right = 360.0
+	_replay_bar.offset_top = -108.0
+	_replay_bar.offset_bottom = -40.0
+	_replay_bar.visible = false
+	_replay_bar.mouse_filter = Control.MOUSE_FILTER_STOP
+	_replay_bar.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.13, 0.95), COL_AMBER, 8, 2, 10, 6))
+	_root.add_child(_replay_bar)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 4)
+	_replay_bar.add_child(vb)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	vb.add_child(row)
+
+	_btn_replay_play = _make_chip_button("Play", "ReplayPlayBtn", COL_EMERALD, false)
+	_btn_replay_play.pressed.connect(func() -> void:
+		var playing := bool(_last_diag.get("replay_playing", false))
+		_call_main("set_replay_playing", [not playing])
+	)
+	row.add_child(_btn_replay_play)
+
+	_btn_replay_speed = _make_chip_button("1x", "ReplaySpeedBtn", COL_CYAN, false)
+	_btn_replay_speed.tooltip_text = "Cycle replay playback speed (0.25x, 0.5x, 1x, 2x)"
+	_btn_replay_speed.pressed.connect(func() -> void:
+		var cycle: Array[float] = [0.25, 0.5, 1.0, 2.0]
+		var cur_sp := float(_last_diag.get("replay_speed", 1.0))
+		var ci := 2
+		for i in range(cycle.size()):
+			if absf(cur_sp - cycle[i]) < 0.05:
+				ci = i
+				break
+		_call_main("set_replay_speed", [cycle[(ci + 1) % cycle.size()]])
+	)
+	row.add_child(_btn_replay_speed)
+
+	_btn_replay_prev_contact = _make_chip_button("< Contact", "ReplayPrevContactBtn", COL_RED, false)
+	_btn_replay_prev_contact.tooltip_text = "Jump to previous gray-wall or vehicle contact event"
+	_btn_replay_prev_contact.pressed.connect(func() -> void: _call_main("jump_replay_contact", [-1]))
+	row.add_child(_btn_replay_prev_contact)
+
+	_btn_replay_next_contact = _make_chip_button("Contact >", "ReplayNextContactBtn", COL_RED, false)
+	_btn_replay_next_contact.tooltip_text = "Jump to next gray-wall or vehicle contact event"
+	_btn_replay_next_contact.pressed.connect(func() -> void: _call_main("jump_replay_contact", [1]))
+	row.add_child(_btn_replay_next_contact)
+
+	_lbl_replay_info = _make_label("REPLAY 0.0s / 0.0s | WAIT_START | L0 | 0/390", COL_TEXT, 12)
+	_lbl_replay_info.name = "ReplayInfoLabel"
+	_lbl_replay_info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_lbl_replay_info.clip_text = true
+	_lbl_replay_info.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	row.add_child(_lbl_replay_info)
+
+	_btn_replay_exit = _make_chip_button("Exit Live", "ReplayExitBtn", COL_CYAN, true)
+	_btn_replay_exit.tooltip_text = "Exit replay and restore exact live physics state (Esc)"
+	_btn_replay_exit.pressed.connect(func() -> void: _call_main("set_replay_active", [false]))
+	row.add_child(_btn_replay_exit)
+
+	_replay_slider = HSlider.new()
+	_replay_slider.name = "ReplayTimelineSlider"
+	_replay_slider.min_value = 0.0
+	_replay_slider.max_value = 1.0
+	_replay_slider.step = 1.0
+	_replay_slider.value = 0.0
+	_replay_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_replay_slider.focus_mode = Control.FOCUS_NONE
+	_replay_slider.value_changed.connect(func(v: float) -> void:
+		if not _syncing_ui:
+			_call_main("scrub_replay_index", [int(roundf(v))])
+	)
+	vb.add_child(_replay_slider)
+
+
+func _build_pip_fpv_panel() -> void:
+	_pip_fpv_panel = PanelContainer.new()
+	_pip_fpv_panel.name = "PipFpvPanel"
+	_pip_fpv_panel.anchor_left = 1.0
+	_pip_fpv_panel.anchor_right = 1.0
+	_pip_fpv_panel.anchor_top = 1.0
+	_pip_fpv_panel.anchor_bottom = 1.0
+	_pip_fpv_panel.offset_left = -280.0
+	_pip_fpv_panel.offset_right = -12.0
+	_pip_fpv_panel.offset_top = -224.0
+	_pip_fpv_panel.offset_bottom = -42.0
+	_pip_fpv_panel.visible = false
+	_pip_fpv_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_pip_fpv_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.13, 0.94), COL_CYAN, 8, 2, 6, 5))
+	_root.add_child(_pip_fpv_panel)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 4)
+	_pip_fpv_panel.add_child(vb)
+
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 6)
+	vb.add_child(hdr)
+
+	var title := _make_label("ONBOARD FPV (90°)", COL_CYAN, 11)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr.add_child(title)
+
+	_pip_fpv_tag_lbl = _make_label("Tag --", COL_MUTED, 11)
+	_pip_fpv_tag_lbl.name = "PipFpvTagLabel"
+	hdr.add_child(_pip_fpv_tag_lbl)
+
+	var btn_exp := _make_chip_button("3", "PipFpvExpandBtn", COL_CYAN, false)
+	btn_exp.tooltip_text = "Switch main view to full-screen Onboard FPV (key 3)"
+	btn_exp.set_meta("chip_compact", true)
+	_style_chip_button(btn_exp, COL_CYAN, false)
+	btn_exp.pressed.connect(func() -> void: _call_main("set_camera_mode", ["onboard"]))
+	hdr.add_child(btn_exp)
+
+	var btn_cls := _make_chip_button("x", "PipFpvCloseBtn", COL_BORDER, false)
+	btn_cls.tooltip_text = "Hide PiP FPV feed (key I)"
+	btn_cls.set_meta("chip_compact", true)
+	_style_chip_button(btn_cls, COL_BORDER, false)
+	btn_cls.pressed.connect(func() -> void: _call_main("set_pip_fpv_enabled", [false]))
+	hdr.add_child(btn_cls)
+
+	var svc := SubViewportContainer.new()
+	svc.name = "PipFpvContainer"
+	svc.stretch = true
+	svc.custom_minimum_size = Vector2(252.0, 142.0)
+	svc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	svc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	svc.tooltip_text = "Click to switch to full-screen Onboard FPV (key 3)"
+	svc.gui_input.connect(func(ev: InputEvent) -> void:
+		if ev is InputEventMouseButton:
+			var mb := ev as InputEventMouseButton
+			if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+				_call_main("set_camera_mode", ["onboard"])
+	)
+	vb.add_child(svc)
+
+	_pip_fpv_viewport = SubViewport.new()
+	_pip_fpv_viewport.name = "PipFpvViewport"
+	_pip_fpv_viewport.size = Vector2i(252, 142)
+	_pip_fpv_viewport.own_world_3d = false
+	_pip_fpv_viewport.handle_input_locally = false
+	_pip_fpv_viewport.msaa_3d = Viewport.MSAA_DISABLED
+	_pip_fpv_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	svc.add_child(_pip_fpv_viewport)
+
+	_pip_fpv_camera = Camera3D.new()
+	_pip_fpv_camera.name = "PipFpvCamera"
+	_pip_fpv_camera.fov = CameraRig.ONBOARD_FOV_DEG
+	_pip_fpv_camera.keep_aspect = Camera3D.KEEP_WIDTH
+	_pip_fpv_camera.near = 0.02
+	_pip_fpv_camera.far = 40.0
+	_pip_fpv_camera.current = true
+	_pip_fpv_viewport.add_child(_pip_fpv_camera)
+
+
+func _sync_pip_fpv_camera_and_render() -> void:
+	if _pip_fpv_viewport == null or _pip_fpv_camera == null:
+		return
+	if _main != null:
+		var rig_v: Variant = _main.get("robot_rig")
+		if rig_v is RobotRig3D and is_instance_valid(rig_v):
+			var rig := rig_v as RobotRig3D
+			var anchor := rig.get_onboard_camera_anchor()
+			if anchor != null and is_instance_valid(anchor):
+				if anchor.is_inside_tree() and _pip_fpv_camera.is_inside_tree():
+					_pip_fpv_camera.global_transform = anchor.global_transform
+				else:
+					var r_xf := rig.global_transform if rig.is_inside_tree() else rig.transform
+					_pip_fpv_camera.transform = r_xf * anchor.transform
+	_pip_fpv_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+
+
+func _refresh_pip_fpv(diag: Dictionary) -> void:
+	if _pip_fpv_panel == null or _pip_fpv_viewport == null:
+		return
+	var pip_req := bool(diag.get("pip_fpv_enabled", false))
+	var cam_mode := str(diag.get("camera_mode", "orbit"))
+	var should_show := pip_req and cam_mode != "onboard" and not _portrait_layout_active and not is_touch_controls_visible()
+	_pip_fpv_panel.visible = should_show
+	if not should_show:
+		_pip_fpv_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	else:
+		_sync_pip_fpv_camera_and_render()
+	if _pip_fpv_tag_lbl != null:
+		var cr_raw: Variant = diag.get("camera_read", {})
+		var cr: Dictionary = cr_raw as Dictionary if cr_raw is Dictionary else {}
+		var tv := bool(cr.get("tag_visible", false))
+		var tid := int(cr.get("tag_id", 0))
+		if tv and tid > 0:
+			_pip_fpv_tag_lbl.text = "Tag #%d" % tid
+			_pip_fpv_tag_lbl.add_theme_color_override("font_color", COL_EMERALD)
+		else:
+			_pip_fpv_tag_lbl.text = "Tag --"
+			_pip_fpv_tag_lbl.add_theme_color_override("font_color", COL_MUTED)
+
+
+func _refresh_replay_bar(diag: Dictionary) -> void:
+	if _replay_bar == null:
+		return
+	var rep_active := bool(diag.get("replay_active", false))
+	_replay_bar.visible = rep_active
+	if not rep_active:
+		return
+	var rep_playing := bool(diag.get("replay_playing", false))
+	var rep_idx := int(diag.get("replay_index", 0))
+	var rep_sp := float(diag.get("replay_speed", 1.0))
+	var rsum: Dictionary = diag.get("replay_summary", {}) as Dictionary
+	var rfr: Dictionary = diag.get("replay_frame", {}) as Dictionary
+	var fcnt := maxi(1, int(rsum.get("frame_count", 1)))
+	var dur_s := float(rsum.get("duration_s", 0.0))
+	var c_cnt := int(rsum.get("contact_event_count", 0))
+	if _btn_replay_play != null:
+		_btn_replay_play.text = "Pause" if rep_playing else "Play"
+		_style_chip_button(_btn_replay_play, COL_AMBER if rep_playing else COL_EMERALD, rep_playing)
+	if _btn_replay_speed != null:
+		if absf(rep_sp - 0.25) < 0.05:
+			_btn_replay_speed.text = "0.25x"
+		elif rep_sp < 1.0:
+			_btn_replay_speed.text = "%.1fx" % rep_sp
+		else:
+			_btn_replay_speed.text = "%dx" % int(roundf(rep_sp))
+	if _btn_replay_prev_contact != null:
+		_btn_replay_prev_contact.disabled = (c_cnt <= 0)
+	if _btn_replay_next_contact != null:
+		_btn_replay_next_contact.disabled = (c_cnt <= 0)
+	if _replay_slider != null:
+		_replay_slider.max_value = float(maxi(1, fcnt - 1))
+		_replay_slider.set_value_no_signal(float(clampi(rep_idx, 0, fcnt - 1)))
+	if _lbl_replay_info != null:
+		var ft := float(rfr.get("time_s", 0.0))
+		var fph := str(rfr.get("phase", "WAIT_START"))
+		var fl := int(rfr.get("laps", 0))
+		var fsc := int(rfr.get("score_total", 0))
+		var ctag := ""
+		if bool(rfr.get("wall_contact", false)):
+			ctag = " [GRAY WALL]"
+		elif bool(rfr.get("vehicle_contact", false)):
+			ctag = " [PLUSH HIT]"
+		_lbl_replay_info.text = "REPLAY %.1fs / %.1fs | %s | L%d | %d/390 | Contacts: %d%s" % [
+			ft, dur_s, fph, fl, fsc, c_cnt, ctag
+		]
+
+
 func _refresh_live_mode_pill(diag: Dictionary) -> void:
 	if _live_mode_pill == null or _live_mode_pill_label == null:
 		return
-	if is_touch_controls_visible() or _portrait_layout_active:
+	if is_touch_controls_visible() or _portrait_layout_active or bool(diag.get("replay_active", false)):
 		_live_mode_pill.visible = false
 		return
 	var cam_mode := str(diag.get("camera_mode", "orbit"))
@@ -2143,11 +2451,12 @@ func _build_help_modal() -> void:
 	body.add_theme_color_override("default_color", COL_TEXT)
 	body.text = (
 		"[color=#38bdf8][b]Cameras & Navigation[/b][/color]\n"
-		+ "• [b]1[/b] Pit-Wall Orbit   [b]2[/b] Chase   [b]3[/b] Onboard FPV (+4.5 in, 90 deg FOV, AprilTag lock)   [b]4[/b] Workshop Walk\n"
+		+ "• [b]1[/b] Pit-Wall Orbit   [b]2[/b] Chase   [b]3[/b] Onboard FPV (+4.5 in, 90 deg FOV, AprilTag lock)   [b]4[/b] Workshop Walk   [b]I[/b] PiP FPV\n"
 		+ "• Drag to orbit/pan, scroll to zoom, [b]0 / Home[/b] re-center camera; in Walk use [b]WASD[/b], [b]Shift[/b] sprint, [b]C[/b] crouch, [b]V[/b] 1P/3P.\n\n"
-		+ "[color=#38bdf8][b]Match, Speed, Demos & Seed Shortcuts[/b][/color]\n"
+		+ "[color=#38bdf8][b]Match, Speed, Replay, Demos & Seed Shortcuts[/b][/color]\n"
 		+ "• [b]P[/b] Pause/Resume   [b]. / Shift+.[/b] Step +0.1s / 1 tick   [b]R[/b] Reset   [b]+ / -[/b] Speed (0.5x-8x)   [b][ / ][/b] Eval seed   [b]? / H[/b] Help\n"
-		+ "• Shareable URLs auto-sync in the browser bar; try [b]?demo=round_scoop_fpv[/b] or [b]Copy Link[/b] in World & Run.\n\n"
+		+ "• [b]Replay[/b] (in World & Run): scrub 20 Hz recorded match frames, jump between gray-wall/plush contact events, and restore live state with [b]Esc[/b].\n"
+		+ "• Shareable URLs auto-sync in the browser bar; try [b]?demo=compact_8_5_round[/b] or [b]Copy Link[/b] in World & Run.\n\n"
 		+ "[color=#38bdf8][b]Manual Drive & Build Mode[/b][/color]\n"
 		+ "• Drive ([b]Drive[/b] preset): [b]WASD[/b] / Arrows steer, [b]Q / E[/b] fork lift, [b]F[/b] 54 mm retention gate, [b]Space[/b] brake.\n"
 		+ "• Build Mode ([b]B[/b]): Click/drag, [b]Tab[/b] select, [b]Arrows[/b] nudge 0.5/0.1 in, [b][ / ][/b] or [b]R[/b] rotate, [b]Ctrl+D[/b] dup, [b]Del[/b] del, [b]Ctrl+Z/Y[/b] undo/redo, [b]Esc[/b] close.\n\n"
@@ -2438,6 +2747,16 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 	if _btn_walk_persp != null:
 		_btn_walk_persp.disabled = (cam_m != "walk")
 		_btn_walk_persp.text = "V: 3P" if str(diag.get("walk_perspective", "first_person")) == "third_person" else "V: 1P"
+	if _btn_pip_fpv != null:
+		var pip_on := bool(diag.get("pip_fpv_enabled", false))
+		_btn_pip_fpv.text = "PiP FPV: ON" if pip_on else "PiP FPV (I)"
+		_style_chip_button(_btn_pip_fpv, COL_CYAN if pip_on else COL_BORDER, pip_on)
+	if _btn_replay_toggle != null:
+		var rep_on := bool(diag.get("replay_active", false))
+		var rsum_w: Dictionary = diag.get("replay_summary", {}) as Dictionary
+		var c_w := int(rsum_w.get("contact_event_count", 0))
+		_btn_replay_toggle.text = ("Exit Replay" if rep_on else ("Replay (%d hit)" % c_w if c_w > 0 else "Replay"))
+		_style_chip_button(_btn_replay_toggle, COL_AMBER if rep_on else COL_BORDER, rep_on)
 
 	var ov: Dictionary = diag.get("overlay_flags", {})
 	for oid in _overlay_checks.keys():
@@ -3568,14 +3887,28 @@ func _sync_center_overlay_bounds(viewport_size: Vector2 = Vector2.ZERO) -> void:
 		avail_right = maxf(avail_left + 240.0, vp.x - drawer_w - 24.0)
 	var avail_w := maxf(240.0, avail_right - avail_left)
 	var center_shift := ((avail_left + avail_right) * 0.5) - (vp.x * 0.5)
+	if _pip_fpv_panel != null:
+		var pip_w := 268.0
+		var pip_right_edge := avail_right
+		_pip_fpv_panel.offset_right = pip_right_edge - vp.x
+		_pip_fpv_panel.offset_left = _pip_fpv_panel.offset_right - pip_w
 	if _status_toast != null:
 		var toast_half := minf(260.0, avail_w * 0.5)
 		_status_toast.offset_left = center_shift - toast_half
 		_status_toast.offset_right = center_shift + toast_half
+	var bottom_right_limit := avail_right
+	if _pip_fpv_panel != null and _pip_fpv_panel.visible and vp.x >= 760.0:
+		bottom_right_limit = maxf(avail_left + 260.0, avail_right - 280.0)
+	var bottom_w := maxf(240.0, bottom_right_limit - avail_left)
+	var bottom_center_shift := ((avail_left + bottom_right_limit) * 0.5) - (vp.x * 0.5)
 	if _live_mode_pill != null:
-		var pill_half := minf(370.0, avail_w * 0.5)
-		_live_mode_pill.offset_left = center_shift - pill_half
-		_live_mode_pill.offset_right = center_shift + pill_half
+		var pill_half := minf(370.0, bottom_w * 0.5)
+		_live_mode_pill.offset_left = bottom_center_shift - pill_half
+		_live_mode_pill.offset_right = bottom_center_shift + pill_half
+	if _replay_bar != null:
+		var rep_half := minf(360.0, bottom_w * 0.5)
+		_replay_bar.offset_left = bottom_center_shift - rep_half
+		_replay_bar.offset_right = bottom_center_shift + rep_half
 
 
 func _sync_top_bar_layout_bounds() -> void:

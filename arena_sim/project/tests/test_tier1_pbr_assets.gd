@@ -22,6 +22,12 @@ const REQUIRED_TIER1_IDS: Array[String] = [
 	"spare_tire_elastomer",
 	"pit_rail_fixture",
 	"apriltag_flag_post",
+	"electronics_pack",
+	"chassis_risers",
+	"wheel_hub",
+	"camera_module",
+	"flag_servo",
+	"gate_54mm_bar",
 ]
 
 
@@ -150,8 +156,8 @@ func _test_asset_library_loads_all_18_glbs_lods_and_ao(t: TestHarness) -> void:
 	t.assert_eq(lib.get_visual_tier(), "tier1", "AssetLibrary defaults to tier1")
 
 	var loaded_count := lib.preload_tier1_assets()
-	t.assert_true(loaded_count >= 18, "AssetLibrary preloads >= 18 Tier-1 .glb scenes (got %d)" % loaded_count)
-	t.assert_true(lib.get_tier1_loaded_count() >= 18, "get_tier1_loaded_count() >= 18")
+	t.assert_true(loaded_count >= 24, "AssetLibrary preloads >= 24 Tier-1 .glb scenes (got %d)" % loaded_count)
+	t.assert_true(lib.get_tier1_loaded_count() >= 24, "get_tier1_loaded_count() >= 24")
 
 	for aid in REQUIRED_TIER1_IDS:
 		t.assert_true(lib.has_tier1_asset(aid), "has_tier1_asset(%s) == true" % aid)

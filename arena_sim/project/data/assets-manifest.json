@@ -22,7 +22,7 @@
       "tag_id": 3
     }
   },
-  "asset_count": 18,
+  "asset_count": 24,
   "assets": {
     "apriltag_flag_post": {
       "aabb_m": [
@@ -90,6 +90,138 @@
       "tier1_glb": "res://assets/tier1/ball_caster.glb",
       "tier1_sha256": "42ea1f330fb3980f8896a6ea67428d640be12904404d3e20ba9cefe0097a7130"
     },
+    "camera_module": {
+      "aabb_m": [
+        0.0248,
+        0.026,
+        0.032
+      ],
+      "lod_distances_m": [
+        0.0,
+        10.0,
+        22.0
+      ],
+      "lod_tris": {
+        "lod0": 428,
+        "lod1": 160,
+        "lod2": 104
+      },
+      "provenance": "open_source_procedural_blender",
+      "source_inputs": [
+        "arena_sim/project/data/arena-catalog.json",
+        "arena_sim/assets_pipeline/build_assets.py"
+      ],
+      "tier0_procedural": {
+        "shape_hint": "box",
+        "size_m": [
+          0.0248,
+          0.026,
+          0.032
+        ]
+      },
+      "tier1_bytes": 62012,
+      "tier1_glb": "res://assets/tier1/camera_module.glb",
+      "tier1_sha256": "770826e954d4cf6c39214f7456f9cf2d49b6bc9baec3046df62e496a95ef8464"
+    },
+    "chassis_risers": {
+      "aabb_m": [
+        0.108,
+        0.036,
+        0.138
+      ],
+      "lod_distances_m": [
+        0.0,
+        10.0,
+        22.0
+      ],
+      "lod_tris": {
+        "lod0": 496,
+        "lod1": 344,
+        "lod2": 96
+      },
+      "provenance": "open_source_procedural_blender",
+      "source_inputs": [
+        "arena_sim/project/data/arena-catalog.json",
+        "arena_sim/assets_pipeline/build_assets.py"
+      ],
+      "tier0_procedural": {
+        "shape_hint": "box",
+        "size_m": [
+          0.108,
+          0.036,
+          0.138
+        ]
+      },
+      "tier1_bytes": 71528,
+      "tier1_glb": "res://assets/tier1/chassis_risers.glb",
+      "tier1_sha256": "c398c15647775636ef70bc6219001d8be539222337d724bff3b2ed2797b47294"
+    },
+    "electronics_pack": {
+      "aabb_m": [
+        0.1,
+        0.024,
+        0.12
+      ],
+      "lod_distances_m": [
+        0.0,
+        10.0,
+        22.0
+      ],
+      "lod_tris": {
+        "lod0": 596,
+        "lod1": 252,
+        "lod2": 176
+      },
+      "provenance": "open_source_procedural_blender",
+      "source_inputs": [
+        "arena_sim/project/data/arena-catalog.json",
+        "arena_sim/assets_pipeline/build_assets.py"
+      ],
+      "tier0_procedural": {
+        "shape_hint": "box",
+        "size_m": [
+          0.1,
+          0.024,
+          0.12
+        ]
+      },
+      "tier1_bytes": 94604,
+      "tier1_glb": "res://assets/tier1/electronics_pack.glb",
+      "tier1_sha256": "a4d41ca102ba22dc07dadde62647281a6706726e369d72f463739be3a3b8c22a"
+    },
+    "flag_servo": {
+      "aabb_m": [
+        0.028,
+        0.03,
+        0.014
+      ],
+      "lod_distances_m": [
+        0.0,
+        10.0,
+        22.0
+      ],
+      "lod_tris": {
+        "lod0": 232,
+        "lod1": 112,
+        "lod2": 80
+      },
+      "provenance": "open_source_procedural_blender",
+      "source_inputs": [
+        "arena_sim/project/data/arena-catalog.json",
+        "arena_sim/assets_pipeline/build_assets.py"
+      ],
+      "tier0_procedural": {
+        "shape_hint": "box",
+        "size_m": [
+          0.028,
+          0.03,
+          0.014
+        ]
+      },
+      "tier1_bytes": 40104,
+      "tier1_glb": "res://assets/tier1/flag_servo.glb",
+      "tier1_sha256": "8c3fd01c6d74af077bb3c261a28d1ea8f73e96718cc8e7e9d99a7fcaeefaa308"
+    },
     "fork_and_gate_54mm": {
       "aabb_m": [
         0.08638,
@@ -122,6 +254,39 @@
       "tier1_bytes": 60332,
       "tier1_glb": "res://assets/tier1/fork_and_gate_54mm.glb",
       "tier1_sha256": "06194d9a53b475170c1d9726c02e622e8486e7d2a67244a91d2f182c0df3b1d5"
+    },
+    "gate_54mm_bar": {
+      "aabb_m": [
+        0.0089,
+        0.0365,
+        0.09
+      ],
+      "lod_distances_m": [
+        0.0,
+        10.0,
+        22.0
+      ],
+      "lod_tris": {
+        "lod0": 300,
+        "lod1": 120,
+        "lod2": 64
+      },
+      "provenance": "open_source_procedural_blender",
+      "source_inputs": [
+        "arena_sim/project/data/arena-catalog.json",
+        "arena_sim/assets_pipeline/build_assets.py"
+      ],
+      "tier0_procedural": {
+        "shape_hint": "box",
+        "size_m": [
+          0.0089,
+          0.0365,
+          0.09
+        ]
+      },
+      "tier1_bytes": 41248,
+      "tier1_glb": "res://assets/tier1/gate_54mm_bar.glb",
+      "tier1_sha256": "2bba2d4f7e4a3fc3e4d0177b1dc7a94039ccd6533e1fd30ef0a9280a6e169af8"
     },
     "human_safety_disc": {
       "aabb_m": [
@@ -586,6 +751,39 @@
       "tier1_glb": "res://assets/tier1/wheel_90mm.glb",
       "tier1_sha256": "66052e9d3673b724bfd28191165fd237abf831a40303cfe81fcd9d941daefe52"
     },
+    "wheel_hub": {
+      "aabb_m": [
+        0.024,
+        0.0122,
+        0.024
+      ],
+      "lod_distances_m": [
+        0.0,
+        10.0,
+        22.0
+      ],
+      "lod_tris": {
+        "lod0": 328,
+        "lod1": 212,
+        "lod2": 84
+      },
+      "provenance": "open_source_procedural_blender",
+      "source_inputs": [
+        "arena_sim/project/data/arena-catalog.json",
+        "arena_sim/assets_pipeline/build_assets.py"
+      ],
+      "tier0_procedural": {
+        "shape_hint": "cylinder",
+        "size_m": [
+          0.024,
+          0.0122,
+          0.024
+        ]
+      },
+      "tier1_bytes": 47100,
+      "tier1_glb": "res://assets/tier1/wheel_hub.glb",
+      "tier1_sha256": "2454335b405ac7be5a97ba6ba208ea88f26dd314aa5869f45d424ed1917d2192"
+    },
     "workshop_table_4x8": {
       "aabb_m": [
         2.4384,
@@ -630,5 +828,5 @@
   ],
   "provenance": "open_source_procedural_blender",
   "schema": "arena-sim/assets-manifest/1",
-  "total_bytes": 1412616
+  "total_bytes": 1769212
 }

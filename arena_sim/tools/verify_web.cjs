@@ -1163,8 +1163,13 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       const stManual = window.__ARENA_SIM__.stepTicks(20);
       const urlRes = window.__ARENA_SIM__.applyUrlParams({ cam: 'chase', speed: 2 });
       const shareQ = window.__ARENA_SIM__.getShareQuery();
+      const pipOn = window.__ARENA_SIM__.setPipFpvEnabled(true);
+      const pipOff = window.__ARENA_SIM__.setPipFpvEnabled(false);
+      const repOn = window.__ARENA_SIM__.setReplayActive(true);
+      const repScrub = window.__ARENA_SIM__.scrubReplayIndex(0);
+      const repOff = window.__ARENA_SIM__.setReplayActive(false);
       window.__ARENA_SIM__.applyUrlParams({ cam: 'orbit', speed: 1, ctrl: 'classical' });
-      return { scRes, smOff, smOn, stSensed, mtRes, stManual, urlRes, shareQ };
+      return { scRes, smOff, smOn, stSensed, mtRes, stManual, urlRes, shareQ, pipOn, pipOff, repOn, repScrub, repOff };
     });
     assert(
       sensedAndTeleop &&
@@ -1191,7 +1196,22 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         sensedAndTeleop.urlRes.ok === true &&
         typeof sensedAndTeleop.shareQ === 'string' &&
         sensedAndTeleop.shareQ.includes('cam=chase') &&
-        sensedAndTeleop.shareQ.includes('speed=2'),
+        sensedAndTeleop.shareQ.includes('speed=2') &&
+        sensedAndTeleop.pipOn &&
+        sensedAndTeleop.pipOn.ok === true &&
+        sensedAndTeleop.pipOn.pip_fpv_enabled === true &&
+        sensedAndTeleop.pipOff &&
+        sensedAndTeleop.pipOff.ok === true &&
+        sensedAndTeleop.pipOff.pip_fpv_enabled === false &&
+        sensedAndTeleop.repOn &&
+        sensedAndTeleop.repOn.ok === true &&
+        sensedAndTeleop.repOn.replay_active === true &&
+        sensedAndTeleop.repScrub &&
+        sensedAndTeleop.repScrub.ok === true &&
+        Number(sensedAndTeleop.repScrub.replay_index) === 0 &&
+        sensedAndTeleop.repOff &&
+        sensedAndTeleop.repOff.ok === true &&
+        sensedAndTeleop.repOff.replay_active === false,
       `Pass 3: sensed_recovery / sensed_map / manual_teleop WASM check failed: ${JSON.stringify({
         sensedCount: sensedAndTeleop && sensedAndTeleop.stSensed && sensedAndTeleop.stSensed.sensed_vehicle_count,
         cameraRead: sensedAndTeleop && sensedAndTeleop.stSensed && sensedAndTeleop.stSensed.camera_read,

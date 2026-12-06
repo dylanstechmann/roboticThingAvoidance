@@ -69,6 +69,12 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     runHistory: [],
     drivenTrailPoints: 0,
     contactPinCount: 0,
+    pipFpvEnabled: false,
+    replayActive: false,
+    replayPlaying: false,
+    replayIndex: 0,
+    replaySpeed: 1.0,
+    replaySummary: {},
     softContactSlotReady: true,
     softContactState: {},
     _applyState: function(state) {
@@ -147,7 +153,13 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     redoBuildEdit: function() { return this._call("redoBuildEdit", []); },
     nudgeSelectedBuildItem: function(dxIn, dyIn) { return this._call("nudgeSelectedBuildItem", [dxIn, dyIn]); },
     duplicateSelectedBuildItem: function(dxIn, dyIn) { return this._call("duplicateSelectedBuildItem", [dxIn, dyIn]); },
-    cycleBuildSelection: function(step) { return this._call("cycleBuildSelection", [step === undefined ? 1 : step]); }
+    cycleBuildSelection: function(step) { return this._call("cycleBuildSelection", [step === undefined ? 1 : step]); },
+    setPipFpvEnabled: function(enabled) { return this._call("setPipFpvEnabled", [Boolean(enabled)]); },
+    setReplayActive: function(enabled) { return this._call("setReplayActive", [Boolean(enabled)]); },
+    scrubReplayIndex: function(idx) { return this._call("scrubReplayIndex", [idx]); },
+    jumpReplayContact: function(dir) { return this._call("jumpReplayContact", [dir === undefined ? 1 : dir]); },
+    setReplayPlaying: function(playing) { return this._call("setReplayPlaying", [Boolean(playing)]); },
+    setReplaySpeed: function(speed) { return this._call("setReplaySpeed", [speed]); }
   };
 })();
 """
@@ -167,6 +179,7 @@ var _world: RulesetWorld = null
 var _robot_cfg: RobotConfig = null
 var _layout: ArenaLayoutModel = null
 var _mission: MissionController = null
+var _replay: MatchReplay = null
 
 var is_ready: bool = false
 var _obstacle_preset: String = "single_plush"
@@ -178,6 +191,14 @@ var _quality_preset: String = "medium"
 var _exploded_factor: float = 0.0
 var _sizing_box_visible: bool = false
 var _ekf_ghost_visible: bool = true
+var _pip_fpv_enabled: bool = false
+var _replay_active: bool = false
+var _replay_playing: bool = false
+var _replay_index: int = 0
+var _replay_speed: float = 1.0
+var _replay_play_time_s: float = 0.0
+var _replay_was_paused: bool = false
+var _replay_live_snapshot: Dictionary = {}
 var _active_preset: String = "run_match"
 var _active_drawer: String = ""
 
@@ -216,6 +237,7 @@ func _ready() -> void:
 	_catalog = ArenaCatalog.load_default()
 	_asset_library = AssetLibrary.new()
 	_mission = MissionController.new()
+	_replay = MatchReplay.new()
 
 	quality_manager = _ensure_child_node("QualityManager", QualityManager) as QualityManager
 	arena_builder = _ensure_child_node("ArenaBuilder", ArenaBuilder) as ArenaBuilder
@@ -302,6 +324,18 @@ func _process(delta: float) -> void:
 		return
 
 	var real_dt := clampf(delta / maxf(0.01, Engine.time_scale), 0.0, 0.1)
+	if _replay_active and _replay_playing and _replay != null and _replay.get_frame_count() > 1:
+		_replay_play_time_s += real_dt * _replay_speed
+		var dur_s := _replay.get_duration_s()
+		if _replay_play_time_s >= dur_s:
+			_replay_play_time_s = dur_s
+			_replay_index = _replay.get_frame_count() - 1
+			_replay_playing = false
+		else:
+			_replay_index = _replay.find_frame_for_time(_replay_play_time_s)
+		_apply_replay_frame(_replay_index)
+		_hud_dirty = true
+
 	if camera_rig != null:
 		var cam_input := _collect_camera_input(real_dt)
 		camera_rig.step_camera(real_dt, robot_rig, cam_input)
@@ -468,6 +502,13 @@ func get_diagnostics() -> Dictionary:
 		"run_history": _run_history.duplicate(true),
 		"driven_trail_points": sensor_overlay.get_trail_point_count() if sensor_overlay != null else 0,
 		"contact_pin_count": sensor_overlay.get_contact_pin_count() if sensor_overlay != null else 0,
+		"pip_fpv_enabled": _pip_fpv_enabled,
+		"replay_active": _replay_active,
+		"replay_playing": _replay_playing,
+		"replay_index": _replay_index,
+		"replay_speed": _replay_speed,
+		"replay_summary": _replay.get_summary() if _replay != null else {},
+		"replay_frame": _summarize_replay_frame(_replay.get_frame(_replay_index)) if (_replay_active and _replay != null and _replay.get_frame_count() > 0) else {},
 		"sensed_vehicle_count": (_last_mission_out.get("sensed_vehicles", []) as Array).size() if (_last_mission_out.get("sensed_vehicles", []) is Array) else 0,
 		"camera_read": _summarize_camera_read(),
 	}
@@ -1227,6 +1268,10 @@ func cycle_build_selection(step: int = 1) -> Dictionary:
 
 
 func set_paused(paused_flag: bool) -> Dictionary:
+	if not paused_flag and _replay_active:
+		_replay_was_paused = false
+		set_replay_active(false)
+		return {"ok": true, "paused": _paused}
 	_pause_step_ticks_remaining = 0
 	if _paused == paused_flag:
 		if _paused:
@@ -1265,6 +1310,253 @@ func set_sim_speed(speed: float) -> Dictionary:
 		Engine.max_physics_steps_per_frame = maxi(8, int(ceilf(_sim_speed * 4.0)))
 	_refresh_overlays_and_hud(true)
 	return {"ok": true, "sim_speed": _sim_speed}
+
+
+func set_pip_fpv_enabled(enabled: bool) -> Dictionary:
+	_pip_fpv_enabled = enabled
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "pip_fpv_enabled": _pip_fpv_enabled}
+
+
+func set_replay_active(enabled: bool) -> Dictionary:
+	if _replay == null or _replay.get_frame_count() <= 0:
+		if enabled:
+			return {"ok": false, "error": "No recorded replay frames available yet"}
+		_replay_active = false
+		_replay_playing = false
+		return {"ok": true, "replay_active": false, "replay_index": 0}
+
+	if enabled == _replay_active:
+		return {"ok": true, "replay_active": _replay_active, "replay_index": _replay_index}
+
+	if enabled:
+		_replay_was_paused = _paused
+		_capture_replay_live_snapshot()
+		_pause_step_ticks_remaining = 0
+		_paused = true
+		_apply_pause_physics_state(true)
+		Engine.time_scale = 1.0
+		Engine.max_physics_steps_per_frame = 8
+		_replay_active = true
+		_replay_playing = false
+		_replay_index = clampi(_replay.get_frame_count() - 1, 0, _replay.get_frame_count() - 1)
+		var f0 := _replay.get_frame(_replay_index)
+		_replay_play_time_s = float(f0.get("time_s", 0.0))
+		_apply_replay_frame(_replay_index)
+		_refresh_overlays_and_hud(true)
+		return {
+			"ok": true,
+			"replay_active": true,
+			"replay_index": _replay_index,
+			"replay_summary": _replay.get_summary(),
+		}
+
+	_replay_active = false
+	_replay_playing = false
+	_restore_replay_live_snapshot()
+	_replay_live_snapshot.clear()
+	var target_paused := _replay_was_paused
+	_paused = not target_paused
+	set_paused(target_paused)
+	return {"ok": true, "replay_active": false, "replay_index": _replay_index}
+
+
+func scrub_replay_index(idx: int) -> Dictionary:
+	if _replay == null or _replay.get_frame_count() <= 0:
+		return {"ok": false, "error": "No recorded replay frames available yet"}
+	if not _replay_active:
+		var enter_res := set_replay_active(true)
+		if not bool(enter_res.get("ok", false)):
+			return enter_res
+	_replay_index = clampi(idx, 0, _replay.get_frame_count() - 1)
+	var fr := _replay.get_frame(_replay_index)
+	_replay_play_time_s = float(fr.get("time_s", 0.0))
+	_apply_replay_frame(_replay_index)
+	_refresh_overlays_and_hud(true)
+	return {
+		"ok": true,
+		"replay_active": true,
+		"replay_index": _replay_index,
+		"frame": _summarize_replay_frame(fr),
+	}
+
+
+func jump_replay_contact(direction: int = 1) -> Dictionary:
+	if _replay == null or _replay.get_frame_count() <= 0:
+		return {"ok": false, "error": "No recorded replay frames available yet"}
+	var cur_idx := _replay_index if _replay_active else (-1 if direction >= 0 else _replay.get_frame_count())
+	var target_idx := _replay.find_adjacent_contact_frame(cur_idx, direction)
+	if target_idx < 0:
+		if hud != null:
+			hud.show_toast("No gray-wall or plush vehicle contacts recorded in this run.", false)
+		return {"ok": false, "error": "No contact events recorded", "contact_event_count": 0}
+	_replay_playing = false
+	return scrub_replay_index(target_idx)
+
+
+func set_replay_playing(playing: bool) -> Dictionary:
+	if playing:
+		if not _replay_active:
+			var enter_res := set_replay_active(true)
+			if not bool(enter_res.get("ok", false)):
+				return enter_res
+		if _replay != null and _replay.get_frame_count() > 1 and _replay_index >= _replay.get_frame_count() - 1:
+			_replay_index = 0
+			var f0 := _replay.get_frame(0)
+			_replay_play_time_s = float(f0.get("time_s", 0.0))
+			_apply_replay_frame(0)
+	_replay_playing = playing and _replay_active
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "replay_playing": _replay_playing, "replay_index": _replay_index}
+
+
+func set_replay_speed(speed: float) -> Dictionary:
+	if not is_finite(speed) or speed <= 0.0:
+		return {"ok": false, "error": "Replay speed must be positive and finite"}
+	_replay_speed = clampf(speed, 0.25, 4.0)
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "replay_speed": _replay_speed}
+
+
+func _capture_replay_live_snapshot() -> void:
+	var snap: Dictionary = {}
+	if robot_rig != null and is_instance_valid(robot_rig):
+		var rsnap := robot_rig.get_state_snapshot()
+		snap["pose_in"] = rsnap.get("pose_in", Vector3.ZERO)
+		snap["wheel_angles"] = rsnap.get("wheel_angles_rad", Vector2.ZERO)
+		snap["lift_m"] = float(rsnap.get("lift_height_m", 0.0))
+		snap["gate_open"] = float(rsnap.get("gate_open", 0.0))
+		snap["flag_up"] = bool(_mission._flag_servo_up) if _mission != null else false
+		snap["robot_xf"] = robot_rig.global_transform if robot_rig.is_inside_tree() else robot_rig.transform
+	if arena_builder != null:
+		snap["start_flag_up"] = arena_builder.is_start_flag_up()
+		var rt := arena_builder.get_red_tire()
+		if rt != null and is_instance_valid(rt):
+			snap["red_xf"] = rt.global_transform if rt.is_inside_tree() else rt.transform
+		var bt := arena_builder.get_blue_tire()
+		if bt != null and is_instance_valid(bt):
+			snap["blue_xf"] = bt.global_transform if bt.is_inside_tree() else bt.transform
+		var plush_xfs: Array[Transform3D] = []
+		for pb in arena_builder.get_plush_bodies():
+			if pb != null and is_instance_valid(pb):
+				plush_xfs.append(pb.global_transform if pb.is_inside_tree() else pb.transform)
+		snap["plush_xfs"] = plush_xfs
+	_replay_live_snapshot = snap
+
+
+func _restore_replay_live_snapshot() -> void:
+	if _replay_live_snapshot.is_empty():
+		return
+	if robot_rig != null and is_instance_valid(robot_rig):
+		robot_rig.apply_replay_pose(
+			_replay_live_snapshot.get("pose_in", robot_rig.get_pose_in()) as Vector3,
+			_replay_live_snapshot.get("wheel_angles", Vector2.ZERO) as Vector2,
+			float(_replay_live_snapshot.get("lift_m", 0.0)),
+			float(_replay_live_snapshot.get("gate_open", 0.0)),
+			bool(_replay_live_snapshot.get("flag_up", false))
+		)
+		if _replay_live_snapshot.has("robot_xf"):
+			_teleport_rigid_body(robot_rig, _replay_live_snapshot["robot_xf"] as Transform3D)
+	if arena_builder != null:
+		if _replay_live_snapshot.has("start_flag_up"):
+			arena_builder.set_start_flag_up(bool(_replay_live_snapshot["start_flag_up"]))
+		if _replay_live_snapshot.has("red_xf"):
+			_teleport_rigid_body(arena_builder.get_red_tire(), _replay_live_snapshot["red_xf"] as Transform3D)
+		if _replay_live_snapshot.has("blue_xf"):
+			_teleport_rigid_body(arena_builder.get_blue_tire(), _replay_live_snapshot["blue_xf"] as Transform3D)
+		var pxfs: Array = _replay_live_snapshot.get("plush_xfs", [])
+		var bodies := arena_builder.get_plush_bodies()
+		for i in range(mini(pxfs.size(), bodies.size())):
+			if pxfs[i] is Transform3D:
+				_teleport_rigid_body(bodies[i], pxfs[i] as Transform3D)
+
+
+func _apply_replay_frame(idx: int) -> void:
+	if _replay == null or _replay.get_frame_count() <= 0:
+		return
+	var fr := _replay.get_frame(idx)
+	if fr.is_empty():
+		return
+	if robot_rig != null and is_instance_valid(robot_rig):
+		robot_rig.apply_replay_pose(
+			fr.get("pose_in", Vector3.ZERO) as Vector3,
+			fr.get("wheel_angles", Vector2.ZERO) as Vector2,
+			float(fr.get("lift_m", 0.0)),
+			float(fr.get("gate_open", 0.0)),
+			bool(fr.get("flag_up", false))
+		)
+	if arena_builder != null:
+		var rxf: Variant = fr.get("red_xf", Transform3D.IDENTITY)
+		if rxf is Transform3D and (rxf as Transform3D) != Transform3D.IDENTITY:
+			_teleport_rigid_body(arena_builder.get_red_tire(), rxf as Transform3D)
+		var bxf: Variant = fr.get("blue_xf", Transform3D.IDENTITY)
+		if bxf is Transform3D and (bxf as Transform3D) != Transform3D.IDENTITY:
+			_teleport_rigid_body(arena_builder.get_blue_tire(), bxf as Transform3D)
+		var pxfs: Array = fr.get("plush_xfs", [])
+		var bodies := arena_builder.get_plush_bodies()
+		for i in range(mini(pxfs.size(), bodies.size())):
+			if pxfs[i] is Transform3D:
+				_teleport_rigid_body(bodies[i], pxfs[i] as Transform3D)
+
+
+func _record_replay_sample(
+	pose_in: Vector3,
+	wheel_angles: Vector2,
+	lift_m: float,
+	gate_open: float,
+	flag_up: bool,
+	wall_contact: bool,
+	vehicle_contact: bool
+) -> void:
+	if _replay == null:
+		return
+	var red_xf := Transform3D.IDENTITY
+	var blue_xf := Transform3D.IDENTITY
+	var plush_xfs: Array[Transform3D] = []
+	if arena_builder != null:
+		var rt := arena_builder.get_red_tire()
+		if rt != null and is_instance_valid(rt):
+			red_xf = rt.global_transform if rt.is_inside_tree() else rt.transform
+		var bt := arena_builder.get_blue_tire()
+		if bt != null and is_instance_valid(bt):
+			blue_xf = bt.global_transform if bt.is_inside_tree() else bt.transform
+		for pb in arena_builder.get_plush_bodies():
+			if pb != null and is_instance_valid(pb):
+				plush_xfs.append(pb.global_transform if pb.is_inside_tree() else pb.transform)
+	var sc: Dictionary = _last_mission_out.get("score_breakdown", {}) as Dictionary
+	_replay.record_sample(
+		_sim_time_s,
+		pose_in,
+		wheel_angles,
+		lift_m,
+		gate_open,
+		flag_up,
+		str(_last_mission_out.get("phase", "WAIT_START")),
+		int(_last_mission_out.get("laps", 0)),
+		int(sc.get("total_pts", 0)),
+		float(sc.get("park_overlap_frac", 0.0)),
+		red_xf,
+		blue_xf,
+		plush_xfs,
+		wall_contact,
+		vehicle_contact
+	)
+
+
+static func _summarize_replay_frame(fr: Dictionary) -> Dictionary:
+	if fr.is_empty():
+		return {}
+	var p: Vector3 = fr.get("pose_in", Vector3.ZERO) as Vector3
+	return {
+		"time_s": snappedf(float(fr.get("time_s", 0.0)), 0.01),
+		"pose_in": [snappedf(p.x, 0.01), snappedf(p.y, 0.01), snappedf(p.z, 0.001)],
+		"phase": str(fr.get("phase", "WAIT_START")),
+		"laps": int(fr.get("laps", 0)),
+		"score_total": int(fr.get("score_total", 0)),
+		"park_overlap_frac": snappedf(float(fr.get("park_overlap_frac", 0.0)), 0.001),
+		"wall_contact": bool(fr.get("wall_contact", false)),
+		"vehicle_contact": bool(fr.get("vehicle_contact", false)),
+	}
 
 
 func set_start_flag_up(up: bool) -> Dictionary:
@@ -1510,6 +1802,15 @@ func step_headless_ticks(n: int) -> Dictionary:
 		if sensor_overlay != null:
 			var sp_pose: Vector3 = _last_mission_out.get("pose_in", Vector3.ZERO)
 			sensor_overlay.record_trail_sample(sp_pose, false, false, str(_last_mission_out.get("phase", "")))
+		_record_replay_sample(
+			_last_mission_out.get("pose_in", Vector3.ZERO) as Vector3,
+			Vector2.ZERO,
+			float(_last_mission_out.get("lift_target_m", RobotRig3D.FORK_CARRY_LIFT_M)),
+			float(_last_mission_out.get("gate_target_open", 0.0)),
+			bool(_mission._flag_servo_up) if _mission != null else false,
+			false,
+			false
+		)
 		_maybe_record_run_history()
 
 	var final_pose: Vector3 = _last_mission_out.get("pose_in", robot_rig.get_pose_in())
@@ -1669,6 +1970,15 @@ func _step_live_physics_tick(dt: float) -> void:
 		_last_mission_out.get("ekf_pose_in", snap.get("pose_in", Vector3.ZERO)),
 		_ekf_ghost_visible
 	)
+	_record_replay_sample(
+		state_dict["pose_in"] as Vector3,
+		snap.get("wheel_angles_rad", Vector2.ZERO) as Vector2,
+		float(state_dict["lift_height_m"]),
+		float(state_dict["gate_open"]),
+		bool(_mission._flag_servo_up) if _mission != null else false,
+		bool(state_dict["wall_contact"]),
+		bool(state_dict["vehicle_contact"])
+	)
 
 
 func _rebuild_simulation_state(
@@ -1678,6 +1988,13 @@ func _rebuild_simulation_state(
 ) -> void:
 	if reset_mission_flag:
 		_saved_body_velocities.clear()
+		_replay_active = false
+		_replay_playing = false
+		_replay_index = 0
+		_replay_play_time_s = 0.0
+		_replay_live_snapshot.clear()
+		if _replay != null:
+			_replay.clear()
 		_sim_time_s = 0.0
 		_sim_ticks = 0
 		_sim_accum = 0.0
@@ -1724,6 +2041,15 @@ func _rebuild_simulation_state(
 		}, 0.0)
 		if robot_rig != null:
 			robot_rig.update_ekf_ghost(spawn_pose, _ekf_ghost_visible)
+		_record_replay_sample(
+			spawn_pose,
+			Vector2.ZERO,
+			RobotRig3D.FORK_CARRY_LIFT_M if (_robot_cfg != null and _robot_cfg.has_pickup) else 0.0,
+			0.0,
+			false,
+			false,
+			false
+		)
 
 	if build_mode != null:
 		build_mode.bind(arena_builder, _layout, _world, _robot_cfg, _movable_plush, _physical_exchange)
@@ -1879,6 +2205,14 @@ func _handle_hotkey(ke: InputEventKey) -> bool:
 		if not hud.get_active_drawer().is_empty():
 			hud.set_active_drawer("")
 			return true
+	if ke.keycode == KEY_ESCAPE and _replay_active:
+		set_replay_active(false)
+		return true
+	if ke.keycode == KEY_I and not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed:
+		set_pip_fpv_enabled(not _pip_fpv_enabled)
+		if hud != null:
+			hud.show_toast("Onboard PiP FPV: %s (press I to toggle)." % ("ON" if _pip_fpv_enabled else "OFF"), false)
+		return true
 	if (
 		(ke.keycode == KEY_H or ke.keycode == KEY_QUESTION or (ke.keycode == KEY_SLASH and ke.shift_pressed))
 		and not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed
@@ -2223,6 +2557,12 @@ func _build_js_bridge_state() -> Dictionary:
 		"runHistory": d.get("run_history", []),
 		"drivenTrailPoints": int(d.get("driven_trail_points", 0)),
 		"contactPinCount": int(d.get("contact_pin_count", 0)),
+		"pipFpvEnabled": bool(d.get("pip_fpv_enabled", false)),
+		"replayActive": bool(d.get("replay_active", false)),
+		"replayPlaying": bool(d.get("replay_playing", false)),
+		"replayIndex": int(d.get("replay_index", 0)),
+		"replaySpeed": float(d.get("replay_speed", 1.0)),
+		"replaySummary": d.get("replay_summary", {}),
 		"softContactSlotReady": bool(d.get("soft_contact_slot_ready", false)),
 		"softContactState": _soft_contact_state_to_js(d.get("soft_contact_state", {})),
 	}
@@ -2398,6 +2738,18 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = duplicate_selected_build_item(_arg_float(args, 0, 2.0), _arg_float(args, 1, 0.0))
 		"cycleBuildSelection":
 			result = cycle_build_selection(_arg_int(args, 0, 1))
+		"setPipFpvEnabled":
+			result = set_pip_fpv_enabled(_arg_bool(args, 0, false))
+		"setReplayActive":
+			result = set_replay_active(_arg_bool(args, 0, false))
+		"scrubReplayIndex":
+			result = scrub_replay_index(_arg_int(args, 0, 0))
+		"jumpReplayContact":
+			result = jump_replay_contact(_arg_int(args, 0, 1))
+		"setReplayPlaying":
+			result = set_replay_playing(_arg_bool(args, 0, false))
+		"setReplaySpeed":
+			result = set_replay_speed(_arg_float(args, 0, 1.0))
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}
 
