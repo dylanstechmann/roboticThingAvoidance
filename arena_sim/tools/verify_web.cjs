@@ -1889,7 +1889,111 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass 3: Wave 65 caliper-bench/1 export/re-import round-trip failed: ${JSON.stringify(w63to65.benchImp)}`
     );
 
-    // Restore clean baseline defaults after Waves 47-65 checks
+    // Wave 68-70: Live proximity clearance margins, 9-file PKZIP fabrication pack & in-browser 20 Hz CEM RL trainer
+    const w68to69 = await page.evaluate(() => {
+      window.__ARENA_SIM__.applyDemoScenario('compact_8_5_round');
+      window.__ARENA_SIM__.setPaused(true);
+      window.__ARENA_SIM__.stepTicks(240);
+      const st = window.__ARENA_SIM__.getState() || {};
+      const cm = st.clearance_margins || st.clearanceMargins || {};
+      const dxf = String(window.__ARENA_SIM__.exportDeckDxf() || '');
+      const fitJson = String(window.__ARENA_SIM__.exportDeckFitReportJson() || '');
+      const zipB64 = String(window.__ARENA_SIM__.exportFabricationZipBase64() || '');
+      return { cm, dxf, fitJson, zipB64 };
+    });
+    assert(
+      w68to69.cm &&
+        typeof w68to69.cm.cur_wall_in === 'number' &&
+        w68to69.cm.cur_wall_in >= 0 &&
+        typeof w68to69.cm.min_wall_in === 'number' &&
+        w68to69.cm.min_wall_in >= 0,
+      `Pass 3: Wave 68 clearanceMargins missing or unset after driving: ${JSON.stringify(w68to69.cm)}`
+    );
+    assert(
+      w68to69.dxf.includes('$INSUNITS') && w68to69.dxf.includes('POLYLINE') && w68to69.dxf.includes('CIRCLE'),
+      `Pass 3: Wave 69 exportDeckDxf malformed`
+    );
+    const fitRep69 = JSON.parse(w68to69.fitJson);
+    assert(
+      fitRep69.schema === 'arena-sim/compact-deck-fit/1' && fitRep69.all_checks_pass === true,
+      `Pass 3: Wave 69 exportDeckFitReportJson invalid: ${JSON.stringify(fitRep69)}`
+    );
+    const zipBuf69 = Buffer.from(w68to69.zipB64, 'base64');
+    assert(
+      zipBuf69.length > 40000 &&
+        zipBuf69[0] === 0x50 &&
+        zipBuf69[1] === 0x4b &&
+        zipBuf69[2] === 0x03 &&
+        zipBuf69[3] === 0x04,
+      `Pass 3: Wave 69 fabrication ZIP invalid (len=${zipBuf69.length})`
+    );
+    for (const fname of [
+      'deck.stl',
+      'rear_caster_riser.stl',
+      'scoop_mount_bracket.stl',
+      'deck_drill_template.svg',
+      'pico2_wiring_pinout.svg',
+      'deck_2d.dxf',
+      'compact_deck_fit_report.json',
+      'config_sim_export.py',
+      'pico2_bench_checklist.md',
+    ]) {
+      assert(zipBuf69.includes(Buffer.from(fname, 'utf8')), `Pass 3: Wave 69 ZIP missing entry '${fname}'`);
+    }
+
+    const cemStart = await page.evaluate(() => {
+      window.__ARENA_SIM__.setActiveDrawer('save_rl');
+      return window.__ARENA_SIM__.startBrowserCemTrain(2, 3, [0], 42);
+    });
+    assert(cemStart && cemStart.ok === true, `Pass 3: Wave 70 startBrowserCemTrain failed: ${JSON.stringify(cemStart)}`);
+    let cemState = null;
+    // Allow natural _process() frame-budgeted stepping first, then assist via stepBrowserCemBudget so
+    // software-WebGL (SwiftShader) CI runners never time out while still exercising full 2-gen WASM CEM.
+    await waitFrames(page, 400);
+    const cemDeadline = Date.now() + 120000;
+    while (Date.now() < cemDeadline) {
+      cemState = await page.evaluate(() => window.__ARENA_SIM__.stepBrowserCemBudget(300));
+      if (cemState && !cemState.active && cemState.finished === true) {
+        break;
+      }
+      await page.waitForTimeout(100);
+    }
+    assert(
+      cemState &&
+        cemState.finished === true &&
+        cemState.has_policy === true &&
+        Number(cemState.best_score || 0) > 100 &&
+        Array.isArray(cemState.history) &&
+        cemState.history.length === 2,
+      `Pass 3: Wave 70 browser CEM trainer did not finish cleanly: ${JSON.stringify(cemState)}`
+    );
+    const cemLoaded = await page.evaluate(() => {
+      const polJson = String(window.__ARENA_SIM__.exportBrowserCemPolicyJson() || '');
+      const loadRes = window.__ARENA_SIM__.loadBrowserCemPolicy();
+      window.__ARENA_SIM__.stepTicks(24);
+      const st = window.__ARENA_SIM__.getState() || {};
+      return { polJson, loadRes, mode: st.controller_mode, insp: st.policy_inspection || {} };
+    });
+    const cemPolParsed = JSON.parse(cemLoaded.polJson);
+    assert(
+      cemPolParsed.schema === 'rl-policy/1' &&
+        Array.isArray(cemPolParsed.weights) &&
+        cemPolParsed.weights.length === 38 &&
+        cemLoaded.loadRes &&
+        cemLoaded.loadRes.ok === true &&
+        cemLoaded.mode === 'custom_rl_policy' &&
+        cemLoaded.insp.is_rl_active === true,
+      `Pass 3: Wave 70 loadBrowserCemPolicy / inspector check failed: ${JSON.stringify({
+        loadRes: cemLoaded.loadRes,
+        mode: cemLoaded.mode,
+        inspActive: cemLoaded.insp && cemLoaded.insp.is_rl_active,
+      })}`
+    );
+    await waitFrames(page, 350);
+    const cemTrainerShot = await captureAndVerify(page, opts.shotsDir, '10-browser-rl-trainer.png');
+    assert(!cemTrainerShot.buf.equals(rlInspectorShot.buf), 'Pass 3: Wave 70 browser RL trainer shot must differ from Wave 59 RL inspector shot');
+
+    // Restore clean baseline defaults after Waves 47-70 checks
     await page.evaluate(() => {
       window.__ARENA_SIM__.setActiveDrawer('');
       window.__ARENA_SIM__.setPipFpvEnabled(false);

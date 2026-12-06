@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import ast
 import base64
 import json
 import pathlib
@@ -16,6 +17,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
+import zipfile
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 PROJECT_DIR = REPO_ROOT / "arena_sim" / "project"
@@ -66,6 +69,7 @@ class MissionLogAndBrowserStlParityTest(unittest.TestCase):
         cls.stl_square_path = cls.tmp_dir / "square_10in_deck.stl"
         cls.stl_riser_path = cls.tmp_dir / "rear_caster_riser.stl"
         cls.stl_bracket_path = cls.tmp_dir / "scoop_mount_bracket.stl"
+        cls.fab_zip_path = cls.tmp_dir / "arena_sim_fab_pack.zip"
 
         dump_script = cls.tmp_dir / "dump_w60.gd"
         dump_script.write_text(
@@ -109,6 +113,11 @@ func _init() -> void:
 \tvar f_br := FileAccess.open("{cls.stl_bracket_path.as_posix()}", FileAccess.WRITE)
 \tf_br.store_buffer(stl_br)
 \tf_br.close()
+
+\tvar fab_zip := HardwareBridge.build_fabrication_zip_bytes(cfg, "nominal", cat.get_catalog_sha256())
+\tvar f_zip := FileAccess.open("{cls.fab_zip_path.as_posix()}", FileAccess.WRITE)
+\tf_zip.store_buffer(fab_zip)
+\tf_zip.close()
 \tquit(0)
 """,
             encoding="utf-8",
@@ -188,6 +197,59 @@ func _init() -> void:
             self.assertEqual(check["non_manifold_half_edges"], 0, f"{label} STL has non-manifold edges: {check}")
             self.assertGreater(check["volume_mm3"], 1500.0, f"{label} STL volume too small: {check}")
             self.assertAlmostEqual(check["bbox_mm"]["z_max_mm"], exp_h, delta=0.8, msg=f"{label} z height mismatch: {check}")
+
+    def test_browser_native_9_file_fabrication_zip_pack(self) -> None:
+        raw_zip = self.fab_zip_path.read_bytes()
+        self.assertTrue(raw_zip.startswith(b"PK\x03\x04"), "Fabrication pack must start with PKZIP magic")
+        with zipfile.ZipFile(self.fab_zip_path, "r") as zf:
+            bad = zf.testzip()
+            self.assertIsNone(bad, f"PKZIP CRC32 verification failed on entry: {bad}")
+            expected_names = {
+                "deck.stl",
+                "rear_caster_riser.stl",
+                "scoop_mount_bracket.stl",
+                "deck_drill_template.svg",
+                "pico2_wiring_pinout.svg",
+                "deck_2d.dxf",
+                "compact_deck_fit_report.json",
+                "config_sim_export.py",
+                "pico2_bench_checklist.md",
+            }
+            self.assertEqual(set(zf.namelist()), expected_names)
+
+            # Verify all 3 STLs extracted from ZIP are closed watertight 2-manifolds
+            for stl_name in ("deck.stl", "rear_caster_riser.stl", "scoop_mount_bracket.stl"):
+                tris = _parse_binary_stl_triangles(zf.read(stl_name))
+                chk = export_compact_deck.verify_manifold_stl_mesh(tris)
+                self.assertTrue(chk["watertight_manifold"], f"ZIP entry {stl_name} failed manifold check: {chk}")
+                self.assertEqual(chk["unpaired_half_edges"], 0)
+                self.assertEqual(chk["non_manifold_half_edges"], 0)
+
+            # Verify ASCII R12 DXF structure
+            dxf_txt = zf.read("deck_2d.dxf").decode("utf-8")
+            for token in ("SECTION", "HEADER", "$INSUNITS", "ENTITIES", "POLYLINE", "OUTLINE", "CIRCLE", "HOLES", "EOF"):
+                self.assertIn(token, dxf_txt, f"DXF missing token {token}")
+
+            # Verify compact deck fit report JSON schema & pass checks
+            fit_rep = json.loads(zf.read("compact_deck_fit_report.json").decode("utf-8"))
+            self.assertEqual(fit_rep["schema"], "arena-sim/compact-deck-fit/1")
+            self.assertTrue(fit_rep["all_checks_pass"], f"Compact 8.5 in fit report failed checks: {fit_rep}")
+            self.assertAlmostEqual(fit_rep["stack"]["caster_riser_mm"], 6.905, places=3)
+
+            # Verify both SVGs are well-formed XML
+            for svg_name in ("deck_drill_template.svg", "pico2_wiring_pinout.svg"):
+                root = ET.fromstring(zf.read(svg_name).decode("utf-8"))
+                self.assertTrue(root.tag.endswith("svg"), f"{svg_name} root element not <svg>")
+
+            # Verify config_sim_export.py is syntactically valid Python
+            py_src = zf.read("config_sim_export.py").decode("utf-8")
+            ast.parse(py_src)
+            self.assertIn("WHEEL_RADIUS_M", py_src)
+
+            # Verify honest bench checklist provenance
+            md_txt = zf.read("pico2_bench_checklist.md").decode("utf-8")
+            self.assertIn("UNMEASURED", md_txt)
+            self.assertIn("fit_motor.py", md_txt)
 
 
 if __name__ == "__main__":

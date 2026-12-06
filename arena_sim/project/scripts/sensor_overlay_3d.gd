@@ -26,6 +26,10 @@ const COLOR_CONTACT_WALL := Color(1.0, 0.74, 0.16, 0.98)
 const COLOR_CONTACT_VEHICLE := Color(1.0, 0.28, 0.28, 0.98)
 const COLOR_LOOKAHEAD := Color(1.0, 0.90, 0.22, 1.0)
 const COLOR_CLEARANCE_WARN := Color(1.0, 0.26, 0.22, 0.98)
+const COLOR_PROX_SAFE := Color(0.14, 0.88, 0.56, 0.85)
+const COLOR_PROX_CAUTION := Color(0.98, 0.72, 0.14, 0.94)
+const COLOR_PROX_DANGER := Color(1.0, 0.24, 0.24, 0.98)
+const PROX_BRACKET_MAX_IN := 6.0
 const COLOR_COLLIDER_ROBOT := Color(0.20, 1.0, 0.62, 0.90)
 const COLOR_COLLIDER_ARENA := Color(0.96, 0.45, 0.88, 0.82)
 const COLOR_COLLIDER_ROOM := Color(0.42, 0.52, 0.65, 0.45)
@@ -248,7 +252,7 @@ func update_overlays(
 	_update_driven_trail(surf_y, inv_self)
 	_update_sensed_map(robot_state, mission_out, surf_y, inv_self)
 	_update_contact_heatmap(surf_y, inv_self)
-	_update_clearance_gaps(robot_state, warnings, world, surf_y, inv_self)
+	_update_clearance_gaps(robot_state, mission_out, warnings, world, surf_y, inv_self)
 	_update_colliders(robot_state, inv_self)
 
 
@@ -586,6 +590,7 @@ func _update_sensed_map(
 
 func _update_clearance_gaps(
 	robot_state: Dictionary,
+	mission_out: Dictionary,
 	warnings: Array,
 	world: RulesetWorld,
 	surf_y: float,
@@ -593,8 +598,6 @@ func _update_clearance_gaps(
 ) -> void:
 	var im := _prepare_layer("clearance_gaps")
 	if im == null:
-		return
-	if warnings.is_empty():
 		return
 
 	var layout := _resolve_layout(robot_state)
@@ -643,7 +646,56 @@ func _update_clearance_gaps(
 			var fallback_gap := clampf(float(wd.get("max_gap_in", 6.0)), 1.0, absf(band.y - band.x))
 			_add_bracket_y(segs, 62.0, band.x, band.x + fallback_gap, z_in, surf_y, inv_self, COLOR_CLEARANCE_WARN)
 
+	# Wave 68: Live color-coded 3D proximity clearance brackets (robot hull -> nearest gray wall & plush obstacle)
+	var raw_cm: Variant = mission_out.get("clearance_margins", {})
+	if raw_cm is Dictionary and not (raw_cm as Dictionary).is_empty():
+		var cm: Dictionary = raw_cm as Dictionary
+		var cw := float(cm.get("cur_wall_in", -1.0))
+		var wb: Variant = cm.get("wall_bracket", [])
+		if cw >= 0.0 and cw <= PROX_BRACKET_MAX_IN and wb is Array and (wb as Array).size() == 2:
+			var wa := _to_vec2_pt((wb as Array)[0])
+			var wb_pt := _to_vec2_pt((wb as Array)[1])
+			_add_proximity_bracket(segs, wa, wb_pt, cw, 1.65, surf_y, inv_self)
+		var cv := float(cm.get("cur_veh_in", -1.0))
+		var vb: Variant = cm.get("veh_bracket", [])
+		if cv >= 0.0 and cv <= PROX_BRACKET_MAX_IN and vb is Array and (vb as Array).size() == 2:
+			var va := _to_vec2_pt((vb as Array)[0])
+			var vb_pt := _to_vec2_pt((vb as Array)[1])
+			_add_proximity_bracket(segs, va, vb_pt, cv, 2.05, surf_y, inv_self)
+
 	_commit_segments(im, segs)
+
+
+static func _to_vec2_pt(v: Variant) -> Vector2:
+	if v is Vector2:
+		return v as Vector2
+	if v is Array and (v as Array).size() >= 2:
+		return Vector2(float((v as Array)[0]), float((v as Array)[1]))
+	return Vector2.ZERO
+
+
+func _add_proximity_bracket(
+	segs: Array[Array],
+	pa_in: Vector2,
+	pb_in: Vector2,
+	dist_in: float,
+	z_in: float,
+	surf_y: float,
+	inv_self: Transform3D
+) -> void:
+	var col := COLOR_PROX_DANGER if dist_in < 0.30 else (COLOR_PROX_CAUTION if dist_in < 1.00 else COLOR_PROX_SAFE)
+	var pa_w := inv_self * ArenaBuilder.arena_in_to_world(pa_in.x, pa_in.y, z_in, surf_y)
+	var pb_w := inv_self * ArenaBuilder.arena_in_to_world(pb_in.x, pb_in.y, z_in, surf_y)
+	_push_seg(segs, pa_w, pb_w, col)
+	var d_vec := pb_in - pa_in
+	var perp := Vector2(-d_vec.y, d_vec.x).normalized() if d_vec.length_squared() > 1e-6 else Vector2(0.0, 1.0)
+	var cap := 0.85
+	for end_pt in [pa_in, pb_in]:
+		var c0 := inv_self * ArenaBuilder.arena_in_to_world((end_pt as Vector2).x - perp.x * cap, (end_pt as Vector2).y - perp.y * cap, z_in, surf_y)
+		var c1 := inv_self * ArenaBuilder.arena_in_to_world((end_pt as Vector2).x + perp.x * cap, (end_pt as Vector2).y + perp.y * cap, z_in, surf_y)
+		_push_seg(segs, c0, c1, col)
+	var mid_w := 0.5 * (pa_w + pb_w)
+	_add_cross_marker(segs, mid_w, 0.014, col)
 
 
 func _update_colliders(robot_state: Dictionary, inv_self: Transform3D) -> void:

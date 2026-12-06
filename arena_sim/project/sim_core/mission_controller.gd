@@ -247,6 +247,20 @@ var _mlog_has_prev_white: bool = false
 var _mlog_last_wall_tof: Array = [null, null, null, null]
 var _mlog_pending_obs: Dictionary = {}
 
+# Wave 68: Live 3D proximity clearance brackets & per-run min margin tracker (read-only)
+var _cur_wall_clearance_in: float = -1.0
+var _cur_veh_clearance_in: float = -1.0
+var _min_wall_clearance_in: float = INF
+var _min_veh_clearance_in: float = INF
+var _min_wall_phase: String = ""
+var _min_veh_phase: String = ""
+var _nearest_wall_robot_pt: Vector2 = Vector2.ZERO
+var _nearest_wall_obs_pt: Vector2 = Vector2.ZERO
+var _nearest_wall_valid: bool = false
+var _nearest_veh_robot_pt: Vector2 = Vector2.ZERO
+var _nearest_veh_obs_pt: Vector2 = Vector2.ZERO
+var _nearest_veh_valid: bool = false
+
 var _stall_anchor_pos: Vector2 = Vector2.ZERO
 var _stall_anchor_heading: float = 0.0
 var _stall_anchor_t: float = 0.0
@@ -383,6 +397,19 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_mlog_has_prev_white = false
 	_mlog_last_wall_tof = [null, null, null, null]
 	_mlog_pending_obs.clear()
+
+	_cur_wall_clearance_in = -1.0
+	_cur_veh_clearance_in = -1.0
+	_min_wall_clearance_in = INF
+	_min_veh_clearance_in = INF
+	_min_wall_phase = ""
+	_min_veh_phase = ""
+	_nearest_wall_robot_pt = Vector2.ZERO
+	_nearest_wall_obs_pt = Vector2.ZERO
+	_nearest_wall_valid = false
+	_nearest_veh_robot_pt = Vector2.ZERO
+	_nearest_veh_obs_pt = Vector2.ZERO
+	_nearest_veh_valid = false
 
 	_phase = "WAIT_START"
 	_t = 0.0
@@ -835,6 +862,7 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		"pose_in": cur_pose,
 		"odometry_m": _odometry_m,
 		"band_crossings": _band_crossings.duplicate(true),
+		"clearance_margins": get_clearance_margins(),
 	}
 
 
@@ -973,6 +1001,7 @@ func _apply_post_motion(
 	if not (_phase in ["DONE", "STOPPED", "WAIT_START", "SWITCH_HOLD"]):
 		var robot_poly := _get_robot_footprint(cur_pose)
 		_record_wall_and_vehicle_contacts(state, robot_poly, plush_obstacles)
+		_update_clearance_margins(robot_poly, plush_obstacles)
 
 	_update_physical_tires(state, cur_pose)
 
@@ -1459,7 +1488,7 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_east_eff)
 		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_east_eff)
 		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_west)
-		var min_ry_base_cw := 5.15 if is_compact_round_cw else 5.75
+		var min_ry_base_cw := 5.38 if is_compact_round_cw else 5.75
 		var min_ry_west := 6.75 if r_west < 6.5 else min_ry_base_cw
 		var min_ry_east := 6.75 if r_east_eff < 6.5 else min_ry_base_cw
 		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), PI, 0.5 * PI, r_west, maxf(min_ry_west, high_y0 - 24.0)))
@@ -1496,7 +1525,7 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_east_eff)
 		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_east_eff)
 		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_west)
-		var min_ry_base_ccw := 5.15 if is_compact_round_ccw else 5.75
+		var min_ry_base_ccw := 5.38 if is_compact_round_ccw else 5.75
 		var min_ry_west := 6.75 if r_west < 6.5 else min_ry_base_ccw
 		var min_ry_east := 6.75 if r_east_eff < 6.5 else min_ry_base_ccw
 		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), PI, 1.5 * PI, r_west, maxf(min_ry_west, 24.0 - low_y0)))
@@ -3643,6 +3672,154 @@ func _record_wall_and_vehicle_contacts(state: Dictionary, robot_poly: PackedVect
 	if veh_hit:
 		_vehicle_contacts[lap_idx] += 1
 		_contact_cooldown_s = 1.5
+
+
+func get_clearance_margins() -> Dictionary:
+	return {
+		"cur_wall_in": snappedf(_cur_wall_clearance_in, 0.01) if _nearest_wall_valid else -1.0,
+		"cur_veh_in": snappedf(_cur_veh_clearance_in, 0.01) if _nearest_veh_valid else -1.0,
+		"min_wall_in": snappedf(_min_wall_clearance_in, 0.01) if is_finite(_min_wall_clearance_in) else -1.0,
+		"min_veh_in": snappedf(_min_veh_clearance_in, 0.01) if is_finite(_min_veh_clearance_in) else -1.0,
+		"min_wall_phase": _min_wall_phase,
+		"min_veh_phase": _min_veh_phase,
+		"wall_bracket": [_nearest_wall_robot_pt, _nearest_wall_obs_pt] if _nearest_wall_valid else [],
+		"veh_bracket": [_nearest_veh_robot_pt, _nearest_veh_obs_pt] if _nearest_veh_valid else [],
+	}
+
+
+func _update_clearance_margins(robot_poly: PackedVector2Array, plush_obstacles: Array) -> void:
+	if robot_poly.size() < 3:
+		return
+	var r_min_x := INF
+	var r_max_x := -INF
+	var r_min_y := INF
+	var r_max_y := -INF
+	for p in robot_poly:
+		r_min_x = minf(r_min_x, p.x)
+		r_max_x = maxf(r_max_x, p.x)
+		r_min_y = minf(r_min_y, p.y)
+		r_max_y = maxf(r_max_y, p.y)
+
+	var best_wall_d := INF
+	var best_wall_pa := Vector2.ZERO
+	var best_wall_pb := Vector2.ZERO
+	if _world != null:
+		for b in _world.barriers_in:
+			var b_kind := str(b.get("kind", "wall"))
+			var bx0 := float(b.get("x0", 0.0))
+			var bx1 := float(b.get("x1", 96.0))
+			var by0 := float(b.get("y0", 0.0))
+			var by1 := float(b.get("y1", 48.0))
+			# Exclude black pit walls (only track -15 pt gray course walls)
+			if b_kind == "wall" and bx1 <= 28.5:
+				continue
+			if b_kind == "wall" and bx0 < 28.0 and bx1 > 28.0 and r_max_x <= 28.0:
+				continue
+			var aabb_dx := maxf(0.0, maxf(bx0 - r_max_x, r_min_x - bx1))
+			var aabb_dy := maxf(0.0, maxf(by0 - r_max_y, r_min_y - by1))
+			if aabb_dx * aabb_dx + aabb_dy * aabb_dy >= best_wall_d * best_wall_d:
+				continue
+			var cp := _closest_points_polygons(robot_poly, SensorSuite.barrier_to_polygon(b))
+			var sep := maxf(0.0, float(cp["sep"]))
+			if sep < best_wall_d:
+				best_wall_d = sep
+				best_wall_pa = cp["pa"] as Vector2
+				best_wall_pb = cp["pb"] as Vector2
+
+	if is_finite(best_wall_d):
+		_cur_wall_clearance_in = best_wall_d
+		_nearest_wall_robot_pt = best_wall_pa
+		_nearest_wall_obs_pt = best_wall_pb
+		_nearest_wall_valid = true
+	else:
+		_cur_wall_clearance_in = -1.0
+		_nearest_wall_valid = false
+
+	var best_veh_d := INF
+	var best_veh_pa := Vector2.ZERO
+	var best_veh_pb := Vector2.ZERO
+	for obs in plush_obstacles:
+		if not (obs is Dictionary):
+			continue
+		var obs_poly := SensorSuite.obstacle_to_polygon(obs as Dictionary)
+		if obs_poly.size() < 3:
+			continue
+		var o_min_x := INF
+		var o_max_x := -INF
+		var o_min_y := INF
+		var o_max_y := -INF
+		for op in obs_poly:
+			o_min_x = minf(o_min_x, op.x)
+			o_max_x = maxf(o_max_x, op.x)
+			o_min_y = minf(o_min_y, op.y)
+			o_max_y = maxf(o_max_y, op.y)
+		var aabb_dx := maxf(0.0, maxf(o_min_x - r_max_x, r_min_x - o_max_x))
+		var aabb_dy := maxf(0.0, maxf(o_min_y - r_max_y, r_min_y - o_max_y))
+		if aabb_dx * aabb_dx + aabb_dy * aabb_dy >= best_veh_d * best_veh_d:
+			continue
+		var cp_v := _closest_points_polygons(robot_poly, obs_poly)
+		var sep_v := maxf(0.0, float(cp_v["sep"]))
+		if sep_v < best_veh_d:
+			best_veh_d = sep_v
+			best_veh_pa = cp_v["pa"] as Vector2
+			best_veh_pb = cp_v["pb"] as Vector2
+
+	if is_finite(best_veh_d):
+		_cur_veh_clearance_in = best_veh_d
+		_nearest_veh_robot_pt = best_veh_pa
+		_nearest_veh_obs_pt = best_veh_pb
+		_nearest_veh_valid = true
+	else:
+		_cur_veh_clearance_in = -1.0
+		_nearest_veh_valid = false
+
+	if _phase in ["ENTER", "LAP", "TO_PIT", "EXIT_PIT"]:
+		if _nearest_wall_valid and _cur_wall_clearance_in < _min_wall_clearance_in:
+			_min_wall_clearance_in = _cur_wall_clearance_in
+			_min_wall_phase = _phase
+		if _nearest_veh_valid and _cur_veh_clearance_in < _min_veh_clearance_in:
+			_min_veh_clearance_in = _cur_veh_clearance_in
+			_min_veh_phase = _phase
+
+
+static func _closest_point_on_segment(p: Vector2, a: Vector2, b: Vector2) -> Vector2:
+	var ab := b - a
+	var l2 := ab.length_squared()
+	if l2 <= 1e-12:
+		return a
+	return a + ab * clampf((p - a).dot(ab) / l2, 0.0, 1.0)
+
+
+static func _closest_points_polygons(poly_a: PackedVector2Array, poly_b: PackedVector2Array) -> Dictionary:
+	if poly_a.is_empty() or poly_b.is_empty():
+		return {"sep": INF, "pa": Vector2.ZERO, "pb": Vector2.ZERO}
+	var best_d2 := INF
+	var best_pa := poly_a[0]
+	var best_pb := poly_b[0]
+	var na := poly_a.size()
+	var nb := poly_b.size()
+	for i in range(na):
+		var pa := poly_a[i]
+		for j in range(nb):
+			var q := _closest_point_on_segment(pa, poly_b[j], poly_b[(j + 1) % nb])
+			var d2 := pa.distance_squared_to(q)
+			if d2 < best_d2:
+				best_d2 = d2
+				best_pa = pa
+				best_pb = q
+	for j in range(nb):
+		var pb := poly_b[j]
+		for i in range(na):
+			var q := _closest_point_on_segment(pb, poly_a[i], poly_a[(i + 1) % na])
+			var d2 := pb.distance_squared_to(q)
+			if d2 < best_d2:
+				best_d2 = d2
+				best_pa = q
+				best_pb = pb
+	var sep := SensorSuite.polygon_separation(poly_a, poly_b)
+	if sep < 0.0:
+		return {"sep": sep, "pa": best_pa, "pb": best_pb}
+	return {"sep": sqrt(best_d2), "pa": best_pa, "pb": best_pb}
 
 
 func _update_physical_tires(state: Dictionary, pose_in: Vector3) -> void:

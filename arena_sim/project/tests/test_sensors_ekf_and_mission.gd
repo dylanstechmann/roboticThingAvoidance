@@ -2059,3 +2059,63 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 			y_snd_mid = p.y
 			break
 	t.assert_lt(y_snd_mid, y_cls_mid - 0.15, "Wave 62: sensed S-curve lead=0.14 shifts dive slightly earlier (snd=%.2f < cls=%.2f)" % [y_snd_mid, y_cls_mid])
+
+	# 18. Wave 67: Compact-round hairpin divider-tip clearance (min_ry_base = 5.38 in closes adv-yaw RL 10/10 wc=0)
+	var w_yaw101 := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-yaw", "cad_1x1", 1.0, 101, "single_plush")
+	var l_yaw101 := ArenaLayoutModel.from_world(w_yaw101)
+	var mc_yaw_rl := MissionController.new()
+	mc_yaw_rl.reset(w_yaw101, cfg_r85, l_yaw101, {"controller_mode": "rl_compact_8_5_policy", "contact_aware_lanes": true, "pit_align_entry": true, "catalog": catalog})
+	var yaw_lap: MissionController.RoutePath = mc_yaw_rl._routes.get("LAP", null)
+	t.assert_not_null(yaw_lap, "Wave 67: adv-yaw LAP route built for compact 8.5 in")
+	if yaw_lap != null:
+		var tip_pts_checked := 0
+		var min_tip_dy := INF
+		for i_pt in range(1, yaw_lap.pts.size()):
+			var pt := yaw_lap.pts[i_pt]
+			var prev_pt := yaw_lap.pts[i_pt - 1]
+			var is_west_arc_tip := absf(pt.x - 44.0) < 0.05 and prev_pt.x < 43.95
+			var is_east_arc_tip := absf(pt.x - 80.0) < 0.05 and prev_pt.x > 80.05
+			if is_west_arc_tip or is_east_arc_tip:
+				tip_pts_checked += 1
+				min_tip_dy = minf(min_tip_dy, absf(pt.y - 24.0))
+		t.assert_gt(tip_pts_checked, 0, "Wave 67: adv-yaw LAP route contains hairpin divider-tip arc endpoints at x=44/80")
+		t.assert_gt(min_tip_dy, 5.35, "Wave 67: compact-round LAP hairpin tips keep > 5.35 in vertical clearance at x=44/80 (got %.2f)" % min_tip_dy)
+	var mc_cw_tip := MissionController.new()
+	mc_cw_tip.reset(w_cw104, cfg_r85, l_cw104, {"controller_mode": "rl_compact_8_5_policy", "contact_aware_lanes": true, "pit_align_entry": true, "catalog": catalog})
+	var cw_lap: MissionController.RoutePath = mc_cw_tip._routes.get("LAP", null)
+	t.assert_not_null(cw_lap, "Wave 67: CW LAP route built for compact 8.5 in")
+	if cw_lap != null:
+		var cw_tip_checked := 0
+		var min_cw_tip_dy := INF
+		for i_pt in range(1, cw_lap.pts.size()):
+			var pt := cw_lap.pts[i_pt]
+			var prev_pt := cw_lap.pts[i_pt - 1]
+			var is_west_arc_tip := absf(pt.x - 44.0) < 0.05 and prev_pt.x < 43.95
+			var is_east_arc_tip := absf(pt.x - 80.0) < 0.05 and prev_pt.x > 80.05
+			if is_west_arc_tip or is_east_arc_tip:
+				cw_tip_checked += 1
+				min_cw_tip_dy = minf(min_cw_tip_dy, absf(pt.y - 24.0))
+		t.assert_gt(cw_tip_checked, 0, "Wave 67: CW LAP route contains hairpin divider-tip arc endpoints at x=44/80")
+		t.assert_gt(min_cw_tip_dy, 5.35, "Wave 67: compact-round CW LAP hairpin tips keep > 5.35 in vertical clearance at x=44/80 (got %.2f)" % min_cw_tip_dy)
+
+	# 19. Wave 68: Live & per-run minimum geometric wall/vehicle clearance margin tracking
+	var mc_clr := MissionController.new()
+	mc_clr.reset(w_single, cfg_r85, l_single, {"controller_mode": "manual_teleop", "contact_aware_lanes": true, "pit_align_entry": true, "catalog": catalog})
+	var cm_init: Dictionary = mc_clr.get_clearance_margins()
+	t.assert_near(float(cm_init.get("min_wall_in", 0.0)), -1.0, 1e-4, "Wave 68: min_wall_in starts unset (-1.0) before driving")
+	# Place round 8.5 in robot (r=4.25 in) at (60.0, 18.25) -> 1.00 in below center divider y=23.5
+	var out_clr1 := mc_clr.step({"phase_override": "LAP", "pose_in": Vector3(60.0, 18.25, 0.0), "manual_v": 0.0, "manual_w": 0.0}, 0.05)
+	var cm1: Dictionary = out_clr1.get("clearance_margins", {})
+	t.assert_near(float(cm1.get("cur_wall_in", -1.0)), 1.00, 0.08, "Wave 68: round 8.5 in at y=18.25 measures ~1.00 in wall clearance to divider y=23.5 (got %.2f)" % float(cm1.get("cur_wall_in", -1.0)))
+	t.assert_near(float(cm1.get("min_wall_in", -1.0)), float(cm1.get("cur_wall_in", -2.0)), 0.01, "Wave 68: min_wall_in records active LAP clearance")
+	t.assert_eq((cm1.get("wall_bracket", []) as Array).size(), 2, "Wave 68: wall_bracket exposes 2 world anchor points")
+	# Move closer (0.40 in off divider -> y=18.85), then move away (y=12.0) -> min_wall_in monotonically stays ~0.40 in
+	var out_clr2 := mc_clr.step({"pose_in": Vector3(60.0, 18.85, 0.0), "manual_v": 0.0, "manual_w": 0.0}, 0.05)
+	var cm2: Dictionary = out_clr2.get("clearance_margins", {})
+	t.assert_near(float(cm2.get("cur_wall_in", -1.0)), 0.40, 0.08, "Wave 68: closer pass at y=18.85 reports ~0.40 in wall clearance")
+	var out_clr3 := mc_clr.step({"pose_in": Vector3(60.0, 12.0, 0.0), "manual_v": 0.0, "manual_w": 0.0}, 0.05)
+	var cm3: Dictionary = out_clr3.get("clearance_margins", {})
+	t.assert_gt(float(cm3.get("cur_wall_in", 0.0)), 5.0, "Wave 68: moving back to lane center increases cur_wall_in > 5.0 in")
+	t.assert_near(float(cm3.get("min_wall_in", -1.0)), float(cm2.get("min_wall_in", -2.0)), 0.01, "Wave 68: per-run min_wall_in monotonically preserves tightest pass")
+	t.assert_eq(str(cm3.get("min_wall_phase", "")), "LAP", "Wave 68: min_wall_phase records LAP")
+	t.assert_true(float(cm3.get("min_veh_in", -1.0)) >= 0.0, "Wave 68: min_veh_in tracks positive or zero clearance to plush obstacles")

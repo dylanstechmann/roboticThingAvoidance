@@ -1443,6 +1443,32 @@ func _test_badges_bom_build_sync_paused_walk_and_js_bridge(t: TestHarness) -> vo
 	var b_bad: Variant = main.invoke_bridge_method("noSuchMethod", [])
 	t.assert_false(bool((b_bad as Dictionary).get("ok", true)), "bridge rejects unknown method")
 
+	# Wave 69: Pure-GDScript ASCII R12 DXF, Fit Report JSON & 9-file Fabrication Pack (.zip)
+	var btn_zip := hud.find_child("ExportFabPackZipBtn", true, false) as Button
+	var btn_dxf := hud.find_child("ExportDeckDxfBtn", true, false) as Button
+	t.assert_not_null(btn_zip, "Wave 69: ExportFabPackZipBtn present in Assembly & BOM")
+	t.assert_not_null(btn_dxf, "Wave 69: ExportDeckDxfBtn present in Assembly & BOM")
+	var dxf_txt := str(main.invoke_bridge_method("exportDeckDxf", []))
+	t.assert_contains(dxf_txt, "$INSUNITS", "Wave 69: DXF R12 contains $INSUNITS header")
+	t.assert_contains(dxf_txt, "POLYLINE", "Wave 69: DXF R12 contains OUTLINE POLYLINE")
+	t.assert_contains(dxf_txt, "CIRCLE", "Wave 69: DXF R12 contains HOLES CIRCLE entities")
+	var fit_txt := str(main.invoke_bridge_method("exportDeckFitReportJson", []))
+	var fit_parsed: Variant = JSON.parse_string(fit_txt)
+	t.assert_true(fit_parsed is Dictionary, "Wave 69: exportDeckFitReportJson returns valid JSON object")
+	if fit_parsed is Dictionary:
+		t.assert_eq(str((fit_parsed as Dictionary).get("schema", "")), "arena-sim/compact-deck-fit/1", "Wave 69: fit report schema matches")
+	var zip_b64 := str(main.invoke_bridge_method("exportFabricationZipBase64", []))
+	var zip_bytes := Marshalls.base64_to_raw(zip_b64)
+	t.assert_gt(zip_bytes.size(), 40000, "Wave 69: 9-file fabrication ZIP exceeds 40 KB (got %d B)" % zip_bytes.size())
+	t.assert_eq(zip_bytes[0], 0x50, "Wave 69: ZIP byte 0 is 'P'")
+	t.assert_eq(zip_bytes[1], 0x4B, "Wave 69: ZIP byte 1 is 'K'")
+	t.assert_eq(zip_bytes[2], 0x03, "Wave 69: ZIP byte 2 is 0x03")
+	t.assert_eq(zip_bytes[3], 0x04, "Wave 69: ZIP byte 3 is 0x04")
+	var zip_entries := HardwareBridge.list_zip_entries(zip_bytes)
+	t.assert_eq(zip_entries.size(), HardwareBridge.FABRICATION_ZIP_FILENAMES.size(), "Wave 69: ZIP central directory lists all 9 fabrication files")
+	for zname in HardwareBridge.FABRICATION_ZIP_FILENAMES:
+		t.assert_true(zip_entries.has(zname), "Wave 69: ZIP archive contains entry '%s'" % zname)
+
 	t.tree.root.remove_child(main)
 	main.free()
 	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)

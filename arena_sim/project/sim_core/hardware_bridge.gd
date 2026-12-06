@@ -1097,3 +1097,318 @@ static func verify_stl_watertight(stl_bytes: PackedByteArray) -> Dictionary:
 		"non_manifold_edges": non_manifold,
 		"volume_mm3": snappedf(vol, 0.1),
 	}
+
+
+const FABRICATION_ZIP_FILENAMES: Array[String] = [
+	"deck.stl",
+	"rear_caster_riser.stl",
+	"scoop_mount_bracket.stl",
+	"deck_drill_template.svg",
+	"pico2_wiring_pinout.svg",
+	"deck_2d.dxf",
+	"compact_deck_fit_report.json",
+	"config_sim_export.py",
+	"pico2_bench_checklist.md",
+]
+
+
+static func format_deck_dxf_r12(cfg: RobotConfig) -> String:
+	var geom := build_deck_geometry(cfg)
+	var outer_pts: Array[Vector2] = geom["outer_pts"]
+	var holes: Array[Dictionary] = geom["holes"]
+	var lines: PackedStringArray = PackedStringArray([
+		"0", "SECTION",
+		"2", "HEADER",
+		"9", "$INSUNITS", "70", "4",
+		"0", "ENDSEC",
+		"0", "SECTION",
+		"2", "ENTITIES",
+		"0", "POLYLINE",
+		"8", "OUTLINE",
+		"66", "1",
+		"70", "1",
+	])
+	for pt in outer_pts:
+		lines.append("0"); lines.append("VERTEX")
+		lines.append("8"); lines.append("OUTLINE")
+		lines.append("10"); lines.append("%.4f" % pt.x)
+		lines.append("20"); lines.append("%.4f" % pt.y)
+		lines.append("30"); lines.append("0.0")
+	lines.append("0"); lines.append("SEQEND")
+	lines.append("8"); lines.append("OUTLINE")
+	for h in holes:
+		lines.append("0"); lines.append("CIRCLE")
+		lines.append("8"); lines.append("HOLES")
+		lines.append("10"); lines.append("%.4f" % float(h["x"]))
+		lines.append("20"); lines.append("%.4f" % float(h["y"]))
+		lines.append("30"); lines.append("0.0")
+		lines.append("40"); lines.append("%.4f" % (0.5 * float(h["d"])))
+	lines.append("0"); lines.append("ENDSEC")
+	lines.append("0"); lines.append("EOF")
+	return "\n".join(lines) + "\n"
+
+
+static func build_deck_fit_report_dict(cfg: RobotConfig) -> Dictionary:
+	var geom := build_deck_geometry(cfg)
+	var c: RobotConfig = geom["config"] as RobotConfig
+	var gates: Dictionary = geom["gates"] as Dictionary
+	var width_mm := float(geom["width_mm"])
+	var length_mm := float(geom["length_mm"])
+	var thickness_mm := float(geom["thickness_mm"])
+	var min_lig := float(geom["min_ligament_mm"])
+	var wheel_r := 0.5 * c.wheel_diameter_mm
+	var shaft_above_mount := 11.4
+	var deck_top_mm := wheel_r - shaft_above_mount
+	var deck_bottom_mm := deck_top_mm - thickness_mm
+	var caster_riser_mm := deck_bottom_mm - 16.695
+	var overall_w_mm := maxf(width_mm, c.track_mm + c.wheel_width_mm)
+	var overall_w_in := overall_w_mm / 25.4
+	var overall_l_in := length_mm / 25.4
+	var overall_h_in := maxf(c.mechanism_height_in, c.sensor_height_in)
+	var sizing_box_pass := bool(gates.get("sizing_box_pass", true))
+	var motor_gap_mm := float(gates.get("motor_gap_mm", 0.0))
+	var motor_gap_pass := bool(gates.get("motor_gap_pass", false))
+	var riser_pass := caster_riser_mm > 0.0
+	var ligament_pass := min_lig >= 4.0 - 1e-6
+
+	var hole_rows: Array[Dictionary] = []
+	for h in (geom["holes"] as Array):
+		var hd: Dictionary = h as Dictionary
+		hole_rows.append({
+			"x_mm": snappedf(float(hd["x"]), 0.001),
+			"y_mm": snappedf(float(hd["y"]), 0.001),
+			"diameter_mm": snappedf(float(hd["d"]), 0.01),
+		})
+
+	var checks: Array[Dictionary] = [
+		{"id": "sizing-box-10in", "value_in": snappedf(maxf(maxf(overall_w_in, overall_l_in), overall_h_in), 0.001), "limit": "<= 10.0 in", "pass": sizing_box_pass},
+		{"id": "motor-body-gap", "value_mm": snappedf(motor_gap_mm, 0.01), "limit": ">= 8.0 mm", "pass": motor_gap_pass},
+		{"id": "caster-riser-positive", "value_mm": snappedf(caster_riser_mm, 0.001), "limit": "> 0.0 mm", "pass": riser_pass},
+		{"id": "hole-ligament-min", "value_mm": snappedf(min_lig, 0.01), "limit": ">= 4.0 mm", "pass": ligament_pass},
+	]
+	var all_pass := sizing_box_pass and motor_gap_pass and riser_pass and ligament_pass
+	return {
+		"schema": "arena-sim/compact-deck-fit/1",
+		"disclaimer": "SYNTHETIC / UNMEASURED TEMPLATE (AI-assisted hobby/learning project) — verify print scale with the 100.0 mm check bar and measure physical Pololu parts with calipers before cutting or drilling.",
+		"chassis_id": c.chassis_id,
+		"chassis_shape": c.chassis_shape,
+		"mechanism_id": c.mechanism_id,
+		"deck": {
+			"width_mm": snappedf(width_mm, 0.01),
+			"length_mm": snappedf(length_mm, 0.01),
+			"thickness_mm": thickness_mm,
+			"top_above_floor_mm": snappedf(deck_top_mm, 0.01),
+			"bottom_above_floor_mm": snappedf(deck_bottom_mm, 0.01),
+		},
+		"stack": {
+			"wheel_diameter_mm": snappedf(c.wheel_diameter_mm, 0.01),
+			"wheel_radius_mm": snappedf(wheel_r, 0.01),
+			"shaft_above_mount_mm": shaft_above_mount,
+			"caster_riser_mm": snappedf(caster_riser_mm, 0.001),
+		},
+		"lateral": {
+			"track_mm": snappedf(c.track_mm, 0.01),
+			"overall_width_mm": snappedf(overall_w_mm, 0.01),
+			"overall_width_in": snappedf(overall_w_in, 0.001),
+			"overall_length_in": snappedf(overall_l_in, 0.001),
+			"motor_gap_mm": snappedf(motor_gap_mm, 0.01),
+		},
+		"hole_count": hole_rows.size(),
+		"holes": hole_rows,
+		"checks": checks,
+		"all_checks_pass": all_pass,
+	}
+
+
+static func format_deck_fit_report_json(cfg: RobotConfig) -> String:
+	return JSON.stringify(build_deck_fit_report_dict(cfg), "  ") + "\n"
+
+
+static func format_pico2_bench_checklist_md(cfg: RobotConfig) -> String:
+	var rep := build_deck_fit_report_dict(cfg)
+	var c := cfg if cfg != null else RobotConfig.default_config(null)
+	var lines: PackedStringArray = PackedStringArray([
+		"# Pico 2 (RP2350) & Compact Deck Bench Bring-Up Checklist",
+		"",
+		"> **UNMEASURED / AI-ASSISTED HOBBY & LEARNING TEMPLATE:** All dimensions, STLs, DXF, and firmware starting values in this bundle are generated from published Pololu specs and synthetic simulation parameters — not physically measured or competition-qualified hardware. Measure actual parts with calipers before cutting or energizing.",
+		"",
+		"## 1. Active Robot Geometry (`%s`)" % c.chassis_id,
+		"- **Deck:** `%.1f x %.1f x 5.0 mm` (`%s`, mechanism `%s`)" % [float(rep["deck"]["width_mm"]), float(rep["deck"]["length_mm"]), c.chassis_shape, c.mechanism_id],
+		"- **Track & Wheel:** `track = %.1f mm`, `wheel_d = %.1f mm`, `motor_gap = %.2f mm`" % [c.track_mm, c.wheel_diameter_mm, float(rep["lateral"]["motor_gap_mm"])],
+		"- **Shaft-Down Stack-Up:** Deck top `%.2f mm`, bottom `%.2f mm`, rear ball-caster riser `%.3f mm` (`rear_caster_riser.stl`)" % [float(rep["deck"]["top_above_floor_mm"]), float(rep["deck"]["bottom_above_floor_mm"]), float(rep["stack"]["caster_riser_mm"])],
+		"- **All Geometry Fit Checks Pass:** `%s`" % ("true" if bool(rep["all_checks_pass"]) else "false"),
+		"",
+		"## 2. Print & Caliper Verification (Before Drilling)",
+		"- [ ] Print `deck_drill_template.svg` at **100% / Actual Size** and measure the **100.0 mm check bar** with calipers.",
+		"- [ ] Dry-fit Pololu #1995 brackets, rear 3/4 in ball caster + `rear_caster_riser.stl`, and `scoop_mount_bracket.stl`.",
+		"- [ ] Verify final assembled robot fits cleanly inside the **10.0 x 10.0 x 10.0 in** sizing box.",
+		"",
+		"## 3. E02 Wheels-Elevated Bench Bring-Up (`pico2_wiring_pinout.svg`)",
+		"- [ ] Confirm **5V -> 3.3V level shifting** on Pololu 37D quadrature encoder outputs (`GP6-GP9`) before connecting to Pico 2!",
+		"- [ ] Confirm `12V` battery divider on `GP28` never exceeds `3.3V`.",
+		"- [ ] Elevate drive wheels off the bench and test hardware E-Stop (`GP16`) cuts motor power immediately.",
+		"- [ ] Compare `config_sim_export.py` side-by-side with `firmware/pico2/config.py` (never blindly overwrite).",
+		"",
+		"## 4. E03 Motor Identification & Floor Calibration",
+		"- [ ] Run `tools/bench/fit_motor.py` on wheel-elevated step response logs to produce `motor-calibration/v1` JSON.",
+		"- [ ] Measure physical `wheel_diameter_mm`, `track_mm`, `surface_mu`, and battery sag under load, then import back into Arena Sim (`Swap Parts` -> `Workbench Calibration Overrides` or `Save & RL` -> `Import Bench JSON`).",
+	])
+	return "\n".join(lines) + "\n"
+
+
+static func _crc32_bytes(data: PackedByteArray) -> int:
+	var table: PackedInt64Array = PackedInt64Array()
+	table.resize(256)
+	for i in range(256):
+		var c: int = i
+		for _b in range(8):
+			if (c & 1) != 0:
+				c = ((c >> 1) ^ 0xEDB88320) & 0xFFFFFFFF
+			else:
+				c = (c >> 1) & 0xFFFFFFFF
+		table[i] = c
+	var crc: int = 0xFFFFFFFF
+	for b in data:
+		crc = (table[(crc ^ int(b)) & 0xFF] ^ (crc >> 8)) & 0xFFFFFFFF
+	return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF
+
+
+static func build_zip_bytes(entries: Array[Dictionary]) -> PackedByteArray:
+	# Pure-GDScript uncompressed (STORE, method=0) PKZIP builder with IEEE 802.3 CRC-32
+	var out := StreamPeerBuffer.new()
+	out.big_endian = false
+	var cd_records: Array[Dictionary] = []
+	var dos_time: int = 0
+	var dos_date: int = (46 << 9) | (12 << 5) | 6  # 2026-12-06
+
+	for entry in entries:
+		var fname := str(entry.get("name", "file.bin"))
+		var name_bytes := fname.to_utf8_buffer()
+		var raw_v: Variant = entry.get("bytes", PackedByteArray())
+		var data: PackedByteArray = (raw_v as PackedByteArray) if (raw_v is PackedByteArray) else str(raw_v).to_utf8_buffer()
+		var crc := _crc32_bytes(data)
+		var local_off := out.get_position()
+
+		out.put_u32(0x04034B50)  # Local file header signature
+		out.put_u16(20)          # Version needed to extract (2.0)
+		out.put_u16(0)           # General purpose bit flag
+		out.put_u16(0)           # Compression method: 0 = STORE
+		out.put_u16(dos_time)
+		out.put_u16(dos_date)
+		out.put_u32(crc)
+		out.put_u32(data.size())
+		out.put_u32(data.size())
+		out.put_u16(name_bytes.size())
+		out.put_u16(0)           # Extra field length
+		out.put_data(name_bytes)
+		if data.size() > 0:
+			out.put_data(data)
+
+		cd_records.append({
+			"name_bytes": name_bytes,
+			"crc": crc,
+			"size": data.size(),
+			"offset": local_off,
+		})
+
+	var cd_offset := out.get_position()
+	for rec in cd_records:
+		var nb: PackedByteArray = rec["name_bytes"]
+		var sz := int(rec["size"])
+		out.put_u32(0x02014B50)  # Central directory header signature
+		out.put_u16(20)          # Version made by
+		out.put_u16(20)          # Version needed
+		out.put_u16(0)           # Flags
+		out.put_u16(0)           # STORE
+		out.put_u16(dos_time)
+		out.put_u16(dos_date)
+		out.put_u32(int(rec["crc"]))
+		out.put_u32(sz)
+		out.put_u32(sz)
+		out.put_u16(nb.size())
+		out.put_u16(0)           # Extra length
+		out.put_u16(0)           # File comment length
+		out.put_u16(0)           # Disk number start
+		out.put_u16(0)           # Internal file attributes
+		out.put_u32(0)           # External file attributes
+		out.put_u32(int(rec["offset"]))
+		out.put_data(nb)
+
+	var cd_size := out.get_position() - cd_offset
+	out.put_u32(0x06054B50)      # End of central directory signature
+	out.put_u16(0)               # Number of this disk
+	out.put_u16(0)               # Disk with start of central directory
+	out.put_u16(cd_records.size())
+	out.put_u16(cd_records.size())
+	out.put_u32(cd_size)
+	out.put_u32(cd_offset)
+	out.put_u16(0)               # ZIP file comment length
+	return out.data_array
+
+
+static func build_fabrication_zip_bytes(
+	cfg: RobotConfig,
+	noise_profile_id: String = "nominal",
+	catalog_sha256: String = ""
+) -> PackedByteArray:
+	var c := cfg if cfg != null else RobotConfig.default_config(null)
+	var entries: Array[Dictionary] = [
+		{"name": "deck.stl", "bytes": build_deck_stl_bytes(c)},
+		{"name": "rear_caster_riser.stl", "bytes": build_caster_riser_stl_bytes(c)},
+		{"name": "scoop_mount_bracket.stl", "bytes": build_scoop_bracket_stl_bytes(c)},
+		{"name": "deck_drill_template.svg", "bytes": format_deck_drill_svg(c).to_utf8_buffer()},
+		{"name": "pico2_wiring_pinout.svg", "bytes": format_pico2_wiring_svg(c).to_utf8_buffer()},
+		{"name": "deck_2d.dxf", "bytes": format_deck_dxf_r12(c).to_utf8_buffer()},
+		{"name": "compact_deck_fit_report.json", "bytes": format_deck_fit_report_json(c).to_utf8_buffer()},
+		{"name": "config_sim_export.py", "bytes": format_pico2_config_py(c, noise_profile_id, catalog_sha256).to_utf8_buffer()},
+		{"name": "pico2_bench_checklist.md", "bytes": format_pico2_bench_checklist_md(c).to_utf8_buffer()},
+	]
+	return build_zip_bytes(entries)
+
+
+static func build_fabrication_zip_base64(
+	cfg: RobotConfig,
+	noise_profile_id: String = "nominal",
+	catalog_sha256: String = ""
+) -> String:
+	return Marshalls.raw_to_base64(build_fabrication_zip_bytes(cfg, noise_profile_id, catalog_sha256))
+
+
+static func list_zip_entries(zip_bytes: PackedByteArray) -> Array[String]:
+	var names: Array[String] = []
+	if zip_bytes.size() < 22:
+		return names
+	var buf := StreamPeerBuffer.new()
+	buf.big_endian = false
+	buf.data_array = zip_bytes
+	# Scan backwards for End of Central Directory (0x06054B50)
+	var eocd := -1
+	var start_scan := maxi(0, zip_bytes.size() - 65557)
+	for pos in range(zip_bytes.size() - 22, start_scan - 1, -1):
+		if zip_bytes[pos] == 0x50 and zip_bytes[pos + 1] == 0x4B and zip_bytes[pos + 2] == 0x05 and zip_bytes[pos + 3] == 0x06:
+			eocd = pos
+			break
+	if eocd < 0:
+		return names
+	buf.seek(eocd + 10)
+	var total_entries := int(buf.get_u16())
+	var _cd_size := int(buf.get_u32())
+	var cd_offset := int(buf.get_u32())
+	if cd_offset < 0 or cd_offset >= zip_bytes.size():
+		return names
+	buf.seek(cd_offset)
+	for _i in range(total_entries):
+		if buf.get_position() + 46 > zip_bytes.size():
+			break
+		if int(buf.get_u32()) != 0x02014B50:
+			break
+		buf.seek(buf.get_position() + 24)
+		var name_len := int(buf.get_u16())
+		var extra_len := int(buf.get_u16())
+		var cmt_len := int(buf.get_u16())
+		buf.seek(buf.get_position() + 12)
+		var res := buf.get_data(name_len)
+		if int(res[0]) == OK and res[1] is PackedByteArray:
+			names.append((res[1] as PackedByteArray).get_string_from_utf8())
+		buf.seek(buf.get_position() + extra_len + cmt_len)
+	return names

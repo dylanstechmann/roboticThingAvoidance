@@ -350,6 +350,13 @@ var _last_synced_soft_mu_sig: String = ""
 var _json_text_edit: TextEdit = null
 var _lbl_custom_policy_meta: Label = null
 var _rl_inspector_panel: RlInspectorPanel = null
+var _cem_train_btn: Button = null
+var _cem_load_btn: Button = null
+var _cem_export_btn: Button = null
+var _cem_cancel_btn: Button = null
+var _cem_progress: ProgressBar = null
+var _cem_status_lbl: Label = null
+var _cem_curve_lbl: RichTextLabel = null
 var _lbl_save_status: Label = null
 
 # Mobile Touch HUD controls
@@ -1431,7 +1438,7 @@ func _build_world_tab(parent: Control) -> void:
 
 	# Live GM2 V3 Score & EKF Errors
 	var score_card := _make_section_card(page, "Live GM2 V3 Score & 4-State EKF")
-	_lbl_score_breakdown = _make_rich_label("ScoreBreakdownLabel", 158.0)
+	_lbl_score_breakdown = _make_rich_label("ScoreBreakdownLabel", 174.0)
 	score_card.add_child(_lbl_score_breakdown)
 	_lbl_ekf_errors = _make_rich_label("EkfErrorsLabel", 72.0)
 	score_card.add_child(_lbl_ekf_errors)
@@ -1956,6 +1963,11 @@ func _build_assembly_tab(parent: Control) -> void:
 	asm_exp_row.add_theme_constant_override("v_separation", 4)
 	chk_card.add_child(asm_exp_row)
 
+	var exp_zip_btn := _make_chip_button("Download Fab Pack (.zip · 9 files)", "ExportFabPackZipBtn", COL_EMERALD, true)
+	exp_zip_btn.tooltip_text = "Download complete 9-file browser-generated DIY fabrication ZIP (3 watertight STLs, 1:1 Drill SVG, Pico 2 Wiring SVG, R12 DXF, Fit Report JSON, config_sim_export.py, Bench Checklist — synthetic/unmeasured)"
+	exp_zip_btn.pressed.connect(_on_export_fab_pack_zip_pressed)
+	asm_exp_row.add_child(exp_zip_btn)
+
 	var exp_md_btn := _make_chip_button("Export Build Sheet (.md)", "ExportBuildSheetBtn", COL_CYAN, false)
 	exp_md_btn.pressed.connect(_on_export_build_sheet_pressed)
 	asm_exp_row.add_child(exp_md_btn)
@@ -1994,6 +2006,11 @@ func _build_assembly_tab(parent: Control) -> void:
 	exp_scoop_stl_btn.tooltip_text = "Download watertight 5.0 mm front recessed-intake scoop mount bracket binary STL (synthetic/unmeasured)"
 	exp_scoop_stl_btn.pressed.connect(_on_export_scoop_bracket_stl_pressed)
 	asm_exp_row.add_child(exp_scoop_stl_btn)
+
+	var exp_dxf_btn := _make_chip_button("Export Deck DXF (R12)", "ExportDeckDxfBtn", COL_CYAN, false)
+	exp_dxf_btn.tooltip_text = "Download ASCII R12 2D DXF contour (OUTLINE + HOLES layers, mm) for laser cutting or CNC routing (synthetic/unmeasured)"
+	exp_dxf_btn.pressed.connect(_on_export_deck_dxf_pressed)
+	asm_exp_row.add_child(exp_dxf_btn)
 
 	var imp_cal_open_btn := _make_chip_button("Import Caliper / Bench JSON", "OpenBenchImportBtn", COL_AMBER, false)
 	imp_cal_open_btn.tooltip_text = "Open Save & RL tab with a caliper-bench/1 template (also accepts tools/bench/fit_motor.py motor-calibration/v1)"
@@ -2281,6 +2298,67 @@ func _build_save_rl_tab(parent: Control) -> void:
 	var rl_insp_card := _make_section_card(page, "Live RL Observation & Action Inspector (18 Features)")
 	_rl_inspector_panel = RlInspectorPanel.new()
 	rl_insp_card.add_child(_rl_inspector_panel)
+
+	# Wave 70: Live In-Browser CEM RL Policy Trainer (20 Hz Fast-Kinematics Surrogate)
+	var cem_card := _make_section_card(page, "In-Browser RL Policy Trainer (20 Hz CEM · Disjoint Seeds 0-1)")
+	var cem_btn_row := HFlowContainer.new()
+	cem_btn_row.add_theme_constant_override("h_separation", 6)
+	cem_btn_row.add_theme_constant_override("v_separation", 4)
+	cem_card.add_child(cem_btn_row)
+
+	_cem_train_btn = _make_chip_button("Train Custom RL (4 Gen)", "BrowserCemTrainBtn", COL_EMERALD, false)
+	_cem_train_btn.tooltip_text = "Evolve a 38-weight ego-symmetric rl-policy/1 live in-browser over disjoint train seeds [0, 1] (4 gen x 8 pop, non-blocking 20 Hz surrogate)"
+	_cem_train_btn.pressed.connect(func() -> void:
+		_call_main("start_browser_cem_train", [4, 8, [0, 1], 42])
+		show_toast("Started in-browser 20 Hz CEM RL training (4 gen x 8 pop, disjoint seeds 0-1).", false)
+	)
+	cem_btn_row.add_child(_cem_train_btn)
+
+	_cem_load_btn = _make_chip_button("Load Trained Policy", "BrowserCemLoadBtn", COL_CYAN, false)
+	_cem_load_btn.disabled = true
+	_cem_load_btn.tooltip_text = "Load the best evolved in-browser CEM policy into live 3D Jolt and RL Inspector (also ready for Batch Duel on eval seeds 100-104)"
+	_cem_load_btn.pressed.connect(func() -> void:
+		if _main != null and _main.has_method("load_browser_cem_policy"):
+			var res: Variant = _main.call("load_browser_cem_policy")
+			if res is Dictionary and not bool((res as Dictionary).get("ok", false)):
+				show_toast("Load failed: %s" % str((res as Dictionary).get("error", "no policy")), true)
+	)
+	cem_btn_row.add_child(_cem_load_btn)
+
+	_cem_export_btn = _make_chip_button("Export Trained JSON", "BrowserCemExportBtn", COL_BORDER, false)
+	_cem_export_btn.disabled = true
+	_cem_export_btn.tooltip_text = "Download the evolved rl-policy/1 JSON (synthetic 20 Hz browser CEM)"
+	_cem_export_btn.pressed.connect(_on_export_browser_cem_pressed)
+	cem_btn_row.add_child(_cem_export_btn)
+
+	_cem_cancel_btn = _make_chip_button("Cancel", "BrowserCemCancelBtn", COL_RED, false)
+	_cem_cancel_btn.visible = false
+	_cem_cancel_btn.pressed.connect(func() -> void:
+		_call_main("cancel_browser_cem_train", [])
+		show_toast("Cancelled in-browser CEM RL training.", false)
+	)
+	cem_btn_row.add_child(_cem_cancel_btn)
+
+	_cem_progress = ProgressBar.new()
+	_cem_progress.name = "BrowserCemProgress"
+	_cem_progress.min_value = 0.0
+	_cem_progress.max_value = 100.0
+	_cem_progress.value = 0.0
+	_cem_progress.show_percentage = false
+	_cem_progress.custom_minimum_size = Vector2(0.0, 8.0)
+	_cem_progress.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cem_card.add_child(_cem_progress)
+
+	_cem_status_lbl = _make_label("Idle — click Train Custom RL to evolve an ego-symmetric rl-policy/1 live in-browser.", COL_MUTED, 11)
+	_cem_status_lbl.name = "BrowserCemStatusLabel"
+	_cem_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_cem_status_lbl.custom_minimum_size = Vector2(40.0, 0.0)
+	_cem_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cem_card.add_child(_cem_status_lbl)
+
+	_cem_curve_lbl = _make_rich_label("BrowserCemCurveLabel", 54.0)
+	_cem_curve_lbl.text = "20 Hz browser surrogate (synthetic — disjoint train seeds 0-1, eval held out on 100-119; not physical hardware)."
+	cem_card.add_child(_cem_curve_lbl)
 
 	var act_card := _make_section_card(page, "Save Scenario, Custom RL Policy & Telemetry")
 	var btn_row := HFlowContainer.new()
@@ -3337,6 +3415,20 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 				pw_sum += int(pwc)
 			var pw_tag := (" | PitWall(black): %d" % pw_sum) if pw_sum > 0 else ""
 			lost_line = "Lost: -%d GrayWall | -%d Veh%s" % [lost_w, lost_v, pw_tag]
+		var cm_raw: Variant = diag.get("clearance_margins", {})
+		var cm_d: Dictionary = (cm_raw as Dictionary) if (cm_raw is Dictionary) else {}
+		var mw_in := float(cm_d.get("min_wall_in", -1.0))
+		var mv_in := float(cm_d.get("min_veh_in", -1.0))
+		var cw_in := float(cm_d.get("cur_wall_in", -1.0))
+		var cv_in := float(cm_d.get("cur_veh_in", -1.0))
+		var mw_s := ("%.2f\"" % mw_in) if mw_in >= 0.0 else "—"
+		var mv_s := ("%.2f\"" % mv_in) if mv_in >= 0.0 else "—"
+		var live_c := ""
+		if (cw_in >= 0.0 and cw_in <= 6.0) or (cv_in >= 0.0 and cv_in <= 6.0):
+			live_c = " (Live W:%s V:%s)" % [
+				("%.2f\"" % cw_in) if cw_in >= 0.0 else "—",
+				("%.2f\"" % cv_in) if cv_in >= 0.0 else "—",
+			]
 		_lbl_score_breakdown.text = (
 			"Total: %d / 390 pts (Box #%d) | Laps: %d/3 | Phase: %s (%s)\n"
 			+ "Mode: %s | Obstacles: %s%s\n"
@@ -3344,7 +3436,8 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 			+ "%s | Flag: +%d/25\n"
 			+ "Gray Wall Clean: +%d/45 %s | Veh Clean: +%d/75 %s | LV: %d\n"
 			+ "%s\n"
-			+ "Splits: L1 %s | L2 %s | Exch %s | L3 %s | <165s: %s"
+			+ "Splits: L1 %s | L2 %s | Exch %s | L3 %s | <165s: %s\n"
+			+ "Min Clear: Wall %s | Plush %s%s"
 		) % [
 			total_cur,
 			int(diag.get("assigned_box", 1)),
@@ -3372,6 +3465,9 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 			s_ex,
 			s_l3,
 			bonus_str,
+			mw_s,
+			mv_s,
+			live_c,
 		]
 
 	if _lbl_ekf_errors != null:
@@ -3423,8 +3519,11 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 					var d_t := cur_t - base_t
 					delta_s = " (%+d, %+.1fs)" % [d_pts, d_t]
 				var best_tag := " [BEST]" if (hist.size() >= 2 and cur_pts == best_pts) else ""
+				var rh_mw := float(r.get("min_wall_clearance_in", -1.0))
+				var rh_mv := float(r.get("min_veh_clearance_in", -1.0))
+				var clr_tag := (" | Clr %.2f\"/%.2f\"" % [rh_mw, rh_mv]) if (rh_mw >= 0.0 and rh_mv >= 0.0) else ""
 				rows.append(
-					"#%d | %s #%d | %s · %s | %s %.1fs | %d/390%s%s | W:%d V:%d" % [
+					"#%d | %s #%d | %s · %s | %s %.1fs | %d/390%s%s | W:%d V:%d%s" % [
 						int(r.get("run_num", i + 1)),
 						swid,
 						int(r.get("seed", 100)),
@@ -3437,6 +3536,7 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 						best_tag,
 						int(r.get("wall_contact_laps", 0)),
 						int(r.get("vehicle_contact_laps", 0)),
+						clr_tag,
 					]
 				)
 			_lbl_run_history.text = "\n".join(rows)
@@ -4023,6 +4123,62 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 		var insp_raw: Variant = diag.get("policy_inspection", {})
 		if insp_raw is Dictionary:
 			_rl_inspector_panel.update_inspection(insp_raw as Dictionary)
+	if _cem_status_lbl != null and _cem_progress != null and _cem_curve_lbl != null:
+		var bc_raw: Variant = diag.get("browser_cem", {})
+		var bc: Dictionary = (bc_raw as Dictionary) if (bc_raw is Dictionary) else {}
+		var bc_act := bool(bc.get("active", false))
+		var bc_fin := bool(bc.get("finished", false))
+		var bc_has := bool(bc.get("has_policy", false))
+		_cem_progress.value = float(bc.get("progress_frac", 0.0)) * 100.0
+		if _cem_cancel_btn != null:
+			_cem_cancel_btn.visible = bc_act
+		if _cem_train_btn != null:
+			_cem_train_btn.disabled = bc_act
+		if _cem_load_btn != null:
+			_cem_load_btn.disabled = not bc_has or bc_act
+		if _cem_export_btn != null:
+			_cem_export_btn.disabled = not bc_has or bc_act
+		if bc_act:
+			_cem_status_lbl.text = "Training Gen %d/%d · Cand %d/%d (%d/%d evals) · Best %.1f/390..." % [
+				int(bc.get("current_generation", 0)) + 1,
+				int(bc.get("generations", 4)),
+				int(bc.get("current_candidate", 0)) + 1,
+				int(bc.get("pop_size", 8)),
+				int(bc.get("completed_evals", 0)),
+				int(bc.get("total_evals", 1)),
+				float(bc.get("best_score", 0.0)),
+			]
+			_cem_status_lbl.add_theme_color_override("font_color", COL_CYAN)
+		elif bc_fin and bc_has:
+			_cem_status_lbl.text = "Done (%d gen): Best %.1f/390 (fit %.1f, DONE %d%%) — ready to Load & Duel!" % [
+				int(bc.get("generations", 4)),
+				float(bc.get("best_score", 0.0)),
+				float(bc.get("best_fitness", 0.0)),
+				int(roundf(float(bc.get("best_done_rate", 0.0)) * 100.0)),
+			]
+			_cem_status_lbl.add_theme_color_override("font_color", COL_EMERALD)
+		elif bc_has:
+			_cem_status_lbl.text = "Paused/Stopped — Best %.1f/390 (fit %.1f) available to Load." % [
+				float(bc.get("best_score", 0.0)),
+				float(bc.get("best_fitness", 0.0)),
+			]
+			_cem_status_lbl.add_theme_color_override("font_color", COL_AMBER)
+		else:
+			_cem_status_lbl.text = "Idle — click Train Custom RL to evolve an ego-symmetric rl-policy/1 live in-browser."
+			_cem_status_lbl.add_theme_color_override("font_color", COL_MUTED)
+		var hist_arr: Array = bc.get("history", [])
+		if hist_arr.is_empty():
+			_cem_curve_lbl.text = "20 Hz browser surrogate (synthetic — disjoint train seeds 0-1, eval held out on 100-119; not physical hardware)."
+		else:
+			var g_parts: Array[String] = []
+			for h_v in hist_arr:
+				if h_v is Dictionary:
+					var hd := h_v as Dictionary
+					g_parts.append("G%d:%.0f(fit %.0f)" % [int(hd.get("generation", 0)) + 1, float(hd.get("best_score", 0.0)), float(hd.get("best_fitness", 0.0))])
+			_cem_curve_lbl.text = "Curve: %s\n20 Hz synthetic CEM (disjoint train %s; verify on 120 Hz Jolt eval 100-119)." % [
+				" -> ".join(g_parts),
+				str(bc.get("train_seeds", [0, 1])),
+			]
 	if _lbl_custom_policy_meta == null:
 		return
 	var loaded := bool(diag.get("custom_policy_loaded", false))
@@ -4454,6 +4610,40 @@ func _on_export_scoop_bracket_stl_pressed() -> void:
 	show_toast("Exported watertight scoop_mount_bracket.stl (%d tris, %d B) — synthetic/unmeasured." % [tri_n, stl_bytes.size()], false)
 
 
+func _on_export_deck_dxf_pressed() -> void:
+	if _main == null or not _main.has_method("export_deck_dxf"):
+		return
+	var dxf := str(_main.call("export_deck_dxf"))
+	var ch_id := str((_last_diag.get("robot_config", {}) as Dictionary).get("chassis_id", "deck"))
+	_trigger_download_or_clipboard("arena_sim_%s_2d.dxf" % ch_id, dxf)
+	show_toast("Exported ASCII R12 DXF (%d bytes) — synthetic/unmeasured template." % dxf.length(), false)
+
+
+func _on_export_fab_pack_zip_pressed() -> void:
+	if _main == null or not _main.has_method("export_fabrication_zip_bytes"):
+		return
+	var zip_bytes: PackedByteArray = _main.call("export_fabrication_zip_bytes")
+	if zip_bytes.size() < 64:
+		show_toast("Failed to assemble 9-file fabrication ZIP pack.", true)
+		return
+	var ch_id := str((_last_diag.get("robot_config", {}) as Dictionary).get("chassis_id", "robot"))
+	_trigger_binary_download("arena_sim_%s_fab_pack.zip" % ch_id, zip_bytes, "application/zip")
+	show_toast("Downloaded 9-file Fabrication Pack ZIP (%.1f KB) — 3 STLs, 2 SVGs, DXF, Fit JSON, Pico 2 .py & Checklist." % (float(zip_bytes.size()) / 1024.0), false)
+
+
+func _on_export_browser_cem_pressed() -> void:
+	if _main == null or not _main.has_method("export_browser_cem_policy_json"):
+		return
+	var txt := str(_main.call("export_browser_cem_policy_json"))
+	if txt.is_empty():
+		show_toast("Train a browser CEM policy first before exporting JSON.", true)
+		return
+	if _json_text_edit != null:
+		_json_text_edit.text = txt
+	_trigger_download_or_clipboard("arena-sim-browser-cem-policy.json", txt)
+	show_toast("Exported browser-trained rl-policy/1 JSON (%d bytes) — 20 Hz synthetic CEM." % txt.length(), false)
+
+
 func get_replay_timeline_bar() -> ReplayTimelineBar:
 	return _replay_timeline_bar
 
@@ -4541,6 +4731,8 @@ func _infer_mime_type(filename: String) -> String:
 		return "text/markdown;charset=utf-8"
 	if low.ends_with(".jsonl"):
 		return "application/x-ndjson;charset=utf-8"
+	if low.ends_with(".dxf"):
+		return "application/dxf;charset=utf-8"
 	return "application/json;charset=utf-8"
 
 
