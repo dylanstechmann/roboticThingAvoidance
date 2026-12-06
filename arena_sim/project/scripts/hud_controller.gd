@@ -1839,6 +1839,11 @@ func _build_assembly_tab(parent: Control) -> void:
 	exp_fw_json_btn.pressed.connect(_on_export_firmware_params_pressed)
 	asm_exp_row.add_child(exp_fw_json_btn)
 
+	var exp_svg_btn := _make_chip_button("Export Deck Drill SVG (1:1)", "ExportDeckDrillSvgBtn", COL_EMERALD, false)
+	exp_svg_btn.tooltip_text = "Download true-scale 1:1 mm SVG deck drill template with 100.0 mm calibration check bar (synthetic/unmeasured — verify with calipers; use export_compact_deck.py for watertight STL/DXF)"
+	exp_svg_btn.pressed.connect(_on_export_deck_drill_svg_pressed)
+	asm_exp_row.add_child(exp_svg_btn)
+
 	var imp_cal_open_btn := _make_chip_button("Import Caliper / Bench JSON", "OpenBenchImportBtn", COL_AMBER, false)
 	imp_cal_open_btn.tooltip_text = "Open Save & RL tab with a caliper-bench/1 template (also accepts tools/bench/fit_motor.py motor-calibration/v1)"
 	imp_cal_open_btn.pressed.connect(func() -> void:
@@ -3857,6 +3862,16 @@ func _on_export_firmware_params_pressed() -> void:
 	if _lbl_save_status != null:
 		_lbl_save_status.text = "Exported arena-sim/firmware-params/1 (%d bytes)" % json_str.length()
 	show_toast("Exported arena-sim/firmware-params/1 JSON.", false)
+
+
+func _on_export_deck_drill_svg_pressed() -> void:
+	if _main == null or not _main.has_method("export_deck_drill_svg"):
+		return
+	var svg_str := str(_main.call("export_deck_drill_svg"))
+	_trigger_download_or_clipboard("arena-sim-deck-drill-1to1.svg", svg_str)
+	if _lbl_save_status != null:
+		_lbl_save_status.text = "Exported 1:1 Deck Drill SVG (%d bytes — print at 100%%, verify 100.0 mm bar)" % svg_str.length()
+	show_toast("Exported 1:1 Deck Drill SVG (verify 100.0 mm scale bar before drilling).", false)
 
 
 func _on_import_bench_json_pressed() -> void:

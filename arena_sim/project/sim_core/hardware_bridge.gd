@@ -345,3 +345,164 @@ static func format_pico2_config_py(
 		"BATTERY_DIVIDER_RATIO = None",
 	])
 	return "\n".join(lines) + "\n"
+
+
+static func _svg_arc_points(radius: float, a0: float, a1: float, step_rad: float = 0.0872665) -> Array[Vector2]:
+	var pts: Array[Vector2] = []
+	var span := a1 - a0
+	var n := maxi(1, int(ceilf(absf(span) / step_rad)))
+	for i in range(n + 1):
+		var a := a0 + span * (float(i) / float(n))
+		pts.append(Vector2(radius * cos(a), radius * sin(a)))
+	return pts
+
+
+static func format_deck_drill_svg(cfg: RobotConfig) -> String:
+	var c := cfg if cfg != null else RobotConfig.default_config(null)
+	var gates := c.evaluate_gates()
+	var width_mm := c.chassis_width_in * 25.4
+	var length_mm := c.chassis_length_in * 25.4
+	var half_w := 0.5 * width_mm
+	var half_l := 0.5 * length_mm
+	var is_round: bool = (c.chassis_shape == "round")
+	var half_track := 0.5 * c.track_mm
+	var wheel_slot_half_l := minf(0.5 * c.wheel_diameter_mm + 5.0, half_l - 12.0)
+	var wheel_slot_inner_y := half_track - 0.5 * c.wheel_width_mm - 3.0
+	var has_wheel_slots := wheel_slot_inner_y < (half_w - 2.0)
+	var pocket_half_w := 52.0 if (is_round and width_mm < 240.0) else 56.0
+	var pocket_back_x := maxf(16.0, half_l - 86.0)
+	var has_pickup := c.has_pickup
+
+	var outer_pts: Array[Vector2] = []
+	if not is_round:
+		if has_pickup:
+			outer_pts.append(Vector2(pocket_back_x, pocket_half_w))
+			outer_pts.append(Vector2(half_l, pocket_half_w))
+			outer_pts.append(Vector2(half_l, half_w))
+		else:
+			outer_pts.append(Vector2(half_l, 0.0))
+			outer_pts.append(Vector2(half_l, half_w))
+		if has_wheel_slots:
+			outer_pts.append(Vector2(wheel_slot_half_l, half_w))
+			outer_pts.append(Vector2(wheel_slot_half_l, wheel_slot_inner_y))
+			outer_pts.append(Vector2(-wheel_slot_half_l, wheel_slot_inner_y))
+			outer_pts.append(Vector2(-wheel_slot_half_l, half_w))
+		outer_pts.append(Vector2(-half_l, half_w))
+		outer_pts.append(Vector2(-half_l, -half_w))
+		if has_wheel_slots:
+			outer_pts.append(Vector2(-wheel_slot_half_l, -half_w))
+			outer_pts.append(Vector2(-wheel_slot_half_l, -wheel_slot_inner_y))
+			outer_pts.append(Vector2(wheel_slot_half_l, -wheel_slot_inner_y))
+			outer_pts.append(Vector2(wheel_slot_half_l, -half_w))
+		if has_pickup:
+			outer_pts.append(Vector2(half_l, -half_w))
+			outer_pts.append(Vector2(half_l, -pocket_half_w))
+			outer_pts.append(Vector2(pocket_back_x, -pocket_half_w))
+		else:
+			outer_pts.append(Vector2(half_l, -half_w))
+	else:
+		var r := minf(half_l, half_w)
+		var ang_p := asin(minf(0.85, pocket_half_w / maxf(1.0, r))) if has_pickup else 0.0
+		var ang_wf := acos(minf(0.85, wheel_slot_half_l / maxf(1.0, r))) if has_wheel_slots else (0.5 * PI)
+		if has_wheel_slots and ang_wf <= ang_p + 0.05:
+			has_wheel_slots = false
+		if has_pickup:
+			outer_pts.append(Vector2(pocket_back_x, pocket_half_w))
+			if has_wheel_slots:
+				outer_pts.append_array(_svg_arc_points(r, ang_p, ang_wf))
+				outer_pts.append(Vector2(wheel_slot_half_l, wheel_slot_inner_y))
+				outer_pts.append(Vector2(-wheel_slot_half_l, wheel_slot_inner_y))
+				outer_pts.append_array(_svg_arc_points(r, PI - ang_wf, PI + ang_wf))
+				outer_pts.append(Vector2(-wheel_slot_half_l, -wheel_slot_inner_y))
+				outer_pts.append(Vector2(wheel_slot_half_l, -wheel_slot_inner_y))
+				outer_pts.append_array(_svg_arc_points(r, TAU - ang_wf, TAU - ang_p))
+			else:
+				outer_pts.append_array(_svg_arc_points(r, ang_p, TAU - ang_p))
+			outer_pts.append(Vector2(pocket_back_x, -pocket_half_w))
+		else:
+			if has_wheel_slots:
+				outer_pts.append_array(_svg_arc_points(r, 0.0, ang_wf))
+				outer_pts.append(Vector2(wheel_slot_half_l, wheel_slot_inner_y))
+				outer_pts.append(Vector2(-wheel_slot_half_l, wheel_slot_inner_y))
+				outer_pts.append_array(_svg_arc_points(r, PI - ang_wf, PI + ang_wf))
+				outer_pts.append(Vector2(-wheel_slot_half_l, -wheel_slot_inner_y))
+				outer_pts.append(Vector2(wheel_slot_half_l, -wheel_slot_inner_y))
+				outer_pts.append_array(_svg_arc_points(r, TAU - ang_wf, TAU))
+			else:
+				outer_pts.append_array(_svg_arc_points(r, 0.0, TAU))
+
+	var holes: Array[Dictionary] = []
+	var motor_hole_y := maxf(30.0, minf(wheel_slot_inner_y - 10.0, half_track - 23.75))
+	for side in [-1.0, 1.0]:
+		for dx in [-14.8, 0.0, 14.8]:
+			holes.append({"x": dx, "y": side * motor_hole_y, "d": 3.4})
+	var rear_caster_x := -minf(half_l - 22.0, 84.0)
+	holes.append({"x": rear_caster_x, "y": -7.35, "d": 2.5})
+	holes.append({"x": rear_caster_x, "y": 7.35, "d": 2.5})
+	if has_pickup:
+		var skid_z := minf(72.0, half_w - 28.0)
+		var skid_x := 0.36 * length_mm
+		if is_round:
+			var max_skid_r := maxf(55.0, half_w - 14.0)
+			skid_x = minf(0.38 * length_mm, sqrt(maxf(100.0, max_skid_r * max_skid_r - skid_z * skid_z)))
+		holes.append({"x": skid_x, "y": -skid_z, "d": 3.2})
+		holes.append({"x": skid_x, "y": skid_z, "d": 3.2})
+	for dx_p in [-23.5, 23.5]:
+		for dy_p in [-8.5, 8.5]:
+			holes.append({"x": -38.0 + dx_p, "y": dy_p, "d": 2.4})
+	for bx in [-56.0, -18.0]:
+		for by in [-30.0, 30.0]:
+			holes.append({"x": bx, "y": by, "d": 3.2})
+	var estop_x := -minf(half_l - 38.0, 64.0)
+	var estop_y := minf(half_w - 52.0, 48.0)
+	holes.append({"x": estop_x, "y": estop_y, "d": 16.2})
+
+	var pad := 22.0
+	var vb_x0 := -half_l - pad
+	var vb_y0 := -half_w - pad - 10.0
+	var vb_w := length_mm + 2.0 * pad
+	var vb_h := width_mm + 2.0 * pad + 26.0
+	var poly_parts: PackedStringArray = PackedStringArray()
+	for pt in outer_pts:
+		poly_parts.append("%.3f,%.3f" % [pt.x, -pt.y])
+
+	var disclaimer := (
+		"SYNTHETIC / UNMEASURED TEMPLATE (AI-assisted hobby/learning project) — "
+		+ "verify print scale with the 100.0 mm check bar and measure physical Pololu parts with calipers before drilling."
+	)
+	var lines: PackedStringArray = PackedStringArray([
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+		"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%.2fmm\" height=\"%.2fmm\" viewBox=\"%.2f %.2f %.2f %.2f\">" % [vb_w, vb_h, vb_x0, vb_y0, vb_w, vb_h],
+		"  <title>Arena Sim 1:1 Printable Deck Drill Template (%s, track=%.1fmm)</title>" % [c.chassis_id, c.track_mm],
+		"  <rect x=\"%.2f\" y=\"%.2f\" width=\"%.2f\" height=\"%.2f\" fill=\"#ffffff\"/>" % [vb_x0, vb_y0, vb_w, vb_h],
+		"  <g id=\"title_block\" font-family=\"monospace\" font-size=\"3.6\" fill=\"#111827\">",
+		"    <text x=\"%.2f\" y=\"%.2f\" font-weight=\"bold\">1:1 PRINT DRILL TEMPLATE — %s (%.1fx%.1fx5.0 mm, track=%.1f mm, gap=%.1f mm)</text>" % [
+			vb_x0 + 6.0, vb_y0 + 7.0, c.chassis_id, width_mm, length_mm, c.track_mm, float(gates.get("motor_gap_mm", 0.0))
+		],
+		"    <text x=\"%.2f\" y=\"%.2f\" font-size=\"2.9\" fill=\"#991b1b\">%s</text>" % [vb_x0 + 6.0, vb_y0 + 11.8, disclaimer],
+		"  </g>",
+		"  <g id=\"centerlines\" stroke=\"#9ca3af\" stroke-width=\"0.25\" stroke-dasharray=\"3,2\">",
+		"    <line x1=\"%.2f\" y1=\"0\" x2=\"%.2f\" y2=\"0\"/>" % [-half_l - 8.0, half_l + 8.0],
+		"    <line x1=\"0\" y1=\"%.2f\" x2=\"0\" y2=\"%.2f\"/>" % [-half_w - 8.0, half_w + 8.0],
+		"  </g>",
+		"  <polygon id=\"deck_outline\" points=\"%s\" fill=\"#f8fafc\" stroke=\"#0f172a\" stroke-width=\"0.5\"/>" % " ".join(poly_parts),
+		"  <g id=\"drill_holes\">",
+	])
+	for h in holes:
+		var hx := float(h["x"])
+		var hy := -float(h["y"])
+		var rad := 0.5 * float(h["d"])
+		var ch := maxf(2.2, rad + 1.4)
+		lines.append("    <circle cx=\"%.3f\" cy=\"%.3f\" r=\"%.3f\" fill=\"#ffffff\" stroke=\"#dc2626\" stroke-width=\"0.35\"/>" % [hx, hy, rad])
+		lines.append("    <line x1=\"%.3f\" y1=\"%.3f\" x2=\"%.3f\" y2=\"%.3f\" stroke=\"#2563eb\" stroke-width=\"0.2\"/>" % [hx - ch, hy, hx + ch, hy])
+		lines.append("    <line x1=\"%.3f\" y1=\"%.3f\" x2=\"%.3f\" y2=\"%.3f\" stroke=\"#2563eb\" stroke-width=\"0.2\"/>" % [hx, hy - ch, hx, hy + ch])
+	lines.append("  </g>")
+	var bar_y := half_w + 12.0
+	lines.append("  <g id=\"calibration_bar_100mm\" stroke=\"#0f172a\" fill=\"#0f172a\" font-family=\"monospace\" font-size=\"3.4\">")
+	lines.append("    <line x1=\"-50.000\" y1=\"%.3f\" x2=\"50.000\" y2=\"%.3f\" stroke-width=\"0.6\"/>" % [bar_y, bar_y])
+	lines.append("    <line x1=\"-50.000\" y1=\"%.3f\" x2=\"-50.000\" y2=\"%.3f\" stroke-width=\"0.5\"/>" % [bar_y - 3.0, bar_y + 3.0])
+	lines.append("    <line x1=\"50.000\" y1=\"%.3f\" x2=\"50.000\" y2=\"%.3f\" stroke-width=\"0.5\"/>" % [bar_y - 3.0, bar_y + 3.0])
+	lines.append("    <text x=\"0\" y=\"%.3f\" text-anchor=\"middle\">100.0 mm SCALE CHECK BAR (print at 100%% / Actual Size — measure before drilling)</text>" % [bar_y + 5.5])
+	lines.append("  </g>")
+	lines.append("</svg>")
+	return "\n".join(lines) + "\n"

@@ -887,6 +887,20 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	var chk_hm := hud.find_child("OverlayChk_contact_heatmap", true, false) as CheckBox
 	t.assert_not_null(chk_hm, "Wave 49: OverlayChk_contact_heatmap checkbox present in World & Run")
 
+	# Wave 50: In-app 1:1 printable deck drill SVG export (Assembly & BOM + JS bridge)
+	var exp_svg_btn := hud.find_child("ExportDeckDrillSvgBtn", true, false) as Button
+	t.assert_not_null(exp_svg_btn, "Wave 50: ExportDeckDrillSvgBtn present in Assembly & BOM drawer")
+	var svg_sq := str(main.invoke_bridge_method("exportDeckDrillSvg", []))
+	t.assert_contains(svg_sq, "<svg ", "Wave 50: exportDeckDrillSvg returns valid SVG document")
+	t.assert_contains(svg_sq, "calibration_bar_100mm", "Wave 50: drill SVG includes exact 100.0 mm calibration check bar")
+	t.assert_contains(svg_sq, "SYNTHETIC / UNMEASURED TEMPLATE", "Wave 50: drill SVG carries honest unmeasured disclaimer")
+	t.assert_contains(svg_sq, "square_10in", "Wave 50: drill SVG reflects active chassis_id")
+	main.apply_robot_patch({"chassis_id": "round_8_5in", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0})
+	var svg_r85 := str(main.invoke_bridge_method("exportDeckDrillSvg", []))
+	t.assert_contains(svg_r85, "round_8_5in", "Wave 50: drill SVG updates dynamically for compact round_8_5in deck")
+	t.assert_contains(svg_r85, "track=202.0 mm", "Wave 50: drill SVG reflects 202.0 mm compact track")
+	main.apply_robot_patch({"chassis_id": "square_10in", "mechanism_id": "fork_and_54mm_gate", "track_mm": 190.0})
+
 	main.reset_build_layout()
 	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})

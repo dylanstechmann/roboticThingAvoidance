@@ -166,6 +166,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     importCaliperBenchJson: function(text) { return this._call("importCaliperBenchJson", [text]); },
     exportPico2ConfigPy: function() { return this._call("exportPico2ConfigPy", []); },
     exportFirmwareParamsJson: function() { return this._call("exportFirmwareParamsJson", []); },
+    exportDeckDrillSvg: function() { return this._call("exportDeckDrillSvg", []); },
     startBatchSweep: function(seeds, noiseProfile, label) { return this._call("startBatchSweep", [seeds === undefined ? null : seeds, noiseProfile === undefined ? "" : String(noiseProfile), label === undefined ? "" : String(label)]); },
     cancelBatchSweep: function() { return this._call("cancelBatchSweep", []); },
     getBatchSweepState: function() { return this._call("getBatchSweepState", []); },
@@ -1532,6 +1533,10 @@ func export_firmware_params_json() -> String:
 	var cat_sha := _catalog.get_catalog_sha256() if _catalog != null else ""
 	var payload := HardwareBridge.build_firmware_params_v1(_robot_cfg, _hardware_noise_profile, cat_sha)
 	return JSON.stringify(_to_json_safe(payload), "\t")
+
+
+func export_deck_drill_svg() -> String:
+	return HardwareBridge.format_deck_drill_svg(_robot_cfg)
 
 
 func _capture_replay_live_snapshot() -> void:
@@ -3239,6 +3244,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_pico2_config_py()
 		"exportFirmwareParamsJson":
 			result = export_firmware_params_json()
+		"exportDeckDrillSvg":
+			result = export_deck_drill_svg()
 		"startBatchSweep":
 			result = start_batch_sweep(
 				args[0] if args.size() > 0 else null,
