@@ -2119,3 +2119,65 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 	t.assert_near(float(cm3.get("min_wall_in", -1.0)), float(cm2.get("min_wall_in", -2.0)), 0.01, "Wave 68: per-run min_wall_in monotonically preserves tightest pass")
 	t.assert_eq(str(cm3.get("min_wall_phase", "")), "LAP", "Wave 68: min_wall_phase records LAP")
 	t.assert_true(float(cm3.get("min_veh_in", -1.0)) >= 0.0, "Wave 68: min_veh_in tracks positive or zero clearance to plush obstacles")
+
+	# 20. Wave 72: Polygon-centered S-curve alignment for rotated staggered obstacles
+	var w_yaw109 := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-yaw", "cad_1x1", 1.0, 109, "single_plush")
+	var l_yaw109 := ArenaLayoutModel.from_world(w_yaw109)
+	var mc_yaw109 := MissionController.new()
+	mc_yaw109.reset(w_yaw109, cfg_r85, l_yaw109, {"controller_mode": "rl_compact_8_5_policy", "contact_aware_lanes": true, "pit_align_entry": true, "catalog": catalog})
+	var yaw109_lows: Array = []
+	for o in l_yaw109.get_plush_obstacles():
+		if float(o.get("cy_in", 0.0)) < 24.0:
+			yaw109_lows.append(o)
+	var yaw109_spans := mc_yaw109._build_spans("low", yaw109_lows, 44.0, 80.0, 8.5)
+	t.assert_eq(yaw109_spans.size(), 2, "Wave 72: adv-yaw seed 109 builds 2 staggered low spans")
+	if yaw109_spans.size() == 2:
+		t.assert_eq((yaw109_spans[0].get("poly", PackedVector2Array()) as PackedVector2Array).size(), 4, "Wave 72: _build_spans attaches 4-corner polygon to span 0")
+		var yaw109_spans_aabb: Array = []
+		for sp in yaw109_spans:
+			var d_aabb: Dictionary = (sp as Dictionary).duplicate()
+			d_aabb.erase("poly")
+			yaw109_spans_aabb.append(d_aabb)
+		var pts_poly := MissionController._profile_straight(44.0, 80.0, 11.98, yaw109_spans, 11.98, 8.0, 2.0, true, true, 0.0)
+		var pts_aabb := MissionController._profile_straight(44.0, 80.0, 11.98, yaw109_spans_aabb, 11.98, 8.0, 2.0, true, true, 0.0)
+		var min_c_poly := INF
+		var min_c_aabb := INF
+		for p in pts_poly:
+			if p.x >= 57.0 and p.x <= 65.0:
+				for o in yaw109_lows:
+					min_c_poly = minf(min_c_poly, SensorSuite.circle_polygon_distance(p.x, p.y, 4.25, SensorSuite.obstacle_to_polygon(o)))
+		for p in pts_aabb:
+			if p.x >= 57.0 and p.x <= 65.0:
+				for o in yaw109_lows:
+					min_c_aabb = minf(min_c_aabb, SensorSuite.circle_polygon_distance(p.x, p.y, 4.25, SensorSuite.obstacle_to_polygon(o)))
+		t.assert_gt(min_c_poly, min_c_aabb + 0.15, "Wave 72: polygon-centered S-curve improves rotated staggered min clearance (poly=%.3f > aabb=%.3f)" % [min_c_poly, min_c_aabb])
+		t.assert_gt(min_c_poly, -0.02, "Wave 72: adv-yaw seed 109 S-curve eliminates AABB penetration (got %.3f in)" % min_c_poly)
+	# Symmetric zero-yaw staggered obstacles stay centered at the symmetry point and never lose clearance
+	var sym_obs: Array = [
+		{"id": "sym_a", "cx_in": 55.0, "cy_in": 17.5, "yaw_rad": 0.0, "length_in": 5.0, "width_in": 4.2},
+		{"id": "sym_b", "cx_in": 66.0, "cy_in": 7.0, "yaw_rad": 0.0, "length_in": 5.0, "width_in": 4.2},
+	]
+	var sym_spans := mc_yaw109._build_spans("low", sym_obs, 44.0, 80.0, 8.5)
+	if sym_spans.size() == 2:
+		var sym_aabb: Array = []
+		for sp in sym_spans:
+			var da: Dictionary = (sp as Dictionary).duplicate()
+			da.erase("poly")
+			sym_aabb.append(da)
+		var p_sym_new := MissionController._profile_straight(44.0, 80.0, 11.98, sym_spans, 11.98, 8.0, 2.0, true, true, 0.0)
+		var p_sym_old := MissionController._profile_straight(44.0, 80.0, 11.98, sym_aabb, 11.98, 8.0, 2.0, true, true, 0.0)
+		var min_sym_new := INF
+		var min_sym_old := INF
+		var y_at_mid := 0.0
+		for p in p_sym_new:
+			if p.x >= 56.0 and p.x <= 65.0:
+				for o in sym_obs:
+					min_sym_new = minf(min_sym_new, SensorSuite.circle_polygon_distance(p.x, p.y, 4.25, SensorSuite.obstacle_to_polygon(o)))
+			if absf(p.x - 60.5) < 0.26:
+				y_at_mid = p.y
+		for p in p_sym_old:
+			if p.x >= 56.0 and p.x <= 65.0:
+				for o in sym_obs:
+					min_sym_old = minf(min_sym_old, SensorSuite.circle_polygon_distance(p.x, p.y, 4.25, SensorSuite.obstacle_to_polygon(o)))
+		t.assert_true(min_sym_new >= min_sym_old - 1e-4, "Wave 72: polygon S-curve never degrades clearance on zero-yaw pairs (new=%.3f >= old=%.3f)" % [min_sym_new, min_sym_old])
+		t.assert_near(y_at_mid, 12.25, 0.35, "Wave 72: symmetric zero-yaw S-curve passes cleanly through symmetry midpoint (y=%.2f)" % y_at_mid)
