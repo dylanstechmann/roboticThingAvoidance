@@ -21,14 +21,14 @@ const VEHICLE_RAYS_5 := [
 
 const VEHICLE_RAYS_9 := [
 	{"index": 0, "forward_in": 5.0, "lateral_in": 0.0, "angle_rad": 0.0},
-	{"index": 1, "forward_in": 5.0, "lateral_in": 2.0, "angle_rad": 0.3490658503988659},
-	{"index": 2, "forward_in": 5.0, "lateral_in": -2.0, "angle_rad": -0.3490658503988659},
-	{"index": 3, "forward_in": 3.0, "lateral_in": 2.5, "angle_rad": 0.5585053606381855},
-	{"index": 4, "forward_in": 3.0, "lateral_in": -2.5, "angle_rad": -0.5585053606381855},
-	{"index": 5, "forward_in": 2.5, "lateral_in": 3.5, "angle_rad": 0.8377580409572782},
-	{"index": 6, "forward_in": 2.5, "lateral_in": -3.5, "angle_rad": -0.8377580409572782},
-	{"index": 7, "forward_in": 1.0, "lateral_in": 4.5, "angle_rad": 1.2217304763960306},
-	{"index": 8, "forward_in": 1.0, "lateral_in": -4.5, "angle_rad": -1.2217304763960306},
+	{"index": 1, "forward_in": 5.0, "lateral_in": 1.2, "angle_rad": 0.17453292519943295},
+	{"index": 2, "forward_in": 5.0, "lateral_in": -1.2, "angle_rad": -0.17453292519943295},
+	{"index": 3, "forward_in": 5.0, "lateral_in": 2.0, "angle_rad": 0.3490658503988659},
+	{"index": 4, "forward_in": 5.0, "lateral_in": -2.0, "angle_rad": -0.3490658503988659},
+	{"index": 5, "forward_in": 3.0, "lateral_in": 2.5, "angle_rad": 0.5585053606381855},
+	{"index": 6, "forward_in": 3.0, "lateral_in": -2.5, "angle_rad": -0.5585053606381855},
+	{"index": 7, "forward_in": 2.0, "lateral_in": 3.5, "angle_rad": 0.8726646259971648},
+	{"index": 8, "forward_in": 2.0, "lateral_in": -3.5, "angle_rad": -0.8726646259971648},
 ]
 
 const EKF_WALL_RAYS := [
@@ -78,6 +78,7 @@ class VehicleMap extends RefCounted:
 	var guide_length_in: float = 8.55
 	var guide_width_in: float = 8.2
 	var centre_y_in: float = CENTRE_Y_IN
+	var estimate_center: bool = false
 	var clusters: Array[Dictionary] = []
 	var last_pose_in: Vector3 = Vector3.ZERO
 
@@ -86,13 +87,35 @@ class VehicleMap extends RefCounted:
 		p_cluster_in: float = 6.0,
 		p_guide_length_in: float = 8.55,
 		p_guide_width_in: float = 8.2,
-		p_centre_y_in: float = CENTRE_Y_IN
+		p_centre_y_in: float = CENTRE_Y_IN,
+		p_estimate_center: bool = false
 	) -> void:
 		min_hits = maxi(1, p_min_hits)
 		cluster_in = maxf(0.1, p_cluster_in)
 		guide_length_in = maxf(0.1, p_guide_length_in)
 		guide_width_in = maxf(0.1, p_guide_width_in)
 		centre_y_in = p_centre_y_in
+		estimate_center = p_estimate_center
+
+	func _cluster_estimated_center(c: Dictionary) -> Vector2:
+		if not estimate_center or not c.has("min_x"):
+			return Vector2(float(c["cx"]), float(c["cy"]))
+		var min_x := float(c["min_x"])
+		var max_x := float(c["max_x"])
+		var min_y := float(c["min_y"])
+		var max_y := float(c["max_y"])
+		var span_x := maxf(0.0, max_x - min_x)
+		var span_y := maxf(0.0, max_y - min_y)
+		var mid_x := 0.5 * (min_x + max_x)
+		var mid_y := 0.5 * (min_y + max_y)
+		var cnt := maxf(1.0, float(c.get("count", 1)))
+		var dir_x := float(c.get("dir_sx", 0.0)) / cnt
+		var dir_y := float(c.get("dir_sy", 0.0)) / cnt
+		var rem_x := maxf(0.0, guide_length_in - span_x)
+		var rem_y := maxf(0.0, guide_width_in - span_y)
+		var est_x := mid_x + 0.5 * rem_x * clampf(dir_x, -1.0, 1.0)
+		var est_y := mid_y + (0.5 * rem_y * clampf(dir_y, -1.0, 1.0) if absf(dir_y) > 0.35 else 0.0)
+		return Vector2(est_x, est_y)
 
 	func clear() -> void:
 		clusters.clear()
@@ -113,11 +136,23 @@ class VehicleMap extends RefCounted:
 			if not is_finite(pt.x) or not is_finite(pt.y):
 				continue
 
+			var ray_dir := Vector2.ZERO
+			var orig_v: Variant = hit.get("origin_world_in", null)
+			if orig_v is Vector2:
+				var rv: Vector2 = pt - (orig_v as Vector2)
+				if rv.length_squared() > 1e-6:
+					ray_dir = rv.normalized()
+			elif is_finite(pose_in.x) and is_finite(pose_in.y):
+				var rv2 := pt - Vector2(pose_in.x, pose_in.y)
+				if rv2.length_squared() > 1e-6:
+					ray_dir = rv2.normalized()
+
 			var best_idx := -1
 			var best_dist := INF
 			for idx in range(clusters.size()):
 				var c: Dictionary = clusters[idx]
-				var d := hypot_v(pt - Vector2(float(c["cx"]), float(c["cy"])))
+				var ref_center := _cluster_estimated_center(c) if estimate_center else Vector2(float(c["cx"]), float(c["cy"]))
+				var d := hypot_v(pt - ref_center)
 				if d < best_dist:
 					best_dist = d
 					best_idx = idx
@@ -131,20 +166,42 @@ class VehicleMap extends RefCounted:
 				c["clear_hits"] = 0
 				c["sx"] = sx
 				c["sy"] = sy
-				c["cx"] = sx / float(count)
-				c["cy"] = sy / float(count)
+				c["dir_sx"] = float(c.get("dir_sx", 0.0)) + ray_dir.x
+				c["dir_sy"] = float(c.get("dir_sy", 0.0)) + ray_dir.y
+				c["min_x"] = minf(float(c.get("min_x", pt.x)), pt.x)
+				c["max_x"] = maxf(float(c.get("max_x", pt.x)), pt.x)
+				c["min_y"] = minf(float(c.get("min_y", pt.y)), pt.y)
+				c["max_y"] = maxf(float(c.get("max_y", pt.y)), pt.y)
+				if estimate_center:
+					var ec := _cluster_estimated_center(c)
+					c["cx"] = ec.x
+					c["cy"] = ec.y
+				else:
+					c["cx"] = sx / float(count)
+					c["cy"] = sy / float(count)
 				var pts: Array = c["points"]
 				pts.append(pt)
 			else:
-				clusters.append({
+				var nc := {
 					"cx": pt.x,
 					"cy": pt.y,
 					"sx": pt.x,
 					"sy": pt.y,
+					"dir_sx": ray_dir.x,
+					"dir_sy": ray_dir.y,
+					"min_x": pt.x,
+					"max_x": pt.x,
+					"min_y": pt.y,
+					"max_y": pt.y,
 					"count": 1,
 					"clear_hits": 0,
 					"points": [pt],
-				})
+				}
+				if estimate_center:
+					var ec0 := _cluster_estimated_center(nc)
+					nc["cx"] = ec0.x
+					nc["cy"] = ec0.y
+				clusters.append(nc)
 
 	func prune_ray_cleared(hits: Array, clear_threshold: int = 6) -> int:
 		if clusters.is_empty() or hits.is_empty():
