@@ -1452,8 +1452,9 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 				low_y_in = float(low_spans[0]["y"])
 				low_y_out = float(low_spans[low_spans.size() - 1]["y"])
 		var is_compact_round_cw := _cfg != null and _cfg.chassis_shape == "round" and robot_w < 9.5
-		var high_pts := _profile_straight(44.0, x_east, high_y_in, high_spans, high_y_out, straight_blend, 2.0, true, is_compact_round_cw)
-		var low_pts := _profile_straight(x_east, 44.0, low_y_in, low_spans, low_y_out, straight_blend, 2.0, true, is_compact_round_cw)
+		var sensed_lead_cw := 0.14 if (is_compact_round_cw and controller_mode == "sensed_recovery") else 0.0
+		var high_pts := _profile_straight(44.0, x_east, high_y_in, high_spans, high_y_out, straight_blend, 2.0, true, is_compact_round_cw, sensed_lead_cw)
+		var low_pts := _profile_straight(x_east, 44.0, low_y_in, low_spans, low_y_out, straight_blend, 2.0, true, is_compact_round_cw, sensed_lead_cw)
 		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_west)
 		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_east_eff)
 		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_east_eff)
@@ -1488,8 +1489,9 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 				high_y_in = float(high_spans[0]["y"])
 				high_y_out = float(high_spans[high_spans.size() - 1]["y"])
 		var is_compact_round_ccw := _cfg != null and _cfg.chassis_shape == "round" and robot_w < 9.5
-		var low_pts := _profile_straight(44.0, x_east, low_y_in, low_spans, low_y_out, straight_blend, 2.0, true, is_compact_round_ccw)
-		var high_pts := _profile_straight(x_east, 44.0, high_y_in, high_spans, high_y_out, straight_blend, 2.0, true, is_compact_round_ccw)
+		var sensed_lead_ccw := 0.14 if (is_compact_round_ccw and controller_mode == "sensed_recovery") else 0.0
+		var low_pts := _profile_straight(44.0, x_east, low_y_in, low_spans, low_y_out, straight_blend, 2.0, true, is_compact_round_ccw, sensed_lead_ccw)
+		var high_pts := _profile_straight(x_east, 44.0, high_y_in, high_spans, high_y_out, straight_blend, 2.0, true, is_compact_round_ccw, sensed_lead_ccw)
 		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_west)
 		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_east_eff)
 		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_east_eff)
@@ -2262,7 +2264,8 @@ static func _profile_straight(
 	blend_in: float = 8.0,
 	min_blend_in: float = 2.0,
 	hold_end_dodge: bool = false,
-	compact_round: bool = false
+	compact_round: bool = false,
+	sensed_scurve_lead_in: float = 0.0
 ) -> PackedVector2Array:
 	var sign := 1.0 if x1 > x0 else -1.0
 	var total := absf(x1 - x0)
@@ -2314,7 +2317,8 @@ static func _profile_straight(
 				if compact_round:
 					# Center S-curve symmetrically between opposing obstacles so a circular 8.5 in deck
 					# clears both inner corners equally instead of overshooting into the second obstacle.
-					var mid_d := 0.5 * (prev_d + near)
+					# In zero-oracle sensed_recovery, lead slightly to compensate for EKF longitudinal lag.
+					var mid_d := 0.5 * (prev_d + near) - sensed_scurve_lead_in
 					bl_s = clampf(mid_d - 2.6, last_start + 1.0, prev_d)
 					bl_e = clampf(mid_d + 2.6, bl_s + 2.0, maxf(bl_s + 2.0, far - 1.0))
 				if bl_e <= far and bl_s >= last_start:

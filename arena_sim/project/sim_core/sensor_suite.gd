@@ -106,6 +106,32 @@ class VehicleMap extends RefCounted:
 		var max_y := float(c["max_y"])
 		var span_x := maxf(0.0, max_x - min_x)
 		var span_y := maxf(0.0, max_y - min_y)
+		# Only when noisy ToF/EKF outliers stretch raw hit bounds physically beyond the obstacle
+		# footprint (> guide + 0.30 in) do we apply a light 5% quantile trim, preserving exact
+		# clean-sensor corner bounds on nominal runs.
+		var pts: Array = c.get("points", [])
+		if pts.size() >= 16 and (span_x > guide_length_in + 0.30 or span_y > guide_width_in + 0.30):
+			var trim_k := maxi(1, int(floor(float(pts.size()) * 0.05)))
+			if span_x > guide_length_in + 0.30:
+				var xs: Array[float] = []
+				for p_v in pts:
+					if p_v is Vector2:
+						xs.append((p_v as Vector2).x)
+				if xs.size() > 2 * trim_k:
+					xs.sort()
+					min_x = xs[trim_k]
+					max_x = xs[xs.size() - 1 - trim_k]
+					span_x = maxf(0.0, max_x - min_x)
+			if span_y > guide_width_in + 0.30:
+				var ys: Array[float] = []
+				for p_v in pts:
+					if p_v is Vector2:
+						ys.append((p_v as Vector2).y)
+				if ys.size() > 2 * trim_k:
+					ys.sort()
+					min_y = ys[trim_k]
+					max_y = ys[ys.size() - 1 - trim_k]
+					span_y = maxf(0.0, max_y - min_y)
 		var mid_x := 0.5 * (min_x + max_x)
 		var mid_y := 0.5 * (min_y + max_y)
 		var cnt := maxf(1.0, float(c.get("count", 1)))
@@ -116,6 +142,44 @@ class VehicleMap extends RefCounted:
 		var est_x := mid_x + 0.5 * rem_x * clampf(dir_x, -1.0, 1.0)
 		var est_y := mid_y + (0.5 * rem_y * clampf(dir_y, -1.0, 1.0) if absf(dir_y) > 0.35 else 0.0)
 		return Vector2(est_x, est_y)
+
+	func _merge_overlapping_clusters() -> void:
+		if not estimate_center or clusters.size() < 2:
+			return
+		var merge_dist := maxf(3.6, 0.78 * minf(guide_length_in, guide_width_in))
+		var changed := true
+		while changed:
+			changed = false
+			for i in range(clusters.size()):
+				var ci: Dictionary = clusters[i]
+				var pi := Vector2(float(ci["cx"]), float(ci["cy"]))
+				var merged_j := -1
+				for j in range(i + 1, clusters.size()):
+					var cj: Dictionary = clusters[j]
+					var pj := Vector2(float(cj["cx"]), float(cj["cy"]))
+					if hypot_v(pi - pj) <= merge_dist:
+						merged_j = j
+						break
+				if merged_j >= 0:
+					var cj: Dictionary = clusters[merged_j]
+					ci["count"] = int(ci["count"]) + int(cj["count"])
+					ci["clear_hits"] = mini(int(ci.get("clear_hits", 0)), int(cj.get("clear_hits", 0)))
+					ci["sx"] = float(ci["sx"]) + float(cj["sx"])
+					ci["sy"] = float(ci["sy"]) + float(cj["sy"])
+					ci["dir_sx"] = float(ci.get("dir_sx", 0.0)) + float(cj.get("dir_sx", 0.0))
+					ci["dir_sy"] = float(ci.get("dir_sy", 0.0)) + float(cj.get("dir_sy", 0.0))
+					ci["min_x"] = minf(float(ci["min_x"]), float(cj["min_x"]))
+					ci["max_x"] = maxf(float(ci["max_x"]), float(cj["max_x"]))
+					ci["min_y"] = minf(float(ci["min_y"]), float(cj["min_y"]))
+					ci["max_y"] = maxf(float(ci["max_y"]), float(cj["max_y"]))
+					var pts_i: Array = ci["points"]
+					pts_i.append_array(cj.get("points", []))
+					var ec := _cluster_estimated_center(ci)
+					ci["cx"] = ec.x
+					ci["cy"] = ec.y
+					clusters.remove_at(merged_j)
+					changed = true
+					break
 
 	func clear() -> void:
 		clusters.clear()
@@ -202,6 +266,8 @@ class VehicleMap extends RefCounted:
 					nc["cx"] = ec0.x
 					nc["cy"] = ec0.y
 				clusters.append(nc)
+		if estimate_center and clusters.size() >= 2:
+			_merge_overlapping_clusters()
 
 	func prune_ray_cleared(hits: Array, clear_threshold: int = 6) -> int:
 		if clusters.is_empty() or hits.is_empty():
