@@ -170,6 +170,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     exportPico2ConfigPy: function() { return this._call("exportPico2ConfigPy", []); },
     exportFirmwareParamsJson: function() { return this._call("exportFirmwareParamsJson", []); },
     exportDeckDrillSvg: function() { return this._call("exportDeckDrillSvg", []); },
+    exportPico2WiringSvg: function() { return this._call("exportPico2WiringSvg", []); },
     startBatchSweep: function(seeds, noiseProfile, label) { return this._call("startBatchSweep", [seeds === undefined ? null : seeds, noiseProfile === undefined ? "" : String(noiseProfile), label === undefined ? "" : String(label)]); },
     cancelBatchSweep: function() { return this._call("cancelBatchSweep", []); },
     getBatchSweepState: function() { return this._call("getBatchSweepState", []); },
@@ -1662,6 +1663,10 @@ func export_firmware_params_json() -> String:
 
 func export_deck_drill_svg() -> String:
 	return HardwareBridge.format_deck_drill_svg(_robot_cfg)
+
+
+func export_pico2_wiring_svg() -> String:
+	return HardwareBridge.format_pico2_wiring_svg(_robot_cfg)
 
 
 func _capture_replay_live_snapshot() -> void:
@@ -3383,6 +3388,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_firmware_params_json()
 		"exportDeckDrillSvg":
 			result = export_deck_drill_svg()
+		"exportPico2WiringSvg":
+			result = export_pico2_wiring_svg()
 		"startBatchSweep":
 			result = start_batch_sweep(
 				args[0] if args.size() > 0 else null,

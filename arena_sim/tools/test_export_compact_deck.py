@@ -62,10 +62,37 @@ class ExportCompactDeckTests(unittest.TestCase):
             self.assertAlmostEqual(fit["lateral"]["motor_gap_mm"], 19.8, places=2)
             self.assertTrue(fit["all_checks_pass"])
 
-            # Checklist references E02/E03 and fit_motor.py
+            # Checklist references E02/E03, fit_motor.py, riser STL, and wiring SVG
             chk_txt = pathlib.Path(res["checklist"]).read_text(encoding="utf-8")
             self.assertIn("fit_motor.py", chk_txt)
             self.assertIn("100.0 mm", chk_txt)
+            self.assertIn("rear_caster_riser.stl", chk_txt)
+            self.assertIn("pico2_wiring_pinout.svg", chk_txt)
+
+            # Wave 55: Watertight rear caster riser STL (6.91 mm) & scoop mount bracket STL (5.0 mm)
+            rmv = res["riser_mesh_verification"]
+            self.assertTrue(rmv["watertight_manifold"])
+            self.assertEqual(rmv["unpaired_half_edges"], 0)
+            self.assertEqual(rmv["non_manifold_half_edges"], 0)
+            self.assertAlmostEqual(rmv["bbox_mm"]["z_max_mm"], 6.91, places=2)
+            r_bytes = pathlib.Path(res["riser_stl"]).read_bytes()
+            self.assertEqual(len(r_bytes), 84 + 50 * rmv["triangle_count"])
+
+            bmv = res["bracket_mesh_verification"]
+            self.assertTrue(bmv["watertight_manifold"])
+            self.assertEqual(bmv["unpaired_half_edges"], 0)
+            self.assertEqual(bmv["non_manifold_half_edges"], 0)
+            self.assertAlmostEqual(bmv["bbox_mm"]["z_max_mm"], 5.0, places=3)
+            b_bytes = pathlib.Path(res["bracket_stl"]).read_bytes()
+            self.assertEqual(len(b_bytes), 84 + 50 * bmv["triangle_count"])
+
+            # Wave 55: Provisional Pico 2 (RP2350) wiring schematic SVG matches firmware/pico2/config.py pins
+            w_svg = pathlib.Path(res["wiring_svg"]).read_text(encoding="utf-8")
+            self.assertIn("<svg ", w_svg)
+            self.assertIn("PROVISIONAL / UNVALIDATED", w_svg)
+            self.assertIn("5V -&gt; 3.3V", w_svg.replace("->", "-&gt;"))
+            for gp in ("GP4", "GP5", "GP6", "GP7", "GP8", "GP9", "GP10", "GP11", "GP12", "GP13", "GP14", "GP15", "GP16", "GP17", "GP26", "GP27", "GP28"):
+                self.assertIn(gp, w_svg)
 
     def test_motor_gap_fail_on_190mm_and_square_10in_watertight(self) -> None:
         with tempfile.TemporaryDirectory() as td:

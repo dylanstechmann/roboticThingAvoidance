@@ -1858,6 +1858,11 @@ func _build_assembly_tab(parent: Control) -> void:
 	exp_svg_btn.pressed.connect(_on_export_deck_drill_svg_pressed)
 	asm_exp_row.add_child(exp_svg_btn)
 
+	var exp_wire_btn := _make_chip_button("Export Pico 2 Wiring SVG", "ExportPico2WiringSvgBtn", COL_CYAN, false)
+	exp_wire_btn.tooltip_text = "Download provisional Raspberry Pi Pico 2 (RP2350) wiring & GPIO pinout SVG matching firmware/pico2/config.py (5V to 3.3V encoder level-shifting required)"
+	exp_wire_btn.pressed.connect(_on_export_pico2_wiring_svg_pressed)
+	asm_exp_row.add_child(exp_wire_btn)
+
 	var imp_cal_open_btn := _make_chip_button("Import Caliper / Bench JSON", "OpenBenchImportBtn", COL_AMBER, false)
 	imp_cal_open_btn.tooltip_text = "Open Save & RL tab with a caliper-bench/1 template (also accepts tools/bench/fit_motor.py motor-calibration/v1)"
 	imp_cal_open_btn.pressed.connect(func() -> void:
@@ -3963,6 +3968,16 @@ func _on_export_deck_drill_svg_pressed() -> void:
 	if _lbl_save_status != null:
 		_lbl_save_status.text = "Exported 1:1 Deck Drill SVG (%d bytes — print at 100%%, verify 100.0 mm bar)" % svg_str.length()
 	show_toast("Exported 1:1 Deck Drill SVG (verify 100.0 mm scale bar before drilling).", false)
+
+
+func _on_export_pico2_wiring_svg_pressed() -> void:
+	if _main == null or not _main.has_method("export_pico2_wiring_svg"):
+		return
+	var svg_str := str(_main.call("export_pico2_wiring_svg"))
+	_trigger_download_or_clipboard("arena-sim-pico2-wiring.svg", svg_str)
+	if _lbl_save_status != null:
+		_lbl_save_status.text = "Exported Provisional Pico 2 Wiring SVG (%d bytes — verify 5V to 3.3V level shift)" % svg_str.length()
+	show_toast("Exported Provisional Pico 2 Wiring SVG (matches firmware/pico2/config.py).", false)
 
 
 func _on_import_bench_json_pressed() -> void:

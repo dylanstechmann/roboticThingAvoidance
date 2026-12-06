@@ -929,6 +929,15 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_gt(int((good_rep.get("summary", {}) as Dictionary).get("frame_count", 0)), 0, "Wave 54: imported replay preserves recorded frames")
 	main.set_replay_active(false)
 
+	# Wave 55: Provisional Pico 2 wiring pinout SVG export (Assembly & BOM + JS bridge)
+	var exp_wire_btn := hud.find_child("ExportPico2WiringSvgBtn", true, false) as Button
+	t.assert_not_null(exp_wire_btn, "Wave 55: ExportPico2WiringSvgBtn present in Assembly & BOM drawer")
+	var wire_svg := str(main.invoke_bridge_method("exportPico2WiringSvg", []))
+	t.assert_contains(wire_svg, "<svg ", "Wave 55: exportPico2WiringSvg returns valid SVG document")
+	t.assert_contains(wire_svg, "PROVISIONAL / UNVALIDATED", "Wave 55: wiring SVG carries honest provisional disclaimer")
+	t.assert_contains(wire_svg, "GP6", "Wave 55: wiring SVG documents GP6 encoder pin")
+	t.assert_contains(wire_svg, "GP28", "Wave 55: wiring SVG documents GP28 battery ADC pin")
+
 	main.reset_build_layout()
 	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})
