@@ -1956,6 +1956,11 @@ func _build_assembly_tab(parent: Control) -> void:
 	asm_exp_row.add_theme_constant_override("v_separation", 4)
 	chk_card.add_child(asm_exp_row)
 
+	var exp_zip_btn := _make_chip_button("Download Fab Pack (.zip · 9 files)", "ExportFabPackZipBtn", COL_EMERALD, true)
+	exp_zip_btn.tooltip_text = "Download complete 9-file browser-generated DIY fabrication ZIP (3 watertight STLs, 1:1 Drill SVG, Pico 2 Wiring SVG, R12 DXF, Fit Report JSON, config_sim_export.py, Bench Checklist — synthetic/unmeasured)"
+	exp_zip_btn.pressed.connect(_on_export_fab_pack_zip_pressed)
+	asm_exp_row.add_child(exp_zip_btn)
+
 	var exp_md_btn := _make_chip_button("Export Build Sheet (.md)", "ExportBuildSheetBtn", COL_CYAN, false)
 	exp_md_btn.pressed.connect(_on_export_build_sheet_pressed)
 	asm_exp_row.add_child(exp_md_btn)
@@ -1994,6 +1999,11 @@ func _build_assembly_tab(parent: Control) -> void:
 	exp_scoop_stl_btn.tooltip_text = "Download watertight 5.0 mm front recessed-intake scoop mount bracket binary STL (synthetic/unmeasured)"
 	exp_scoop_stl_btn.pressed.connect(_on_export_scoop_bracket_stl_pressed)
 	asm_exp_row.add_child(exp_scoop_stl_btn)
+
+	var exp_dxf_btn := _make_chip_button("Export Deck DXF (R12)", "ExportDeckDxfBtn", COL_CYAN, false)
+	exp_dxf_btn.tooltip_text = "Download ASCII R12 2D DXF contour (OUTLINE + HOLES layers, mm) for laser cutting or CNC routing (synthetic/unmeasured)"
+	exp_dxf_btn.pressed.connect(_on_export_deck_dxf_pressed)
+	asm_exp_row.add_child(exp_dxf_btn)
 
 	var imp_cal_open_btn := _make_chip_button("Import Caliper / Bench JSON", "OpenBenchImportBtn", COL_AMBER, false)
 	imp_cal_open_btn.tooltip_text = "Open Save & RL tab with a caliper-bench/1 template (also accepts tools/bench/fit_motor.py motor-calibration/v1)"
@@ -4476,6 +4486,27 @@ func _on_export_scoop_bracket_stl_pressed() -> void:
 	show_toast("Exported watertight scoop_mount_bracket.stl (%d tris, %d B) — synthetic/unmeasured." % [tri_n, stl_bytes.size()], false)
 
 
+func _on_export_deck_dxf_pressed() -> void:
+	if _main == null or not _main.has_method("export_deck_dxf"):
+		return
+	var dxf := str(_main.call("export_deck_dxf"))
+	var ch_id := str((_last_diag.get("robot_config", {}) as Dictionary).get("chassis_id", "deck"))
+	_trigger_download_or_clipboard("arena_sim_%s_2d.dxf" % ch_id, dxf)
+	show_toast("Exported ASCII R12 DXF (%d bytes) — synthetic/unmeasured template." % dxf.length(), false)
+
+
+func _on_export_fab_pack_zip_pressed() -> void:
+	if _main == null or not _main.has_method("export_fabrication_zip_bytes"):
+		return
+	var zip_bytes: PackedByteArray = _main.call("export_fabrication_zip_bytes")
+	if zip_bytes.size() < 64:
+		show_toast("Failed to assemble 9-file fabrication ZIP pack.", true)
+		return
+	var ch_id := str((_last_diag.get("robot_config", {}) as Dictionary).get("chassis_id", "robot"))
+	_trigger_binary_download("arena_sim_%s_fab_pack.zip" % ch_id, zip_bytes, "application/zip")
+	show_toast("Downloaded 9-file Fabrication Pack ZIP (%.1f KB) — 3 STLs, 2 SVGs, DXF, Fit JSON, Pico 2 .py & Checklist." % (float(zip_bytes.size()) / 1024.0), false)
+
+
 func get_replay_timeline_bar() -> ReplayTimelineBar:
 	return _replay_timeline_bar
 
@@ -4563,6 +4594,8 @@ func _infer_mime_type(filename: String) -> String:
 		return "text/markdown;charset=utf-8"
 	if low.ends_with(".jsonl"):
 		return "application/x-ndjson;charset=utf-8"
+	if low.ends_with(".dxf"):
+		return "application/dxf;charset=utf-8"
 	return "application/json;charset=utf-8"
 
 

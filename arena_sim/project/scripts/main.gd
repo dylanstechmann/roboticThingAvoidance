@@ -175,6 +175,9 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     exportDeckStlBase64: function() { return this._call("exportDeckStlBase64", []); },
     exportCasterRiserStlBase64: function() { return this._call("exportCasterRiserStlBase64", []); },
     exportScoopBracketStlBase64: function() { return this._call("exportScoopBracketStlBase64", []); },
+    exportDeckDxf: function() { return this._call("exportDeckDxf", []); },
+    exportDeckFitReportJson: function() { return this._call("exportDeckFitReportJson", []); },
+    exportFabricationZipBase64: function() { return this._call("exportFabricationZipBase64", []); },
     exportMissionLogJsonl: function() { return this._call("exportMissionLogJsonl", []); },
     importMissionLogJsonl: function(jsonlText) { return this._call("importMissionLogJsonl", [jsonlText === undefined ? "" : String(jsonlText)]); },
     jumpReplayEvent: function(dir) { return this._call("jumpReplayEvent", [dir === undefined ? 1 : Number(dir)]); },
@@ -1733,6 +1736,24 @@ func export_scoop_bracket_stl_bytes() -> PackedByteArray:
 
 func export_scoop_bracket_stl_base64() -> String:
 	return HardwareBridge.build_scoop_bracket_stl_base64(_robot_cfg)
+
+
+func export_deck_dxf() -> String:
+	return HardwareBridge.format_deck_dxf_r12(_robot_cfg)
+
+
+func export_deck_fit_report_json() -> String:
+	return HardwareBridge.format_deck_fit_report_json(_robot_cfg)
+
+
+func export_fabrication_zip_bytes() -> PackedByteArray:
+	var cat_sha := _catalog.get_catalog_sha256() if _catalog != null else ""
+	return HardwareBridge.build_fabrication_zip_bytes(_robot_cfg, _hardware_noise_profile, cat_sha)
+
+
+func export_fabrication_zip_base64() -> String:
+	var cat_sha := _catalog.get_catalog_sha256() if _catalog != null else ""
+	return HardwareBridge.build_fabrication_zip_base64(_robot_cfg, _hardware_noise_profile, cat_sha)
 
 
 func export_mission_log_jsonl() -> String:
@@ -3736,6 +3757,12 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_caster_riser_stl_base64()
 		"exportScoopBracketStlBase64":
 			result = export_scoop_bracket_stl_base64()
+		"exportDeckDxf":
+			result = export_deck_dxf()
+		"exportDeckFitReportJson":
+			result = export_deck_fit_report_json()
+		"exportFabricationZipBase64":
+			result = export_fabrication_zip_base64()
 		"exportMissionLogJsonl":
 			result = export_mission_log_jsonl()
 		"importMissionLogJsonl":
