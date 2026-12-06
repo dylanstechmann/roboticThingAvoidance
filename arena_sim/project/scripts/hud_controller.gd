@@ -2191,6 +2191,10 @@ func _build_soft_contact_tab(parent: Control) -> void:
 func _build_save_rl_tab(parent: Control) -> void:
 	var page := _make_drawer_page(parent, "save_rl")
 
+	var rl_insp_card := _make_section_card(page, "Live RL Observation & Action Inspector (18 Features)")
+	_rl_inspector_panel = RlInspectorPanel.new()
+	rl_insp_card.add_child(_rl_inspector_panel)
+
 	var act_card := _make_section_card(page, "Save Scenario, Custom RL Policy & Telemetry")
 	var btn_row := HFlowContainer.new()
 	btn_row.add_theme_constant_override("h_separation", 6)
@@ -2269,10 +2273,6 @@ func _build_save_rl_tab(parent: Control) -> void:
 	_lbl_custom_policy_meta.custom_minimum_size = Vector2(40.0, 0.0)
 	_lbl_custom_policy_meta.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	act_card.add_child(_lbl_custom_policy_meta)
-
-	var rl_insp_card := _make_section_card(page, "Live RL Observation & Action Inspector (18 Features)")
-	_rl_inspector_panel = RlInspectorPanel.new()
-	rl_insp_card.add_child(_rl_inspector_panel)
 
 	var rl_hint := _make_label(
 		"Built-in synthetic CEM policies (disjoint train seeds 0-5, agent-run 120 Hz Jolt eval 100-119): rl_single_plush_cem.json (10\" sq: 20/20 DONE, mean 320.8/390) & rl_compact_8_5_cem.json (8.5\" round bidir: 20/20 DONE, 20/20 390/390, 63.0s). Train via train_modular_rl.py or sweep via benchmark_suite.py.",
