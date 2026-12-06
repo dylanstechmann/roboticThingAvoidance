@@ -504,13 +504,34 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 
 	# Wave 34 UX: Quick Showcase Demos (?demo= + DemoBtn_* + bridge) & Soft Bench JSON snapshot export
 	var demo_fpv_btn := hud.find_child("DemoBtn_round_scoop_fpv", true, false) as Button
+	var world_copy_btn := hud.find_child("WorldCopyShareLinkBtn", true, false) as Button
 	t.assert_not_null(demo_fpv_btn, "Wave 34: DemoBtn_round_scoop_fpv present in World & Run")
+	t.assert_not_null(world_copy_btn, "Wave 36: WorldCopyShareLinkBtn present in World & Run demos card")
 	if demo_fpv_btn != null:
 		demo_fpv_btn.pressed.emit()
 		var d_demo: Dictionary = main.get_diagnostics()
 		t.assert_eq(str(d_demo.get("camera_mode", "")), "onboard", "Wave 34: Round+Scoop FPV demo activates onboard camera")
 		t.assert_eq(str(d_demo.get("controller_mode", "")), "rl_single_plush_policy", "Wave 34: Round+Scoop FPV demo activates rl_single_plush_policy")
 		t.assert_eq(str((d_demo.get("robot_config", {}) as Dictionary).get("chassis_id", "")), "round_10in", "Wave 34: Round+Scoop FPV demo applies round_10in chassis")
+	if world_copy_btn != null:
+		world_copy_btn.pressed.emit()
+	# Wave 36 UX: Symmetric 2x3 mobile touch pad (? Help button) + responsive HelpModalCard for 390x844 portrait
+	var touch_help_btn := hud.find_child("TouchHelpBtn", true, false) as Button
+	var help_card := hud.find_child("HelpModalCard", true, false) as PanelContainer
+	var help_body_w36 := hud.find_child("HelpModalBody", true, false) as RichTextLabel
+	t.assert_not_null(touch_help_btn, "Wave 36: TouchHelpBtn fills 6th slot of 2x3 mobile touch pad")
+	t.assert_not_null(help_card, "Wave 36: HelpModalCard present")
+	if help_body_w36 != null:
+		t.assert_contains(help_body_w36.text, "?demo=", "Wave 36: HelpModalBody documents ?demo= deep-links")
+	if touch_help_btn != null and help_card != null:
+		hud.apply_responsive_mobile_layout(Vector2(390.0, 844.0))
+		t.assert_lt(help_card.custom_minimum_size.x, 370.0, "Wave 36: HelpModalCard clamps cleanly within 390px iOS portrait width")
+		touch_help_btn.pressed.emit()
+		t.assert_true(hud.is_help_modal_visible(), "Wave 36: TouchHelpBtn opens HelpModalOverlay on touch devices")
+		touch_help_btn.pressed.emit()
+		t.assert_false(hud.is_help_modal_visible(), "Wave 36: TouchHelpBtn toggles HelpModalOverlay closed")
+		hud.apply_responsive_mobile_layout(Vector2(1280.0, 720.0))
+		t.assert_near(help_card.custom_minimum_size.x, 560.0, 1.0, "Wave 36: HelpModalCard restores 560px width on desktop")
 	var demo_url: Dictionary = main.apply_url_params({"demo": "cw_tangential"})
 	t.assert_true(bool(demo_url.get("ok", false)), "Wave 34: ?demo=cw_tangential applies via apply_url_params")
 	t.assert_eq(str(main.get_diagnostics().get("world_id", "")), "world-cw-line-sq-adv-align", "Wave 34: ?demo=cw_tangential switches to CW world")

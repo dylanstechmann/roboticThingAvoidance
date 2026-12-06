@@ -201,6 +201,8 @@ var _middle_drag_active: bool = false
 var _right_drag_active: bool = false
 var _js_callbacks: Array = []
 var _js_bridge_registered: bool = false
+var _last_synced_url_query: String = ""
+var _url_sync_enabled: bool = false
 
 
 func _ready() -> void:
@@ -253,7 +255,9 @@ func _ready() -> void:
 	if OS.has_feature("web"):
 		_register_web_js_bridge()
 		_apply_browser_url_params()
+		_last_synced_url_query = build_share_query()
 		_push_js_bridge_state()
+		_url_sync_enabled = true
 
 
 func _exit_tree() -> void:
@@ -2233,6 +2237,20 @@ func _push_js_bridge_state() -> void:
 		return
 	var state_json := JSON.stringify(_to_json_safe(_build_js_bridge_state()))
 	win.__ARENA_SIM__._applyState(js_json.parse(state_json))
+	_sync_web_url_query()
+
+
+func _sync_web_url_query() -> void:
+	if not _url_sync_enabled or not OS.has_feature("web") or not is_ready:
+		return
+	var q := build_share_query()
+	if q == _last_synced_url_query:
+		return
+	_last_synced_url_query = q
+	JavaScriptBridge.eval(
+		"try{if(window.history&&window.history.replaceState){window.history.replaceState(null,'',window.location.pathname+%s+window.location.hash);}}catch(_){}" % JSON.stringify(q),
+		true
+	)
 
 
 static func _parse_dict_arg(raw: Variant) -> Variant:

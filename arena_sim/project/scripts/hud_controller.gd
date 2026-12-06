@@ -184,6 +184,8 @@ var _btn_top_camera: Button = null
 var _btn_top_drawer_toggle: Button = null
 var _btn_top_help: Button = null
 var _help_modal: ColorRect = null
+var _help_modal_card: PanelContainer = null
+var _mobile_btn_help: Button = null
 var _lbl_gate_10in_top: Label = null
 var _lbl_gate_gap_top: Label = null
 var _bottom_prov_lbl: Label = null
@@ -595,6 +597,11 @@ func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bo
 			_side_drawer.offset_bottom = -42.0
 		else:
 			_side_drawer.offset_bottom = -46.0
+
+	if _help_modal_card != null:
+		var modal_w := minf(560.0, maxf(296.0, vp.x - 24.0))
+		var modal_h := minf(420.0, maxf(260.0, vp.y - 88.0))
+		_help_modal_card.custom_minimum_size = Vector2(modal_w, modal_h)
 
 	_sync_center_overlay_bounds(vp)
 	_sync_top_bar_layout_bounds()
@@ -1012,6 +1019,9 @@ func _build_world_tab(parent: Control) -> void:
 		var dbtn := _make_chip_button(str(dspec["label"]), "DemoBtn_%s" % did, dspec["accent"] as Color, false)
 		dbtn.pressed.connect(func() -> void: _call_main("apply_demo_scenario", [did]))
 		demo_row.add_child(dbtn)
+	var world_copy_btn := _make_chip_button("Copy Link", "WorldCopyShareLinkBtn", COL_BORDER, false)
+	world_copy_btn.pressed.connect(_on_copy_share_link_pressed)
+	demo_row.add_child(world_copy_btn)
 
 	var w_card := _make_section_card(page, "Ruleset World & Arena Geometry")
 	_world_opt = _add_labeled_option(w_card, "World", "WorldOption")
@@ -2011,10 +2021,11 @@ func _build_help_modal() -> void:
 
 	var card := PanelContainer.new()
 	card.name = "HelpModalCard"
-	card.custom_minimum_size = Vector2(560.0, 390.0)
+	card.custom_minimum_size = Vector2(560.0, 420.0)
 	card.mouse_filter = Control.MOUSE_FILTER_STOP
 	card.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.14, 0.98), COL_CYAN, 10, 2, 16, 14))
 	center.add_child(card)
+	_help_modal_card = card
 
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 10)
@@ -2045,8 +2056,9 @@ func _build_help_modal() -> void:
 		"[color=#38bdf8][b]Cameras & Navigation[/b][/color]\n"
 		+ "• [b]1[/b] Pit-Wall Orbit   [b]2[/b] Chase   [b]3[/b] Onboard FPV (+4.5 in, 90 deg FOV, AprilTag lock)   [b]4[/b] Workshop Walk\n"
 		+ "• Drag to orbit/pan, scroll to zoom, [b]0 / Home[/b] re-center camera; in Walk use [b]WASD[/b], [b]Shift[/b] sprint, [b]C[/b] crouch, [b]V[/b] 1P/3P.\n\n"
-		+ "[color=#38bdf8][b]Match, Speed & Seed Shortcuts[/b][/color]\n"
-		+ "• [b]P[/b] Pause/Resume   [b]. / Shift+.[/b] Step +0.1s / 1 tick   [b]R[/b] Reset   [b]+ / -[/b] Speed (0.5x-8x)   [b][ / ][/b] Eval seed   [b]? / H[/b] Help\n\n"
+		+ "[color=#38bdf8][b]Match, Speed, Demos & Seed Shortcuts[/b][/color]\n"
+		+ "• [b]P[/b] Pause/Resume   [b]. / Shift+.[/b] Step +0.1s / 1 tick   [b]R[/b] Reset   [b]+ / -[/b] Speed (0.5x-8x)   [b][ / ][/b] Eval seed   [b]? / H[/b] Help\n"
+		+ "• Shareable URLs auto-sync in the browser bar; try [b]?demo=round_scoop_fpv[/b] or [b]Copy Link[/b] in World & Run.\n\n"
 		+ "[color=#38bdf8][b]Manual Drive & Build Mode[/b][/color]\n"
 		+ "• Drive ([b]Drive[/b] preset): [b]WASD[/b] / Arrows steer, [b]Q / E[/b] fork lift, [b]F[/b] 54 mm retention gate, [b]Space[/b] brake.\n"
 		+ "• Build Mode ([b]B[/b]): Click to place/select, drag to move, [b][ / ][/b] or [b]R[/b] rotate 15 deg, [b]Del[/b] remove.\n\n"
@@ -2065,6 +2077,8 @@ func set_help_modal_visible(vis: bool) -> void:
 		_help_modal.visible = vis
 	if _btn_top_help != null:
 		_style_chip_button(_btn_top_help, COL_CYAN if vis else COL_BORDER, vis)
+	if _mobile_btn_help != null:
+		_style_chip_button(_mobile_btn_help, COL_CYAN, vis)
 
 
 func toggle_help_modal() -> void:
@@ -2178,6 +2192,11 @@ func _build_mobile_touch_hud() -> void:
 	)
 	_mobile_act_grid.add_child(_mobile_btn_pause)
 	_mobile_act_buttons.append(_mobile_btn_pause)
+
+	_mobile_btn_help = _make_chip_button("? Help", "TouchHelpBtn", COL_CYAN, false)
+	_mobile_btn_help.pressed.connect(func() -> void: toggle_help_modal())
+	_mobile_act_grid.add_child(_mobile_btn_help)
+	_mobile_act_buttons.append(_mobile_btn_help)
 
 
 # ==============================================================================
