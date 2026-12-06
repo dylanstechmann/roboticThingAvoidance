@@ -1100,6 +1100,50 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})
 
+	# Wave 75: Live 2D Parametric CAD Deck Blueprint Preview inside Assembly & BOM tab
+	var bp_panel := hud.get_deck_blueprint_panel()
+	t.assert_not_null(bp_panel, "Wave 75: DeckBlueprintPanel mounted in Assembly & BOM tab")
+	main.set_active_drawer("assembly")
+	await t.tree.process_frame
+	if bp_panel != null:
+		var bp_sq := bp_panel.get_blueprint_summary()
+		t.assert_eq(str(bp_sq.get("chassis_id", "")), "square_10in", "Wave 75: blueprint starts synced with baseline square_10in")
+		t.assert_near(float(bp_sq.get("width_mm", 0.0)), 254.0, 0.2, "Wave 75: baseline deck width is 254.0 mm")
+		t.assert_near(float(bp_sq.get("track_mm", 0.0)), 190.0, 0.2, "Wave 75: baseline track width is 190.0 mm")
+		t.assert_near(float(bp_sq.get("caster_riser_mm", 0.0)), 6.905, 0.02, "Wave 75: baseline caster riser height is 6.905 mm")
+		t.assert_gt(float(bp_sq.get("min_ligament_mm", 0.0)), 4.0, "Wave 75: baseline hole ligament >= 4.0 mm")
+		t.assert_false(bool(bp_sq.get("all_checks_pass", true)), "Wave 75: 190 mm track fails motor-gap check cleanly on blueprint")
+		t.assert_near(float(bp_sq.get("calibration_bar_mm", 0.0)), 100.0, 1e-4, "Wave 75: blueprint includes 100 mm calibration bar")
+		t.assert_contains(str(bp_sq.get("synthetic_notice", "")), "SYNTHETIC / UNMEASURED", "Wave 75: blueprint includes honest synthetic/unmeasured notice")
+		var hk_sq: Dictionary = bp_sq.get("hole_kind_counts", {}) as Dictionary
+		t.assert_eq(int(hk_sq.get("estop", 0)), 1, "Wave 75: blueprint tags E-stop bore")
+		t.assert_gt(int(hk_sq.get("motor", 0)), 0, "Wave 75: blueprint tags motor bracket holes")
+		t.assert_gt(int(hk_sq.get("caster", 0)), 0, "Wave 75: blueprint tags rear caster holes")
+		t.assert_gt(int(hk_sq.get("pico", 0)), 0, "Wave 75: blueprint tags Pico 2 standoff holes")
+
+		# Swap to compact 8.5 in round + scoop @ 202 mm -> blueprint refreshes dynamically to PASS
+		main.apply_robot_patch({"chassis_id": "round_8_5in", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0})
+		await t.tree.process_frame
+		var bp_r85: Dictionary = main.invoke_bridge_method("getDeckBlueprintSummary", []) as Dictionary
+		t.assert_eq(str(bp_r85.get("chassis_id", "")), "round_8_5in", "Wave 75: blueprint refreshes dynamically to round_8_5in")
+		t.assert_eq(str(bp_r85.get("chassis_shape", "")), "round", "Wave 75: blueprint reflects round outer contour")
+		t.assert_near(float(bp_r85.get("width_mm", 0.0)), 215.9, 0.2, "Wave 75: round_8_5in deck width updates to 215.9 mm")
+		t.assert_near(float(bp_r85.get("track_mm", 0.0)), 202.0, 0.2, "Wave 75: track width updates to 202.0 mm")
+		t.assert_true(bool(bp_r85.get("all_checks_pass", false)), "Wave 75: round_8_5in @ 202 mm passes all fit checks on blueprint")
+		t.assert_true(bool(bp_r85.get("has_pickup", false)), "Wave 75: blueprint renders front intake cutout for compliant_roller_scoop")
+		t.assert_gt(int(bp_r85.get("outer_vertex_count", 0)), 30, "Wave 75: round deck emits smooth multi-vertex arc contour")
+
+		# Switch mechanism to none_race_only -> intake cutout & skid holes clear dynamically
+		main.apply_robot_patch({"mechanism_id": "none_race_only"})
+		await t.tree.process_frame
+		var bp_race := bp_panel.get_blueprint_summary()
+		t.assert_false(bool(bp_race.get("has_pickup", true)), "Wave 75: blueprint removes intake cutout under none_race_only")
+		t.assert_eq(int((bp_race.get("hole_kind_counts", {}) as Dictionary).get("skid", 0)), 0, "Wave 75: blueprint removes front skid holes under none_race_only")
+
+		# Restore baseline after blueprint check
+		main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})
+		main.set_active_drawer("")
+
 	# Wave 24 UX: LiveModePill cockpit telemetry auto-shows in Manual Drive & Walk Camera, hides in Autonomous Orbit and Mobile Touch
 	var mode_pill := hud.find_child("LiveModePill", true, false) as PanelContainer
 	var mode_pill_lbl := hud.find_child("LiveModePillLabel", true, false) as Label

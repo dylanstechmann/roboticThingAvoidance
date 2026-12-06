@@ -520,27 +520,27 @@ static func build_deck_geometry(cfg: RobotConfig) -> Dictionary:
 	var motor_hole_y := maxf(30.0, minf(wheel_slot_inner_y - 10.0, half_track - 23.75))
 	for side in [-1.0, 1.0]:
 		for dx in [-14.8, 0.0, 14.8]:
-			raw_holes.append({"x": dx, "y": side * motor_hole_y, "d": 3.4})
+			raw_holes.append({"x": dx, "y": side * motor_hole_y, "d": 3.4, "kind": "motor", "label": "Motor Bracket M3"})
 	var rear_caster_x := -minf(half_l - 22.0, 84.0)
-	raw_holes.append({"x": rear_caster_x, "y": -7.35, "d": 2.5})
-	raw_holes.append({"x": rear_caster_x, "y": 7.35, "d": 2.5})
+	raw_holes.append({"x": rear_caster_x, "y": -7.35, "d": 2.5, "kind": "caster", "label": "Rear Caster M2"})
+	raw_holes.append({"x": rear_caster_x, "y": 7.35, "d": 2.5, "kind": "caster", "label": "Rear Caster M2"})
 	if has_pickup:
 		var skid_z := minf(72.0, half_w - 28.0)
 		var skid_x := 0.36 * length_mm
 		if is_round:
 			var max_skid_r := maxf(55.0, half_w - 14.0)
 			skid_x = minf(0.38 * length_mm, sqrt(maxf(100.0, max_skid_r * max_skid_r - skid_z * skid_z)))
-		raw_holes.append({"x": skid_x, "y": -skid_z, "d": 3.2})
-		raw_holes.append({"x": skid_x, "y": skid_z, "d": 3.2})
+		raw_holes.append({"x": skid_x, "y": -skid_z, "d": 3.2, "kind": "skid", "label": "Front Skid/Intake M3"})
+		raw_holes.append({"x": skid_x, "y": skid_z, "d": 3.2, "kind": "skid", "label": "Front Skid/Intake M3"})
 	for dx_p in [-23.5, 23.5]:
 		for dy_p in [-8.5, 8.5]:
-			raw_holes.append({"x": -38.0 + dx_p, "y": dy_p, "d": 2.4})
+			raw_holes.append({"x": -38.0 + dx_p, "y": dy_p, "d": 2.4, "kind": "pico", "label": "Pico 2 Standoff M2"})
 	for bx in [-56.0, -18.0]:
 		for by in [-30.0, 30.0]:
-			raw_holes.append({"x": bx, "y": by, "d": 3.2})
+			raw_holes.append({"x": bx, "y": by, "d": 3.2, "kind": "battery", "label": "Battery Pack M3"})
 	var estop_x := -minf(half_l - 38.0, 64.0)
 	var estop_y := minf(half_w - 52.0, 48.0)
-	raw_holes.append({"x": estop_x, "y": estop_y, "d": 16.2})
+	raw_holes.append({"x": estop_x, "y": estop_y, "d": 16.2, "kind": "estop", "label": "E-Stop Bore"})
 
 	# Ligament validation matching export_compact_deck.py
 	var holes: Array[Dictionary] = []
@@ -577,6 +577,13 @@ static func build_deck_geometry(cfg: RobotConfig) -> Dictionary:
 		"half_w": half_w,
 		"half_l": half_l,
 		"min_ligament_mm": min_lig,
+		"is_round": is_round,
+		"has_wheel_slots": has_wheel_slots,
+		"wheel_slot_half_l": wheel_slot_half_l,
+		"wheel_slot_inner_y": wheel_slot_inner_y,
+		"has_pickup": has_pickup,
+		"pocket_half_w": pocket_half_w,
+		"pocket_back_x": pocket_back_x,
 	}
 
 

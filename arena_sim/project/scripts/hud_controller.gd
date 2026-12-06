@@ -309,6 +309,7 @@ var _exploded_slider: HSlider = null
 var _lbl_exploded_val: Label = null
 var _btn_exploded_play: Button = null
 var _chk_assembly_sizing_box: CheckBox = null
+var _deck_blueprint_panel: DeckBlueprintPanel = null
 var _lbl_bom_table: RichTextLabel = null
 var _caliper_checks: Array[CheckBox] = []
 
@@ -1941,6 +1942,10 @@ func _build_assembly_tab(parent: Control) -> void:
 			_call_main("set_sizing_box_visible", [on])
 	)
 	anim_card.add_child(_chk_assembly_sizing_box)
+
+	var bp_card := _make_section_card(page, "Live 2D Parametric CAD Deck Blueprint")
+	_deck_blueprint_panel = DeckBlueprintPanel.new()
+	bp_card.add_child(_deck_blueprint_panel)
 
 	var bom_card := _make_section_card(page, "Open-Source Parametric BOM & Part Dimensions (Zero Vendor CAD)")
 	_lbl_bom_table = _make_rich_label("BomTableLabel", 230.0)
@@ -3791,6 +3796,11 @@ func _refresh_assembly_tab(diag: Dictionary) -> void:
 
 	var rc: Dictionary = diag.get("robot_config", {})
 	var gates: Dictionary = diag.get("gates", {})
+	if _deck_blueprint_panel != null:
+		if _main != null and _main.has_method("get_robot_config"):
+			_deck_blueprint_panel.update_from_config(_main.call("get_robot_config") as RobotConfig)
+		elif not rc.is_empty():
+			_deck_blueprint_panel.update_from_dict(rc, _catalog)
 	if _lbl_bom_table != null and not rc.is_empty():
 		var w_mm := float(rc.get("chassis_width_in", 10.0)) * 25.4
 		var l_mm := float(rc.get("chassis_length_in", 10.0)) * 25.4
@@ -4591,6 +4601,10 @@ func get_rl_inspector_panel() -> RlInspectorPanel:
 
 func get_cem_fitness_chart_panel() -> CemFitnessChartPanel:
 	return _cem_chart_panel
+
+
+func get_deck_blueprint_panel() -> DeckBlueprintPanel:
+	return _deck_blueprint_panel
 
 
 func _on_copy_duel_md_pressed() -> void:

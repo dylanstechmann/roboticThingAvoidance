@@ -179,6 +179,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     exportScoopBracketStlBase64: function() { return this._call("exportScoopBracketStlBase64", []); },
     exportDeckDxf: function() { return this._call("exportDeckDxf", []); },
     exportDeckFitReportJson: function() { return this._call("exportDeckFitReportJson", []); },
+    getDeckBlueprintSummary: function() { return this._call("getDeckBlueprintSummary", []); },
     exportFabricationZipBase64: function() { return this._call("exportFabricationZipBase64", []); },
     exportMissionLogJsonl: function() { return this._call("exportMissionLogJsonl", []); },
     importMissionLogJsonl: function(jsonlText) { return this._call("importMissionLogJsonl", [jsonlText === undefined ? "" : String(jsonlText)]); },
@@ -489,6 +490,23 @@ func get_world_environment() -> WorldEnvironment:
 
 func get_sun_light() -> DirectionalLight3D:
 	return arena_builder.get_sun_light() if arena_builder != null else null
+
+
+func get_robot_config() -> RobotConfig:
+	return _robot_cfg
+
+
+func get_deck_blueprint_summary() -> Dictionary:
+	if hud != null:
+		var bp := hud.get_deck_blueprint_panel()
+		if bp != null:
+			bp.update_from_config(_robot_cfg)
+			return bp.get_blueprint_summary()
+	var tmp_bp := DeckBlueprintPanel.new()
+	tmp_bp.update_from_config(_robot_cfg)
+	var summary := tmp_bp.get_blueprint_summary()
+	tmp_bp.free()
+	return summary
 
 
 func get_robot_config_sha256() -> String:
@@ -3950,6 +3968,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_deck_dxf()
 		"exportDeckFitReportJson":
 			result = export_deck_fit_report_json()
+		"getDeckBlueprintSummary":
+			result = get_deck_blueprint_summary()
 		"exportFabricationZipBase64":
 			result = export_fabrication_zip_base64()
 		"exportMissionLogJsonl":
