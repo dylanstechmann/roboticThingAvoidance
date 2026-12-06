@@ -598,6 +598,7 @@ func get_diagnostics() -> Dictionary:
 		"batch_sweep": get_batch_sweep_state(),
 		"batch_duel": get_batch_duel_state(),
 		"policy_inspection": _mission.get_policy_inspection() if _mission != null else {},
+		"clearance_margins": _last_mission_out.get("clearance_margins", _mission.get_clearance_margins() if _mission != null else {}),
 	}
 
 
@@ -2122,6 +2123,7 @@ func export_run_telemetry_json() -> String:
 		"robot_config_sha256": diag.get("robot_config_sha256", ""),
 		"custom_policy_meta": diag.get("custom_policy_meta", {}),
 		"clearance_warnings": diag.get("clearance_warnings", []),
+		"clearance_margins": diag.get("clearance_margins", {}),
 		"soft_contact_state": diag.get("soft_contact_state", {}),
 		"session_run_history": _run_history.duplicate(true),
 	}
@@ -2726,6 +2728,8 @@ func _maybe_record_run_history() -> void:
 		"vehicle_contact_laps": v_laps,
 		"line_violations": int(sc.get("line_violations", 0)),
 		"stall_recoveries": int(_last_mission_out.get("stall_recoveries", 0)),
+		"min_wall_clearance_in": float((_last_mission_out.get("clearance_margins", {}) as Dictionary).get("min_wall_in", -1.0)),
+		"min_veh_clearance_in": float((_last_mission_out.get("clearance_margins", {}) as Dictionary).get("min_veh_in", -1.0)),
 	}
 	_run_history.append(rec)
 	if _run_history.size() > MAX_RUN_HISTORY:
@@ -3518,6 +3522,7 @@ func _build_js_bridge_state() -> Dictionary:
 		"batchSweep": d.get("batch_sweep", {}),
 		"batchDuel": d.get("batch_duel", {}),
 		"policyInspection": d.get("policy_inspection", {}),
+		"clearanceMargins": d.get("clearance_margins", {}),
 		"softContactSlotReady": bool(d.get("soft_contact_slot_ready", false)),
 		"softContactState": _soft_contact_state_to_js(d.get("soft_contact_state", {})),
 	}

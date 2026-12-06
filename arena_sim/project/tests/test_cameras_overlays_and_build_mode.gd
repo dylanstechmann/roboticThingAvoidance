@@ -348,6 +348,31 @@ func _test_sensor_overlay_3d_five_layers(t: TestHarness) -> void:
 	onboard_state["camera_mode"] = "onboard"
 	overlay.update_overlays(onboard_state, mission_out, warnings, world, arena.get_arena_surface_y())
 	t.assert_eq(overlay.get_layer_vertex_count("camera_cone"), 0, "onboard camera hides own camera_cone frustum wireframe")
+
+	# Wave 68: Live 3D proximity clearance brackets render on clearance_gaps layer even with zero Build Mode warnings
+	var prox_mission := mission_out.duplicate(true)
+	prox_mission["clearance_margins"] = {
+		"cur_wall_in": 0.65,
+		"cur_veh_in": 1.40,
+		"min_wall_in": 0.65,
+		"min_veh_in": 1.40,
+		"wall_bracket": [Vector2(50.0, 22.85), Vector2(50.0, 23.50)],
+		"veh_bracket": [Vector2(60.0, 15.0), Vector2(60.0, 16.40)],
+	}
+	overlay.update_overlays(robot_state, prox_mission, [], world, arena.get_arena_surface_y())
+	t.assert_gt(overlay.get_layer_vertex_count("clearance_gaps"), 0, "Wave 68: live proximity brackets emit finite vertices on clearance_gaps with empty warnings")
+	_assert_mesh_vertices_finite(t, overlay.get_layer_mesh("clearance_gaps"), "clearance_gaps_wave68")
+	# Beyond 6.0 in range -> no live bracket clutter
+	prox_mission["clearance_margins"] = {
+		"cur_wall_in": 9.5,
+		"cur_veh_in": 12.0,
+		"min_wall_in": 0.65,
+		"min_veh_in": 1.40,
+		"wall_bracket": [Vector2(50.0, 14.0), Vector2(50.0, 23.5)],
+		"veh_bracket": [Vector2(50.0, 14.0), Vector2(62.0, 14.0)],
+	}
+	overlay.update_overlays(robot_state, prox_mission, [], world, arena.get_arena_surface_y())
+	t.assert_eq(overlay.get_layer_vertex_count("clearance_gaps"), 0, "Wave 68: proximity brackets stay hidden when > 6.0 in away")
 	t.assert_true(bool(overlay.get_flags().get("camera_cone", false)), "onboard camera preserves camera_cone overlay flag")
 	onboard_state["camera_mode"] = "orbit"
 	overlay.update_overlays(onboard_state, mission_out, warnings, world, arena.get_arena_surface_y())

@@ -1431,7 +1431,7 @@ func _build_world_tab(parent: Control) -> void:
 
 	# Live GM2 V3 Score & EKF Errors
 	var score_card := _make_section_card(page, "Live GM2 V3 Score & 4-State EKF")
-	_lbl_score_breakdown = _make_rich_label("ScoreBreakdownLabel", 158.0)
+	_lbl_score_breakdown = _make_rich_label("ScoreBreakdownLabel", 174.0)
 	score_card.add_child(_lbl_score_breakdown)
 	_lbl_ekf_errors = _make_rich_label("EkfErrorsLabel", 72.0)
 	score_card.add_child(_lbl_ekf_errors)
@@ -3337,6 +3337,20 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 				pw_sum += int(pwc)
 			var pw_tag := (" | PitWall(black): %d" % pw_sum) if pw_sum > 0 else ""
 			lost_line = "Lost: -%d GrayWall | -%d Veh%s" % [lost_w, lost_v, pw_tag]
+		var cm_raw: Variant = diag.get("clearance_margins", {})
+		var cm_d: Dictionary = (cm_raw as Dictionary) if (cm_raw is Dictionary) else {}
+		var mw_in := float(cm_d.get("min_wall_in", -1.0))
+		var mv_in := float(cm_d.get("min_veh_in", -1.0))
+		var cw_in := float(cm_d.get("cur_wall_in", -1.0))
+		var cv_in := float(cm_d.get("cur_veh_in", -1.0))
+		var mw_s := ("%.2f\"" % mw_in) if mw_in >= 0.0 else "—"
+		var mv_s := ("%.2f\"" % mv_in) if mv_in >= 0.0 else "—"
+		var live_c := ""
+		if (cw_in >= 0.0 and cw_in <= 6.0) or (cv_in >= 0.0 and cv_in <= 6.0):
+			live_c = " (Live W:%s V:%s)" % [
+				("%.2f\"" % cw_in) if cw_in >= 0.0 else "—",
+				("%.2f\"" % cv_in) if cv_in >= 0.0 else "—",
+			]
 		_lbl_score_breakdown.text = (
 			"Total: %d / 390 pts (Box #%d) | Laps: %d/3 | Phase: %s (%s)\n"
 			+ "Mode: %s | Obstacles: %s%s\n"
@@ -3344,7 +3358,8 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 			+ "%s | Flag: +%d/25\n"
 			+ "Gray Wall Clean: +%d/45 %s | Veh Clean: +%d/75 %s | LV: %d\n"
 			+ "%s\n"
-			+ "Splits: L1 %s | L2 %s | Exch %s | L3 %s | <165s: %s"
+			+ "Splits: L1 %s | L2 %s | Exch %s | L3 %s | <165s: %s\n"
+			+ "Min Clear: Wall %s | Plush %s%s"
 		) % [
 			total_cur,
 			int(diag.get("assigned_box", 1)),
@@ -3372,6 +3387,9 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 			s_ex,
 			s_l3,
 			bonus_str,
+			mw_s,
+			mv_s,
+			live_c,
 		]
 
 	if _lbl_ekf_errors != null:
@@ -3423,8 +3441,11 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 					var d_t := cur_t - base_t
 					delta_s = " (%+d, %+.1fs)" % [d_pts, d_t]
 				var best_tag := " [BEST]" if (hist.size() >= 2 and cur_pts == best_pts) else ""
+				var rh_mw := float(r.get("min_wall_clearance_in", -1.0))
+				var rh_mv := float(r.get("min_veh_clearance_in", -1.0))
+				var clr_tag := (" | Clr %.2f\"/%.2f\"" % [rh_mw, rh_mv]) if (rh_mw >= 0.0 and rh_mv >= 0.0) else ""
 				rows.append(
-					"#%d | %s #%d | %s · %s | %s %.1fs | %d/390%s%s | W:%d V:%d" % [
+					"#%d | %s #%d | %s · %s | %s %.1fs | %d/390%s%s | W:%d V:%d%s" % [
 						int(r.get("run_num", i + 1)),
 						swid,
 						int(r.get("seed", 100)),
@@ -3437,6 +3458,7 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 						best_tag,
 						int(r.get("wall_contact_laps", 0)),
 						int(r.get("vehicle_contact_laps", 0)),
+						clr_tag,
 					]
 				)
 			_lbl_run_history.text = "\n".join(rows)
