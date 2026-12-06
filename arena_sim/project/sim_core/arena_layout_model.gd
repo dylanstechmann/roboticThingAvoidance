@@ -149,6 +149,23 @@ func get_items() -> Array[Dictionary]:
 	return out
 
 
+func snapshot_items() -> Dictionary:
+	return {
+		"items": get_items(),
+		"next_seq": _next_seq,
+	}
+
+
+func restore_items_snapshot(snap: Dictionary) -> void:
+	_items.clear()
+	var raw_items: Variant = snap.get("items", [])
+	if raw_items is Array:
+		for it in (raw_items as Array):
+			if it is Dictionary:
+				_items.append((it as Dictionary).duplicate(true))
+	_next_seq = maxi(1, int(snap.get("next_seq", _items.size() + 1)))
+
+
 func get_item(id: String) -> Dictionary:
 	var idx := _find_index_by_id(id)
 	if idx < 0:

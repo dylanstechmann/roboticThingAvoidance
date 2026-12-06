@@ -627,6 +627,21 @@ def write_csv_atomic(path: Path, report: dict[str, Any]) -> None:
         raise
 
 
+def write_text_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".bench_md_", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            if not text.endswith("\n"):
+                fh.write("\n")
+        os.replace(tmp_name, path)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
 def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".bench_", suffix=".tmp", dir=str(path.parent))
@@ -665,6 +680,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--godot-bin", default="", help="Explicit path to Godot 4.7.2-stable binary")
     p.add_argument("--json-out", default="", help="Optional path to write full JSON benchmark report")
     p.add_argument("--csv-out", default="", help="Optional path to write per-episode RFC 4180 CSV report")
+    p.add_argument("--md-out", default="", help="Optional path to write Markdown summary & CRN diff report")
     p.add_argument("--compare", default="", help="Optional baseline JSON report for paired CRN comparison")
     return p
 
@@ -708,12 +724,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         crn_rows = compare_reports(baseline, report)
         report["crn_comparison"] = crn_rows
 
+    md_text = format_markdown_report(report, crn_rows=crn_rows)
     if args.json_out:
         write_json_atomic(Path(args.json_out), report)
     if args.csv_out:
         write_csv_atomic(Path(args.csv_out), report)
+    if args.md_out:
+        write_text_atomic(Path(args.md_out), md_text)
 
-    print(format_markdown_report(report, crn_rows=crn_rows))
+    print(md_text)
     return 0
 
 

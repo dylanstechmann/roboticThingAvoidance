@@ -570,6 +570,39 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 		main.step_soft_contact_bench({"lift_force_n": 8.0, "gate_force_n": 28.0}, 100, true)
 		t.assert_contains(sb_readout.text, "Delta vs MuJoCo Nominal:", "Wave 35: SoftBenchReadoutLabel displays live Delta vs MuJoCo Nominal after stepping")
 		main.reset_soft_contact_bench()
+	# Wave 37 UX: Build Mode multi-step Undo (place -> rotate -> delete -> reset_build_layout -> Undo / Ctrl+Z)
+	main.set_world("world-ccw-line-sq-adv-align", 100)
+	main.set_build_mode(true)
+	var base_items_w37: int = int(main.get_diagnostics().get("build_item_count", 0))
+	var undo_btn_w37 := hud.find_child("BuildUndoBtn", true, false) as Button
+	t.assert_not_null(undo_btn_w37, "Wave 37: BuildUndoBtn present in Edit Arena tab")
+	if undo_btn_w37 != null:
+		t.assert_true(undo_btn_w37.disabled, "Wave 37: BuildUndoBtn starts disabled on clean layout")
+	var placed_w37: Dictionary = main.place_build_item("human_disc", 60.0, 14.0, 0.0)
+	t.assert_true(bool(placed_w37.get("ok", false)), "Wave 37: place human_disc succeeds")
+	t.assert_eq(int(main.get_diagnostics().get("build_item_count", 0)), base_items_w37 + 1, "Wave 37: item count incremented after place")
+	t.assert_eq(int(main.get_diagnostics().get("build_undo_count", 0)), 1, "Wave 37: build_undo_count == 1 after place")
+	if undo_btn_w37 != null:
+		t.assert_false(undo_btn_w37.disabled, "Wave 37: BuildUndoBtn enables after edit")
+		t.assert_contains(undo_btn_w37.text, "Undo (1)", "Wave 37: BuildUndoBtn displays Undo (1)")
+	main.delete_selected_build_item()
+	t.assert_eq(int(main.get_diagnostics().get("build_item_count", 0)), base_items_w37, "Wave 37: delete removes placed item")
+	t.assert_eq(int(main.get_diagnostics().get("build_undo_count", 0)), 2, "Wave 37: build_undo_count == 2 after delete")
+	var cz_ev := InputEventKey.new()
+	cz_ev.keycode = KEY_Z
+	cz_ev.ctrl_pressed = true
+	cz_ev.pressed = true
+	t.assert_true(bool(main._handle_hotkey(cz_ev)), "Wave 37: Ctrl+Z hotkey triggers undo_build_edit in Build Mode")
+	t.assert_eq(int(main.get_diagnostics().get("build_item_count", 0)), base_items_w37 + 1, "Wave 37: Ctrl+Z restores deleted item")
+	main.reset_build_layout()
+	t.assert_eq(int(main.get_diagnostics().get("build_item_count", 0)), base_items_w37, "Wave 37: reset_build_layout restores baseline")
+	var u_rst: Variant = main.invoke_bridge_method("undoBuildEdit", [])
+	t.assert_true(bool((u_rst as Dictionary).get("ok", false)), "Wave 37: bridge undoBuildEdit undoes Reset Layout")
+	t.assert_eq(int(main.get_diagnostics().get("build_item_count", 0)), base_items_w37 + 1, "Wave 37: undoing Reset Layout brings back edited item")
+	main.undo_build_edit()
+	t.assert_eq(int(main.get_diagnostics().get("build_item_count", 0)), base_items_w37, "Wave 37: final undo returns to baseline")
+	t.assert_eq(int(main.get_diagnostics().get("build_undo_count", 0)), 0, "Wave 37: build_undo_count returns to 0")
+	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})
 
 	# Wave 24 UX: LiveModePill cockpit telemetry auto-shows in Manual Drive & Walk Camera, hides in Autonomous Orbit and Mobile Touch

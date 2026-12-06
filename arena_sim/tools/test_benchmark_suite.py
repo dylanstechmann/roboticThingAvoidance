@@ -179,6 +179,12 @@ class BenchmarkSuiteTests(unittest.TestCase):
             self.assertTrue(csv_lines[1].endswith(",synthetic_120hz_jolt_not_hardware"))
             self.assertIn(",365,96,done,", csv_lines[1])
 
+            md_p = Path(td) / "sub" / "cand.md"
+            bs.write_text_atomic(md_p, bs.format_markdown_report(cand_rep, crn_rows=crn))
+            md_txt = md_p.read_text(encoding="utf-8")
+            self.assertIn("Synthetic 120 Hz Jolt Benchmark Summary", md_txt)
+            self.assertIn("Paired CRN Comparison vs Baseline", md_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

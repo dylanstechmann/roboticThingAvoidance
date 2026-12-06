@@ -7,6 +7,7 @@ signal selection_changed(item_id: String, item: Dictionary)
 signal layout_changed(warnings: Array[Dictionary])
 
 const DEFAULT_ROTATION_SNAP_DEG := 15.0
+const MAX_UNDO_STEPS := 32
 
 var _active: bool = false
 var _selected_kind: String = "plush_guide"
@@ -14,6 +15,8 @@ var _selected_id: String = ""
 var _snap_rotation: bool = false
 var _snap_deg: float = DEFAULT_ROTATION_SNAP_DEG
 var _dragging: bool = false
+var _drag_undo_pushed: bool = false
+var _undo_stack: Array[Dictionary] = []
 
 var _arena: ArenaBuilder = null
 var _layout: ArenaLayoutModel = null
@@ -195,6 +198,7 @@ func place_at_arena_in(pos_in: Vector2, yaw_deg: float = 0.0) -> Dictionary:
 	if not _vec2_finite(pos_in) or not is_finite(yaw_deg):
 		return {"ok": false, "id": "", "item": {}, "error": "Position and yaw must be finite"}
 	_ensure_layout()
+	push_undo_snapshot()
 
 	var clamped := _clamp_to_board(pos_in)
 	var eff_yaw := snappedf(yaw_deg, _snap_deg) if _snap_rotation else yaw_deg
@@ -205,6 +209,7 @@ func place_at_arena_in(pos_in: Vector2, yaw_deg: float = 0.0) -> Dictionary:
 		"yaw_rad": deg_to_rad(eff_yaw),
 	})
 	if not bool(res.get("ok", false)):
+		_pop_undo_snapshot()
 		return res
 
 	_selected_id = str(res.get("id", ""))
@@ -218,6 +223,15 @@ func move_selected(pos_in: Vector2) -> Dictionary:
 		return {"ok": false, "error": "No item selected"}
 	if not _vec2_finite(pos_in):
 		return {"ok": false, "error": "Position must be finite"}
+	var pushed := false
+	if _dragging:
+		if not _drag_undo_pushed:
+			push_undo_snapshot()
+			_drag_undo_pushed = true
+			pushed = true
+	else:
+		push_undo_snapshot()
+		pushed = true
 	var clamped := _clamp_to_board(pos_in)
 	var res := _layout.update_item(_selected_id, {
 		"cx_in": clamped.x,
@@ -225,6 +239,10 @@ func move_selected(pos_in: Vector2) -> Dictionary:
 	})
 	if bool(res.get("ok", false)):
 		_apply_layout_change()
+	elif pushed:
+		_pop_undo_snapshot()
+		if _dragging:
+			_drag_undo_pushed = false
 	return res
 
 
@@ -236,6 +254,7 @@ func rotate_selected(delta_deg: float, snap_override: Variant = null) -> Diction
 	var cur := _layout.get_item(_selected_id)
 	if cur.is_empty():
 		return {"ok": false, "error": "Selected item not found"}
+	push_undo_snapshot()
 	var next_deg := rad_to_deg(float(cur.get("yaw_rad", 0.0))) + delta_deg
 	var use_snap := bool(snap_override) if snap_override != null else _snap_rotation
 	if use_snap:
@@ -243,6 +262,8 @@ func rotate_selected(delta_deg: float, snap_override: Variant = null) -> Diction
 	var res := _layout.update_item(_selected_id, {"yaw_rad": deg_to_rad(next_deg)})
 	if bool(res.get("ok", false)):
 		_apply_layout_change()
+	else:
+		_pop_undo_snapshot()
 	return res
 
 
@@ -254,6 +275,7 @@ func resize_selected(size_in: Vector2) -> Dictionary:
 	var cur := _layout.get_item(_selected_id)
 	if cur.is_empty():
 		return {"ok": false, "error": "Selected item not found"}
+	push_undo_snapshot()
 
 	var patch := {
 		"length_in": size_in.x,
@@ -268,20 +290,70 @@ func resize_selected(size_in: Vector2) -> Dictionary:
 	var res := _layout.update_item(_selected_id, patch)
 	if bool(res.get("ok", false)):
 		_apply_layout_change()
+	else:
+		_pop_undo_snapshot()
 	return res
 
 
 func delete_selected() -> bool:
 	if _layout == null or _selected_id.is_empty():
 		return false
+	push_undo_snapshot()
 	var removed := _layout.remove_item(_selected_id)
 	if not removed:
+		_pop_undo_snapshot()
 		return false
 	_selected_id = ""
 	_dragging = false
+	_drag_undo_pushed = false
 	_apply_layout_change()
 	selection_changed.emit("", {})
 	return true
+
+
+func push_undo_snapshot() -> void:
+	if _layout == null:
+		return
+	_undo_stack.append({
+		"layout": _layout.snapshot_items(),
+		"selected_id": _selected_id,
+	})
+	while _undo_stack.size() > MAX_UNDO_STEPS:
+		_undo_stack.remove_at(0)
+
+
+func _pop_undo_snapshot() -> void:
+	if not _undo_stack.is_empty():
+		_undo_stack.remove_at(_undo_stack.size() - 1)
+
+
+func clear_undo_history() -> void:
+	_undo_stack.clear()
+	_drag_undo_pushed = false
+
+
+func get_undo_count() -> int:
+	return _undo_stack.size()
+
+
+func undo_last_edit() -> Dictionary:
+	if _layout == null or _undo_stack.is_empty():
+		return {"ok": false, "error": "Nothing to undo", "undo_count": 0}
+	var snap: Dictionary = _undo_stack[_undo_stack.size() - 1]
+	_undo_stack.remove_at(_undo_stack.size() - 1)
+	_layout.restore_items_snapshot(snap.get("layout", {}) as Dictionary)
+	var prev_sel := str(snap.get("selected_id", ""))
+	_selected_id = prev_sel if (not prev_sel.is_empty() and not _layout.get_item(prev_sel).is_empty()) else ""
+	_dragging = false
+	_drag_undo_pushed = false
+	_apply_layout_change()
+	selection_changed.emit(_selected_id, get_selected_item())
+	return {
+		"ok": true,
+		"undo_count": _undo_stack.size(),
+		"item_count": _layout.get_items().size(),
+		"selected_id": _selected_id,
+	}
 
 
 func get_clearance_warnings() -> Array[Dictionary]:
@@ -327,11 +399,13 @@ func handle_pointer_press(camera: Camera3D, screen_pos: Vector2) -> Dictionary:
 	var existing := select_at_arena_in(pos_in)
 	if not existing.is_empty():
 		_dragging = true
+		_drag_undo_pushed = false
 		return {"handled": true, "action": "select", "item": existing}
 	if is_on_arena_board(pos_in):
 		var placed := place_at_arena_in(pos_in, 0.0)
 		if bool(placed.get("ok", false)):
 			_dragging = true
+			_drag_undo_pushed = true
 			return {"handled": true, "action": "place", "item": placed.get("item", {})}
 	return {"handled": false}
 
@@ -348,6 +422,7 @@ func handle_pointer_drag(camera: Camera3D, screen_pos: Vector2) -> bool:
 
 func handle_pointer_release() -> void:
 	_dragging = false
+	_drag_undo_pushed = false
 
 
 func _ensure_layout() -> void:

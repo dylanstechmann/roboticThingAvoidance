@@ -140,7 +140,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     getShareQuery: function() { return this._call("getShareQuery", []); },
     exportSoftContactJson: function() { return this._call("exportSoftContactJson", []); },
     resetCamera: function() { return this._call("resetCamera", []); },
-    resetBuildLayout: function() { return this._call("resetBuildLayout", []); }
+    resetBuildLayout: function() { return this._call("resetBuildLayout", []); },
+    undoBuildEdit: function() { return this._call("undoBuildEdit", []); }
   };
 })();
 """
@@ -448,6 +449,7 @@ func get_diagnostics() -> Dictionary:
 		"build_selected_kind": build_mode.get_selected_kind() if build_mode != null else "plush_guide",
 		"build_selected_id": build_mode.get_selected_id() if build_mode != null else "",
 		"build_item_count": _layout.get_items().size() if _layout != null else 0,
+		"build_undo_count": build_mode.get_undo_count() if build_mode != null else 0,
 		"clearance_warnings": warnings,
 		"active_preset": _active_preset,
 		"active_drawer": _active_drawer,
@@ -841,6 +843,8 @@ func set_world(
 	_obstacle_preset = eff_preset
 	_world = next_world
 	_layout = ArenaLayoutModel.from_world(_world)
+	if build_mode != null:
+		build_mode.clear_undo_history()
 	_rebuild_simulation_state(true, true, true)
 	return {
 		"ok": true,
@@ -1063,19 +1067,43 @@ func reset_build_layout() -> Dictionary:
 		return {"ok": false, "error": "World not initialized"}
 	var was_build := build_mode != null and build_mode.is_active()
 	var was_paused := _paused
-	_layout = ArenaLayoutModel.from_world(_world)
+	if build_mode != null and _layout != null:
+		build_mode.push_undo_snapshot()
+	var baseline := ArenaLayoutModel.from_world(_world)
+	if _layout != null:
+		_layout.restore_items_snapshot(baseline.snapshot_items())
+	else:
+		_layout = baseline
 	if build_mode != null:
 		build_mode.select_item("")
 		build_mode.set_layout_model(_layout)
 		build_mode.set_active(was_build)
 	if arena_builder != null:
-		arena_builder.rebuild_arena(_world, _layout, _physical_exchange, _movable_plush)
+		arena_builder.rebuild_arena(_world, _layout, _movable_plush, _physical_exchange)
 	_on_build_layout_changed(_layout.corridor_clearance_warnings(_robot_cfg) if _robot_cfg != null else [])
 	if was_paused:
 		set_paused(true)
 	if hud != null:
 		hud.show_toast("Restored baseline arena layout (seed %d)." % _world.seed, false)
-	return {"ok": true, "build_item_count": _layout.get_items().size(), "build_mode_active": was_build}
+	return {
+		"ok": true,
+		"build_item_count": _layout.get_items().size(),
+		"build_mode_active": was_build,
+		"undo_count": build_mode.get_undo_count() if build_mode != null else 0,
+	}
+
+
+func undo_build_edit() -> Dictionary:
+	if build_mode == null:
+		return {"ok": false, "error": "Build mode unavailable", "undo_count": 0}
+	var res := build_mode.undo_last_edit()
+	if hud != null:
+		if bool(res.get("ok", false)):
+			var rem := int(res.get("undo_count", 0))
+			hud.show_toast("Undid Build Mode edit (%d left)." % rem if rem > 0 else "Undid Build Mode edit.", false)
+		else:
+			hud.show_toast("Nothing to undo in Build Mode.", false)
+	return res
 
 
 func set_paused(paused_flag: bool) -> Dictionary:
@@ -1250,6 +1278,8 @@ func import_save_json(text: String) -> Dictionary:
 	var imp_res := _layout.import_save_v1(data, _catalog)
 	if not bool(imp_res.get("ok", false)):
 		return {"ok": false, "error": str(imp_res.get("error", "Import failed"))}
+	if build_mode != null:
+		build_mode.clear_undo_history()
 
 	var new_world := imp_res.get("world", null) as RulesetWorld
 	if new_world != null:
@@ -1762,6 +1792,9 @@ func _handle_hotkey(ke: InputEventKey) -> bool:
 		_manual_gate_open = 0.0 if _manual_gate_open >= 0.5 else 1.0
 		return true
 	if build_mode != null and build_mode.is_active():
+		if ke.keycode == KEY_Z and (ke.ctrl_pressed or ke.meta_pressed) and not ke.shift_pressed:
+			undo_build_edit()
+			return true
 		if ke.keycode == KEY_BRACKETLEFT:
 			rotate_selected_build_item(-15.0)
 			return true
@@ -2018,6 +2051,7 @@ func _build_js_bridge_state() -> Dictionary:
 		"overlayFlags": d.get("overlay_flags", {}),
 		"buildModeActive": bool(d.get("build_mode_active", false)),
 		"buildItemCount": int(d.get("build_item_count", 0)),
+		"buildUndoCount": int(d.get("build_undo_count", 0)),
 		"clearanceWarnings": d.get("clearance_warnings", []),
 		"activePreset": str(d.get("active_preset", "")),
 		"activeDrawer": str(d.get("active_drawer", "")),
@@ -2188,6 +2222,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = reset_camera()
 		"resetBuildLayout":
 			result = reset_build_layout()
+		"undoBuildEdit":
+			result = undo_build_edit()
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}
 
