@@ -167,6 +167,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     importReplayJson: function(text) { return this._call("importReplayJson", [String(text || "")]); },
     setHardwareNoiseProfile: function(profileId) { return this._call("setHardwareNoiseProfile", [profileId]); },
     importCaliperBenchJson: function(text) { return this._call("importCaliperBenchJson", [text]); },
+    exportCaliperBenchJson: function() { return this._call("exportCaliperBenchJson", []); },
     exportPico2ConfigPy: function() { return this._call("exportPico2ConfigPy", []); },
     exportFirmwareParamsJson: function() { return this._call("exportFirmwareParamsJson", []); },
     exportDeckDrillSvg: function() { return this._call("exportDeckDrillSvg", []); },
@@ -1678,6 +1679,16 @@ func import_caliper_bench_json(text: String) -> Dictionary:
 	if hud != null:
 		hud.show_toast("Imported %s (%s)." % [str(parsed.get("schema", "bench")), str(parsed.get("summary", "applied"))], false)
 	return out
+
+
+func export_caliper_bench_json() -> String:
+	var obs_sz := Vector2(5.0, 4.2)
+	if _layout != null:
+		var obs_list := _layout.get_plush_obstacles()
+		if not obs_list.is_empty():
+			var o0: Dictionary = obs_list[0]
+			obs_sz = Vector2(float(o0.get("length_in", 5.0)), float(o0.get("width_in", 4.2)))
+	return HardwareBridge.format_caliper_bench_json(_robot_cfg, obs_sz)
 
 
 func export_pico2_config_py() -> String:
@@ -3704,6 +3715,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = set_hardware_noise_profile(_arg_str(args, 0, "nominal"))
 		"importCaliperBenchJson":
 			result = import_caliper_bench_json(_arg_str(args, 0, ""))
+		"exportCaliperBenchJson":
+			result = export_caliper_bench_json()
 		"exportPico2ConfigPy":
 			result = export_pico2_config_py()
 		"exportFirmwareParamsJson":

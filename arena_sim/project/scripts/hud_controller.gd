@@ -293,6 +293,16 @@ var _lbl_motor_gap: Label = null
 var _btn_auto_fix_motor_gap: Button = null
 var _quick_profile_buttons: Dictionary = {}
 var _lbl_parts_envelope: RichTextLabel = null
+var _btn_bench_cal_toggle: Button = null
+var _bench_cal_panel: VBoxContainer = null
+var _spin_bench_wheel_dia: SpinBox = null
+var _spin_bench_track: SpinBox = null
+var _spin_bench_motor_rpm: SpinBox = null
+var _spin_bench_bus_v: SpinBox = null
+var _spin_bench_mu: SpinBox = null
+var _spin_bench_mass: SpinBox = null
+var _bench_cal_dirty: bool = false
+var _last_bench_rc_sha: String = ""
 
 # Assembly & BOM controls
 var _exploded_slider: HSlider = null
@@ -1788,6 +1798,70 @@ func _build_parts_tab(parent: Control) -> void:
 	var exp_btn := _make_chip_button("Export robot-config/1 JSON", "ExportRobotConfigBtn", COL_EMERALD, true)
 	exp_btn.pressed.connect(_on_export_robot_config_pressed)
 	env_card.add_child(exp_btn)
+
+	# Wave 65: Collapsible Interactive Workbench Calibration Editor (E02/E03 caliper & bench overrides)
+	var cal_card := _make_section_card(page, "Workbench Calibration Overrides (E02/E03)")
+	_btn_bench_cal_toggle = _make_chip_button("Show Bench Fit Editor", "BenchCalToggleBtn", COL_AMBER, false)
+	_btn_bench_cal_toggle.tooltip_text = "Expand interactive E02/E03 caliper & floor trial overrides (wheel OD, track, RPM, bus V, mu, chassis mass)"
+	_btn_bench_cal_toggle.pressed.connect(func() -> void:
+		if _bench_cal_panel != null:
+			_bench_cal_panel.visible = not _bench_cal_panel.visible
+			_btn_bench_cal_toggle.text = "Hide Bench Fit Editor" if _bench_cal_panel.visible else "Show Bench Fit Editor"
+			_style_chip_button(_btn_bench_cal_toggle, COL_AMBER, _bench_cal_panel.visible)
+	)
+	cal_card.add_child(_btn_bench_cal_toggle)
+
+	_bench_cal_panel = VBoxContainer.new()
+	_bench_cal_panel.name = "BenchCalPanel"
+	_bench_cal_panel.visible = false
+	_bench_cal_panel.add_theme_constant_override("separation", 6)
+	cal_card.add_child(_bench_cal_panel)
+
+	var cal_note := _make_label(
+		"UNMEASURED / USER BENCH OVERRIDE — enter caliper & E02/E03 trial numbers; never overwrites repo files.",
+		COL_MUTED,
+		10
+	)
+	cal_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	cal_note.custom_minimum_size = Vector2(40.0, 0.0)
+	cal_note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_bench_cal_panel.add_child(cal_note)
+
+	var cal_grid := GridContainer.new()
+	cal_grid.columns = 2
+	cal_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cal_grid.add_theme_constant_override("h_separation", 6)
+	cal_grid.add_theme_constant_override("v_separation", 4)
+	_bench_cal_panel.add_child(cal_grid)
+
+	_spin_bench_wheel_dia = _add_grid_spin(cal_grid, "Wheel OD (mm)", 30.0, 120.0, 0.2, 80.0, "BenchWheelDiaSpin")
+	_spin_bench_track = _add_grid_spin(cal_grid, "Track (mm)", 120.0, 240.0, 0.5, 190.0, "BenchTrackSpin")
+	_spin_bench_motor_rpm = _add_grid_spin(cal_grid, "Motor RPM", 30.0, 600.0, 1.0, 150.0, "BenchMotorRpmSpin")
+	_spin_bench_bus_v = _add_grid_spin(cal_grid, "Bus Volts (V)", 6.0, 18.0, 0.1, 12.0, "BenchBusVoltSpin")
+	_spin_bench_mu = _add_grid_spin(cal_grid, "Surface mu", 0.10, 1.20, 0.02, 0.35, "BenchMuSpin")
+	_spin_bench_mass = _add_grid_spin(cal_grid, "Chassis (kg)", 0.20, 3.00, 0.02, 0.45, "BenchMassSpin")
+	for bsp in [_spin_bench_wheel_dia, _spin_bench_track, _spin_bench_motor_rpm, _spin_bench_bus_v, _spin_bench_mu, _spin_bench_mass]:
+		(bsp as SpinBox).value_changed.connect(func(_v: float) -> void:
+			if not _syncing_ui:
+				_bench_cal_dirty = true
+		)
+
+	var cal_btn_row := HFlowContainer.new()
+	cal_btn_row.add_theme_constant_override("h_separation", 6)
+	cal_btn_row.add_theme_constant_override("v_separation", 4)
+	_bench_cal_panel.add_child(cal_btn_row)
+
+	var apply_cal_btn := _make_chip_button("Apply Bench Fit", "ApplyBenchFitBtn", COL_EMERALD, true)
+	apply_cal_btn.pressed.connect(_on_apply_bench_fit_pressed)
+	cal_btn_row.add_child(apply_cal_btn)
+
+	var exp_cal_btn := _make_chip_button("Export caliper-bench/1", "ExportBenchJsonBtn", COL_CYAN, false)
+	exp_cal_btn.pressed.connect(_on_export_caliper_bench_pressed)
+	cal_btn_row.add_child(exp_cal_btn)
+
+	var rst_cal_btn := _make_chip_button("Reset Nominal", "ResetBenchNominalBtn", COL_AMBER, false)
+	rst_cal_btn.pressed.connect(_on_reset_bench_nominal_pressed)
+	cal_btn_row.add_child(rst_cal_btn)
 
 
 func _build_assembly_tab(parent: Control) -> void:
@@ -3573,6 +3647,17 @@ func _refresh_parts_tab(diag: Dictionary) -> void:
 			"YES" if bool(rc.get("has_pickup", true)) else "NO",
 		]
 
+	var rc_sha_now := str(diag.get("robot_config_sha256", ""))
+	if _spin_bench_wheel_dia != null and (not _bench_cal_dirty or rc_sha_now != _last_bench_rc_sha):
+		_last_bench_rc_sha = rc_sha_now
+		_bench_cal_dirty = false
+		_spin_bench_wheel_dia.set_value_no_signal(float(rc.get("wheel_diameter_mm", 80.0)))
+		_spin_bench_track.set_value_no_signal(float(rc.get("track_mm", 190.0)))
+		_spin_bench_motor_rpm.set_value_no_signal(float(rc.get("motor_no_load_rpm", 150.0)))
+		_spin_bench_bus_v.set_value_no_signal(float(rc.get("source_voltage_v", 12.0)))
+		_spin_bench_mu.set_value_no_signal(float(rc.get("surface_mu", 0.35)))
+		_spin_bench_mass.set_value_no_signal(float(rc.get("chassis_mass_kg", 0.45)))
+
 
 func _refresh_assembly_tab(diag: Dictionary) -> void:
 	var exp_f := float(diag.get("exploded_factor", 0.0))
@@ -4391,6 +4476,57 @@ func _on_import_mission_log_pressed() -> void:
 	var res: Variant = _main.call("import_mission_log_jsonl", raw_txt)
 	if res is Dictionary and not bool((res as Dictionary).get("ok", false)):
 		show_toast("Mission log import failed: %s" % str((res as Dictionary).get("error", "invalid JSONL")), true)
+
+
+func _on_apply_bench_fit_pressed() -> void:
+	if _spin_bench_wheel_dia == null:
+		return
+	var patch := {
+		"wheel_diameter_mm": snappedf(_spin_bench_wheel_dia.value, 0.1),
+		"track_mm": snappedf(_spin_bench_track.value, 0.1),
+		"motor_no_load_rpm": snappedf(_spin_bench_motor_rpm.value, 0.1),
+		"source_voltage_v": snappedf(_spin_bench_bus_v.value, 0.05),
+		"surface_mu": snappedf(_spin_bench_mu.value, 0.01),
+		"chassis_mass_kg": snappedf(_spin_bench_mass.value, 0.005),
+	}
+	_bench_cal_dirty = false
+	if _main == null or not _main.has_method("apply_robot_patch"):
+		return
+	var res: Variant = _main.call("apply_robot_patch", patch)
+	if res is Dictionary and bool((res as Dictionary).get("ok", false)):
+		show_toast("Applied E02/E03 bench overrides (wheel=%.1fmm, track=%.1fmm, mu=%.2f)." % [
+			float(patch["wheel_diameter_mm"]), float(patch["track_mm"]), float(patch["surface_mu"])
+		], false)
+	elif res is Dictionary:
+		show_toast("Bench override rejected: %s" % str((res as Dictionary).get("error", "invalid")), true)
+
+
+func _on_export_caliper_bench_pressed() -> void:
+	if _main == null or not _main.has_method("export_caliper_bench_json"):
+		return
+	var txt := str(_main.call("export_caliper_bench_json"))
+	if _json_text_edit != null:
+		_json_text_edit.text = txt
+	_trigger_download_or_clipboard("arena-sim-caliper-bench-v1.json", txt)
+	show_toast("Exported caliper-bench/1 JSON (%d bytes) — user bench override." % txt.length(), false)
+
+
+func _on_reset_bench_nominal_pressed() -> void:
+	var rc: Dictionary = _last_diag.get("robot_config", {})
+	var ch_id := str(rc.get("chassis_id", "square_10in"))
+	var m_id := str(rc.get("motor_id", "pololu_4754_70to1"))
+	var w_id := str(rc.get("wheel_id", "pololu_80mm"))
+	if m_id == "custom":
+		m_id = "pololu_4754_70to1"
+	_bench_cal_dirty = false
+	_call_main("apply_robot_patch", [{
+		"chassis_id": ch_id,
+		"motor_id": m_id,
+		"wheel_id": w_id,
+		"surface_mu": 0.35,
+		"source_voltage_v": 12.0,
+	}])
+	show_toast("Restored active preset to nominal catalog specs.", false)
 
 
 func _infer_mime_type(filename: String) -> String:

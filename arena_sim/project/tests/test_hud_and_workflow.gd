@@ -1064,6 +1064,38 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_true(bool(riser_chk.get("watertight", false)), "Wave 64: browser rear_caster_riser.stl is watertight closed 2-manifold")
 	t.assert_true(bool(scoop_chk.get("watertight", false)), "Wave 64: browser scoop_mount_bracket.stl is watertight closed 2-manifold")
 
+	# Wave 65: Interactive Workbench Calibration Overrides (Bench Fit editor + caliper-bench/1 export round-trip)
+	var bench_tog := hud.find_child("BenchCalToggleBtn", true, false) as Button
+	var bench_panel := hud.find_child("BenchCalPanel", true, false) as VBoxContainer
+	var bench_wheel_sp := hud.find_child("BenchWheelDiaSpin", true, false) as SpinBox
+	var bench_mu_sp := hud.find_child("BenchMuSpin", true, false) as SpinBox
+	var bench_apply_btn := hud.find_child("ApplyBenchFitBtn", true, false) as Button
+	var bench_exp_btn := hud.find_child("ExportBenchJsonBtn", true, false) as Button
+	var bench_rst_btn := hud.find_child("ResetBenchNominalBtn", true, false) as Button
+	t.assert_not_null(bench_tog, "Wave 65: BenchCalToggleBtn present in Swap Parts drawer")
+	t.assert_not_null(bench_panel, "Wave 65: BenchCalPanel present in Swap Parts drawer")
+	t.assert_false(bench_panel.visible, "Wave 65: BenchCalPanel starts collapsed by default")
+	t.assert_not_null(bench_wheel_sp, "Wave 65: BenchWheelDiaSpin present")
+	t.assert_not_null(bench_mu_sp, "Wave 65: BenchMuSpin present")
+	t.assert_not_null(bench_apply_btn, "Wave 65: ApplyBenchFitBtn present")
+	t.assert_not_null(bench_exp_btn, "Wave 65: ExportBenchJsonBtn present")
+	t.assert_not_null(bench_rst_btn, "Wave 65: ResetBenchNominalBtn present")
+	var bench_json_str := str(main.invoke_bridge_method("exportCaliperBenchJson", []))
+	var bench_parsed := HardwareBridge.parse_caliper_or_bench_json(bench_json_str)
+	t.assert_true(bool(bench_parsed.get("ok", false)), "Wave 65: exportCaliperBenchJson round-trips cleanly through parse_caliper_or_bench_json")
+	t.assert_eq(str(bench_parsed.get("schema", "")), "caliper-bench/1", "Wave 65: exported bench JSON uses schema caliper-bench/1")
+	if bench_wheel_sp != null and bench_mu_sp != null and bench_apply_btn != null and bench_rst_btn != null:
+		bench_wheel_sp.value = 80.4
+		bench_mu_sp.value = 0.42
+		bench_apply_btn.pressed.emit()
+		var after_cal: Dictionary = main.get_diagnostics().get("robot_config", {})
+		t.assert_near(float(after_cal.get("wheel_diameter_mm", 0.0)), 80.4, 0.05, "Wave 65: ApplyBenchFitBtn applies custom wheel OD to RobotConfig")
+		t.assert_near(float(after_cal.get("surface_mu", 0.0)), 0.42, 0.01, "Wave 65: ApplyBenchFitBtn applies custom surface_mu to RobotConfig")
+		bench_rst_btn.pressed.emit()
+		var after_rst: Dictionary = main.get_diagnostics().get("robot_config", {})
+		t.assert_near(float(after_rst.get("wheel_diameter_mm", 0.0)), 80.0, 0.05, "Wave 65: ResetBenchNominalBtn restores wheel OD to nominal 80.0 mm")
+		t.assert_near(float(after_rst.get("surface_mu", 0.0)), 0.35, 0.01, "Wave 65: ResetBenchNominalBtn restores surface_mu to nominal 0.35")
+
 	main.reset_build_layout()
 	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})

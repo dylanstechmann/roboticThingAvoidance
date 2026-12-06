@@ -85,6 +85,35 @@ static func sample_caliper_bench_json() -> String:
 	return JSON.stringify(sample, "  ")
 
 
+static func format_caliper_bench_json(
+	cfg: RobotConfig,
+	obstacle_size_in: Vector2 = Vector2(5.0, 4.2)
+) -> String:
+	var c := cfg if cfg != null else RobotConfig.default_config(null)
+	var ox := clampf(obstacle_size_in.x, 1.0, 36.0) if is_finite(obstacle_size_in.x) else 5.0
+	var oy := clampf(obstacle_size_in.y, 1.0, 36.0) if is_finite(obstacle_size_in.y) else 4.2
+	var payload := {
+		"schema": CALIPER_BENCH_SCHEMA,
+		"note": "UNMEASURED / USER BENCH OVERRIDE exported from Arena Sim — verify on physical E02/E03 hardware with calipers.",
+		"robot": {
+			"chassis_width_in": snappedf(c.chassis_width_in, 0.01),
+			"chassis_length_in": snappedf(c.chassis_length_in, 0.01),
+			"chassis_mass_kg": snappedf(c.chassis_mass_kg, 0.005),
+			"motor_l_mm": snappedf(c.motor_l_mm, 0.1),
+			"motor_no_load_rpm": snappedf(c.motor_no_load_rpm, 0.1),
+			"wheel_diameter_mm": snappedf(c.wheel_diameter_mm, 0.1),
+			"track_mm": snappedf(c.track_mm, 0.1),
+			"surface_mu": snappedf(c.surface_mu, 0.01),
+			"source_voltage_v": snappedf(c.source_voltage_v, 0.05),
+		},
+		"obstacle": {
+			"length_in": snappedf(ox, 0.05),
+			"width_in": snappedf(oy, 0.05),
+		},
+	}
+	return JSON.stringify(payload, "  ")
+
+
 static func parse_caliper_or_bench_json(json_text: String, current_cfg: RobotConfig = null) -> Dictionary:
 	var cleaned := json_text.strip_edges()
 	if cleaned.is_empty():
