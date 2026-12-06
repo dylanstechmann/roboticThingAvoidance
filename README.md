@@ -1,12 +1,16 @@
 # IEEE SoutheastCon 2027 Stock Car Race robot
 
+> **Launch Live 3D Arena Simulator:** **[https://dylanstechmann.github.io/roboticThingAvoidance/](https://dylanstechmann.github.io/roboticThingAvoidance/)**
+>
+> Interactive Godot 4.7.2 + Jolt Physics + 24-asset Blender PBR + lazy MuJoCo 4.1.0 WASM build with PiP FPV, 20 Hz replay scrubber, and Pico 2 bench/firmware export (desktop Multi-Threaded WASM via `coi-serviceworker`, automatic iOS Safari Single-Threaded fallback; full guide: [`arena_sim/README.md`](arena_sim/README.md)).
+
 A personal hobby and learning project for the IEEE SoutheastCon 2027 hardware competition (Daytona Beach; hardware matches on April 17, 2027).
 
 Most planning, simulation and software here were developed with AI assistance across many sessions. Analyses run by an AI agent are labeled as agent-run; physical work is only claimed when the owner records it. **Nothing in this repository is a validated competition robot.**
 
 This project is separate from the FAU team's own work. Roles, gates and dates in these documents are planning suggestions, not team decisions.
 
-The latest one-file showcase is [`share/Showcase-v13.html`](share/Showcase-v13.html) — the v13 source-evidenced 3D CAD assembly and continuous-joint live contact study. Open it in a modern desktop browser; for iPhone, see `share/HOST-V13.txt`.
+The preserved historical offline showcase is [`share/Showcase-v13.html`](share/Showcase-v13.html) — the v13 source-evidenced 3D CAD assembly and continuous-joint live contact study. Open it in a modern desktop browser; for iPhone, see `share/HOST-V13.txt`.
 
 ## Status — November 6, 2026
 
@@ -27,6 +31,7 @@ The latest one-file showcase is [`share/Showcase-v13.html`](share/Showcase-v13.h
 
 | To... | Open |
 |---|---|
+| Run the live hosted 3D Arena Simulator (Godot 4.7.2 + Jolt + MuJoCo 4.1.0 WASM) | <https://dylanstechmann.github.io/roboticThingAvoidance/> (local build/verification guide: [`arena_sim/README.md`](arena_sim/README.md)) |
 | See the latest source-evidenced parts and live contact study | `share/Showcase-v13.html` (offline, self-contained; guide: `robot-studio-v13/README.md`) |
 | Open the v13 showcase on an iPhone | Host it once at a public static URL and share that link; iOS Files/Mail previews do not run the 3D studio (`share/HOST-V13.txt`) |
 | Review the v13 mechanical blockers and actual validation outcomes | `docs/mechanical-readiness-v13.md` |
@@ -54,6 +59,22 @@ The latest one-file showcase is [`share/Showcase-v13.html`](share/Showcase-v13.h
 | View the robot and field in 3D, offline | `share/Robot-Studio-v8.html` (guide: `derived/robot-studio-v8/README.md`) |
 | Read older announcements and the October plan | `HISTORY.md` |
 
+## AI orchestration
+
+The repository includes a small local orchestration harness for routing narrowly scoped engineering tasks to external AI providers and recording advisory evidence.
+
+- Guide: `docs/ai-orchestration.md`
+- Tool: `tools/ai-orchestrate.js`
+- Tasks: `derived/ai-orchestration/tasks.json`
+- Evidence: `derived/ai-orchestration/evidence/`
+
+Everything produced by this harness is labeled agent-run and advisory. It is not owner-reviewed engineering evidence until the owner explicitly marks it reviewed.
+
+The harness never stores API credentials. Provider keys are loaded automatically from `~/.config/ai-keys.env` or from environment variables named in `derived/ai-orchestration/registry.json`.
+
+The registry covers every provider family in the key store: chat/review, web search (Exa, Brave, Jina, Firecrawl), page read, scholarly search (OpenAlex, Semantic Scholar, CORE, PubMed, ORCID), and registered-but-not-live runtimes. Automatic selection prefers the cheapest suitable live provider per task (`cost_rank`), prompts over the token budget are compacted into a digest before the run (default 12,000 tokens, far below 200k-token context windows), and each output can be owner-reviewed with `--review --status accepted|rejected`.
+
+
 ## Sharable showcase release habit
 
 When a new one-file showcase is ready, follow this recurring habit so the GitHub front page always shows the latest showable HTML at the top, before the status detail:
@@ -61,7 +82,7 @@ When a new one-file showcase is ready, follow this recurring habit so the GitHub
 1. Produce or refresh the one-file HTML (for v13: `node tools/build-showcase-v13.js`).
 2. Run the focused v13 tests plus `node tools/check-all.js`.
 3. Put the new HTML in `share/` (e.g. `share/Showcase-v13.html`) and keep earlier pinned showcase HTML files unchanged.
-4. Point this README's “latest one-file showcase” line and the first “Start here” row at the new file.
+4. Keep the live GitHub Pages simulation link (`https://dylanstechmann.github.io/roboticThingAvoidance/`) at the top of this README, in the first “Start here” row, and in the GitHub repository's About website URL, while pointing the preserved offline showcase line at the latest file in `share/`.
 5. Run `secrets-guard --staged`, commit, and push to `main`.
 6. Desktop reviewers open the HTML in a browser. iPhone reviewers need a hosted public URL; see `share/HOST-V13.txt`.
 
@@ -84,6 +105,8 @@ It was tested with Node v24.18.1, uv 0.13 and CPython 3.12.16. It checks softwar
 
 | Path | Contents |
 |---|---|
+| `arena_sim/` | Godot 4.7.2 + Jolt Physics + 24-asset Blender 4.0.2 PBR + lazy MuJoCo 4.1.0 WASM 3D arena simulator, modular robot configurator (`square_10in` / `round_10in` / compact `8.5 in`), PiP FPV & 20 Hz replay scrubber, Build Mode, sim-to-real noise/bench import & Pico 2 export, parametric RL trainer (`train_modular_rl.py`), and dual MT/ST WebAssembly + desktop exporters |
+| `.github/workflows/arena-sim-ci-pages.yml` | CI & GitHub Pages pipeline running Godot/Python/Playwright E2E + `check-all.js` and deploying `arena_sim/dist/web` |
 | `derived/<name>-vN/` | Versioned packages. Most are sealed by a `manifest.json` of input and output hashes and checked by `tools/verify-<name>-vN.js`. To change one, add a new version. |
 | `tools/` | Generators, verifiers, `check-all.js` |
 | `tests/` | Node tests |
@@ -116,7 +139,10 @@ It was tested with Node v24.18.1, uv 0.13 and CPython 3.12.16. It checks softwar
   - AprilTag 3, through `pupil-apriltags`;
   - three.js and esbuild for the studios;
   - cascadio and trimesh for STEP conversion;
-  - Blender for the field model;
+  - Blender for the field model and procedural `arena_sim` Tier-1 PBR `.glb` pipeline;
+  - Godot Engine `4.7.2-stable` and Godot Jolt Physics for the `arena_sim` 3D simulator;
+  - MuJoCo `4.1.0` and `@mujoco/mujoco@4.1.0` WASM (Apache-2.0) for the `arena_sim` soft-contact focus benches;
+  - `coi-serviceworker` (MIT) for static-host `SharedArrayBuffer` support in `arena_sim`;
   - Playwright with headless Chromium for browser checks;
   - Node.js, Python and uv.
 - **AI assistance:**

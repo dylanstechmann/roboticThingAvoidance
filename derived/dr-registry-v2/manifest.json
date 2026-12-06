@@ -1,0 +1,23 @@
+{
+  "date": "2026-11-15",
+  "schema": "dr-registry-v2",
+  "access": "computer-only",
+  "note": "Agent-built integration of distinct oracle and sensed synthetic evidence streams. Owner observations stay only in derived/dr-registry-v1/physical-observations.json. The robot and firmware have no read or write path to this registry; there is no firmware access path.",
+  "sim_entry_count": 2560,
+  "counts_by_detection": {
+    "truth": 1280,
+    "sensed": 1280
+  },
+  "input_hashes": {
+    "tools/build-dr-registry-v2.js": "c981fd4a91024a9fd4933e6f8f6ffb9c090c387847497ebb6dd662508770fe0b",
+    "derived/dr-registry-v1/manifest.json": "0e0eb338b22f0365f97c1a41e50a82a0882070943fc35d35262552e34bad4988",
+    "derived/dr-registry-v1/registry.json": "3d7300c73ed195b3c26c51e2ecb9fb97bef641b5b040ad5f9a412c924d6a47a4",
+    "derived/recovery-v1/manifest.json": "d327e2bbb7d54e078ea1a2625dd189b697765666b55b703f5ccb13d1b735479f",
+    "derived/recovery-sensed-v1/manifest.json": "6308a6d90c3d7990f208db3bd2bcefe985b1ee1db0ecfbfe55710285d1e824b8",
+    "derived/recovery-sensed-v1/rows.json": "7eaa688fe9b800ea97e6d2daf504e85ef521dbc3e5e5b5a483fb301f40c5d7bc"
+  },
+  "output_hashes": {
+    "registry.json": "9ef79a9692db12c1f09e9a73bdfee7a764a9227f667f5d932e11adb7a315817d",
+    "summary.md": "eb4ecbe3871111a911c3d0283b6b87602102def35cf4610f73d775ac2b508c78"
+  }
+}

@@ -1,0 +1,484 @@
+{
+  "benches": [
+    {
+      "actuator_names": [
+        "fork_lateral_servo",
+        "fork_approach_servo",
+        "fork_lift_motor",
+        "gate_pinch_motor"
+      ],
+      "contact_area_m2": 0.0012,
+      "default_command": {
+        "approach_speed_m_s": 0.3,
+        "curb_height_mm": 0.0,
+        "gate_force_n": 4.0,
+        "gate_stroke_mm": 54.0,
+        "lateral_offset_mm": 0.0,
+        "lift_force_n": 8.0,
+        "surface_mu": 0.35
+      },
+      "description": "Dual lifting tines passing inside 52 mm proposed pit rails plus a continuous 54 mm prismatic front retention gate acquiring, lifting, and releasing a compliant 0.08 kg elastomer spare tire (68.18 mm OD x 27.6 mm).",
+      "effective_damping_ns_per_m": 97.4766,
+      "effective_stiffness_n_per_m": 11877.0986,
+      "gate_travel_mm": 54.0,
+      "hazard_thresholds": {
+        "lift_stall_force_n": 2.8,
+        "max_lateral_offset_mm": 22.0,
+        "max_tire_tilt_deg": 18.0,
+        "min_lift_height_mm": 12.0,
+        "pinch_force_limit_n": 15.0
+      },
+      "hazards": [
+        {
+          "id": "mujoco_lift_stall",
+          "label": "Underpowered Lift Stall",
+          "severity": "red"
+        },
+        {
+          "id": "mujoco_gate_pinch_jam",
+          "label": "Gate Over-Pinch & Tire Jam",
+          "severity": "red"
+        },
+        {
+          "id": "mujoco_tire_drop",
+          "label": "Lateral Misalignment Tire Drop",
+          "severity": "red"
+        }
+      ],
+      "id": "tire_acquisition_bench",
+      "joint_names": [
+        "spare_tire_x",
+        "spare_tire_y",
+        "spare_tire_z",
+        "spare_tire_rot",
+        "fork_lateral_y",
+        "fork_approach_x",
+        "fork_lift_z",
+        "gate_stroke_slide"
+      ],
+      "mjcf_xml": "<mujoco model=\"tire_acquisition_bench\">\n  <compiler angle=\"radian\" autolimits=\"true\"/>\n  <option timestep=\"0.002\" gravity=\"0 0 -9.81\" integrator=\"implicitfast\" cone=\"elliptic\" impratio=\"10\"/>\n\n  <default>\n    <default class=\"tire_acquisition_bench\">\n      <joint damping=\"12.0\" armature=\"0.25\" frictionloss=\"0.05\" solreflimit=\"0.005 1\"/>\n      <default class=\"visual\">\n        <geom group=\"2\" contype=\"0\" conaffinity=\"0\" density=\"0\" mass=\"0\"/>\n      </default>\n      <default class=\"collision\">\n        <geom group=\"3\" contype=\"1\" conaffinity=\"1\" condim=\"4\" margin=\"0\" gap=\"0\"\n              friction=\"0.80 0.02 0.005\" solref=\"0.015 1\" solimp=\"0.88 0.96 0.002\"\n              rgba=\"0.20 0.70 0.90 0.45\"/>\n      </default>\n      <default class=\"site_anchor\">\n        <site group=\"4\"/>\n      </default>\n    </default>\n  </default>\n\n  <asset>\n    <material name=\"mat_bench_plywood\" rgba=\"0.34 0.30 0.25 1.0\" metallic=\"0.0\" roughness=\"0.78\"/>\n    <material name=\"mat_pit_rail_steel\" rgba=\"0.52 0.58 0.65 1.0\" metallic=\"0.65\" roughness=\"0.38\"/>\n    <material name=\"mat_fork_amber\" rgba=\"0.92 0.62 0.14 1.0\" metallic=\"0.40\" roughness=\"0.42\"/>\n    <material name=\"mat_gate_crimson\" rgba=\"0.88 0.24 0.24 1.0\" metallic=\"0.25\" roughness=\"0.45\"/>\n    <material name=\"mat_elastomer_tire\" rgba=\"0.16 0.46 0.86 1.0\" metallic=\"0.0\" roughness=\"0.70\"/>\n  </asset>\n\n  <worldbody>\n    <!-- Semantic root body at exact zero transform, static bench frame (no freejoint) -->\n    <body name=\"tire_acquisition_bench_root\" pos=\"0 0 0\" quat=\"1 0 0 0\"\n          childclass=\"tire_acquisition_bench\">\n      <!-- Arena pit-zone plywood plinth (bottom flush z=0.000, top z=0.020) -->\n      <geom name=\"pit_bench_plinth_vis\" class=\"visual\" type=\"box\"\n            pos=\"0.010 0 0.010\" size=\"0.340 0.340 0.010\" material=\"mat_bench_plywood\"/>\n      <geom name=\"pit_bench_plinth_col\" class=\"collision\" type=\"box\"\n            pos=\"0.010 0 0.010\" size=\"0.340 0.340 0.010\" mass=\"7.50\"\n            friction=\"0.60 0.01 0.002\" rgba=\"0.20 0.75 0.35 0.50\"/>\n\n      <!-- Proposed 52 mm center-span pit rails (height 14 mm: z=0.020..0.034, y=+/-0.026) -->\n      <geom name=\"source_rail_left_vis\" class=\"visual\" type=\"box\"\n            pos=\"0.015 0.026 0.027\" size=\"0.042 0.003 0.007\" material=\"mat_pit_rail_steel\"/>\n      <geom name=\"source_rail_left_col\" class=\"collision\" type=\"box\"\n            pos=\"0.015 0.026 0.027\" size=\"0.042 0.003 0.007\" mass=\"0.08\"\n            friction=\"0.55 0.01 0.002\" rgba=\"0.25 0.55 0.90 0.45\"/>\n      <geom name=\"source_rail_right_vis\" class=\"visual\" type=\"box\"\n            pos=\"0.015 -0.026 0.027\" size=\"0.042 0.003 0.007\" material=\"mat_pit_rail_steel\"/>\n      <geom name=\"source_rail_right_col\" class=\"collision\" type=\"box\"\n            pos=\"0.015 -0.026 0.027\" size=\"0.042 0.003 0.007\" mass=\"0.08\"\n            friction=\"0.55 0.01 0.002\" rgba=\"0.25 0.55 0.90 0.45\"/>\n\n      <!-- Destination rail target marker ahead (+X) for placement reference -->\n      <geom name=\"dest_rail_left_vis\" class=\"visual\" type=\"box\"\n            pos=\"0.115 0.026 0.027\" size=\"0.032 0.003 0.007\" material=\"mat_pit_rail_steel\"/>\n      <geom name=\"dest_rail_left_col\" class=\"collision\" type=\"box\"\n            pos=\"0.115 0.026 0.027\" size=\"0.032 0.003 0.007\" mass=\"0.06\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n      <geom name=\"dest_rail_right_vis\" class=\"visual\" type=\"box\"\n            pos=\"0.115 -0.026 0.027\" size=\"0.032 0.003 0.007\" material=\"mat_pit_rail_steel\"/>\n      <geom name=\"dest_rail_right_col\" class=\"collision\" type=\"box\"\n            pos=\"0.115 -0.026 0.027\" size=\"0.032 0.003 0.007\" mass=\"0.06\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n\n      <site name=\"pit_source_cradle_site\" class=\"site_anchor\" type=\"box\"\n            pos=\"0 0 0.048\" size=\"0.036 0.036 0.015\" rgba=\"0.15 0.80 0.85 0.30\"/>\n\n      <!-- Compliant 0.08 kg elastomer spare tire (OD 68.18 mm, H 27.6 mm; 0.25 mm above rails at qpos0) -->\n      <body name=\"spare_tire\" pos=\"0 0 0.04805\">\n        <joint name=\"spare_tire_x\" type=\"slide\" axis=\"1 0 0\" limited=\"false\" damping=\"0.02\" armature=\"0.0005\" frictionloss=\"0\"/>\n        <joint name=\"spare_tire_y\" type=\"slide\" axis=\"0 1 0\" limited=\"false\" damping=\"0.02\" armature=\"0.0005\" frictionloss=\"0\"/>\n        <joint name=\"spare_tire_z\" type=\"slide\" axis=\"0 0 1\" limited=\"false\" damping=\"0.02\" armature=\"0.0005\" frictionloss=\"0\"/>\n        <joint name=\"spare_tire_rot\" type=\"ball\" limited=\"false\" damping=\"0.001\" armature=\"0.0001\" frictionloss=\"0\"/>\n        <geom name=\"spare_tire_vis\" class=\"visual\" type=\"cylinder\"\n              pos=\"0 0 0\" size=\"0.03409 0.0138\" material=\"mat_elastomer_tire\"/>\n        <geom name=\"spare_tire_col\" class=\"collision\" type=\"cylinder\"\n              pos=\"0 0 0\" size=\"0.03409 0.0138\" mass=\"0.08\"\n              solref=\"0.016 1\" solimp=\"0.88 0.96 0.002\" friction=\"0.85 0.02 0.005\"\n              rgba=\"0.90 0.80 0.15 0.55\"/>\n        <site name=\"tire_center_site\" class=\"site_anchor\" type=\"cylinder\"\n              pos=\"0 0 0\" size=\"0.0350 0.0145\" rgba=\"0.15 0.80 0.85 0.30\"/>\n      </body>\n\n      <!-- Fork lateral alignment stage (models approach lateral misalignment before engagement) -->\n      <body name=\"fork_lateral_stage\" pos=\"-0.068 0 0.0315\">\n        <joint name=\"fork_lateral_y\" type=\"slide\" axis=\"0 1 0\" range=\"-0.060 0.060\"\n               damping=\"18.0\" armature=\"0.4\" frictionloss=\"0.02\" solreflimit=\"0.005 1\"/>\n        <geom name=\"lateral_slider_vis\" class=\"visual\" type=\"box\"\n              pos=\"-0.072 0 0.050\" size=\"0.008 0.050 0.008\" material=\"mat_pit_rail_steel\"/>\n        <geom name=\"lateral_slider_col\" class=\"collision\" type=\"box\"\n              pos=\"-0.072 0 0.050\" size=\"0.008 0.050 0.008\" mass=\"0.08\"\n              rgba=\"0.25 0.55 0.90 0.45\"/>\n\n        <!-- Longitudinal insertion slide (moves tines from x=-0.068 under tire at x=0) -->\n        <body name=\"fork_approach_carriage\" pos=\"0 0 0\">\n          <joint name=\"fork_approach_x\" type=\"slide\" axis=\"1 0 0\" range=\"-0.010 0.075\"\n                 damping=\"14.0\" armature=\"0.3\" frictionloss=\"0.02\" solreflimit=\"0.005 1\"/>\n          <geom name=\"approach_mast_vis\" class=\"visual\" type=\"box\"\n                pos=\"-0.052 0 0.045\" size=\"0.006 0.030 0.045\" material=\"mat_pit_rail_steel\"/>\n          <geom name=\"approach_mast_col\" class=\"collision\" type=\"box\"\n                pos=\"-0.052 0 0.045\" size=\"0.006 0.030 0.045\" mass=\"0.12\"\n                rgba=\"0.25 0.55 0.90 0.45\"/>\n\n          <!-- Vertical lift carriage with dual inner tines + backstop + outer side guides -->\n          <body name=\"fork_lift_carriage\" pos=\"0 0 0\">\n            <joint name=\"fork_lift_z\" type=\"slide\" axis=\"0 0 1\" range=\"-0.002 0.055\"\n                   damping=\"42.0\" armature=\"0.45\" frictionloss=\"0.55\" solreflimit=\"0.010 1\"/>\n\n            <!-- Dual inner tines (y=+/-0.010, thickness 4 mm, clear inside 52 mm rails) -->\n            <geom name=\"fork_tine_left_vis\" class=\"visual\" type=\"box\"\n                  pos=\"0.002 0.010 0\" size=\"0.036 0.004 0.002\" material=\"mat_fork_amber\"/>\n            <geom name=\"fork_tine_left_col\" class=\"collision\" type=\"box\"\n                  pos=\"0.002 0.010 0\" size=\"0.036 0.004 0.002\" mass=\"0.03\"\n                  solref=\"0.015 1\" solimp=\"0.88 0.96 0.002\" friction=\"0.70 0.02 0.005\"\n                  rgba=\"0.95 0.55 0.15 0.50\"/>\n            <geom name=\"fork_tine_right_vis\" class=\"visual\" type=\"box\"\n                  pos=\"0.002 -0.010 0\" size=\"0.036 0.004 0.002\" material=\"mat_fork_amber\"/>\n            <geom name=\"fork_tine_right_col\" class=\"collision\" type=\"box\"\n                  pos=\"0.002 -0.010 0\" size=\"0.036 0.004 0.002\" mass=\"0.03\"\n                  solref=\"0.015 1\" solimp=\"0.88 0.96 0.002\" friction=\"0.70 0.02 0.005\"\n                  rgba=\"0.95 0.55 0.15 0.50\"/>\n\n            <!-- Rear backstop plate (faces +X) -->\n            <geom name=\"fork_backstop_vis\" class=\"visual\" type=\"box\"\n                  pos=\"-0.037 0 0.016\" size=\"0.003 0.044 0.018\" material=\"mat_fork_amber\"/>\n            <geom name=\"fork_backstop_col\" class=\"collision\" type=\"box\"\n                  pos=\"-0.037 0 0.016\" size=\"0.003 0.044 0.018\" mass=\"0.04\"\n                  rgba=\"0.95 0.55 0.15 0.50\"/>\n\n            <!-- Side retaining walls (z_bottom = 0.005 -> world z = 0.0365 > 0.034 rail top) -->\n            <geom name=\"fork_guide_left_vis\" class=\"visual\" type=\"box\"\n                  pos=\"0 0.044 0.020\" size=\"0.038 0.003 0.015\" material=\"mat_fork_amber\"/>\n            <geom name=\"fork_guide_left_col\" class=\"collision\" type=\"box\"\n                  pos=\"0 0.044 0.020\" size=\"0.038 0.003 0.015\" mass=\"0.03\"\n                  rgba=\"0.95 0.55 0.15 0.50\"/>\n            <geom name=\"fork_guide_right_vis\" class=\"visual\" type=\"box\"\n                  pos=\"0 -0.044 0.020\" size=\"0.038 0.003 0.015\" material=\"mat_fork_amber\"/>\n            <geom name=\"fork_guide_right_col\" class=\"collision\" type=\"box\"\n                  pos=\"0 -0.044 0.020\" size=\"0.038 0.003 0.015\" mass=\"0.03\"\n                  rgba=\"0.95 0.55 0.15 0.50\"/>\n\n            <site name=\"fork_tine_touch_site\" class=\"site_anchor\" type=\"box\"\n                  pos=\"0.002 0 0.001\" size=\"0.038 0.016 0.004\" rgba=\"0.95 0.25 0.25 0.35\"/>\n\n            <!-- Continuous 54 mm prismatic front retention gate (closes inward/down onto tire front rim) -->\n            <body name=\"front_retention_gate\" pos=\"0.052 0 0.050\">\n              <joint name=\"gate_stroke_slide\" type=\"slide\" axis=\"-0.40 0 -0.9165\" range=\"-0.005 0.054\"\n                     stiffness=\"40.0\" springref=\"0.0\" damping=\"18.0\" armature=\"0.2\"\n                     frictionloss=\"0.05\" solreflimit=\"0.005 1\"/>\n              <geom name=\"gate_bar_vis\" class=\"visual\" type=\"box\"\n                    pos=\"0 0 0.010\" size=\"0.004 0.044 0.014\" material=\"mat_gate_crimson\"/>\n              <geom name=\"gate_bar_col\" class=\"collision\" type=\"box\"\n                    pos=\"0 0 0.010\" size=\"0.004 0.044 0.014\" mass=\"0.03\"\n                    solref=\"0.015 1\" solimp=\"0.88 0.96 0.002\" friction=\"0.75 0.02 0.005\"\n                    rgba=\"0.95 0.55 0.15 0.50\"/>\n              <geom name=\"gate_pad_vis\" class=\"visual\" type=\"box\"\n                    pos=\"-0.004 0 0.004\" size=\"0.003 0.030 0.008\" material=\"mat_gate_crimson\"/>\n              <geom name=\"gate_pad_col\" class=\"collision\" type=\"box\"\n                    pos=\"-0.004 0 0.004\" size=\"0.003 0.030 0.008\" mass=\"0.01\"\n                    solref=\"0.014 1\" solimp=\"0.86 0.96 0.002\" friction=\"0.85 0.02 0.005\"\n                    rgba=\"0.90 0.80 0.15 0.55\"/>\n              <site name=\"gate_pad_touch_site\" class=\"site_anchor\" type=\"box\"\n                    pos=\"-0.004 0 0.004\" size=\"0.005 0.032 0.010\" rgba=\"0.95 0.25 0.25 0.35\"/>\n            </body>\n          </body>\n        </body>\n      </body>\n    </body>\n  </worldbody>\n\n  <contact>\n    <pair name=\"tire_plinth_pair\" geom1=\"spare_tire_col\" geom2=\"pit_bench_plinth_col\" condim=\"4\" friction=\"0.80 0.02 0.005\" solref=\"0.015 1\" solimp=\"0.88 0.96 0.002\"/>\n    <pair name=\"tire_source_rail_l_pair\" geom1=\"spare_tire_col\" geom2=\"source_rail_left_col\" condim=\"4\" friction=\"0.65 0.02 0.005\" solref=\"0.015 1\" solimp=\"0.88 0.96 0.002\"/>\n    <pair name=\"tire_source_rail_r_pair\" geom1=\"spare_tire_col\" geom2=\"source_rail_right_col\" condim=\"4\" friction=\"0.65 0.02 0.005\" solref=\"0.015 1\" solimp=\"0.88 0.96 0.002\"/>\n    <pair name=\"tire_dest_rail_l_pair\" geom1=\"spare_tire_col\" geom2=\"dest_rail_left_col\" condim=\"4\" friction=\"0.65 0.02 0.005\" solref=\"0.015 1\" solimp=\"0.88 0.96 0.002\"/>\n    <pair name=\"tire_dest_rail_r_pair\" geom1=\"spare_tire_col\" geom2=\"dest_rail_right_col\" condim=\"4\" friction=\"0.65 0.02 0.005\" solref=\"0.015 1\" solimp=\"0.88 0.96 0.002\"/>\n    <exclude name=\"root_lateral_exclude\" body1=\"tire_acquisition_bench_root\" body2=\"fork_lateral_stage\"/>\n    <exclude name=\"root_approach_exclude\" body1=\"tire_acquisition_bench_root\" body2=\"fork_approach_carriage\"/>\n    <exclude name=\"lateral_lift_exclude\" body1=\"fork_lateral_stage\" body2=\"fork_lift_carriage\"/>\n    <exclude name=\"approach_gate_exclude\" body1=\"fork_approach_carriage\" body2=\"front_retention_gate\"/>\n    <exclude name=\"lateral_gate_exclude\" body1=\"fork_lateral_stage\" body2=\"front_retention_gate\"/>\n  </contact>\n\n  <actuator>\n    <position name=\"fork_lateral_servo\" joint=\"fork_lateral_y\" kp=\"800.0\" kv=\"45.0\"\n              ctrllimited=\"true\" ctrlrange=\"-0.060 0.060\" forcelimited=\"true\" forcerange=\"-80 80\"/>\n    <position name=\"fork_approach_servo\" joint=\"fork_approach_x\" kp=\"600.0\" kv=\"45.0\"\n              ctrllimited=\"true\" ctrlrange=\"-0.010 0.075\" forcelimited=\"true\" forcerange=\"-60 60\"/>\n    <motor name=\"fork_lift_motor\" joint=\"fork_lift_z\" gear=\"1.0\"\n           ctrllimited=\"true\" ctrlrange=\"0 100\" forcelimited=\"true\" forcerange=\"-100 100\"/>\n    <motor name=\"gate_pinch_motor\" joint=\"gate_stroke_slide\" gear=\"1.0\"\n           ctrllimited=\"true\" ctrlrange=\"-20 120\" forcelimited=\"true\" forcerange=\"-120 120\"/>\n  </actuator>\n\n  <sensor>\n    <touch name=\"fork_tine_touch\" site=\"fork_tine_touch_site\"/>\n    <touch name=\"gate_pad_touch\" site=\"gate_pad_touch_site\"/>\n    <force name=\"tire_reaction_force\" site=\"tire_center_site\"/>\n  </sensor>\n</mujoco>\n",
+      "provenance": "open_source_parametric_plus_published_specs",
+      "rail_span_mm": 52.0,
+      "sensor_names": [
+        "fork_tine_touch",
+        "gate_pad_touch",
+        "tire_reaction_force"
+      ],
+      "specimen_mass_kg": 0.08,
+      "substeps_per_tick": 25,
+      "timestep_s": 0.002,
+      "tire_od_mm": 68.18,
+      "tire_thickness_mm": 27.6,
+      "title": "Dual-Fork + 54 mm Gate Spare-Tire Acquisition Bench",
+      "verified_reference": {
+        "gate_pinch_jam": {
+          "active_contacts": 8,
+          "active_hazards": [
+            "mujoco_gate_pinch_jam"
+          ],
+          "all_finite": true,
+          "command": {
+            "gate_force_n": 28.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 0.0,
+            "lift_force_n": 8.0
+          },
+          "compression_mm": 6.1777,
+          "contact_force_n": 60.7244,
+          "displacement_mm": 56.8864,
+          "fork_lift_mm": 55.09,
+          "gate_stroke_actual_mm": 20.7536,
+          "hazard_triggered": true,
+          "lateral_err_mm": 0.0007,
+          "peak_force_n": 85.8929,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 7.9257,
+          "yaw_kick_deg": 0.0
+        },
+        "lift_stall": {
+          "active_contacts": 12,
+          "active_hazards": [
+            "mujoco_lift_stall"
+          ],
+          "all_finite": true,
+          "command": {
+            "gate_force_n": 4.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 0.0,
+            "lift_force_n": 0.4
+          },
+          "compression_mm": 0.8192,
+          "contact_force_n": 10.2845,
+          "displacement_mm": -0.3635,
+          "fork_lift_mm": -1.9584,
+          "gate_stroke_actual_mm": 30.8127,
+          "hazard_triggered": true,
+          "lateral_err_mm": 0.0001,
+          "peak_force_n": 11.41,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 0.1645,
+          "yaw_kick_deg": 0.0
+        },
+        "nominal": {
+          "active_contacts": 12,
+          "active_hazards": [],
+          "all_finite": true,
+          "command": {
+            "gate_force_n": 4.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 0.0,
+            "lift_force_n": 8.0
+          },
+          "compression_mm": 1.227,
+          "contact_force_n": 9.3535,
+          "displacement_mm": 54.3133,
+          "fork_lift_mm": 55.0907,
+          "gate_stroke_actual_mm": 18.7825,
+          "hazard_triggered": false,
+          "lateral_err_mm": 0.0182,
+          "peak_force_n": 14.5732,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 0.5039,
+          "yaw_kick_deg": 0.0
+        },
+        "rest": {
+          "active_contacts": 8,
+          "active_hazards": [],
+          "all_finite": true,
+          "command": {
+            "gate_force_n": 0.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 0.0,
+            "lift_force_n": 0.0
+          },
+          "compression_mm": 0.434,
+          "contact_force_n": 0.7848,
+          "displacement_mm": -0.2891,
+          "fork_lift_mm": -2.0339,
+          "gate_stroke_actual_mm": 6.7316,
+          "hazard_triggered": false,
+          "lateral_err_mm": 0.0,
+          "peak_force_n": 1.6736,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 0.0,
+          "yaw_kick_deg": 0.0
+        },
+        "tire_drop": {
+          "active_contacts": 0,
+          "active_hazards": [
+            "mujoco_tire_drop"
+          ],
+          "all_finite": true,
+          "command": {
+            "gate_force_n": 4.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 35.0,
+            "lift_force_n": 8.0
+          },
+          "compression_mm": 2.5856,
+          "contact_force_n": 0.0,
+          "displacement_mm": -16.1968,
+          "fork_lift_mm": 55.1033,
+          "gate_stroke_actual_mm": 54.0258,
+          "hazard_triggered": true,
+          "lateral_err_mm": 19.0588,
+          "peak_force_n": 18.2031,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 5.0253,
+          "yaw_kick_deg": 0.0
+        }
+      },
+      "workpiece_body_name": "spare_tire",
+      "xml_path": "soft_contact/benches/tire_acquisition_bench/model.xml",
+      "xml_sha256": "a820c8c7588f91f67e775558e0c8554d9d0622a3b6b29d5585c2db76e6473827"
+    },
+    {
+      "actuator_names": [
+        "chassis_drive_vel",
+        "chassis_lateral_servo"
+      ],
+      "contact_area_m2": 0.0045,
+      "corridor_width_in": 22.5,
+      "default_command": {
+        "approach_speed_m_s": 0.25,
+        "curb_height_mm": 0.0,
+        "gate_force_n": 4.0,
+        "gate_stroke_mm": 54.0,
+        "lateral_offset_mm": 15.0,
+        "lift_force_n": 8.0,
+        "surface_mu": 0.35
+      },
+      "description": "Configured 10 in chassis bumper contacting a deformable multi-body guide plush (8.55 x 8.20 x 5.50 in, 0.20 kg total across core + compliant front/side lobes) inside a constrained 22.5 in (0.5715 m) side wall to center-divider corridor.",
+      "effective_damping_ns_per_m": 25.2982,
+      "effective_stiffness_n_per_m": 800.0,
+      "hazard_thresholds": {
+        "plush_force_limit_n": 18.0,
+        "plush_wedge_speed_m_s": 0.7,
+        "plush_yaw_kick_limit_deg": 10.0
+      },
+      "hazards": [
+        {
+          "id": "mujoco_plush_wedge_stall",
+          "label": "High-Speed Plush Wedge & Corridor Stall",
+          "severity": "red"
+        }
+      ],
+      "id": "plush_obstacle_contact_bench",
+      "joint_names": [
+        "chassis_x_slide",
+        "chassis_y_slide",
+        "chassis_yaw_hinge",
+        "plush_x_slide",
+        "plush_y_slide",
+        "plush_yaw_hinge",
+        "plush_front_compress",
+        "plush_side_compress"
+      ],
+      "mjcf_xml": "<mujoco model=\"plush_obstacle_contact_bench\">\n  <compiler angle=\"radian\" autolimits=\"true\"/>\n  <option timestep=\"0.002\" gravity=\"0 0 -9.81\" integrator=\"implicitfast\" cone=\"elliptic\" impratio=\"10\"/>\n\n  <default>\n    <default class=\"plush_obstacle_contact_bench\">\n      <joint damping=\"4.0\" armature=\"0.08\" frictionloss=\"0.02\" solreflimit=\"0.005 1\"/>\n      <default class=\"visual\">\n        <geom group=\"2\" contype=\"0\" conaffinity=\"0\" density=\"0\" mass=\"0\"/>\n      </default>\n      <default class=\"collision\">\n        <geom group=\"3\" contype=\"1\" conaffinity=\"1\" condim=\"4\" margin=\"0\" gap=\"0\"\n              friction=\"0.55 0.02 0.005\" solref=\"0.022 1\" solimp=\"0.84 0.94 0.002\"\n              rgba=\"0.20 0.70 0.90 0.45\"/>\n      </default>\n      <default class=\"site_anchor\">\n        <site group=\"4\"/>\n      </default>\n    </default>\n  </default>\n\n  <asset>\n    <material name=\"mat_corridor_plywood\" rgba=\"0.32 0.28 0.23 1.0\" metallic=\"0.0\" roughness=\"0.80\"/>\n    <material name=\"mat_corridor_lumber\" rgba=\"0.76 0.62 0.42 1.0\" metallic=\"0.0\" roughness=\"0.68\"/>\n    <material name=\"mat_bumper_chassis\" rgba=\"0.22 0.28 0.36 1.0\" metallic=\"0.35\" roughness=\"0.48\"/>\n    <material name=\"mat_bumper_rubber\" rgba=\"0.14 0.78 0.56 1.0\" metallic=\"0.0\" roughness=\"0.65\"/>\n    <material name=\"mat_plush_body\" rgba=\"0.90 0.46 0.28 1.0\" metallic=\"0.0\" roughness=\"0.86\"/>\n    <material name=\"mat_plush_cushion\" rgba=\"0.96 0.68 0.36 1.0\" metallic=\"0.0\" roughness=\"0.88\"/>\n  </asset>\n\n  <worldbody>\n    <!-- Semantic root body at exact zero transform, 22.5 in (0.5715 m) arena corridor (no freejoint) -->\n    <body name=\"plush_obstacle_contact_bench_root\" pos=\"0 0 0\" quat=\"1 0 0 0\"\n          childclass=\"plush_obstacle_contact_bench\">\n      <!-- Corridor deck (bottom flush z=0.000, top z=0.020) -->\n      <geom name=\"corridor_deck_vis\" class=\"visual\" type=\"box\"\n            pos=\"0.150 0 0.010\" size=\"0.480 0.340 0.010\" material=\"mat_corridor_plywood\"/>\n      <geom name=\"corridor_deck_col\" class=\"collision\" type=\"box\"\n            pos=\"0.150 0 0.010\" size=\"0.480 0.340 0.010\" mass=\"8.50\"\n            friction=\"0.50 0.01 0.002\" rgba=\"0.20 0.75 0.35 0.50\"/>\n\n      <!-- Outer side wall (-Y face at y = -0.28575 m, 4 in tall) -->\n      <geom name=\"corridor_outer_wall_vis\" class=\"visual\" type=\"box\"\n            pos=\"0.150 -0.29845 0.0708\" size=\"0.480 0.0127 0.0508\" material=\"mat_corridor_lumber\"/>\n      <geom name=\"corridor_outer_wall_col\" class=\"collision\" type=\"box\"\n            pos=\"0.150 -0.29845 0.0708\" size=\"0.480 0.0127 0.0508\" mass=\"3.20\"\n            friction=\"0.45 0.01 0.002\" rgba=\"0.25 0.55 0.90 0.45\"/>\n\n      <!-- Center divider (+Y face at y = +0.28575 m, 1 in tall) -->\n      <geom name=\"corridor_center_divider_vis\" class=\"visual\" type=\"box\"\n            pos=\"0.150 0.29845 0.0327\" size=\"0.480 0.0127 0.0127\" material=\"mat_corridor_lumber\"/>\n      <geom name=\"corridor_center_divider_col\" class=\"collision\" type=\"box\"\n            pos=\"0.150 0.29845 0.0327\" size=\"0.480 0.0127 0.0127\" mass=\"1.10\"\n            friction=\"0.45 0.01 0.002\" rgba=\"0.25 0.55 0.90 0.45\"/>\n\n      <site name=\"corridor_lane_site\" class=\"site_anchor\" type=\"box\"\n            pos=\"0.120 0 0.065\" size=\"0.260 0.270 0.040\" rgba=\"0.15 0.80 0.85 0.30\"/>\n\n      <!-- 10 in (0.254 x 0.254 m) Robot Bumper Chassis approaching along +X -->\n      <body name=\"robot_bumper_chassis\" pos=\"-0.146 0 0.062\">\n        <joint name=\"chassis_x_slide\" type=\"slide\" axis=\"1 0 0\" range=\"-0.120 0.520\"\n               damping=\"2.0\" armature=\"0.08\" frictionloss=\"0.02\" solreflimit=\"0.005 1\"/>\n        <joint name=\"chassis_y_slide\" type=\"slide\" axis=\"0 1 0\" range=\"-0.150 0.150\"\n               damping=\"6.0\" armature=\"0.08\" frictionloss=\"0.02\" solreflimit=\"0.005 1\"/>\n        <joint name=\"chassis_yaw_hinge\" type=\"hinge\" axis=\"0 0 1\" range=\"-1.57 1.57\"\n               damping=\"0.45\" armature=\"0.015\" frictionloss=\"0.01\" solreflimit=\"0.005 1\"/>\n        <geom name=\"robot_deck_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.124 0.127 0.036\" material=\"mat_bumper_chassis\"/>\n        <geom name=\"robot_deck_col\" class=\"collision\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.124 0.127 0.036\" mass=\"1.25\"\n              solref=\"0.012 1\" solimp=\"0.90 0.97 0.001\" rgba=\"0.95 0.55 0.15 0.50\"/>\n        <geom name=\"robot_front_bumper_vis\" class=\"visual\" type=\"box\"\n              pos=\"0.127 0 0\" size=\"0.003 0.127 0.034\" material=\"mat_bumper_rubber\"/>\n        <geom name=\"robot_front_bumper_col\" class=\"collision\" type=\"box\"\n              pos=\"0.127 0 0\" size=\"0.003 0.127 0.034\" mass=\"0.08\"\n              solref=\"0.016 1\" solimp=\"0.88 0.96 0.002\" friction=\"0.65 0.02 0.005\"\n              rgba=\"0.90 0.80 0.15 0.55\"/>\n        <site name=\"bumper_front_touch_site\" class=\"site_anchor\" type=\"box\"\n              pos=\"0.127 0 0\" size=\"0.005 0.128 0.036\" rgba=\"0.95 0.25 0.25 0.35\"/>\n      </body>\n\n      <!-- Deformable Multi-Body Guide Plush (8.55 x 8.20 x 5.50 in, total 0.20 kg, 5 mm initial gap) -->\n      <body name=\"plush_core\" pos=\"0.103 0.065 0.090\">\n        <joint name=\"plush_x_slide\" type=\"slide\" axis=\"1 0 0\" range=\"-0.080 0.450\"\n               damping=\"2.2\" armature=\"0.04\" frictionloss=\"0.38\" solreflimit=\"0.005 1\"/>\n        <joint name=\"plush_y_slide\" type=\"slide\" axis=\"0 1 0\" range=\"-0.220 0.220\"\n               damping=\"2.2\" armature=\"0.04\" frictionloss=\"0.38\" solreflimit=\"0.005 1\"/>\n        <joint name=\"plush_yaw_hinge\" type=\"hinge\" axis=\"0 0 1\" range=\"-3.14 3.14\"\n               damping=\"0.08\" armature=\"0.004\" frictionloss=\"0.02\" solreflimit=\"0.005 1\"/>\n        <geom name=\"plush_core_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.098 0.096 0.068\" material=\"mat_plush_body\"/>\n        <geom name=\"plush_core_col\" class=\"collision\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.098 0.096 0.068\" mass=\"0.12\"\n              solref=\"0.025 1\" solimp=\"0.82 0.94 0.002\" friction=\"0.55 0.02 0.005\"\n              rgba=\"0.20 0.75 0.35 0.50\"/>\n        <site name=\"plush_core_site\" class=\"site_anchor\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.100 0.098 0.070\" rgba=\"0.15 0.80 0.85 0.30\"/>\n\n        <!-- Compliant rear/impact plush bumper lobe (-X face, compresses into core) -->\n        <body name=\"plush_front_cushion\" pos=\"-0.106 0 0\">\n          <joint name=\"plush_front_compress\" type=\"slide\" axis=\"1 0 0\" range=\"-0.002 0.032\"\n                 stiffness=\"320.0\" springref=\"0.0\" damping=\"16.0\" armature=\"0.02\"\n                 frictionloss=\"0.01\" solreflimit=\"0.005 1\"/>\n          <geom name=\"plush_front_cushion_vis\" class=\"visual\" type=\"box\"\n                pos=\"0 0 0\" size=\"0.008 0.090 0.062\" material=\"mat_plush_cushion\"/>\n          <geom name=\"plush_front_cushion_col\" class=\"collision\" type=\"box\"\n                pos=\"0 0 0\" size=\"0.008 0.090 0.062\" mass=\"0.04\"\n                solref=\"0.030 1\" solimp=\"0.80 0.92 0.003\" friction=\"0.60 0.02 0.005\"\n                rgba=\"0.90 0.80 0.15 0.55\"/>\n          <site name=\"plush_cushion_touch_site\" class=\"site_anchor\" type=\"box\"\n                pos=\"0 0 0\" size=\"0.010 0.092 0.064\" rgba=\"0.95 0.25 0.25 0.35\"/>\n        </body>\n\n        <!-- Compliant side cushion lobe (+Y divider side, compresses against divider wall) -->\n        <body name=\"plush_side_cushion\" pos=\"0 0.103 0\">\n          <joint name=\"plush_side_compress\" type=\"slide\" axis=\"0 -1 0\" range=\"-0.002 0.032\"\n                 stiffness=\"320.0\" springref=\"0.0\" damping=\"16.0\" armature=\"0.02\"\n                 frictionloss=\"0.01\" solreflimit=\"0.005 1\"/>\n          <geom name=\"plush_side_cushion_vis\" class=\"visual\" type=\"box\"\n                pos=\"0 0 0\" size=\"0.090 0.007 0.062\" material=\"mat_plush_cushion\"/>\n          <geom name=\"plush_side_cushion_col\" class=\"collision\" type=\"box\"\n                pos=\"0 0 0\" size=\"0.090 0.007 0.062\" mass=\"0.04\"\n                solref=\"0.030 1\" solimp=\"0.80 0.92 0.003\" friction=\"0.55 0.02 0.005\"\n                rgba=\"0.90 0.80 0.15 0.55\"/>\n        </body>\n      </body>\n    </body>\n  </worldbody>\n\n  <contact>\n    <exclude name=\"root_robot_exclude\" body1=\"plush_obstacle_contact_bench_root\" body2=\"robot_bumper_chassis\"/>\n    <exclude name=\"root_plush_core_exclude\" body1=\"plush_obstacle_contact_bench_root\" body2=\"plush_core\"/>\n    <exclude name=\"front_side_cushion_exclude\" body1=\"plush_front_cushion\" body2=\"plush_side_cushion\"/>\n  </contact>\n\n  <actuator>\n    <velocity name=\"chassis_drive_vel\" joint=\"chassis_x_slide\" kv=\"45.0\"\n              ctrllimited=\"true\" ctrlrange=\"-3.0 3.0\" forcelimited=\"true\" forcerange=\"-70 70\"/>\n    <position name=\"chassis_lateral_servo\" joint=\"chassis_y_slide\" kp=\"280.0\" kv=\"30.0\"\n              ctrllimited=\"true\" ctrlrange=\"-0.150 0.150\" forcelimited=\"true\" forcerange=\"-60 60\"/>\n  </actuator>\n\n  <sensor>\n    <touch name=\"bumper_front_touch\" site=\"bumper_front_touch_site\"/>\n    <touch name=\"plush_cushion_touch\" site=\"plush_cushion_touch_site\"/>\n    <force name=\"plush_core_force\" site=\"plush_core_site\"/>\n  </sensor>\n</mujoco>\n",
+      "plush_dims_in": [
+        8.55,
+        8.2,
+        5.5
+      ],
+      "plush_total_mass_kg": 0.2,
+      "provenance": "open_qa_assumption_plus_cad_corridor",
+      "sensor_names": [
+        "bumper_front_touch",
+        "plush_cushion_touch",
+        "plush_core_force"
+      ],
+      "specimen_mass_kg": 0.12,
+      "substeps_per_tick": 25,
+      "timestep_s": 0.002,
+      "title": "10 in Bumper vs. Multi-Body Plush Corridor Contact Bench",
+      "verified_reference": {
+        "nominal": {
+          "active_contacts": 4,
+          "active_hazards": [],
+          "all_finite": true,
+          "command": {
+            "approach_speed_m_s": 0.25,
+            "lateral_offset_mm": 15.0
+          },
+          "compression_mm": 4.0903,
+          "contact_force_n": 0.8637,
+          "displacement_mm": 140.045,
+          "hazard_triggered": false,
+          "peak_force_n": 2.004,
+          "slip_ratio": 0.0,
+          "steps_run": 350,
+          "tip_deg": 0.0,
+          "yaw_kick_deg": 0.4043
+        },
+        "overload": {
+          "active_contacts": 10,
+          "active_hazards": [
+            "mujoco_plush_wedge_stall"
+          ],
+          "all_finite": true,
+          "command": {
+            "approach_speed_m_s": 1.0,
+            "lateral_offset_mm": 45.0
+          },
+          "compression_mm": 49.1746,
+          "contact_force_n": 48.8485,
+          "displacement_mm": 464.7263,
+          "hazard_triggered": true,
+          "peak_force_n": 88.4472,
+          "slip_ratio": 0.0,
+          "steps_run": 350,
+          "tip_deg": 0.0,
+          "yaw_kick_deg": 23.2639
+        },
+        "rest": {
+          "active_contacts": 0,
+          "active_hazards": [],
+          "all_finite": true,
+          "command": {
+            "approach_speed_m_s": 0.0,
+            "lateral_offset_mm": 0.0
+          },
+          "compression_mm": 0.0,
+          "contact_force_n": 0.0,
+          "displacement_mm": 0.0,
+          "hazard_triggered": false,
+          "peak_force_n": 0.0,
+          "slip_ratio": 0.0,
+          "steps_run": 350,
+          "tip_deg": 0.0,
+          "yaw_kick_deg": 0.0
+        }
+      },
+      "workpiece_body_name": "plush_core",
+      "xml_path": "soft_contact/benches/plush_obstacle_contact_bench/model.xml",
+      "xml_sha256": "e90afff7bf700d4e3f1b45baf50ea42996a5081e2a8012cb6f28827a0f41b386"
+    },
+    {
+      "actuator_names": [
+        "left_wheel_motor",
+        "right_wheel_motor",
+        "curb_height_servo"
+      ],
+      "contact_area_m2": 0.001,
+      "default_command": {
+        "approach_speed_m_s": 0.3,
+        "curb_height_mm": 0.0,
+        "gate_force_n": 4.0,
+        "gate_stroke_mm": 54.0,
+        "lateral_offset_mm": 0.0,
+        "lift_force_n": 8.0,
+        "surface_mu": 0.35
+      },
+      "description": "6-DOF 2-wheel + rear ball caster drivetrain anchored to published Pololu #4754 ratings (12 V, 150 RPM, 27 kg*cm = 2.648 N*m stall, 80 mm wheels, 190 mm track) evaluating acceleration slip, rapid braking, and 1.0 in divider-edge curb tip stability.",
+      "effective_damping_ns_per_m": 185.957,
+      "effective_stiffness_n_per_m": 6500.0,
+      "hazard_thresholds": {
+        "curb_impact_force_limit_n": 45.0,
+        "slip_ratio_limit": 0.35,
+        "tip_angle_limit_deg": 9.0
+      },
+      "hazards": [
+        {
+          "id": "mujoco_wheel_slip_limit",
+          "label": "Drivetrain Wheel Slip Saturation",
+          "severity": "red"
+        },
+        {
+          "id": "mujoco_chassis_tip_risk",
+          "label": "Curb Impact / Braking Chassis Tip Risk",
+          "severity": "red"
+        }
+      ],
+      "id": "drivetrain_traction_curb_bench",
+      "joint_names": [
+        "curb_height_slide",
+        "chassis_x",
+        "chassis_y",
+        "chassis_z",
+        "chassis_rot",
+        "left_wheel_hinge",
+        "right_wheel_hinge"
+      ],
+      "mjcf_xml": "<mujoco model=\"drivetrain_traction_curb_bench\">\n  <compiler angle=\"radian\" autolimits=\"true\"/>\n  <option timestep=\"0.002\" gravity=\"0 0 -9.81\" integrator=\"implicitfast\" cone=\"elliptic\" impratio=\"10\"/>\n\n  <default>\n    <default class=\"drivetrain_traction_curb_bench\">\n      <joint damping=\"0.03\" armature=\"0.004\" frictionloss=\"0.005\" solreflimit=\"0.005 1\"/>\n      <default class=\"visual\">\n        <geom group=\"2\" contype=\"0\" conaffinity=\"0\" density=\"0\" mass=\"0\"/>\n      </default>\n      <default class=\"collision\">\n        <geom group=\"3\" contype=\"1\" conaffinity=\"1\" condim=\"4\" margin=\"0\" gap=\"0\"\n              friction=\"0.35 0.01 0.001\" solref=\"0.008 1\" solimp=\"0.92 0.98 0.001\"\n              rgba=\"0.20 0.70 0.90 0.45\"/>\n      </default>\n      <default class=\"site_anchor\">\n        <site group=\"4\"/>\n      </default>\n    </default>\n  </default>\n\n  <asset>\n    <material name=\"mat_floor_plywood\" rgba=\"0.30 0.27 0.22 1.0\" metallic=\"0.0\" roughness=\"0.80\"/>\n    <material name=\"mat_divider_curb\" rgba=\"0.84 0.66 0.36 1.0\" metallic=\"0.0\" roughness=\"0.65\"/>\n    <material name=\"mat_chassis_alu\" rgba=\"0.24 0.30 0.38 1.0\" metallic=\"0.45\" roughness=\"0.45\"/>\n    <material name=\"mat_mast_slate\" rgba=\"0.38 0.44 0.52 1.0\" metallic=\"0.35\" roughness=\"0.50\"/>\n    <material name=\"mat_wheel_rubber\" rgba=\"0.15 0.17 0.21 1.0\" metallic=\"0.0\" roughness=\"0.78\"/>\n    <material name=\"mat_caster_steel\" rgba=\"0.78 0.82 0.86 1.0\" metallic=\"0.80\" roughness=\"0.25\"/>\n  </asset>\n\n  <worldbody>\n    <!-- Semantic root body at exact zero transform, flat floor + divider curb testbed (no freejoint) -->\n    <body name=\"drivetrain_traction_curb_bench_root\" pos=\"0 0 0\" quat=\"1 0 0 0\"\n          childclass=\"drivetrain_traction_curb_bench\">\n      <!-- Plywood arena floor slab (bottom flush z=0.000, top z=0.020) -->\n      <geom name=\"arena_floor_slab_vis\" class=\"visual\" type=\"box\"\n            pos=\"0.350 0 0.010\" size=\"0.650 0.300 0.010\" material=\"mat_floor_plywood\"/>\n      <geom name=\"arena_floor_slab_col\" class=\"collision\" type=\"box\"\n            pos=\"0.350 0 0.010\" size=\"0.650 0.300 0.010\" mass=\"12.0\"\n            friction=\"0.35 0.01 0.001\" rgba=\"0.20 0.75 0.35 0.50\"/>\n\n      <!-- Adjustable divider-edge curb strip at x=0.210 m (retracted flush at qpos0) -->\n      <body name=\"divider_curb\" pos=\"0.210 0 0.0070\">\n        <joint name=\"curb_height_slide\" type=\"slide\" axis=\"0 0 1\" range=\"0.0 0.050\"\n               damping=\"45.0\" armature=\"1.0\" frictionloss=\"0.1\" solreflimit=\"0.005 1\"/>\n        <geom name=\"divider_curb_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.0127 0.280 0.0127\" material=\"mat_divider_curb\"/>\n        <geom name=\"divider_curb_col\" class=\"collision\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.0127 0.280 0.0127\" mass=\"0.85\"\n              solref=\"0.006 1\" solimp=\"0.94 0.99 0.001\" friction=\"0.45 0.01 0.001\"\n              rgba=\"0.25 0.55 0.90 0.45\"/>\n        <site name=\"curb_impact_site\" class=\"site_anchor\" type=\"box\"\n              pos=\"0 0 0.010\" size=\"0.015 0.282 0.006\" rgba=\"0.15 0.80 0.85 0.30\"/>\n      </body>\n\n      <site name=\"drivetrain_track_site\" class=\"site_anchor\" type=\"box\"\n            pos=\"0.200 0 0.060\" size=\"0.350 0.160 0.045\" rgba=\"0.15 0.80 0.85 0.30\"/>\n\n      <!-- 6-DOF 10 in Robot Chassis (Pololu #4754 baseline: 1.33 kg, 80 mm wheels, 190 mm track) -->\n      <body name=\"robot_chassis\" pos=\"0 0 0.0602\">\n        <joint name=\"chassis_x\" type=\"slide\" axis=\"1 0 0\" limited=\"false\" damping=\"0.01\" armature=\"0.001\" frictionloss=\"0\"/>\n        <joint name=\"chassis_y\" type=\"slide\" axis=\"0 1 0\" limited=\"false\" damping=\"0.01\" armature=\"0.001\" frictionloss=\"0\"/>\n        <joint name=\"chassis_z\" type=\"slide\" axis=\"0 0 1\" limited=\"false\" damping=\"0.01\" armature=\"0.001\" frictionloss=\"0\"/>\n        <joint name=\"chassis_rot\" type=\"ball\" limited=\"false\" damping=\"0.005\" armature=\"0.0002\" frictionloss=\"0\"/>\n        <geom name=\"chassis_deck_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 0 -0.004\" size=\"0.127 0.127 0.012\" material=\"mat_chassis_alu\"/>\n        <geom name=\"chassis_deck_col\" class=\"collision\" type=\"box\"\n              pos=\"0 0 -0.004\" size=\"0.127 0.127 0.012\" mass=\"0.823\"\n              rgba=\"0.95 0.55 0.15 0.50\"/>\n        <geom name=\"chassis_upper_tower_vis\" class=\"visual\" type=\"box\"\n              pos=\"0.015 0 0.048\" size=\"0.085 0.085 0.040\" material=\"mat_mast_slate\"/>\n        <geom name=\"chassis_upper_tower_col\" class=\"collision\" type=\"box\"\n              pos=\"0.015 0 0.048\" size=\"0.085 0.085 0.040\" mass=\"0.410\"\n              rgba=\"0.95 0.55 0.15 0.50\"/>\n\n        <!-- Rear ball caster (r=12 mm, bottom at world z=0.0202) -->\n        <geom name=\"rear_caster_ball_vis\" class=\"visual\" type=\"sphere\"\n              pos=\"-0.102 0 -0.0280\" size=\"0.012\" material=\"mat_caster_steel\"/>\n        <geom name=\"rear_caster_ball_col\" class=\"collision\" type=\"sphere\"\n              pos=\"-0.102 0 -0.0280\" size=\"0.012\" mass=\"0.015\"\n              friction=\"0.015 0.001 0.0001\" rgba=\"0.25 0.55 0.90 0.45\"/>\n\n        <!-- Front corner skids (r=10 mm, 2 mm above flat floor) -->\n        <geom name=\"front_skid_left_vis\" class=\"visual\" type=\"sphere\"\n              pos=\"0.096 0.070 -0.0280\" size=\"0.010\" material=\"mat_caster_steel\"/>\n        <geom name=\"front_skid_left_col\" class=\"collision\" type=\"sphere\"\n              pos=\"0.096 0.070 -0.0280\" size=\"0.010\" mass=\"0.005\"\n              friction=\"0.04 0.001 0.0001\" rgba=\"0.25 0.55 0.90 0.45\"/>\n        <geom name=\"front_skid_right_vis\" class=\"visual\" type=\"sphere\"\n              pos=\"0.096 -0.070 -0.0280\" size=\"0.010\" material=\"mat_caster_steel\"/>\n        <geom name=\"front_skid_right_col\" class=\"collision\" type=\"sphere\"\n              pos=\"0.096 -0.070 -0.0280\" size=\"0.010\" mass=\"0.005\"\n              friction=\"0.04 0.001 0.0001\" rgba=\"0.25 0.55 0.90 0.45\"/>\n\n        <site name=\"chassis_imu_site\" class=\"site_anchor\" type=\"box\"\n              pos=\"0 0 0.020\" size=\"0.040 0.040 0.015\" rgba=\"0.15 0.80 0.85 0.30\"/>\n\n        <!-- Left (+Y) 80 mm drive wheel at track/2 = +0.095 m -->\n        <body name=\"left_drive_wheel\" pos=\"0 0.095 0\">\n          <joint name=\"left_wheel_hinge\" type=\"hinge\" axis=\"0 1 0\"\n                 damping=\"0.015\" armature=\"0.004\" frictionloss=\"0.005\"/>\n          <geom name=\"left_wheel_vis\" class=\"visual\" type=\"cylinder\"\n                pos=\"0 0 0\" euler=\"1.5707963 0 0\" size=\"0.040 0.00675\" material=\"mat_wheel_rubber\"/>\n          <geom name=\"left_wheel_col\" class=\"collision\" type=\"cylinder\"\n                pos=\"0 0 0\" euler=\"1.5707963 0 0\" size=\"0.040 0.00675\" mass=\"0.036\"\n                solref=\"0.008 1\" solimp=\"0.92 0.98 0.001\" friction=\"0.35 0.01 0.001\"\n                rgba=\"0.90 0.80 0.15 0.55\"/>\n          <site name=\"left_wheel_touch_site\" class=\"site_anchor\" type=\"cylinder\"\n                pos=\"0 0 0\" euler=\"1.5707963 0 0\" size=\"0.041 0.0075\" rgba=\"0.95 0.25 0.25 0.35\"/>\n        </body>\n\n        <!-- Right (-Y) 80 mm drive wheel at track/2 = -0.095 m -->\n        <body name=\"right_drive_wheel\" pos=\"0 -0.095 0\">\n          <joint name=\"right_wheel_hinge\" type=\"hinge\" axis=\"0 1 0\"\n                 damping=\"0.015\" armature=\"0.004\" frictionloss=\"0.005\"/>\n          <geom name=\"right_wheel_vis\" class=\"visual\" type=\"cylinder\"\n                pos=\"0 0 0\" euler=\"1.5707963 0 0\" size=\"0.040 0.00675\" material=\"mat_wheel_rubber\"/>\n          <geom name=\"right_wheel_col\" class=\"collision\" type=\"cylinder\"\n                pos=\"0 0 0\" euler=\"1.5707963 0 0\" size=\"0.040 0.00675\" mass=\"0.036\"\n                solref=\"0.008 1\" solimp=\"0.92 0.98 0.001\" friction=\"0.35 0.01 0.001\"\n                rgba=\"0.90 0.80 0.15 0.55\"/>\n          <site name=\"right_wheel_touch_site\" class=\"site_anchor\" type=\"cylinder\"\n                pos=\"0 0 0\" euler=\"1.5707963 0 0\" size=\"0.041 0.0075\" rgba=\"0.95 0.25 0.25 0.35\"/>\n        </body>\n      </body>\n    </body>\n  </worldbody>\n\n  <contact>\n    <pair name=\"caster_floor_pair\" geom1=\"rear_caster_ball_col\" geom2=\"arena_floor_slab_col\" condim=\"4\" friction=\"0.015 0.001 0.0001\" solref=\"0.008 1\" solimp=\"0.92 0.98 0.001\"/>\n    <pair name=\"skid_l_floor_pair\" geom1=\"front_skid_left_col\" geom2=\"arena_floor_slab_col\" condim=\"4\" friction=\"0.04 0.001 0.0001\" solref=\"0.008 1\" solimp=\"0.92 0.98 0.001\"/>\n    <pair name=\"skid_r_floor_pair\" geom1=\"front_skid_right_col\" geom2=\"arena_floor_slab_col\" condim=\"4\" friction=\"0.04 0.001 0.0001\" solref=\"0.008 1\" solimp=\"0.92 0.98 0.001\"/>\n    <pair name=\"deck_floor_pair\" geom1=\"chassis_deck_col\" geom2=\"arena_floor_slab_col\" condim=\"4\" friction=\"0.40 0.01 0.001\" solref=\"0.008 1\" solimp=\"0.92 0.98 0.001\"/>\n    <exclude name=\"root_curb_exclude\" body1=\"drivetrain_traction_curb_bench_root\" body2=\"divider_curb\"/>\n  </contact>\n\n  <actuator>\n    <motor name=\"left_wheel_motor\" joint=\"left_wheel_hinge\" gear=\"1.0\"\n           ctrllimited=\"true\" ctrlrange=\"-6.0 6.0\" forcelimited=\"true\" forcerange=\"-6.0 6.0\"/>\n    <motor name=\"right_wheel_motor\" joint=\"right_wheel_hinge\" gear=\"1.0\"\n           ctrllimited=\"true\" ctrlrange=\"-6.0 6.0\" forcelimited=\"true\" forcerange=\"-6.0 6.0\"/>\n    <position name=\"curb_height_servo\" joint=\"curb_height_slide\" kp=\"2500.0\" kv=\"90.0\"\n              ctrllimited=\"true\" ctrlrange=\"0 0.050\" forcelimited=\"true\" forcerange=\"-300 300\"/>\n  </actuator>\n\n  <sensor>\n    <touch name=\"left_wheel_touch\" site=\"left_wheel_touch_site\"/>\n    <touch name=\"right_wheel_touch\" site=\"right_wheel_touch_site\"/>\n    <force name=\"chassis_impact_force\" site=\"chassis_imu_site\"/>\n    <framequat name=\"chassis_quat\" objtype=\"body\" objname=\"robot_chassis\"/>\n    <velocimeter name=\"chassis_vel\" site=\"chassis_imu_site\"/>\n  </sensor>\n</mujoco>\n",
+      "motor_no_load_omega_rad_s": 15.707963,
+      "motor_stall_torque_nm": 2.6478,
+      "provenance": "published_pololu_4754_not_measured",
+      "robot_total_mass_kg": 1.33,
+      "sensor_names": [
+        "left_wheel_touch",
+        "right_wheel_touch",
+        "chassis_impact_force",
+        "chassis_quat",
+        "chassis_vel"
+      ],
+      "specimen_mass_kg": 1.258,
+      "substeps_per_tick": 25,
+      "timestep_s": 0.002,
+      "title": "6-DOF Pololu #4754 Drivetrain Traction & Divider Curb Bench",
+      "track_m": 0.19,
+      "verified_reference": {
+        "chassis_tip_risk": {
+          "active_contacts": 6,
+          "active_hazards": [
+            "mujoco_wheel_slip_limit",
+            "mujoco_chassis_tip_risk"
+          ],
+          "all_finite": true,
+          "chassis_speed_m_s": -0.0325,
+          "command": {
+            "approach_speed_m_s": 0.95,
+            "curb_height_mm": 25.4,
+            "max_torque_mode": false,
+            "surface_mu": 0.55
+          },
+          "compression_mm": 0.0,
+          "contact_force_n": 145.1223,
+          "displacement_mm": 90.4871,
+          "hazard_triggered": true,
+          "peak_force_n": 579.2077,
+          "slip_ratio": 1.2103,
+          "steps_run": 450,
+          "tip_deg": 6.7918,
+          "yaw_kick_deg": 0.0
+        },
+        "nominal": {
+          "active_contacts": 6,
+          "active_hazards": [],
+          "all_finite": true,
+          "chassis_speed_m_s": 0.282,
+          "command": {
+            "approach_speed_m_s": 0.3,
+            "curb_height_mm": 0.0,
+            "max_torque_mode": false,
+            "surface_mu": 0.35
+          },
+          "compression_mm": 0.0,
+          "contact_force_n": 13.0458,
+          "displacement_mm": 209.3719,
+          "hazard_triggered": false,
+          "peak_force_n": 16.5345,
+          "slip_ratio": 0.1042,
+          "steps_run": 450,
+          "tip_deg": 1.2566,
+          "yaw_kick_deg": 0.0
+        },
+        "rest": {
+          "active_contacts": 6,
+          "active_hazards": [],
+          "all_finite": true,
+          "chassis_speed_m_s": -0.0,
+          "command": {
+            "approach_speed_m_s": 0.0,
+            "curb_height_mm": 0.0,
+            "max_torque_mode": false,
+            "surface_mu": 0.35
+          },
+          "compression_mm": 0.0,
+          "contact_force_n": 13.0473,
+          "displacement_mm": 0.9211,
+          "hazard_triggered": false,
+          "peak_force_n": 15.4618,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 1.2405,
+          "yaw_kick_deg": 0.0
+        },
+        "wheel_slip_limit": {
+          "active_contacts": 6,
+          "active_hazards": [
+            "mujoco_wheel_slip_limit"
+          ],
+          "all_finite": true,
+          "chassis_speed_m_s": 0.5759,
+          "command": {
+            "approach_speed_m_s": 1.2,
+            "curb_height_mm": 0.0,
+            "max_torque_mode": true,
+            "surface_mu": 0.25
+          },
+          "compression_mm": 0.0,
+          "contact_force_n": 13.0899,
+          "displacement_mm": 424.9185,
+          "hazard_triggered": true,
+          "peak_force_n": 61.2503,
+          "slip_ratio": 0.8718,
+          "steps_run": 450,
+          "tip_deg": 1.2476,
+          "yaw_kick_deg": 0.0
+        }
+      },
+      "wheel_radius_m": 0.04,
+      "workpiece_body_name": "robot_chassis",
+      "xml_path": "soft_contact/benches/drivetrain_traction_curb_bench/model.xml",
+      "xml_sha256": "56b9b47a0f3da857026760114f7dd76526ea713fd10c51e5f0e338f858bb7c3e"
+    }
+  ],
+  "disclaimer": "AI-assisted personal hobby and learning simulation models verified with MuJoCo 4.1.0. Models are not physically measured or competition-qualified hardware; excessive operator commands are intentionally unclamped to expose honest simulated failure consequences.",
+  "mujoco_version": "4.1.0",
+  "schema": "arena-sim/soft-contact-benches/1"
+}

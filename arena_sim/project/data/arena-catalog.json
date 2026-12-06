@@ -1,0 +1,1022 @@
+{
+  "field": {
+    "clearances_in": {
+      "inner_lane_marking_inner_edge_to_divider_face": 11.071,
+      "pit_end_pit_divider_face_to_divider_end": 16.001,
+      "pit_end_pit_divider_face_to_marking_outer_edge": 7.841,
+      "race_end_divider_end_to_end_wall_face": 15,
+      "race_end_marking_outer_edge_to_end_wall_face": 6.995,
+      "side_corridor_wall_face_to_divider_face": 22.5,
+      "side_lane_wall_face_to_marking_outer_edge": 10.53
+    },
+    "date": "2026-11-03",
+    "features": {
+      "board": {
+        "note": "CAD floor plate; the physical field uses a 23/32 in x 4 ft x 8 ft sheet (GM2 3.2)",
+        "rect": [
+          0,
+          0,
+          96,
+          48
+        ]
+      },
+      "center_divider": {
+        "height_in": 1,
+        "rect": [
+          44,
+          23.5,
+          80,
+          24.5
+        ],
+        "variants": [
+          {
+            "height_in": 1,
+            "id": "cad_1x1",
+            "source": "organizer CAD (June 2026)",
+            "width_in": 1
+          },
+          {
+            "height_in": 1.5,
+            "id": "v3_1x2_on_edge_actual",
+            "source": "V3 drawing callout 1 x 2 x 36, actual lumber standing on edge",
+            "width_in": 0.75
+          },
+          {
+            "height_in": 0.75,
+            "id": "v3_1x2_flat_actual",
+            "source": "V3 drawing callout 1 x 2 x 36, actual lumber lying flat",
+            "width_in": 1.5
+          }
+        ]
+      },
+      "checker_band": {
+        "high_y": [
+          32,
+          47
+        ],
+        "low_y": [
+          1,
+          16
+        ],
+        "square_in": [
+          1.333,
+          1.5
+        ],
+        "squares": 30,
+        "x": [
+          25,
+          29
+        ]
+      },
+      "obstacle_quadrants": {
+        "corridor_wall_face_to_divider_face_in": 22.5,
+        "gap_between_in": 4,
+        "interpretations": [
+          {
+            "high_side_y": [
+              26.5,
+              45
+            ],
+            "id": "offsets",
+            "low_side_y": [
+              3,
+              21.5
+            ],
+            "note": "2 in from the side wall face and 2 in from the divider face; width 18.5 in, not the stated 16 in"
+          },
+          {
+            "high_side_y": [
+              29,
+              45
+            ],
+            "id": "sixteen_from_wall",
+            "low_side_y": [
+              3,
+              19
+            ],
+            "note": "16 in wide starting 2 in from the side wall face"
+          },
+          {
+            "high_side_y": [
+              26.5,
+              42.5
+            ],
+            "id": "sixteen_from_divider",
+            "low_side_y": [
+              5.5,
+              21.5
+            ],
+            "note": "16 in wide ending 2 in from the divider face"
+          }
+        ],
+        "open_question": "QA03 in derived/qa-pack-v10",
+        "source": "GM2 Appendix E text applied to this geometry; quadrants are not in the CAD",
+        "x_ranges": [
+          [
+            44,
+            60
+          ],
+          [
+            64,
+            80
+          ]
+        ]
+      },
+      "pit_boxes": [
+        {
+          "box": 1,
+          "rect": [
+            1,
+            3,
+            13,
+            15
+          ]
+        },
+        {
+          "box": 2,
+          "rect": [
+            1,
+            18,
+            13,
+            30
+          ]
+        },
+        {
+          "box": 3,
+          "rect": [
+            1,
+            33,
+            13,
+            45
+          ]
+        }
+      ],
+      "pit_divider": {
+        "height_in": 1,
+        "rect": [
+          26.479,
+          16.026,
+          27.999,
+          31.979
+        ]
+      },
+      "pit_openings": [
+        {
+          "id": "low_y",
+          "width_in": 15.026,
+          "y": [
+            1,
+            16.026
+          ]
+        },
+        {
+          "id": "high_y",
+          "width_in": 15.021,
+          "y": [
+            31.979,
+            47
+          ]
+        }
+      ],
+      "start_box": {
+        "rect": [
+          13.479,
+          33,
+          25.479,
+          45
+        ]
+      },
+      "track_marking": {
+        "band_width_in": 0.899,
+        "inner_extent": {
+          "x": [
+            36.74,
+            87.105
+          ],
+          "y": [
+            12.429,
+            35.57
+          ]
+        },
+        "inner_ring": [
+          [
+            36.74,
+            17.864
+          ],
+          [
+            43.6,
+            12.429
+          ],
+          [
+            80.246,
+            12.429
+          ],
+          [
+            87.105,
+            17.864
+          ],
+          [
+            87.105,
+            30.136
+          ],
+          [
+            80.245,
+            35.57
+          ],
+          [
+            43.6,
+            35.57
+          ],
+          [
+            36.74,
+            30.135
+          ]
+        ],
+        "outer_extent": {
+          "x": [
+            35.84,
+            88.005
+          ],
+          "y": [
+            11.53,
+            36.47
+          ]
+        },
+        "outer_ring": [
+          [
+            35.84,
+            17.484
+          ],
+          [
+            43.6,
+            11.53
+          ],
+          [
+            80.246,
+            11.53
+          ],
+          [
+            88.005,
+            17.484
+          ],
+          [
+            88.005,
+            30.516
+          ],
+          [
+            80.245,
+            36.47
+          ],
+          [
+            43.6,
+            36.47
+          ],
+          [
+            35.84,
+            30.515
+          ]
+        ]
+      },
+      "unplaced_post": {
+        "note": "At the CAD origin with an identity transform; its real placement (probably the start-flag tower) is not recoverable from the B-rep alone",
+        "size_in": [
+          0.442,
+          1.015,
+          11
+        ]
+      },
+      "walls": {
+        "height_in": 4,
+        "inner_faces": {
+          "x_max": 95,
+          "x_min": 1,
+          "y_max": 47,
+          "y_min": 1
+        },
+        "mounting": "inside the board edge",
+        "note": "CAD uses nominal 1 x 4 dimensions; actual 1 x 4 lumber is 3/4 x 3 1/2 in, which would widen each corridor by up to 1/4 in per wall",
+        "pit_area_side_face_y_min": 0.995,
+        "thickness_in": 1
+      }
+    },
+    "frame": {
+      "cad_mapping": "x = y_cad + 48, y = x_cad + 24 (CAD origin at the board center, units cm)",
+      "origin": "pit-end edge of the board, at the low-y side",
+      "units": "in",
+      "x": "along the board toward the race end, 0-96",
+      "y": "across the board, 0-48; pit box 1 is at low y",
+      "z": "up from the underside of the CAD floor plate"
+    },
+    "open_items": [
+      "Divider size: CAD 1 x 1 x 36 versus the V3 callout 1 x 2 x 36 (variants above).",
+      "Actual lumber (3/4 in walls) versus the CAD nominal 1 in.",
+      "AprilTag position and the start-flag tower position are not placed in the B-rep (QA02, QA08).",
+      "Obstacle quadrant reference faces (QA03).",
+      "Placement tolerance of +/-1 in per element (G02, QA09)."
+    ],
+    "provenance": "organizer_cad_june2026",
+    "source_path": "derived/organizer-cad-v10/field-v10.json",
+    "source_sha256": "d3d7de9e9f7d257d6f4f095cb06836a6bb484861aeffca45cb96990dba4afdca",
+    "status": "agent-derived CAD geometry from the organizer June 2026 Fusion file; not a measured field, not a rules ruling",
+    "version": "0.10.0"
+  },
+  "motor_published": {
+    "gear_ratio": 70.0,
+    "gearbox_d_mm": 37.0,
+    "gearbox_l_mm": 70.0,
+    "id": "pololu_4754_70to1",
+    "mass_g": 205.0,
+    "motor_cpr": 64,
+    "no_load_ma": 200.0,
+    "no_load_rpm": 150.0,
+    "note": "Published manufacturer values from docs/motor-dimensions-published.md; not measured received hardware.",
+    "output_cpr": 4480,
+    "product_name": "Pololu #4754 \u2014 70:1 Metal Gearmotor 37Dx70L mm 12V with 64 CPR Encoder (Helical Pinion)",
+    "provenance": "published_spec_not_measured",
+    "rated_v": 12.0,
+    "shaft_d_mm": 6.0,
+    "shaft_l_mm": 16.0,
+    "stall_a": 5.5,
+    "stall_kg_cm": 27.0,
+    "stall_oz_in": 380.0
+  },
+  "obstacles": {
+    "guide_plush": {
+      "id": "guide_plush",
+      "length_in": 8.55,
+      "source": "organizer build guide p. 11, approximate; not a measured vehicle",
+      "width_in": 8.2
+    },
+    "human_safety_disc": {
+      "barrier_clearance_in": 0.5,
+      "diameter_in": 10.0,
+      "human_separation_in": 1.0,
+      "provenance": "open_qa_assumption",
+      "radius_in": 5.0,
+      "zones": [
+        "start",
+        "pit_lane",
+        "lane_change",
+        "turn"
+      ]
+    },
+    "placement": {
+      "aligned_yaws_rad": [
+        0.0,
+        1.5707963267948966
+      ],
+      "empty_quadrants": 1,
+      "grid_step_in": 0.25,
+      "provenance": "open_qa_assumption"
+    },
+    "small_toy": {
+      "experimental_placeholder": true,
+      "id": "small_toy",
+      "length_in": 8.0,
+      "source": "placeholder for a QA03 smaller-official-toy ruling; not a measured vehicle",
+      "width_in": 4.0
+    }
+  },
+  "policies": {
+    "rl_v2": {
+      "label": "Trained on v10 CCW gate",
+      "obs_len": 18,
+      "policy_id": "rl_v2",
+      "provenance": "synthetic_rl_v2",
+      "schema": "rl-policy/1",
+      "source_path": "derived/rl-v2/trained-weights.json",
+      "source_sha256": "d4036169a51950685ee0f625555a10c3050f142989571d81fb626a66c65dd4d4",
+      "training_world_id": "v10-ccw-gate",
+      "weights": [
+        -0.164931,
+        -0.079682,
+        0.405005,
+        -0.124919,
+        -0.439034,
+        0.722334,
+        1.138803,
+        -0.617822,
+        -0.342463,
+        -0.820076,
+        -0.348899,
+        0.120476,
+        -0.440098,
+        -0.16143,
+        -0.206669,
+        0.355591,
+        -0.489632,
+        0.099836,
+        -0.457348,
+        0.101483,
+        0.142134,
+        -0.444492,
+        0.164995,
+        0.371043,
+        0.376676,
+        0.644114,
+        -0.87617,
+        -0.629409,
+        -0.343709,
+        -0.133284,
+        -0.115621,
+        0.098198,
+        0.658691,
+        -0.346166,
+        -0.046275,
+        0.409632,
+        -0.418094,
+        0.684206
+      ]
+    },
+    "rl_v3_primary": {
+      "label": "Trained on world-ccw-line-sq-adv-align",
+      "obs_len": 18,
+      "policy_id": "rl_v3_primary",
+      "provenance": "synthetic_rl_v3",
+      "schema": "rl-policy/1",
+      "source_path": "derived/rl-v3/world-ccw-line-sq-adv-align/trained-weights.json",
+      "source_sha256": "70cbdb2ce927a30252056aacc844cd17149226f6e6da67ecfd778e61d7715b0f",
+      "training_world_id": "world-ccw-line-sq-adv-align",
+      "weights": [
+        -0.596381,
+        -0.21124,
+        0.205009,
+        -0.118666,
+        -0.327341,
+        -0.617852,
+        0.957211,
+        -0.242772,
+        -0.15529,
+        -0.777319,
+        -0.336298,
+        0.340555,
+        0.015049,
+        0.152979,
+        -0.239181,
+        -1.143028,
+        0.064057,
+        -0.247969,
+        0.472468,
+        -0.021334,
+        -0.850626,
+        -0.20819,
+        0.029967,
+        -0.304207,
+        -0.060375,
+        0.033336,
+        -0.050254,
+        1.012492,
+        0.738043,
+        0.008383,
+        -0.861338,
+        -0.027337,
+        0.591041,
+        -0.051943,
+        -0.298866,
+        0.510357,
+        -0.164553,
+        -1.036758
+      ]
+    }
+  },
+  "provenance": {
+    "default_world": "world-ccw-line-sq-adv-align",
+    "framing": "Personal hobby and learning project for the IEEE SoutheastCon 2027 Stock Car Race; synthetic simulation data only, not measured physical hardware or competition qualification.",
+    "tag_descriptions": {
+      "open_qa_assumption": "Working-assumption constants from software/stockcar/*.py for open organizer questions QA01-QA10; not official rules rulings.",
+      "organizer_cad_june2026": "Derived from derived/organizer-cad-v10/field-v10.json (June 2026 organizer CAD extraction; not a measured physical arena).",
+      "published_spec_not_measured": "Published Pololu #4754 manufacturer values from docs/motor-dimensions-published.md; caliper checks on received motors still required.",
+      "synthetic_rl_v2": "Synthetic 38-weight linear tanh policy from derived/rl-v2/trained-weights.json (Trained on v10 CCW gate).",
+      "synthetic_rl_v3": "Synthetic 38-weight linear tanh policy from derived/rl-v3/world-ccw-line-sq-adv-align/trained-weights.json (Trained on world-ccw-line-sq-adv-align)."
+    },
+    "tags": {
+      "field": "organizer_cad_june2026",
+      "motor_published": "published_spec_not_measured",
+      "obstacles": "open_qa_assumption",
+      "rl_v2": "synthetic_rl_v2",
+      "rl_v3_primary": "synthetic_rl_v3",
+      "scoring": "open_qa_assumption",
+      "sensors": "open_qa_assumption",
+      "worlds": "open_qa_assumption"
+    }
+  },
+  "schema": "arena-sim/catalog/1",
+  "scoring": {
+    "auto_stop_s": 178.0,
+    "bonus_s": 165.0,
+    "contact_penalty_s": 1.5,
+    "entry_in": 40.0,
+    "envelopes": {
+      "fast": {
+        "cruise": 16.0,
+        "lane_change": 8.0,
+        "lat_accel": 38.6,
+        "spin_rad_s": 3.0
+      },
+      "nominal": {
+        "cruise": 12.0,
+        "lane_change": 6.0,
+        "lat_accel": 38.6,
+        "spin_rad_s": 2.5
+      },
+      "v9": {
+        "cruise": 8.0,
+        "lane_change": 4.0,
+        "lat_accel": 38.6,
+        "spin_rad_s": 1.8
+      }
+    },
+    "exchange_s": 8.0,
+    "fixed_stops_s": 10.0,
+    "hard_cap_s": 180.0,
+    "park_in": 50.0,
+    "pit_detour_in": 90.0,
+    "points": {
+      "course_entry": 25,
+      "early_start_penalty": -2,
+      "final_lap_flag": 25,
+      "final_parking": 15,
+      "finish_3_laps": 100,
+      "green_start": 10,
+      "parking_min_overlap_fraction": 0.75,
+      "publicity": 10,
+      "robot_max_total": 390,
+      "speed_bonus": 30,
+      "timed_exchange_monolithic": 65,
+      "tire_drop_assigned": 25,
+      "tire_drop_other": 12,
+      "tire_pickup_assigned": 40,
+      "tire_pickup_other": 20,
+      "vehicle_clean_per_lap": 25,
+      "wall_clean_per_lap": 15
+    },
+    "provenance": "open_qa_assumption",
+    "rule_set": "GM2-V3-2026-10-04",
+    "straight_in": 48.0,
+    "uturn_radius_in": 7.5,
+    "uturn_transition_in": 6.0
+  },
+  "sensors": {
+    "camera": {
+      "apriltag_family": "tagStandard41h12",
+      "apriltag_ids": [
+        1,
+        2,
+        3
+      ],
+      "flag_pose_in": [
+        30.0,
+        39.0
+      ],
+      "forward_in": 4.5,
+      "fov_deg": 45.0,
+      "fov_rad": 0.7853981633974483,
+      "max_range_in": 36.0,
+      "provenance": "open_qa_assumption",
+      "tag_pose_in": [
+        28.0,
+        39.0
+      ]
+    },
+    "lap_line": {
+      "checker_band": {
+        "high_y": [
+          32,
+          47
+        ],
+        "low_y": [
+          1,
+          16
+        ],
+        "square_in": [
+          1.333,
+          1.5
+        ],
+        "squares": 30,
+        "x": [
+          25,
+          29
+        ]
+      },
+      "provenance": "organizer_cad_june2026"
+    },
+    "tof": {
+      "centre_y_in": 24.0,
+      "dropout": 0.05,
+      "max_range_in": 40.0,
+      "noise_in": 0.3,
+      "provenance": "open_qa_assumption",
+      "vehicle_gate_in": 2.0,
+      "vehicle_map": {
+        "cluster_in": 6.0,
+        "min_hits": 3
+      },
+      "vehicle_rays": [
+        {
+          "angle_deg": 0.0,
+          "angle_rad": 0.0,
+          "forward_in": 5.0,
+          "index": 0,
+          "lateral_in": 0.0
+        },
+        {
+          "angle_deg": 20.0,
+          "angle_rad": 0.3490658503988659,
+          "forward_in": 5.0,
+          "index": 1,
+          "lateral_in": 2.0
+        },
+        {
+          "angle_deg": -20.0,
+          "angle_rad": -0.3490658503988659,
+          "forward_in": 5.0,
+          "index": 2,
+          "lateral_in": -2.0
+        },
+        {
+          "angle_deg": 32.0,
+          "angle_rad": 0.5585053606381855,
+          "forward_in": 3.0,
+          "index": 3,
+          "lateral_in": 2.5
+        },
+        {
+          "angle_deg": -32.0,
+          "angle_rad": -0.5585053606381855,
+          "forward_in": 3.0,
+          "index": 4,
+          "lateral_in": -2.5
+        }
+      ]
+    }
+  },
+  "source_hashes": {
+    "derived/organizer-cad-v10/field-v10.json": "d3d7de9e9f7d257d6f4f095cb06836a6bb484861aeffca45cb96990dba4afdca",
+    "derived/rl-v2/trained-weights.json": "d4036169a51950685ee0f625555a10c3050f142989571d81fb626a66c65dd4d4",
+    "derived/rl-v3/world-ccw-line-sq-adv-align/trained-weights.json": "70cbdb2ce927a30252056aacc844cd17149226f6e6da67ecfd778e61d7715b0f",
+    "docs/motor-dimensions-published.md": "3d72dd5e838a37a4e966de38e93c13530b55e9d68a8735eb6e3eac379c731aeb",
+    "software/stockcar/DEFAULT_WORLD": "e68520459c9f8a0f57fdd7e44bc116610723c0c98e47c25c3988532d2dd8f05a",
+    "software/stockcar/field.py": "67516673e3eee0ee5decb2186eacffce21723abc0bbf4f43db0a9b8e08029b68",
+    "software/stockcar/humans.py": "f0880fbd9afbaeb069359267cac7e30ed99216957f7c7d3a3baa1512f6953238",
+    "software/stockcar/lapmodel.py": "943296d5f461cfef67d29934ce4129d06ad5c59762b1ebdfd21b18c098ff14a6",
+    "software/stockcar/obstacles.py": "9caa806ed4a555df08721ca3cb9e74c7aeb65f9dbdadbc265fd20a74cf8776b1",
+    "software/stockcar/ruleset.py": "e76999b14764e16363088e3570d4ef27f7b40a531fe1259edc039b32282fe2f8",
+    "software/stockcar/sensors_camera.py": "c7882bb539add156e19f0f209b7f9c026517e6d802a7baf764e8909ee7a0bf75",
+    "software/stockcar/sensors_vehicle.py": "3e643e87e26a834fceb70f0f75d3841a73e7aba97d7047471c8d391f6d1d5f16",
+    "software/stockcar/worlds.json": "4502e5be9e2d925fee4b29ad5bf18074a746c6bc0dcc1227b56b39c7c93e0c45"
+  },
+  "worlds": {
+    "world-ccw-gate-rd-adv-align": {
+      "body": "round10",
+      "deps": [
+        "QA01",
+        "QA03",
+        "QA04",
+        "QA06"
+      ],
+      "description": "Round body on the gate lap model; isolates QA01 (body) from QA06 (lap).",
+      "direction": "ccw",
+      "divider": "cad_1x1",
+      "envelope": "nominal",
+      "experimental_placeholder": false,
+      "flag_mode": "raise",
+      "flag_pose": [
+        30.0,
+        39.0
+      ],
+      "footprint_in": 10.0,
+      "footprint_kind": "round",
+      "is_default": false,
+      "lane_rule": "advisory",
+      "lap": "gate",
+      "lap_mode": "drive",
+      "obstacle": "align",
+      "pit_fraction": 0.75,
+      "placeholder_reason": "",
+      "preset": "aggressive",
+      "provenance": "open_qa_assumption",
+      "reading": "offsets",
+      "shape": {
+        "id": "guide_plush",
+        "length_in": 8.55,
+        "source": "organizer build guide p. 11, approximate; not a measured vehicle",
+        "width_in": 8.2
+      },
+      "tag_pose": [
+        28.0,
+        39.0
+      ],
+      "wall_thickness": null,
+      "world_id": "world-ccw-gate-rd-adv-align",
+      "yaw_mode": "aligned"
+    },
+    "world-ccw-gate-sq-adv-align": {
+      "body": "square10",
+      "deps": [
+        "QA01",
+        "QA03",
+        "QA04",
+        "QA06"
+      ],
+      "description": "Current-code model: laps counted by route progress at the west-arc gate, not the literal line (QA06).",
+      "direction": "ccw",
+      "divider": "cad_1x1",
+      "envelope": "nominal",
+      "experimental_placeholder": false,
+      "flag_mode": "raise",
+      "flag_pose": [
+        30.0,
+        39.0
+      ],
+      "footprint_in": 10.0,
+      "footprint_kind": "square",
+      "is_default": false,
+      "lane_rule": "advisory",
+      "lap": "gate",
+      "lap_mode": "drive",
+      "obstacle": "align",
+      "pit_fraction": 0.75,
+      "placeholder_reason": "",
+      "preset": "aggressive",
+      "provenance": "open_qa_assumption",
+      "reading": "offsets",
+      "shape": {
+        "id": "guide_plush",
+        "length_in": 8.55,
+        "source": "organizer build guide p. 11, approximate; not a measured vehicle",
+        "width_in": 8.2
+      },
+      "tag_pose": [
+        28.0,
+        39.0
+      ],
+      "wall_thickness": null,
+      "world_id": "world-ccw-gate-sq-adv-align",
+      "yaw_mode": "aligned"
+    },
+    "world-ccw-line-rd-adv-align": {
+      "body": "round10",
+      "deps": [
+        "QA01",
+        "QA03",
+        "QA04",
+        "QA06"
+      ],
+      "description": "Round 10 in body (QA01 round-base ruling) on the primary line world.",
+      "direction": "ccw",
+      "divider": "cad_1x1",
+      "envelope": "nominal",
+      "experimental_placeholder": false,
+      "flag_mode": "raise",
+      "flag_pose": [
+        30.0,
+        39.0
+      ],
+      "footprint_in": 10.0,
+      "footprint_kind": "round",
+      "is_default": false,
+      "lane_rule": "advisory",
+      "lap": "line",
+      "lap_mode": "drive",
+      "obstacle": "align",
+      "pit_fraction": 0.75,
+      "placeholder_reason": "",
+      "preset": "aggressive",
+      "provenance": "open_qa_assumption",
+      "reading": "offsets",
+      "shape": {
+        "id": "guide_plush",
+        "length_in": 8.55,
+        "source": "organizer build guide p. 11, approximate; not a measured vehicle",
+        "width_in": 8.2
+      },
+      "tag_pose": [
+        28.0,
+        39.0
+      ],
+      "wall_thickness": null,
+      "world_id": "world-ccw-line-rd-adv-align",
+      "yaw_mode": "aligned"
+    },
+    "world-ccw-line-sq-adv-align": {
+      "body": "square10",
+      "deps": [
+        "QA01",
+        "QA03",
+        "QA04",
+        "QA06"
+      ],
+      "description": "Best guess: a lap finishes at the literal checkered start/finish band (QA06); CCW oval, square 10 in body, advisory lanes, aligned guide-plush obstacles.",
+      "direction": "ccw",
+      "divider": "cad_1x1",
+      "envelope": "nominal",
+      "experimental_placeholder": false,
+      "flag_mode": "raise",
+      "flag_pose": [
+        30.0,
+        39.0
+      ],
+      "footprint_in": 10.0,
+      "footprint_kind": "square",
+      "is_default": true,
+      "lane_rule": "advisory",
+      "lap": "line",
+      "lap_mode": "drive",
+      "obstacle": "align",
+      "pit_fraction": 0.75,
+      "placeholder_reason": "",
+      "preset": "aggressive",
+      "provenance": "open_qa_assumption",
+      "reading": "offsets",
+      "shape": {
+        "id": "guide_plush",
+        "length_in": 8.55,
+        "source": "organizer build guide p. 11, approximate; not a measured vehicle",
+        "width_in": 8.2
+      },
+      "tag_pose": [
+        28.0,
+        39.0
+      ],
+      "wall_thickness": null,
+      "world_id": "world-ccw-line-sq-adv-align",
+      "yaw_mode": "aligned"
+    },
+    "world-ccw-line-sq-adv-small": {
+      "body": "square10",
+      "deps": [
+        "QA01",
+        "QA03",
+        "QA04",
+        "QA06"
+      ],
+      "description": "Smaller official toy obstacle (QA03 small-toy ruling; placeholder size).",
+      "direction": "ccw",
+      "divider": "cad_1x1",
+      "envelope": "nominal",
+      "experimental_placeholder": true,
+      "flag_mode": "raise",
+      "flag_pose": [
+        30.0,
+        39.0
+      ],
+      "footprint_in": 10.0,
+      "footprint_kind": "square",
+      "is_default": false,
+      "lane_rule": "advisory",
+      "lap": "line",
+      "lap_mode": "drive",
+      "obstacle": "small",
+      "pit_fraction": 0.75,
+      "placeholder_reason": "Smaller 8.0 x 4.0 in placeholder toy (QA03) \u2014 experimental placeholder, not an organizer ruling",
+      "preset": "aggressive",
+      "provenance": "open_qa_assumption",
+      "reading": "offsets",
+      "shape": {
+        "id": "small_toy",
+        "length_in": 8.0,
+        "source": "placeholder for a QA03 smaller-official-toy ruling; not a measured vehicle",
+        "width_in": 4.0
+      },
+      "tag_pose": [
+        28.0,
+        39.0
+      ],
+      "wall_thickness": null,
+      "world_id": "world-ccw-line-sq-adv-small",
+      "yaw_mode": "aligned"
+    },
+    "world-ccw-line-sq-adv-yaw": {
+      "body": "square10",
+      "deps": [
+        "QA01",
+        "QA03",
+        "QA04",
+        "QA06"
+      ],
+      "description": "Obstacles at random yaw (QA03 worst-feasibility case).",
+      "direction": "ccw",
+      "divider": "cad_1x1",
+      "envelope": "nominal",
+      "experimental_placeholder": false,
+      "flag_mode": "raise",
+      "flag_pose": [
+        30.0,
+        39.0
+      ],
+      "footprint_in": 10.0,
+      "footprint_kind": "square",
+      "is_default": false,
+      "lane_rule": "advisory",
+      "lap": "line",
+      "lap_mode": "drive",
+      "obstacle": "yaw",
+      "pit_fraction": 0.75,
+      "placeholder_reason": "",
+      "preset": "aggressive",
+      "provenance": "open_qa_assumption",
+      "reading": "offsets",
+      "shape": {
+        "id": "guide_plush",
+        "length_in": 8.55,
+        "source": "organizer build guide p. 11, approximate; not a measured vehicle",
+        "width_in": 8.2
+      },
+      "tag_pose": [
+        28.0,
+        39.0
+      ],
+      "wall_thickness": null,
+      "world_id": "world-ccw-line-sq-adv-yaw",
+      "yaw_mode": "random"
+    },
+    "world-ccw-line-sq-enf-align": {
+      "body": "square10",
+      "deps": [
+        "QA01",
+        "QA03",
+        "QA04",
+        "QA06"
+      ],
+      "description": "Enforced lanes (QA04: stay in lane, no crossing the white line).",
+      "direction": "ccw",
+      "divider": "cad_1x1",
+      "envelope": "nominal",
+      "experimental_placeholder": true,
+      "flag_mode": "raise",
+      "flag_pose": [
+        30.0,
+        39.0
+      ],
+      "footprint_in": 10.0,
+      "footprint_kind": "square",
+      "is_default": false,
+      "lane_rule": "enforced",
+      "lap": "line",
+      "lap_mode": "drive",
+      "obstacle": "align",
+      "pit_fraction": 0.75,
+      "placeholder_reason": "Enforced white-line lane rule (QA04) \u2014 experimental placeholder, not an organizer ruling",
+      "preset": "aggressive",
+      "provenance": "open_qa_assumption",
+      "reading": "offsets",
+      "shape": {
+        "id": "guide_plush",
+        "length_in": 8.55,
+        "source": "organizer build guide p. 11, approximate; not a measured vehicle",
+        "width_in": 8.2
+      },
+      "tag_pose": [
+        28.0,
+        39.0
+      ],
+      "wall_thickness": null,
+      "world_id": "world-ccw-line-sq-enf-align",
+      "yaw_mode": "aligned"
+    },
+    "world-cw-line-sq-adv-align": {
+      "body": "square10",
+      "deps": [
+        "QA01",
+        "QA03",
+        "QA04",
+        "QA06"
+      ],
+      "description": "Clockwise lap direction (QA06 CW ruling).",
+      "direction": "cw",
+      "divider": "cad_1x1",
+      "envelope": "nominal",
+      "experimental_placeholder": false,
+      "flag_mode": "raise",
+      "flag_pose": [
+        30.0,
+        39.0
+      ],
+      "footprint_in": 10.0,
+      "footprint_kind": "square",
+      "is_default": false,
+      "lane_rule": "advisory",
+      "lap": "line",
+      "lap_mode": "drive",
+      "obstacle": "align",
+      "pit_fraction": 0.75,
+      "placeholder_reason": "",
+      "preset": "aggressive",
+      "provenance": "open_qa_assumption",
+      "reading": "offsets",
+      "shape": {
+        "id": "guide_plush",
+        "length_in": 8.55,
+        "source": "organizer build guide p. 11, approximate; not a measured vehicle",
+        "width_in": 8.2
+      },
+      "tag_pose": [
+        28.0,
+        39.0
+      ],
+      "wall_thickness": null,
+      "world_id": "world-cw-line-sq-adv-align",
+      "yaw_mode": "aligned"
+    }
+  }
+}

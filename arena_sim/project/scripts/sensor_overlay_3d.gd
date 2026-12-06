@@ -1,0 +1,811 @@
+class_name SensorOverlay3D
+extends Node3D
+
+const LAYER_KEYS: Array[String] = [
+	"tof_rays",
+	"camera_cone",
+	"planned_path",
+	"driven_trail",
+	"sensed_map",
+	"clearance_gaps",
+	"colliders",
+]
+
+const COLOR_TOF_WALL := Color(0.18, 0.90, 0.44, 0.62)
+const COLOR_TOF_VEHICLE := Color(1.0, 0.38, 0.16, 0.92)
+const COLOR_TOF_DROPOUT := Color(0.58, 0.62, 0.68, 0.55)
+const COLOR_CAM_FRUSTUM := Color(0.24, 0.84, 1.0, 0.34)
+const COLOR_CAM_TAG_LOCK := Color(0.32, 1.0, 0.45, 0.98)
+const COLOR_CAM_FLAG_UP := Color(0.98, 0.88, 0.20, 0.98)
+const COLOR_CAM_FLAG_DOWN := Color(0.95, 0.58, 0.22, 0.85)
+const COLOR_PATH_LINE := Color(0.24, 0.72, 1.0, 0.95)
+const COLOR_DRIVEN_TRAIL := Color(0.20, 0.96, 0.70, 0.92)
+const COLOR_SENSED_MAP := Color(0.86, 0.34, 1.0, 0.94)
+const COLOR_CONTACT_WALL := Color(1.0, 0.74, 0.16, 0.98)
+const COLOR_CONTACT_VEHICLE := Color(1.0, 0.28, 0.28, 0.98)
+const COLOR_LOOKAHEAD := Color(1.0, 0.90, 0.22, 1.0)
+const COLOR_CLEARANCE_WARN := Color(1.0, 0.26, 0.22, 0.98)
+const COLOR_COLLIDER_ROBOT := Color(0.20, 1.0, 0.62, 0.90)
+const COLOR_COLLIDER_ARENA := Color(0.96, 0.45, 0.88, 0.82)
+const COLOR_COLLIDER_ROOM := Color(0.42, 0.52, 0.65, 0.45)
+
+const MAX_TRAIL_POINTS: int = 600
+const MAX_CONTACT_PINS: int = 64
+
+var _flags: Dictionary = {
+	"tof_rays": true,
+	"camera_cone": true,
+	"planned_path": true,
+	"driven_trail": true,
+	"sensed_map": true,
+	"clearance_gaps": true,
+	"colliders": false,
+}
+
+var _line_mat: StandardMaterial3D = null
+var _layers: Dictionary = {}
+var _meshes: Dictionary = {}
+var _collider_roots: Array[Node] = []
+var _layout_ref: ArenaLayoutModel = null
+var _trail_points: PackedVector2Array = PackedVector2Array()
+var _contact_pins: Array[Dictionary] = []
+var _prev_wall_contact: bool = false
+var _prev_veh_contact: bool = false
+
+
+func _init() -> void:
+	name = "SensorOverlay3D"
+	_line_mat = StandardMaterial3D.new()
+	_line_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_line_mat.vertex_color_use_as_albedo = true
+	_line_mat.albedo_color = Color.WHITE
+	_line_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_line_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+	for key in LAYER_KEYS:
+		var im := ImmediateMesh.new()
+		var mi := MeshInstance3D.new()
+		mi.name = "Overlay_%s" % key
+		mi.mesh = im
+		mi.material_override = _line_mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.visible = bool(_flags.get(key, false))
+		add_child(mi)
+		_layers[key] = mi
+		_meshes[key] = im
+
+
+func set_flags(flags: Dictionary) -> void:
+	for k in LAYER_KEYS:
+		if flags.has(k):
+			_flags[k] = bool(flags[k])
+		var mi := _layers.get(k, null) as MeshInstance3D
+		if mi != null:
+			mi.visible = bool(_flags[k])
+
+
+func set_flag(flag_name: String, enabled: bool) -> void:
+	if not (flag_name in LAYER_KEYS):
+		return
+	_flags[flag_name] = enabled
+	var mi := _layers.get(flag_name, null) as MeshInstance3D
+	if mi != null:
+		mi.visible = enabled
+
+
+func is_flag_enabled(flag_name: String) -> bool:
+	return bool(_flags.get(flag_name, false))
+
+
+func get_flags() -> Dictionary:
+	return _flags.duplicate()
+
+
+func get_layer_node(layer_name: String) -> MeshInstance3D:
+	return _layers.get(layer_name, null) as MeshInstance3D
+
+
+func get_layer_mesh(layer_name: String) -> ImmediateMesh:
+	return _meshes.get(layer_name, null) as ImmediateMesh
+
+
+func get_layer_vertex_count(layer_name: String) -> int:
+	var im := get_layer_mesh(layer_name)
+	if im == null or im.get_surface_count() == 0:
+		return 0
+	var arrays := im.surface_get_arrays(0)
+	if arrays.size() <= Mesh.ARRAY_VERTEX or arrays[Mesh.ARRAY_VERTEX] == null:
+		return 0
+	return (arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+
+
+func set_collider_roots(roots: Array) -> void:
+	_collider_roots.clear()
+	for r in roots:
+		if r is Node and is_instance_valid(r):
+			_collider_roots.append(r as Node)
+
+
+func set_layout_model(layout: ArenaLayoutModel) -> void:
+	_layout_ref = layout
+
+
+func clear_driven_trail() -> void:
+	_trail_points.clear()
+	_contact_pins.clear()
+	_prev_wall_contact = false
+	_prev_veh_contact = false
+	var im := get_layer_mesh("driven_trail")
+	if im != null:
+		im.clear_surfaces()
+
+
+func record_trail_sample(pose_in: Vector3, wall_contact: bool, vehicle_contact: bool, phase: String = "") -> void:
+	var pt := Vector2(pose_in.x, pose_in.y)
+	if not is_finite(pt.x) or not is_finite(pt.y):
+		return
+	if _trail_points.is_empty():
+		_trail_points.append(pt)
+	elif _trail_points[_trail_points.size() - 1].distance_to(pt) >= 1.0:
+		if _trail_points.size() >= MAX_TRAIL_POINTS:
+			_trail_points.remove_at(0)
+		_trail_points.append(pt)
+
+	var active_drive := phase in ["ENTER", "LAP", "TO_PIT", "EXIT_PIT"]
+	if active_drive:
+		if wall_contact and not _prev_wall_contact:
+			_append_contact_pin(pt, "wall")
+		if vehicle_contact and not _prev_veh_contact:
+			_append_contact_pin(pt, "vehicle")
+	_prev_wall_contact = wall_contact and active_drive
+	_prev_veh_contact = vehicle_contact and active_drive
+
+
+func _append_contact_pin(pt: Vector2, kind: String) -> void:
+	if not _contact_pins.is_empty():
+		var last: Dictionary = _contact_pins[_contact_pins.size() - 1]
+		if str(last.get("kind", "")) == kind and (last.get("pos", Vector2.ZERO) as Vector2).distance_to(pt) < 1.5:
+			return
+	if _contact_pins.size() >= MAX_CONTACT_PINS:
+		_contact_pins.remove_at(0)
+	_contact_pins.append({"pos": pt, "kind": kind})
+
+
+func get_trail_point_count() -> int:
+	return _trail_points.size()
+
+
+func get_contact_pin_count() -> int:
+	return _contact_pins.size()
+
+
+func update_overlays(
+	robot_state: Dictionary,
+	mission_out: Dictionary,
+	warnings: Array,
+	world: RulesetWorld,
+	arena_y: float = ArenaBuilder.ARENA_SURFACE_Y
+) -> void:
+	var surf_y := arena_y if is_finite(arena_y) else ArenaBuilder.ARENA_SURFACE_Y
+	var inv_self := global_transform.affine_inverse() if is_inside_tree() else Transform3D.IDENTITY
+
+	_update_tof_rays(robot_state, mission_out, surf_y, inv_self)
+	_update_camera_cone(robot_state, mission_out, world, surf_y, inv_self)
+	_update_planned_path(robot_state, mission_out, surf_y, inv_self)
+	_update_driven_trail(surf_y, inv_self)
+	_update_sensed_map(robot_state, mission_out, surf_y, inv_self)
+	_update_clearance_gaps(robot_state, warnings, world, surf_y, inv_self)
+	_update_colliders(robot_state, inv_self)
+
+
+func _update_tof_rays(
+	robot_state: Dictionary,
+	mission_out: Dictionary,
+	surf_y: float,
+	inv_self: Transform3D
+) -> void:
+	var im := _prepare_layer("tof_rays")
+	if im == null:
+		return
+
+	var raw_hits: Variant = mission_out.get("tof_hits", robot_state.get("tof_hits", []))
+	if not (raw_hits is Array) or (raw_hits as Array).is_empty():
+		return
+
+	var pose_in: Vector3 = _resolve_pose(robot_state, mission_out)
+	var sensor_z_in := float(robot_state.get("sensor_height_in", 4.5))
+	var segs: Array[Array] = []
+
+	for h in (raw_hits as Array):
+		if not (h is Dictionary):
+			continue
+		var hit: Dictionary = h
+		var orig_v: Variant = hit.get("origin_world_in", null)
+		var orig_in := Vector2.ZERO
+		if orig_v is Vector2:
+			orig_in = orig_v as Vector2
+		elif hit.has("origin_local_in") and hit["origin_local_in"] is Vector2:
+			orig_in = SensorSuite.to_world(pose_in, hit["origin_local_in"] as Vector2)
+		else:
+			continue
+		var orig_w := ArenaBuilder.arena_in_to_world(orig_in.x, orig_in.y, sensor_z_in, surf_y)
+		var angle_world := pose_in.z + float(hit.get("angle_local_rad", 0.0))
+		var dropped := bool(hit.get("dropped", false)) or float(hit.get("range_in", -1.0)) < 0.0
+
+		if dropped:
+			var exp_in := float(hit.get("expected_in", -1.0))
+			var dash_max := minf(exp_in, SensorSuite.MAX_RANGE_IN) if exp_in > 0.5 else 24.0
+			var dash_len := 2.0
+			var gap_len := 1.4
+			var s := 0.0
+			while s < dash_max:
+				var e := minf(s + dash_len, dash_max)
+				var p0_in := orig_in + Vector2(cos(angle_world), sin(angle_world)) * s
+				var p1_in := orig_in + Vector2(cos(angle_world), sin(angle_world)) * e
+				_push_seg(
+					segs,
+					inv_self * ArenaBuilder.arena_in_to_world(p0_in.x, p0_in.y, sensor_z_in, surf_y),
+					inv_self * ArenaBuilder.arena_in_to_world(p1_in.x, p1_in.y, sensor_z_in, surf_y),
+					COLOR_TOF_DROPOUT
+				)
+				s += dash_len + gap_len
+		else:
+			var hit_xy: Variant = hit.get("world_xy", null)
+			var end_in: Vector2 = hit_xy as Vector2 if (hit_xy is Vector2) else orig_in + Vector2(cos(angle_world), sin(angle_world)) * float(hit.get("range_in", 0.0))
+			var end_w := ArenaBuilder.arena_in_to_world(end_in.x, end_in.y, sensor_z_in, surf_y)
+			var col := COLOR_TOF_VEHICLE if bool(hit.get("is_vehicle", false)) else COLOR_TOF_WALL
+			_push_seg(segs, inv_self * orig_w, inv_self * end_w, col)
+			var tick := 0.55 * ArenaBuilder.IN_TO_M
+			_push_seg(segs, inv_self * (end_w + Vector3(-tick, 0.0, 0.0)), inv_self * (end_w + Vector3(tick, 0.0, 0.0)), col)
+			_push_seg(segs, inv_self * (end_w + Vector3(0.0, 0.0, -tick)), inv_self * (end_w + Vector3(0.0, 0.0, tick)), col)
+
+	_commit_segments(im, segs)
+
+
+func _update_camera_cone(
+	robot_state: Dictionary,
+	mission_out: Dictionary,
+	world: RulesetWorld,
+	surf_y: float,
+	inv_self: Transform3D
+) -> void:
+	var im := _prepare_layer("camera_cone")
+	if im == null:
+		return
+	if not robot_state.has("pose_in") and not mission_out.has("pose_in"):
+		return
+	if robot_state.has("has_camera") and not bool(robot_state["has_camera"]):
+		return
+	if str(robot_state.get("camera_mode", "")) == "onboard":
+		return
+
+	var pose_in: Vector3 = _resolve_pose(robot_state, mission_out)
+	var sensor_z_in := float(robot_state.get("sensor_height_in", 4.5))
+	var cam_orig_in := SensorSuite.to_world(pose_in, Vector2(SensorSuite.CAMERA_FORWARD_IN, 0.0))
+	var orig_w := inv_self * ArenaBuilder.arena_in_to_world(cam_orig_in.x, cam_orig_in.y, sensor_z_in, surf_y)
+	var segs: Array[Array] = []
+
+	var fov := SensorSuite.CAMERA_FOV_RAD
+	var max_r := SensorSuite.CAMERA_MAX_RANGE_IN
+	var arc_steps := 12
+	var prev_arc := Vector3.ZERO
+	for i in range(arc_steps + 1):
+		var frac := float(i) / float(arc_steps)
+		var ang := pose_in.z - fov + 2.0 * fov * frac
+		var pt_in := cam_orig_in + Vector2(cos(ang), sin(ang)) * max_r
+		var pt_w := inv_self * ArenaBuilder.arena_in_to_world(pt_in.x, pt_in.y, sensor_z_in, surf_y)
+		if i == 0 or i == arc_steps:
+			_push_seg(segs, orig_w, pt_w, COLOR_CAM_FRUSTUM)
+			var floor_pt := inv_self * ArenaBuilder.arena_in_to_world(pt_in.x, pt_in.y, 0.25, surf_y)
+			_push_seg(segs, orig_w, floor_pt, Color(COLOR_CAM_FRUSTUM.r, COLOR_CAM_FRUSTUM.g, COLOR_CAM_FRUSTUM.b, 0.38))
+			_push_seg(segs, pt_w, floor_pt, Color(COLOR_CAM_FRUSTUM.r, COLOR_CAM_FRUSTUM.g, COLOR_CAM_FRUSTUM.b, 0.38))
+		if i > 0:
+			_push_seg(segs, prev_arc, pt_w, COLOR_CAM_FRUSTUM)
+		prev_arc = pt_w
+
+	# Center optical axis line (dashed short guide)
+	var fwd_end_in := cam_orig_in + Vector2(cos(pose_in.z), sin(pose_in.z)) * (max_r * 0.35)
+	_push_seg(segs, orig_w, inv_self * ArenaBuilder.arena_in_to_world(fwd_end_in.x, fwd_end_in.y, sensor_z_in, surf_y), COLOR_CAM_FRUSTUM)
+
+	# AprilTag & start-flag sightlines
+	var cam_read: Dictionary = mission_out.get("camera_read", {})
+	if cam_read.is_empty() and world != null:
+		cam_read = SensorSuite.read_camera(pose_in, world.tag_pose_in, world.assigned_box, world.flag_pose_in, false)
+
+	if bool(cam_read.get("tag_visible", false)):
+		var tr := float(cam_read.get("tag_range_in", -1.0))
+		var tb := float(cam_read.get("tag_bearing_rad", 0.0))
+		var tag_pt_in: Vector2 = cam_orig_in + Vector2(cos(pose_in.z + tb), sin(pose_in.z + tb)) * tr if tr > 0.0 else (world.tag_pose_in if world != null else cam_orig_in)
+		var tag_w := inv_self * ArenaBuilder.arena_in_to_world(tag_pt_in.x, tag_pt_in.y, 6.0, surf_y)
+		_push_seg(segs, orig_w, tag_w, COLOR_CAM_TAG_LOCK)
+		_add_cross_marker(segs, tag_w, 0.025, COLOR_CAM_TAG_LOCK)
+
+	if bool(cam_read.get("flag_visible", false)):
+		var fr := float(cam_read.get("flag_range_in", -1.0))
+		var fb := float(cam_read.get("flag_bearing_rad", 0.0))
+		var flag_pt_in: Vector2 = cam_orig_in + Vector2(cos(pose_in.z + fb), sin(pose_in.z + fb)) * fr if fr > 0.0 else (world.flag_pose_in if world != null else cam_orig_in)
+		var flag_w := inv_self * ArenaBuilder.arena_in_to_world(flag_pt_in.x, flag_pt_in.y, 7.5, surf_y)
+		var fcol := COLOR_CAM_FLAG_UP if bool(cam_read.get("flag_up", false)) else COLOR_CAM_FLAG_DOWN
+		_push_seg(segs, orig_w, flag_w, fcol)
+		_add_cross_marker(segs, flag_w, 0.025, fcol)
+
+	_commit_segments(im, segs)
+
+
+func _update_planned_path(
+	robot_state: Dictionary,
+	mission_out: Dictionary,
+	surf_y: float,
+	inv_self: Transform3D
+) -> void:
+	var im := _prepare_layer("planned_path")
+	if im == null:
+		return
+
+	var raw_pts: Variant = mission_out.get("planned_path_in", [])
+	var pts := PackedVector2Array()
+	if raw_pts is PackedVector2Array:
+		pts = raw_pts as PackedVector2Array
+	elif raw_pts is Array:
+		for item in (raw_pts as Array):
+			if item is Vector2:
+				pts.append(item as Vector2)
+	if pts.size() < 2:
+		return
+
+	var z_in := 0.30
+	var segs: Array[Array] = []
+	for i in range(pts.size() - 1):
+		var a := pts[i]
+		var b := pts[i + 1]
+		var pa := inv_self * ArenaBuilder.arena_in_to_world(a.x, a.y, z_in, surf_y)
+		var pb := inv_self * ArenaBuilder.arena_in_to_world(b.x, b.y, z_in, surf_y)
+		_push_seg(segs, pa, pb, COLOR_PATH_LINE)
+
+	# Lookahead marker (explicit lookahead_in or 4.0 in ahead of nearest route point)
+	var pose_in: Vector3 = _resolve_pose(robot_state, mission_out)
+	var lookahead_pt := pts[pts.size() - 1]
+	if mission_out.has("lookahead_in") and mission_out["lookahead_in"] is Vector2:
+		lookahead_pt = mission_out["lookahead_in"] as Vector2
+	else:
+		lookahead_pt = _compute_lookahead_point(pts, Vector2(pose_in.x, pose_in.y), 4.0)
+
+	var look_w := inv_self * ArenaBuilder.arena_in_to_world(lookahead_pt.x, lookahead_pt.y, z_in + 0.4, surf_y)
+	_add_cross_marker(segs, look_w, 0.035, COLOR_LOOKAHEAD)
+	if robot_state.has("pose_in") or mission_out.has("pose_in"):
+		var r_w := inv_self * ArenaBuilder.arena_in_to_world(pose_in.x, pose_in.y, z_in + 0.4, surf_y)
+		_push_seg(segs, r_w, look_w, COLOR_LOOKAHEAD)
+
+	_commit_segments(im, segs)
+
+
+func _update_driven_trail(surf_y: float, inv_self: Transform3D) -> void:
+	var im := _prepare_layer("driven_trail")
+	if im == null:
+		return
+	if _trail_points.size() < 2 and _contact_pins.is_empty():
+		return
+
+	var segs: Array[Array] = []
+	var z_trail := 0.42
+	for i in range(_trail_points.size() - 1):
+		var a := _trail_points[i]
+		var b := _trail_points[i + 1]
+		var pa := inv_self * ArenaBuilder.arena_in_to_world(a.x, a.y, z_trail, surf_y)
+		var pb := inv_self * ArenaBuilder.arena_in_to_world(b.x, b.y, z_trail, surf_y)
+		_push_seg(segs, pa, pb, COLOR_DRIVEN_TRAIL)
+
+	for pin in _contact_pins:
+		var pos: Vector2 = pin.get("pos", Vector2.ZERO)
+		var is_veh := str(pin.get("kind", "wall")) == "vehicle"
+		var col := COLOR_CONTACT_VEHICLE if is_veh else COLOR_CONTACT_WALL
+		var h_in := 3.2 if is_veh else 2.6
+		var base_w := inv_self * ArenaBuilder.arena_in_to_world(pos.x, pos.y, 0.35, surf_y)
+		var top_w := inv_self * ArenaBuilder.arena_in_to_world(pos.x, pos.y, h_in, surf_y)
+		_push_seg(segs, base_w, top_w, col)
+		_add_cross_marker(segs, base_w, 0.028, col)
+		_add_cross_marker(segs, top_w, 0.022, col)
+
+	_commit_segments(im, segs)
+
+
+func _update_sensed_map(
+	robot_state: Dictionary,
+	mission_out: Dictionary,
+	surf_y: float,
+	inv_self: Transform3D
+) -> void:
+	var im := _prepare_layer("sensed_map")
+	if im == null:
+		return
+	var ctrl_mode := str(robot_state.get("controller_mode", ""))
+	if not ctrl_mode.is_empty() and ctrl_mode != "sensed_recovery":
+		return
+	var raw_sv: Variant = mission_out.get("sensed_vehicles", [])
+	if not (raw_sv is Array) or (raw_sv as Array).is_empty():
+		return
+
+	var segs: Array[Array] = []
+	var z_lo := 0.55
+	var z_hi := 4.35
+	for item in (raw_sv as Array):
+		if not (item is Dictionary):
+			continue
+		var sv: Dictionary = item as Dictionary
+		var cx := float(sv.get("cx_in", sv.get("cx", 0.0)))
+		var cy := float(sv.get("cy_in", sv.get("cy", 0.0)))
+		var half_l := 0.5 * maxf(2.0, float(sv.get("length_in", 5.0)))
+		var half_w := 0.5 * maxf(2.0, float(sv.get("width_in", 4.2)))
+		var x0 := cx - half_l
+		var x1 := cx + half_l
+		var y0 := cy - half_w
+		var y1 := cy + half_w
+		_add_footprint_box(segs, x0, x1, y0, y1, z_lo, surf_y, inv_self, COLOR_SENSED_MAP)
+		_add_footprint_box(segs, x0, x1, y0, y1, z_hi, surf_y, inv_self, COLOR_SENSED_MAP)
+		for corner in [Vector2(x0, y0), Vector2(x1, y0), Vector2(x1, y1), Vector2(x0, y1)]:
+			var p_lo := inv_self * ArenaBuilder.arena_in_to_world(corner.x, corner.y, z_lo, surf_y)
+			var p_hi := inv_self * ArenaBuilder.arena_in_to_world(corner.x, corner.y, z_hi, surf_y)
+			_push_seg(segs, p_lo, p_hi, COLOR_SENSED_MAP)
+		var c_w := inv_self * ArenaBuilder.arena_in_to_world(cx, cy, z_hi + 0.35, surf_y)
+		_add_cross_marker(segs, c_w, 0.032, COLOR_SENSED_MAP)
+
+	_commit_segments(im, segs)
+
+
+func _update_clearance_gaps(
+	robot_state: Dictionary,
+	warnings: Array,
+	world: RulesetWorld,
+	surf_y: float,
+	inv_self: Transform3D
+) -> void:
+	var im := _prepare_layer("clearance_gaps")
+	if im == null:
+		return
+	if warnings.is_empty():
+		return
+
+	var layout := _resolve_layout(robot_state)
+	var segs: Array[Array] = []
+	var z_in := 0.45
+
+	for w in warnings:
+		if not (w is Dictionary):
+			continue
+		var wd: Dictionary = w
+		var side := str(wd.get("side", "low"))
+		var band := world.corridor_y(side) if world != null else (Vector2(1.0, 23.5) if side == "low" else Vector2(24.5, 47.0))
+		var item_id := str(wd.get("item_id", ""))
+		var bounds := _resolve_warning_bounds(wd, item_id, layout, world)
+
+		if item_id.contains("+"):
+			var parts := item_id.split("+")
+			var b_a := _resolve_warning_bounds(wd, parts[0], layout, world)
+			var b_b := _resolve_warning_bounds(wd, parts[1], layout, world) if parts.size() > 1 else {}
+			if not b_a.is_empty() and not b_b.is_empty():
+				for b in [b_a, b_b]:
+					_add_footprint_box(segs, float(b["x0"]), float(b["x1"]), float(b["y0"]), float(b["y1"]), z_in, surf_y, inv_self, COLOR_CLEARANCE_WARN)
+				var lo_b := b_a if float(b_a["y0"]) <= float(b_b["y0"]) else b_b
+				var hi_b := b_b if lo_b == b_a else b_a
+				var mid_x := 0.5 * (maxf(float(lo_b["x0"]), float(hi_b["x0"])) + minf(float(lo_b["x1"]), float(hi_b["x1"])))
+				if not is_finite(mid_x):
+					mid_x = 0.5 * (float(lo_b["x0"]) + float(lo_b["x1"]))
+				_add_bracket_y(segs, mid_x, band.x, float(lo_b["y0"]), z_in, surf_y, inv_self, COLOR_CLEARANCE_WARN)
+				_add_bracket_y(segs, mid_x, float(lo_b["y1"]), float(hi_b["y0"]), z_in, surf_y, inv_self, COLOR_CLEARANCE_WARN)
+				_add_bracket_y(segs, mid_x, float(hi_b["y1"]), band.y, z_in, surf_y, inv_self, COLOR_CLEARANCE_WARN)
+				continue
+
+		if not bounds.is_empty():
+			var ox0 := float(bounds["x0"])
+			var ox1 := float(bounds["x1"])
+			var oy0 := float(bounds["y0"])
+			var oy1 := float(bounds["y1"])
+			var cx := 0.5 * (ox0 + ox1)
+
+			_add_footprint_box(segs, ox0, ox1, oy0, oy1, z_in, surf_y, inv_self, COLOR_CLEARANCE_WARN)
+
+			# Clearance caliper brackets to low/high corridor boundaries
+			_add_bracket_y(segs, cx, band.x, oy0, z_in, surf_y, inv_self, COLOR_CLEARANCE_WARN)
+			_add_bracket_y(segs, cx, oy1, band.y, z_in, surf_y, inv_self, COLOR_CLEARANCE_WARN)
+		else:
+			var fallback_gap := clampf(float(wd.get("max_gap_in", 6.0)), 1.0, absf(band.y - band.x))
+			_add_bracket_y(segs, 62.0, band.x, band.x + fallback_gap, z_in, surf_y, inv_self, COLOR_CLEARANCE_WARN)
+
+	_commit_segments(im, segs)
+
+
+func _update_colliders(robot_state: Dictionary, inv_self: Transform3D) -> void:
+	var im := _prepare_layer("colliders")
+	if im == null:
+		return
+
+	var roots: Array[Node] = []
+	var state_roots: Variant = robot_state.get("collider_roots", null)
+	if state_roots is Array:
+		for r in (state_roots as Array):
+			if r is Node and is_instance_valid(r):
+				roots.append(r as Node)
+	elif not _collider_roots.is_empty():
+		for r in _collider_roots:
+			if is_instance_valid(r):
+				roots.append(r)
+	elif get_parent() != null:
+		for sib in get_parent().get_children():
+			if (sib is ArenaBuilder or sib is RobotRig3D) and is_instance_valid(sib):
+				roots.append(sib)
+
+	if roots.is_empty():
+		return
+
+	var segs: Array[Array] = []
+	for root_node in roots:
+		var is_robot := (root_node is RobotRig3D)
+		var stack: Array[Node] = [root_node]
+		while not stack.is_empty():
+			var cur: Node = stack.pop_back()
+			if cur is CollisionShape3D:
+				var cs := cur as CollisionShape3D
+				if not cs.disabled and cs.shape != null:
+					var col := COLOR_COLLIDER_ROBOT if (is_robot or _belongs_to_robot(cs)) else _arena_collider_color(cs)
+					var xf := inv_self * _node_world_transform(cs, root_node)
+					_append_shape_wireframe(segs, cs.shape, xf, col)
+			for ch in cur.get_children():
+				stack.append(ch)
+
+	_commit_segments(im, segs)
+
+
+func _prepare_layer(layer_name: String) -> ImmediateMesh:
+	var im := _meshes.get(layer_name, null) as ImmediateMesh
+	var mi := _layers.get(layer_name, null) as MeshInstance3D
+	if im == null or mi == null:
+		return null
+	im.clear_surfaces()
+	var enabled := bool(_flags.get(layer_name, false))
+	mi.visible = enabled
+	return im if enabled else null
+
+
+func _commit_segments(im: ImmediateMesh, segs: Array[Array]) -> void:
+	if segs.is_empty():
+		return
+	im.surface_begin(Mesh.PRIMITIVE_LINES)
+	for seg in segs:
+		var a: Vector3 = seg[0]
+		var b: Vector3 = seg[1]
+		var col: Color = seg[2]
+		im.surface_set_color(col)
+		im.surface_add_vertex(a)
+		im.surface_set_color(col)
+		im.surface_add_vertex(b)
+	im.surface_end()
+
+
+func _push_seg(segs: Array[Array], a: Vector3, b: Vector3, col: Color) -> void:
+	if not _vec3_finite(a) or not _vec3_finite(b):
+		return
+	segs.append([a, b, col])
+
+
+func _add_cross_marker(segs: Array[Array], center: Vector3, half_size: float, col: Color) -> void:
+	_push_seg(segs, center + Vector3(-half_size, 0.0, 0.0), center + Vector3(half_size, 0.0, 0.0), col)
+	_push_seg(segs, center + Vector3(0.0, -half_size, 0.0), center + Vector3(0.0, half_size, 0.0), col)
+	_push_seg(segs, center + Vector3(0.0, 0.0, -half_size), center + Vector3(0.0, 0.0, half_size), col)
+
+
+func _add_footprint_box(
+	segs: Array[Array],
+	ox0: float,
+	ox1: float,
+	oy0: float,
+	oy1: float,
+	z_in: float,
+	surf_y: float,
+	inv_self: Transform3D,
+	col: Color
+) -> void:
+	var p00 := inv_self * ArenaBuilder.arena_in_to_world(ox0, oy0, z_in, surf_y)
+	var p10 := inv_self * ArenaBuilder.arena_in_to_world(ox1, oy0, z_in, surf_y)
+	var p11 := inv_self * ArenaBuilder.arena_in_to_world(ox1, oy1, z_in, surf_y)
+	var p01 := inv_self * ArenaBuilder.arena_in_to_world(ox0, oy1, z_in, surf_y)
+	_push_seg(segs, p00, p10, col)
+	_push_seg(segs, p10, p11, col)
+	_push_seg(segs, p11, p01, col)
+	_push_seg(segs, p01, p00, col)
+
+
+func _add_bracket_y(
+	segs: Array[Array],
+	cx_in: float,
+	y_a: float,
+	y_b: float,
+	z_in: float,
+	surf_y: float,
+	inv_self: Transform3D,
+	col: Color
+) -> void:
+	if y_b <= y_a + 0.05:
+		return
+	var cap := 1.4
+	var p_a := inv_self * ArenaBuilder.arena_in_to_world(cx_in, y_a, z_in, surf_y)
+	var p_b := inv_self * ArenaBuilder.arena_in_to_world(cx_in, y_b, z_in, surf_y)
+	_push_seg(segs, p_a, p_b, col)
+	_push_seg(
+		segs,
+		inv_self * ArenaBuilder.arena_in_to_world(cx_in - cap, y_a, z_in, surf_y),
+		inv_self * ArenaBuilder.arena_in_to_world(cx_in + cap, y_a, z_in, surf_y),
+		col
+	)
+	_push_seg(
+		segs,
+		inv_self * ArenaBuilder.arena_in_to_world(cx_in - cap, y_b, z_in, surf_y),
+		inv_self * ArenaBuilder.arena_in_to_world(cx_in + cap, y_b, z_in, surf_y),
+		col
+	)
+
+
+func _append_shape_wireframe(segs: Array[Array], shape: Shape3D, xf: Transform3D, col: Color) -> void:
+	var pad := 0.0015
+	if shape is BoxShape3D:
+		var h := (shape as BoxShape3D).size * 0.5 + Vector3(pad, pad, pad)
+		var c := [
+			xf * Vector3(-h.x, -h.y, -h.z), xf * Vector3(h.x, -h.y, -h.z),
+			xf * Vector3(h.x, -h.y, h.z), xf * Vector3(-h.x, -h.y, h.z),
+			xf * Vector3(-h.x, h.y, -h.z), xf * Vector3(h.x, h.y, -h.z),
+			xf * Vector3(h.x, h.y, h.z), xf * Vector3(-h.x, h.y, h.z),
+		]
+		var edges := [
+			[0, 1], [1, 2], [2, 3], [3, 0],
+			[4, 5], [5, 6], [6, 7], [7, 4],
+			[0, 4], [1, 5], [2, 6], [3, 7],
+		]
+		for e in edges:
+			_push_seg(segs, c[e[0]], c[e[1]], col)
+	elif shape is CylinderShape3D:
+		var cyl := shape as CylinderShape3D
+		var r := cyl.radius + pad
+		var hy := cyl.height * 0.5 + pad
+		var steps := 16
+		for i in range(steps):
+			var a0 := TAU * float(i) / float(steps)
+			var a1 := TAU * float(i + 1) / float(steps)
+			var p0_b := xf * Vector3(r * cos(a0), -hy, r * sin(a0))
+			var p1_b := xf * Vector3(r * cos(a1), -hy, r * sin(a1))
+			var p0_t := xf * Vector3(r * cos(a0), hy, r * sin(a0))
+			var p1_t := xf * Vector3(r * cos(a1), hy, r * sin(a1))
+			_push_seg(segs, p0_b, p1_b, col)
+			_push_seg(segs, p0_t, p1_t, col)
+			if i % 4 == 0:
+				_push_seg(segs, p0_b, p0_t, col)
+	elif shape is SphereShape3D:
+		var r := (shape as SphereShape3D).radius + pad
+		var steps := 14
+		for i in range(steps):
+			var a0 := TAU * float(i) / float(steps)
+			var a1 := TAU * float(i + 1) / float(steps)
+			_push_seg(segs, xf * Vector3(r * cos(a0), 0.0, r * sin(a0)), xf * Vector3(r * cos(a1), 0.0, r * sin(a1)), col)
+			_push_seg(segs, xf * Vector3(r * cos(a0), r * sin(a0), 0.0), xf * Vector3(r * cos(a1), r * sin(a1), 0.0), col)
+			_push_seg(segs, xf * Vector3(0.0, r * cos(a0), r * sin(a0)), xf * Vector3(0.0, r * cos(a1), r * sin(a1)), col)
+	elif shape is CapsuleShape3D:
+		var cap := shape as CapsuleShape3D
+		var r := cap.radius + pad
+		var half_cyl := maxf(0.0, cap.height * 0.5 - cap.radius)
+		var steps := 14
+		for i in range(steps):
+			var a0 := TAU * float(i) / float(steps)
+			var a1 := TAU * float(i + 1) / float(steps)
+			var p0_b := xf * Vector3(r * cos(a0), -half_cyl, r * sin(a0))
+			var p1_b := xf * Vector3(r * cos(a1), -half_cyl, r * sin(a1))
+			var p0_t := xf * Vector3(r * cos(a0), half_cyl, r * sin(a0))
+			var p1_t := xf * Vector3(r * cos(a1), half_cyl, r * sin(a1))
+			_push_seg(segs, p0_b, p1_b, col)
+			_push_seg(segs, p0_t, p1_t, col)
+			if i % 4 == 0:
+				_push_seg(segs, p0_b, p0_t, col)
+
+
+func _belongs_to_robot(cs: CollisionShape3D) -> bool:
+	var cur: Node = cs
+	while cur != null:
+		if cur is RobotRig3D:
+			return true
+		cur = cur.get_parent()
+	return false
+
+
+func _arena_collider_color(cs: CollisionShape3D) -> Color:
+	var cur: Node = cs
+	while cur != null:
+		if str(cur.name) == "WorkshopRoom" or str(cur.name) == "ArenaTable":
+			return COLOR_COLLIDER_ROOM
+		cur = cur.get_parent()
+	return COLOR_COLLIDER_ARENA
+
+
+func _node_world_transform(node: Node3D, stop_root: Node) -> Transform3D:
+	if node.is_inside_tree():
+		return node.global_transform
+	var xf := Transform3D.IDENTITY
+	var cur: Node = node
+	while cur != null:
+		if cur is Node3D:
+			var n3 := cur as Node3D
+			xf = n3.transform * xf
+			if n3.top_level:
+				break
+		if cur == stop_root:
+			break
+		cur = cur.get_parent()
+	return xf
+
+
+func _resolve_pose(robot_state: Dictionary, mission_out: Dictionary) -> Vector3:
+	if robot_state.has("pose_in") and robot_state["pose_in"] is Vector3:
+		return robot_state["pose_in"] as Vector3
+	if mission_out.has("pose_in") and mission_out["pose_in"] is Vector3:
+		return mission_out["pose_in"] as Vector3
+	return Vector3.ZERO
+
+
+func _resolve_layout(robot_state: Dictionary) -> ArenaLayoutModel:
+	if robot_state.has("layout") and robot_state["layout"] is ArenaLayoutModel:
+		return robot_state["layout"] as ArenaLayoutModel
+	if _layout_ref != null:
+		return _layout_ref
+	return null
+
+
+func _resolve_warning_bounds(
+	wd: Dictionary,
+	item_id: String,
+	layout: ArenaLayoutModel,
+	world: RulesetWorld
+) -> Dictionary:
+	if wd.has("x0") and wd.has("x1") and wd.has("y0") and wd.has("y1"):
+		return {
+			"x0": float(wd["x0"]),
+			"x1": float(wd["x1"]),
+			"y0": float(wd["y0"]),
+			"y1": float(wd["y1"]),
+		}
+
+	var primary_id := item_id.split("+")[0] if item_id.contains("+") else item_id
+	if layout != null and not primary_id.is_empty():
+		var item := layout.get_item(primary_id)
+		if not item.is_empty():
+			return ArenaLayoutModel._item_xy_bounds(item)
+
+	if world != null and not primary_id.is_empty():
+		for obs in world.obstacles:
+			if str(obs.get("id", "")) == primary_id:
+				var cx := float(obs.get("cx_in", 0.0))
+				var cy := float(obs.get("cy_in", 0.0))
+				var l := float(obs.get("length_in", 8.55))
+				var w := float(obs.get("width_in", 8.2))
+				return {"x0": cx - 0.5 * l, "x1": cx + 0.5 * l, "y0": cy - 0.5 * w, "y1": cy + 0.5 * w}
+
+	return {}
+
+
+static func _compute_lookahead_point(pts: PackedVector2Array, pos: Vector2, lookahead_in: float) -> Vector2:
+	if pts.is_empty():
+		return Vector2.ZERO
+	var best_idx := 0
+	var best_d2 := INF
+	for i in range(pts.size()):
+		var d2 := pts[i].distance_squared_to(pos)
+		if d2 < best_d2:
+			best_d2 = d2
+			best_idx = i
+	var acc := 0.0
+	for i in range(best_idx, pts.size() - 1):
+		var seg_len := pts[i].distance_to(pts[i + 1])
+		if acc + seg_len >= lookahead_in and seg_len > 1e-6:
+			var t := (lookahead_in - acc) / seg_len
+			return pts[i].lerp(pts[i + 1], clampf(t, 0.0, 1.0))
+		acc += seg_len
+	return pts[pts.size() - 1]
+
+
+static func _vec3_finite(v: Vector3) -> bool:
+	return is_finite(v.x) and is_finite(v.y) and is_finite(v.z)

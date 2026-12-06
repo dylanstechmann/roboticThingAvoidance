@@ -1,0 +1,326 @@
+extends RefCounted
+
+
+func run(t: TestHarness) -> void:
+	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	t.assert_not_null(packed, "scenes/main.tscn loads cleanly for Task 9 round-trip")
+	if packed == null:
+		return
+
+	var main := packed.instantiate()
+	t.assert_not_null(main, "scenes/main.tscn instantiates")
+	if main == null:
+		return
+
+	t.tree.root.add_child(main)
+	await t.tree.physics_frame
+	await t.tree.physics_frame
+
+	var tmp_root := ProjectSettings.globalize_path("user://").path_join(
+		"task9_rl_roundtrip_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()]
+	)
+	var mk_err := DirAccess.make_dir_recursive_absolute(tmp_root)
+	t.assert_eq(mk_err, OK, "created isolated temp directory outside repository")
+	if mk_err == OK:
+		_run_roundtrip_tests(t, main, tmp_root)
+	_cleanup_dir_recursive(tmp_root)
+
+	t.tree.root.remove_child(main)
+	main.free()
+
+	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	t.assert_eq(int(end_orphans), int(base_orphans), "Task 9 RL round-trip leaks zero orphan nodes")
+
+
+func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
+	# 1. Customize RobotConfig in Main and export real robot-config/1 JSON
+	var patch_res: Dictionary = main.apply_robot_patch({
+		"chassis_id": "round_10in",
+		"motor_id": "high_speed_50to1",
+		"wheel_id": "90mm_wide",
+		"track_mm": 205.0,
+	})
+	t.assert_true(bool(patch_res.get("ok", false)), "apply_robot_patch(round_10in, high_speed_50to1, 90mm_wide, 205mm) succeeds")
+
+	var diag_cfg: Dictionary = main.get_diagnostics()
+	var expected_sha := str(diag_cfg.get("robot_config_sha256", ""))
+	t.assert_eq(expected_sha.length(), 64, "Main reports 64-hex robot_config_sha256")
+	var target_world := str(diag_cfg.get("world_id", "world-ccw-line-sq-adv-align"))
+
+	var cfg_json: String = main.export_robot_config_json()
+	var parsed_cfg: Variant = JSON.parse_string(cfg_json)
+	t.assert_true(parsed_cfg is Dictionary, "export_robot_config_json returns valid JSON Dictionary")
+	if not (parsed_cfg is Dictionary):
+		return
+	var cfg_dict := parsed_cfg as Dictionary
+	t.assert_eq(str(cfg_dict.get("schema", "")), "robot-config/1", "exported config has schema robot-config/1")
+	t.assert_eq(str(cfg_dict.get("chassis_id", "")), "round_10in", "exported config retains round_10in")
+	t.assert_near(float(cfg_dict.get("track_mm", 0.0)), 205.0, 1e-4, "exported config retains track_mm=205.0")
+
+	var cfg_path := tmp_dir.path_join("robot-config.json")
+	var policy_path := tmp_dir.path_join("policy.json")
+	var mjcf_path := tmp_dir.path_join("robot.xml")
+	var cfg_file := FileAccess.open(cfg_path, FileAccess.WRITE)
+	t.assert_not_null(cfg_file, "opened temp robot-config.json for write")
+	if cfg_file == null:
+		return
+	cfg_file.store_string(cfg_json)
+	cfg_file.close()
+
+	# 2. Invoke stdlib-only modular RL trainer (robot-config/1 -> rl-policy/1 + MJCF)
+	var proj_dir := ProjectSettings.globalize_path("res://").trim_suffix("/")
+	var arena_sim_dir := proj_dir.get_base_dir()
+	var trainer_path := arena_sim_dir.path_join("tools/train_modular_rl.py")
+	t.assert_true(FileAccess.file_exists(trainer_path), "train_modular_rl.py exists at tools/train_modular_rl.py")
+
+	var uv_cmd := _resolve_uv_command()
+	var cli_args: Array = []
+	if not uv_cmd.is_empty():
+		cli_args = [
+			"run", "--no-project", "--python", "3.12", "python", "-B",
+			trainer_path,
+			"--config", cfg_path,
+			"--out", policy_path,
+			"--emit-mjcf", mjcf_path,
+			"--world", target_world,
+			"--generations", "4",
+			"--seed", "20261204",
+		]
+	else:
+		uv_cmd = "python3"
+		cli_args = [
+			"-B", trainer_path,
+			"--config", cfg_path,
+			"--out", policy_path,
+			"--emit-mjcf", mjcf_path,
+			"--world", target_world,
+			"--generations", "4",
+			"--seed", "20261204",
+		]
+
+	var exec_out: Array = []
+	var exit_code := OS.execute(uv_cmd, PackedStringArray(cli_args), exec_out, true)
+	t.assert_eq(exit_code, 0, "train_modular_rl.py exited cleanly (stderr/stdout=%s)" % str(exec_out))
+	t.assert_true(FileAccess.file_exists(policy_path), "trainer wrote rl-policy/1 JSON")
+	t.assert_true(FileAccess.file_exists(mjcf_path), "trainer wrote parametric MJCF XML")
+	if exit_code != 0 or not FileAccess.file_exists(policy_path):
+		return
+
+	var policy_text := FileAccess.get_file_as_string(policy_path)
+	var mjcf_text := FileAccess.get_file_as_string(mjcf_path)
+	for bad_tok in ["/" + "workspace/", "/" + "home/" + "vscode/", "/" + "Users/"]:
+		t.assert_false(policy_text.contains(bad_tok), "emitted rl-policy/1 free of host path token '%s'" % bad_tok)
+		t.assert_false(mjcf_text.contains(bad_tok), "emitted MJCF free of host path token '%s'" % bad_tok)
+
+	t.assert_contains(mjcf_text, "<mujoco model=\"modular_stockcar_robot\">", "MJCF contains robot root")
+	t.assert_contains(mjcf_text, "type=\"cylinder\"", "MJCF reflects round chassis cylinder deck")
+	t.assert_contains(mjcf_text, "0.045000", "MJCF reflects 90 mm wheel radius (0.045 m)")
+	t.assert_contains(mjcf_text, "0.102500", "MJCF reflects 205 mm track half-width (0.1025 m)")
+
+	var parsed_pol: Variant = JSON.parse_string(policy_text)
+	t.assert_true(parsed_pol is Dictionary, "emitted policy parses as JSON Dictionary")
+	if not (parsed_pol is Dictionary):
+		return
+	var pol_dict := parsed_pol as Dictionary
+	t.assert_eq(str(pol_dict.get("schema", "")), "rl-policy/1", "emitted policy schema == rl-policy/1")
+	t.assert_eq(str(pol_dict.get("robot_config_sha256", "")), expected_sha, "trainer robot_config_sha256 matches Main hash")
+	t.assert_eq(str(pol_dict.get("world_id", "")), target_world, "trainer world_id matches Main world")
+	var trained_weights: Array = pol_dict.get("weights", [])
+	t.assert_eq(trained_weights.size(), 38, "emitted policy contains exactly 38 weights")
+
+	var tr_seeds: Array = pol_dict.get("train_seeds", [])
+	var ev_seeds: Array = pol_dict.get("eval_seeds", [])
+	t.assert_gt(tr_seeds.size(), 0, "train_seeds non-empty")
+	t.assert_gt(ev_seeds.size(), 0, "eval_seeds non-empty")
+	for ts in tr_seeds:
+		t.assert_false(ev_seeds.has(ts), "train/eval seeds remain strictly disjoint")
+
+	# 3. Import trained rl-policy/1 back into Main and step 60 ticks
+	var imp_res: Dictionary = main.import_rl_policy_json(policy_text)
+	t.assert_true(bool(imp_res.get("ok", false)), "Main.import_rl_policy_json succeeds")
+	t.assert_eq(str(imp_res.get("robot_config_sha256", "")), expected_sha, "import result echoes matched robot_config_sha256")
+
+	var diag_imp: Dictionary = main.get_diagnostics()
+	t.assert_eq(str(diag_imp.get("controller_mode", "")), "custom_rl_policy", "import activates custom_rl_policy mode")
+	t.assert_true(bool(diag_imp.get("custom_policy_loaded", false)), "custom_policy_loaded == true")
+	t.assert_eq(str(diag_imp.get("robot_config_sha256", "")), expected_sha, "Main robot_config_sha256 unchanged after import")
+
+	var meta: Dictionary = diag_imp.get("custom_policy_meta", {})
+	t.assert_eq(str(meta.get("robot_config_sha256", "")), expected_sha, "custom_policy_meta robot_config_sha256 matches active RobotConfig")
+	t.assert_eq(str(meta.get("training_world_id", "")), target_world, "custom_policy_meta training_world_id matches")
+	t.assert_eq(str(meta.get("world_id", "")), target_world, "custom_policy_meta world_id matches")
+	var expected_pid := str(meta.get("policy_id", ""))
+	t.assert_false(expected_pid.is_empty(), "custom_policy_meta records non-empty policy_id")
+
+	var diag_step: Dictionary = main.step_headless_ticks(60)
+	t.assert_eq(int(diag_step.get("sim_ticks", 0)), 60, "stepped 60 ticks under custom_rl_policy")
+	t.assert_gt(float(diag_step.get("sim_time_s", 0.0)), 0.45, "sim_time_s advances past 0.45 s")
+	t.assert_ne(str(diag_step.get("phase", "WAIT_START")), "WAIT_START", "custom_rl_policy exited WAIT_START after flag raise")
+
+	var pose_arr: Array = diag_step.get("pose_in", [0.0, 0.0, 0.0])
+	t.assert_eq(pose_arr.size(), 3, "pose_in contains [x, y, th]")
+	for idx in range(3):
+		var v := float(pose_arr[idx])
+		t.assert_false(is_nan(v) or is_inf(v), "pose_in[%d] finite after 60 ticks" % idx)
+	var start_pos := Vector2(19.479, 39.0)
+	var end_pos := Vector2(float(pose_arr[0]), float(pose_arr[1]))
+	t.assert_gt(end_pos.distance_to(start_pos), 0.5, "robot moved meaningfully (> 0.5 in) in 60 ticks")
+	t.assert_gt(float(pose_arr[0]), start_pos.x, "trained policy drove forward (+X) out of start box")
+
+	var rstate: Dictionary = diag_step.get("robot_state", {})
+	var v_in_s := float(rstate.get("v_in_s", 0.0))
+	var w_rad_s := float(rstate.get("w_rad_s", 0.0))
+	t.assert_false(is_nan(v_in_s) or is_inf(v_in_s), "v_in_s finite")
+	t.assert_false(is_nan(w_rad_s) or is_inf(w_rad_s), "w_rad_s finite")
+
+	# Telemetry export carries matched policy & config hashes
+	var telem: Variant = JSON.parse_string(main.export_run_telemetry_json())
+	t.assert_true(telem is Dictionary, "telemetry JSON parses cleanly")
+	if telem is Dictionary:
+		var td := telem as Dictionary
+		t.assert_eq(str(td.get("robot_config_sha256", "")), expected_sha, "telemetry carries matched robot_config_sha256")
+		var tmeta: Dictionary = td.get("custom_policy_meta", {})
+		t.assert_eq(str(tmeta.get("robot_config_sha256", "")), expected_sha, "telemetry custom_policy_meta matches robot_config_sha256")
+
+	# 4. World-id-only fallback in MissionController.load_custom_policy_json
+	var mc_fallback := MissionController.new()
+	var world_only_json := JSON.stringify({
+		"schema": "rl-policy/1",
+		"policy_id": "world_id_only_test",
+		"world_id": "world-cw-line-sq-adv-align",
+		"robot_config_sha256": expected_sha,
+		"weights": trained_weights,
+	})
+	var fb_res := mc_fallback.load_custom_policy_json(world_only_json)
+	t.assert_true(bool(fb_res.get("ok", false)), "world_id-only rl-policy/1 loads cleanly")
+	var fb_meta := mc_fallback.get_custom_policy_meta()
+	t.assert_eq(str(fb_meta.get("world_id", "")), "world-cw-line-sq-adv-align", "world_id populated in meta")
+	t.assert_eq(str(fb_meta.get("training_world_id", "")), "world-cw-line-sq-adv-align", "training_world_id falls back to world_id")
+
+	# 5. Re-load trained custom policy and verify atomic rejection of truncated / NaN / corrupt policies
+	var reload_res: Dictionary = main.import_rl_policy_json(policy_text)
+	t.assert_true(bool(reload_res.get("ok", false)), "reloading valid trained policy succeeds")
+
+	var trunc_json := JSON.stringify({
+		"schema": "rl-policy/1",
+		"policy_id": "bad_truncated_37",
+		"robot_config_sha256": "0000",
+		"weights": trained_weights.slice(0, 37),
+	})
+	var nan_str_weights: Array = []
+	for i in range(38):
+		nan_str_weights.append("NaN" if i == 0 else 0.0)
+	var nan_str_json := JSON.stringify({
+		"schema": "rl-policy/1",
+		"policy_id": "bad_nan_string",
+		"weights": nan_str_weights,
+	})
+	var bare_nan_json := "{\"schema\":\"rl-policy/1\",\"policy_id\":\"bad_bare_nan\",\"weights\":[" + "NaN,".repeat(37) + "0.0]}"
+	var bare_inf_json := "{\"schema\":\"rl-policy/1\",\"policy_id\":\"bad_bare_inf\",\"weights\":[" + "Infinity,".repeat(37) + "0.0]}"
+	var bad_schema_json := JSON.stringify({
+		"schema": "rl-policy/99",
+		"policy_id": "bad_schema",
+		"weights": trained_weights,
+	})
+	var bad_bool_json := JSON.stringify({
+		"schema": "rl-policy/1",
+		"policy_id": "bad_bool",
+		"weights": [true] + trained_weights.slice(1, 38),
+	})
+
+	for bad_item in [
+		["truncated_37", trunc_json],
+		["nan_string", nan_str_json],
+		["bare_nan", bare_nan_json],
+		["bare_inf", bare_inf_json],
+		["bad_schema", bad_schema_json],
+		["bad_bool", bad_bool_json],
+		["empty", ""],
+		["malformed", "{not_valid_json"],
+	]:
+		var err_res: Dictionary = main.import_rl_policy_json(str(bad_item[1]))
+		t.assert_false(bool(err_res.get("ok", true)), "rejected invalid policy (%s)" % str(bad_item[0]))
+		t.assert_false(str(err_res.get("error", "")).is_empty(), "invalid policy (%s) returned descriptive error" % str(bad_item[0]))
+
+		var d_after_bad: Dictionary = main.get_diagnostics()
+		t.assert_true(bool(d_after_bad.get("custom_policy_loaded", false)), "prior valid policy remains loaded after '%s'" % str(bad_item[0]))
+		t.assert_eq(str(d_after_bad.get("controller_mode", "")), "custom_rl_policy", "controller_mode unchanged after '%s'" % str(bad_item[0]))
+		var m_keep: Dictionary = d_after_bad.get("custom_policy_meta", {})
+		t.assert_eq(str(m_keep.get("policy_id", "")), expected_pid, "policy_id preserved after '%s'" % str(bad_item[0]))
+		t.assert_eq(str(m_keep.get("robot_config_sha256", "")), expected_sha, "robot_config_sha256 preserved after '%s'" % str(bad_item[0]))
+		t.assert_eq(int(d_after_bad.get("sim_ticks", -1)), 0, "rejected import did not reset active sim ticks ('%s')" % str(bad_item[0]))
+
+	# Verify post-rejection 60-tick rollout matches pre-rejection rollout identically
+	var diag_post_reject: Dictionary = main.step_headless_ticks(60)
+	var post_pose: Array = diag_post_reject.get("pose_in", [0.0, 0.0, 0.0])
+	t.assert_near(float(post_pose[0]), float(pose_arr[0]), 1e-5, "post-rejection x matches active policy identically")
+	t.assert_near(float(post_pose[1]), float(pose_arr[1]), 1e-5, "post-rejection y matches active policy identically")
+	t.assert_near(float(post_pose[2]), float(pose_arr[2]), 1e-5, "post-rejection yaw matches active policy identically")
+
+	# 6. Wave 43: rl-policy/2 compact MLP import, evaluation & atomic rejection
+	var mc_mlp := MissionController.new()
+	var mlp_h := 6
+	var mlp_w: Array = []
+	for i in range(mlp_h * (MissionController.OBS_LEN + 3) + 2):
+		mlp_w.append(0.15 if (i % 5 == 0) else -0.05)
+	var mlp_json := JSON.stringify({
+		"schema": "rl-policy/2",
+		"arch": "mlp",
+		"hidden_dim": mlp_h,
+		"policy_id": "wave43_mlp6_test",
+		"world_id": "world-ccw-line-sq-adv-align",
+		"weights": mlp_w,
+	})
+	var mlp_ok := mc_mlp.load_custom_policy_json(mlp_json)
+	t.assert_true(bool(mlp_ok.get("ok", false)), "Wave 43: valid rl-policy/2 MLP-6 loads cleanly")
+	t.assert_true(mc_mlp.has_custom_policy(), "Wave 43: has_custom_policy() true for loaded MLP-6")
+	t.assert_eq(str(mc_mlp.get_custom_policy_meta().get("arch", "")), "mlp", "Wave 43: meta records mlp arch")
+	t.assert_eq(int(mc_mlp.get_custom_policy_meta().get("hidden_dim", 0)), mlp_h, "Wave 43: meta records hidden_dim=6")
+	var mlp_f: Array[float] = []
+	for v in mlp_w:
+		mlp_f.append(float(v))
+	var obs_zero: Array[float] = []
+	for _i in range(MissionController.OBS_LEN):
+		obs_zero.append(0.1)
+	var mlp_act := MissionController._eval_mlp_policy(mlp_f, obs_zero, mlp_h)
+	t.assert_true(absf(mlp_act.x) <= 1.0 and absf(mlp_act.y) <= 1.0 and is_finite(mlp_act.x) and is_finite(mlp_act.y), "Wave 43: _eval_mlp_policy returns finite bounded action")
+	var bad_mlp_len := mc_mlp.load_custom_policy_json(JSON.stringify({"schema": "rl-policy/2", "arch": "mlp", "hidden_dim": 6, "weights": mlp_w.slice(0, 10)}))
+	t.assert_false(bool(bad_mlp_len.get("ok", true)), "Wave 43: rejects truncated rl-policy/2 MLP weights")
+	t.assert_eq(str(mc_mlp.get_custom_policy_meta().get("policy_id", "")), "wave43_mlp6_test", "Wave 43: prior MLP preserved on rejected import")
+	var bad_mlp_h := mc_mlp.load_custom_policy_json(JSON.stringify({"schema": "rl-policy/2", "arch": "mlp", "hidden_dim": 1, "weights": [0.0]}))
+	t.assert_false(bool(bad_mlp_h.get("ok", true)), "Wave 43: rejects out-of-range hidden_dim=1")
+
+
+func _resolve_uv_command() -> String:
+	var out: Array = []
+	if OS.execute("uv", ["--version"], out, true) == 0:
+		return "uv"
+	var home := OS.get_environment("HOME")
+	if not home.is_empty():
+		var local_uv := home.path_join(".local/bin/uv")
+		if FileAccess.file_exists(local_uv) and OS.execute(local_uv, ["--version"], out, true) == 0:
+			return local_uv
+	return ""
+
+
+func _cleanup_dir_recursive(path: String) -> void:
+	if path.is_empty() or not DirAccess.dir_exists_absolute(path):
+		return
+	var dir := DirAccess.open(path)
+	if dir == null:
+		return
+	dir.list_dir_begin()
+	var item := dir.get_next()
+	while not item.is_empty():
+		if item == "." or item == "..":
+			item = dir.get_next()
+			continue
+		var full := path.path_join(item)
+		if dir.current_is_dir():
+			_cleanup_dir_recursive(full)
+		else:
+			DirAccess.remove_absolute(full)
+		item = dir.get_next()
+	dir.list_dir_end()
+	DirAccess.remove_absolute(path)

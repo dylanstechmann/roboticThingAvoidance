@@ -1,0 +1,22 @@
+{
+  "task_id": "practice-field-plan",
+  "provider_id": "fireworks-general",
+  "model": "accounts/fireworks/models/gpt-oss-120b",
+  "started_at": "2026-11-07T16:03:58.552Z",
+  "finished_at": "2026-11-07T16:04:05.698Z",
+  "status": "success",
+  "prompt_sha256": "11fb31fe3424d7b44473a16ef73a1475da680c85196ff7934c9012dda6a4219d",
+  "response_sha256": "5c092c53bac90645129a733f54682a055fb3aca3c14930d8a45af91b345bf033",
+  "input_files": [
+    {
+      "path": "BACKCAST-2026-11.md",
+      "sha256": "1ce42b12c35e048d3872b1981b0112a500f7cee647af093823d6151918127c9f"
+    },
+    {
+      "path": "docs/mechanical-readiness-v13.md",
+      "sha256": "5e3cce58c7611a44c1042099d474629cbebebe72d24b68dd6bde5acfb961ad50"
+    }
+  ],
+  "output_path": "derived/ai-orchestration/evidence/practice-field-plan.md",
+  "notes": "Agent-run; not owner-reviewed."
+}
