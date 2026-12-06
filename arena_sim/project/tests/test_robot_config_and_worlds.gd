@@ -470,3 +470,21 @@ func _test_robot_dynamics(t: TestHarness) -> void:
 	var torque_at_05 := RobotDynamics.wheel_commands_to_forces(torque_cfg, 1.0, 0.0, 0.50, 0.0, 2.0)
 	t.assert_gt(float(fast_at_05["forward_force_n"]), 0.0, "50:1 motor accelerates at 0.50 m/s")
 	t.assert_lt(float(torque_at_05["forward_force_n"]), 0.0, "100:1 motor cannot drive past ~0.419 m/s")
+
+	# Wave 60: Pure-GDScript watertight closed 2-manifold binary STL export across all chassis presets
+	for stl_case in [
+		{"chassis_id": "round_8_5in", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0},
+		{"chassis_id": "square_8_5in", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0},
+		{"chassis_id": "round_10in", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0},
+		{"chassis_id": "square_10in", "mechanism_id": "fork_and_54mm_gate", "track_mm": 202.0},
+		{"chassis_id": "round_8_5in", "mechanism_id": "none_race_only", "track_mm": 202.0},
+	]:
+		var stl_cfg := RobotConfig.default_config(catalog)
+		stl_cfg.apply_patch(stl_case)
+		var stl_bytes := HardwareBridge.build_deck_stl_bytes(stl_cfg, 12)
+		var chk := HardwareBridge.verify_stl_watertight(stl_bytes)
+		var tag := "%s/%s" % [str(stl_case["chassis_id"]), str(stl_case["mechanism_id"])]
+		t.assert_true(bool(chk.get("watertight", false)), "Wave 60: binary STL watertight for %s (%s)" % [tag, str(chk)])
+		t.assert_eq(int(chk.get("boundary_edges", -1)), 0, "Wave 60: 0 boundary edges for %s" % tag)
+		t.assert_eq(int(chk.get("non_manifold_edges", -1)), 0, "Wave 60: 0 non-manifold edges for %s" % tag)
+		t.assert_gt(float(chk.get("volume_mm3", 0.0)), 100000.0, "Wave 60: positive deck volume > 100k mm3 for %s" % tag)

@@ -171,6 +171,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     exportFirmwareParamsJson: function() { return this._call("exportFirmwareParamsJson", []); },
     exportDeckDrillSvg: function() { return this._call("exportDeckDrillSvg", []); },
     exportPico2WiringSvg: function() { return this._call("exportPico2WiringSvg", []); },
+    exportDeckStlBase64: function() { return this._call("exportDeckStlBase64", []); },
+    exportMissionLogJsonl: function() { return this._call("exportMissionLogJsonl", []); },
     startBatchSweep: function(seeds, noiseProfile, label) { return this._call("startBatchSweep", [seeds === undefined ? null : seeds, noiseProfile === undefined ? "" : String(noiseProfile), label === undefined ? "" : String(label)]); },
     cancelBatchSweep: function() { return this._call("cancelBatchSweep", []); },
     getBatchSweepState: function() { return this._call("getBatchSweepState", []); },
@@ -1676,6 +1678,20 @@ func export_deck_drill_svg() -> String:
 
 func export_pico2_wiring_svg() -> String:
 	return HardwareBridge.format_pico2_wiring_svg(_robot_cfg)
+
+
+func export_deck_stl_bytes() -> PackedByteArray:
+	return HardwareBridge.build_deck_stl_bytes(_robot_cfg)
+
+
+func export_deck_stl_base64() -> String:
+	return HardwareBridge.build_deck_stl_base64(_robot_cfg)
+
+
+func export_mission_log_jsonl() -> String:
+	if _mission == null:
+		return ""
+	return _mission.export_mission_log_jsonl()
 
 
 func _capture_replay_live_snapshot() -> void:
@@ -3637,6 +3653,10 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_deck_drill_svg()
 		"exportPico2WiringSvg":
 			result = export_pico2_wiring_svg()
+		"exportDeckStlBase64":
+			result = export_deck_stl_base64()
+		"exportMissionLogJsonl":
+			result = export_mission_log_jsonl()
 		"startBatchSweep":
 			result = start_batch_sweep(
 				args[0] if args.size() > 0 else null,

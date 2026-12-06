@@ -1903,6 +1903,11 @@ func _build_assembly_tab(parent: Control) -> void:
 	exp_wire_btn.pressed.connect(_on_export_pico2_wiring_svg_pressed)
 	asm_exp_row.add_child(exp_wire_btn)
 
+	var exp_stl_btn := _make_chip_button("Export Deck STL (3D)", "ExportDeckStlBtn", COL_EMERALD, false)
+	exp_stl_btn.tooltip_text = "Download watertight closed 2-manifold binary STL of the active parametric deck directly from the browser (synthetic/unmeasured — verify with calipers before printing)"
+	exp_stl_btn.pressed.connect(_on_export_deck_stl_pressed)
+	asm_exp_row.add_child(exp_stl_btn)
+
 	var imp_cal_open_btn := _make_chip_button("Import Caliper / Bench JSON", "OpenBenchImportBtn", COL_AMBER, false)
 	imp_cal_open_btn.tooltip_text = "Open Save & RL tab with a caliper-bench/1 template (also accepts tools/bench/fit_motor.py motor-calibration/v1)"
 	imp_cal_open_btn.pressed.connect(func() -> void:
@@ -2253,6 +2258,11 @@ func _build_save_rl_tab(parent: Control) -> void:
 	imp_rep_btn.tooltip_text = "Load an arena-sim/replay/1 JSON trace from the editor and open Replay Scrubber"
 	imp_rep_btn.pressed.connect(_on_import_replay_json_pressed)
 	btn_row.add_child(imp_rep_btn)
+
+	var exp_mlog_btn := _make_chip_button("Export Mission Log (.jsonl)", "ExportMissionLogBtn", COL_EMERALD, false)
+	exp_mlog_btn.tooltip_text = "Download canonical schemas/mission-log-v1.json JSONL compatible with software/stockcar/replay.py & tools/replay-log.py"
+	exp_mlog_btn.pressed.connect(_on_export_mission_log_pressed)
+	btn_row.add_child(exp_mlog_btn)
 
 	_lbl_custom_policy_meta = _make_label("Custom RL: none loaded", COL_MUTED, 11)
 	_lbl_custom_policy_meta.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -4277,18 +4287,61 @@ func _on_export_soft_contact_json_pressed() -> void:
 	show_toast("Exported MuJoCo soft-contact bench JSON (%d bytes)." % json_str.length(), false)
 
 
+func _on_export_deck_stl_pressed() -> void:
+	if _main == null or not _main.has_method("export_deck_stl_bytes"):
+		return
+	var stl_bytes: PackedByteArray = _main.call("export_deck_stl_bytes")
+	if stl_bytes.size() < 84:
+		show_toast("Failed to build deck binary STL.", true)
+		return
+	var rc: Dictionary = _last_diag.get("robot_config", {})
+	var ch_id := str(rc.get("chassis_id", "deck")).strip_edges()
+	var fname := "%s_deck.stl" % (ch_id if not ch_id.is_empty() else "arena_sim")
+	_trigger_binary_download(fname, stl_bytes, "model/stl")
+	var tri_n := (stl_bytes.size() - 84) / 50
+	show_toast("Exported watertight %s (%d tris, %d B) — synthetic/unmeasured template." % [fname, tri_n, stl_bytes.size()], false)
+
+
+func _on_export_mission_log_pressed() -> void:
+	if _main == null or not _main.has_method("export_mission_log_jsonl"):
+		return
+	var jsonl := str(_main.call("export_mission_log_jsonl"))
+	if _json_text_edit != null:
+		_json_text_edit.text = jsonl
+	_trigger_download_or_clipboard("arena-sim-mission-log-v1.jsonl", jsonl)
+	var line_cnt := maxi(0, jsonl.split("\n", false).size() - 1)
+	show_toast("Exported schemas/mission-log-v1.json JSONL (%d records — compatible with tools/replay-log.py)." % line_cnt, false)
+
+
+func _infer_mime_type(filename: String) -> String:
+	var low := filename.to_lower()
+	if low.ends_with(".svg"):
+		return "image/svg+xml;charset=utf-8"
+	if low.ends_with(".csv"):
+		return "text/csv;charset=utf-8"
+	if low.ends_with(".py"):
+		return "text/x-python;charset=utf-8"
+	if low.ends_with(".md"):
+		return "text/markdown;charset=utf-8"
+	if low.ends_with(".jsonl"):
+		return "application/x-ndjson;charset=utf-8"
+	return "application/json;charset=utf-8"
+
+
 func _trigger_download_or_clipboard(filename: String, content: String) -> void:
 	if OS.has_feature("web"):
 		var win := JavaScriptBridge.get_interface("window")
 		if win != null:
 			win._arenaSimDownloadPayload = content
 			win._arenaSimDownloadFilename = filename
+			win._arenaSimDownloadMime = _infer_mime_type(filename)
 			JavaScriptBridge.eval("""
 			(function() {
 			  try {
 			    var txt = String(window._arenaSimDownloadPayload || "");
 			    var name = String(window._arenaSimDownloadFilename || "arena-sim.json");
-			    var blob = new Blob([txt], {type: "application/json;charset=utf-8"});
+			    var mime = String(window._arenaSimDownloadMime || "application/json;charset=utf-8");
+			    var blob = new Blob([txt], {type: mime});
 			    var url = URL.createObjectURL(blob);
 			    var a = document.createElement("a");
 			    a.href = url;
@@ -4306,6 +4359,43 @@ func _trigger_download_or_clipboard(filename: String, content: String) -> void:
 		return
 	if DisplayServer.get_name() != "headless":
 		DisplayServer.clipboard_set(content)
+
+
+func _trigger_binary_download(filename: String, data: PackedByteArray, mime_type: String = "application/octet-stream") -> void:
+	var b64 := Marshalls.raw_to_base64(data)
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win != null:
+			win._arenaSimBinaryB64 = b64
+			win._arenaSimDownloadFilename = filename
+			win._arenaSimDownloadMime = mime_type
+			JavaScriptBridge.eval("""
+			(function() {
+			  try {
+			    var b64 = String(window._arenaSimBinaryB64 || "");
+			    var raw = atob(b64);
+			    var arr = new Uint8Array(raw.length);
+			    for (var i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+			    var name = String(window._arenaSimDownloadFilename || "arena-sim.bin");
+			    var mime = String(window._arenaSimDownloadMime || "application/octet-stream");
+			    var blob = new Blob([arr], {type: mime});
+			    var url = URL.createObjectURL(blob);
+			    var a = document.createElement("a");
+			    a.href = url;
+			    a.download = name;
+			    document.body.appendChild(a);
+			    a.click();
+			    setTimeout(function() {
+			      document.body.removeChild(a);
+			      URL.revokeObjectURL(url);
+			      window._arenaSimBinaryB64 = null;
+			    }, 250);
+			  } catch (e) {}
+			})();
+			""", true)
+		return
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.clipboard_set(b64)
 
 
 func _on_mobile_cycle_camera() -> void:

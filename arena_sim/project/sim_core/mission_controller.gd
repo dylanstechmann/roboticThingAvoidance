@@ -41,6 +41,8 @@ const TIPPED_TILT_DEG := 45.0
 const TIPPED_HOLD_S := 0.25
 const EXCHANGE_TILT_ABORT_DEG := 12.0
 const BLUE_BACKOFF_S := 0.6
+const MISSION_LOG_DT_S := 0.05
+const MISSION_LOG_MAX_RECORDS := 3600
 const FORK_POCKET_OFFSET_IN := 0.082 * RobotConfig.M_TO_IN
 const BLUE_STAGE_X_IN := 15.2
 const DRIVE_PHASES: Array[String] = ["ENTER", "LAP", "TO_PIT", "EXIT_PIT", "PARK"]
@@ -232,6 +234,19 @@ var _last_obs_vec: Array[float] = []
 var _last_v_cmd: float = 0.0
 var _last_w_cmd: float = 0.0
 
+# Wave 60: Canonical schemas/mission-log-v1.json capture buffer (20 Hz stride)
+var _mlog_header: Dictionary = {}
+var _mlog_records: Array[Dictionary] = []
+var _mlog_dt_accum: float = 0.0
+var _mlog_enc_frac: Vector2 = Vector2.ZERO
+var _mlog_enc_accum: Vector2i = Vector2i.ZERO
+var _mlog_gyro_sum: float = 0.0
+var _mlog_gyro_cnt: int = 0
+var _mlog_prev_white: Array[bool] = []
+var _mlog_has_prev_white: bool = false
+var _mlog_last_wall_tof: Array = [null, null, null, null]
+var _mlog_pending_obs: Dictionary = {}
+
 var _stall_anchor_pos: Vector2 = Vector2.ZERO
 var _stall_anchor_heading: float = 0.0
 var _stall_anchor_t: float = 0.0
@@ -358,6 +373,17 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_last_v_cmd = 0.0
 	_last_w_cmd = 0.0
 
+	_mlog_records.clear()
+	_mlog_dt_accum = 0.0
+	_mlog_enc_frac = Vector2.ZERO
+	_mlog_enc_accum = Vector2i.ZERO
+	_mlog_gyro_sum = 0.0
+	_mlog_gyro_cnt = 0
+	_mlog_prev_white = []
+	_mlog_has_prev_white = false
+	_mlog_last_wall_tof = [null, null, null, null]
+	_mlog_pending_obs.clear()
+
 	_phase = "WAIT_START"
 	_t = 0.0
 	_t0 = -1.0
@@ -444,6 +470,16 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_cw_merge_y = 31.5
 
 	_build_routes()
+	_mlog_header = {
+		"v": 1,
+		"log": "mission",
+		"start_pose": [snappedf(_sim_pose_in.x, 0.0001), snappedf(_sim_pose_in.y, 0.0001), snappedf(_sim_pose_in.z, 0.00001)],
+		"dt_s": MISSION_LOG_DT_S,
+		"preset": preset_id,
+		"lap_length_m": snappedf(maxf(0.1, _lap_length_in * RobotConfig.IN_TO_M), 0.0001),
+		"stop_at_s": AUTO_STOP_S,
+		"sensing": "full",
+	}
 
 
 func load_custom_policy_json(json_text: String) -> Dictionary:
@@ -670,6 +706,8 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		else:
 			_tipped_t = 0.0
 
+	var prev_phase_step := _phase
+	var prev_laps_step := _laps
 	var plush_obstacles := _layout.get_plush_obstacles() if _layout != null else []
 	if using_external_pose and state.has("plush_obstacles_live") and (state["plush_obstacles_live"] is Array):
 		plush_obstacles = state["plush_obstacles_live"]
@@ -766,6 +804,7 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		"v_in_s": cur_v_in_s,
 		"w_rad_s": cur_w_rad_s,
 	})
+	_record_mission_log_tick(step_dt, prev_phase_step, prev_laps_step, cur_pose, cam_read, state)
 	var ekf_errs := _ekf.get_errors(cur_pose, false)
 	var planned_pts := PackedVector2Array()
 	if not _route_name.is_empty() and _routes.has(_route_name):
@@ -886,6 +925,13 @@ func _run_ekf_step(
 		var g_std := float(_hw_noise.get("gyro_noise_rad_s", 0.0))
 		gyro_val += g_bias + (_sensor_rng.randfn(0.0, g_std) if g_std > 0.0 else 0.0)
 	_ekf.predict(enc_delta, gyro_val, dt)
+	_mlog_enc_frac += enc_delta
+	var dl_i := int(floor(_mlog_enc_frac.x))
+	var dr_i := int(floor(_mlog_enc_frac.y))
+	_mlog_enc_frac -= Vector2(float(dl_i), float(dr_i))
+	_mlog_enc_accum += Vector2i(dl_i, dr_i)
+	_mlog_gyro_sum += gyro_val
+	_mlog_gyro_cnt += 1
 	if state.has("plush_obstacles_live") and (bool(state.get("wall_contact", false)) or bool(state.get("vehicle_contact", false))):
 		_ekf.inflate_contact_uncertainty(dt)
 	if enc_delta == Vector2.ZERO:
@@ -3756,11 +3802,13 @@ func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obs
 	var all_polys: Array[PackedVector2Array] = []
 	all_polys.append_array(barriers_polys)
 	all_polys.append_array(obs_polys)
+	var wall_tof_sample: Array = []
 	for wr in SensorSuite.EKF_WALL_RAYS:
 		var local_orig := Vector2(float(wr["forward_in"]), float(wr["lateral_in"]))
 		var ang_local := float(wr["angle_rad"])
 		var world_orig := SensorSuite.to_world(pose_in, local_orig)
 		var d := SensorSuite.ray_cast_polygons(world_orig, pose_in.z + ang_local, all_polys, SensorSuite.MAX_RANGE_IN)
+		wall_tof_sample.append(snappedf(d, 0.001) if d >= 0.0 else null)
 		if d >= 0.0:
 			if filter_sensed_occlusion and not sensed_polys.is_empty():
 				var ro_ww := SensorSuite.to_world(ekf_pose_cur, local_orig)
@@ -3770,6 +3818,122 @@ func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obs
 				if d_sensed_w >= 0.0 and d_wall_w >= 0.0 and d_sensed_w < d_wall_w - 1.5 and d_sensed_w <= d + 2.5:
 					continue
 			_ekf.update_range_wall(local_orig, ang_local, d, _world.barriers_in)
+	_mlog_last_wall_tof = wall_tof_sample
+
+
+func _record_mission_log_tick(
+	step_dt: float,
+	prev_phase: String,
+	prev_laps: int,
+	cur_pose: Vector3,
+	cam_read: Dictionary,
+	state: Dictionary
+) -> void:
+	if step_dt <= 0.0 or _mlog_records.size() >= MISSION_LOG_MAX_RECORDS:
+		return
+	# Latch supervisor transition observations across sub-ticks so 20 Hz stride preserves every transition
+	if prev_phase == "ENTER" and _phase == "LAP":
+		_mlog_pending_obs["checker_crossing"] = true
+	elif prev_phase == "EXIT_PIT" and _phase == "LAP":
+		_mlog_pending_obs["checker_crossing"] = true
+	elif _laps > prev_laps:
+		_mlog_pending_obs["checker_crossing"] = true
+	if prev_phase == "TO_PIT" and _phase == "EXCHANGE":
+		_mlog_pending_obs["at_pit_box"] = true
+	if prev_phase == "EXCHANGE" and _phase == "EXIT_PIT":
+		if _exchange_result == "done":
+			_mlog_pending_obs["exchange_done"] = true
+		else:
+			_mlog_pending_obs["exchange_failed"] = true
+	if prev_phase == "PARK" and _phase == "DONE":
+		_mlog_pending_obs["in_assigned_box"] = true
+	if bool(state.get("estop", false)):
+		_mlog_pending_obs["estop"] = true
+
+	_mlog_dt_accum += step_dt
+	var phase_changed := (_phase != prev_phase)
+	if _mlog_dt_accum < MISSION_LOG_DT_S - 1e-5 and not phase_changed and not _mlog_records.is_empty():
+		return
+
+	var white_bits: Array = []
+	if _last_white_bits.size() == 8:
+		for wb in _last_white_bits:
+			white_bits.append(bool(wb))
+	else:
+		var outer: PackedVector2Array = _band_rings.get("outer", PackedVector2Array())
+		var inner: PackedVector2Array = _band_rings.get("inner", PackedVector2Array())
+		if not outer.is_empty() and not inner.is_empty():
+			for wb in SensorSuite.reflectance_read(cur_pose, outer, inner):
+				white_bits.append(bool(wb))
+		else:
+			for _k in range(8):
+				white_bits.append(false)
+
+	var changes: Array = []
+	if _mlog_has_prev_white and _mlog_prev_white.size() == white_bits.size():
+		for k in range(white_bits.size()):
+			if bool(white_bits[k]) != _mlog_prev_white[k]:
+				changes.append(k)
+	_mlog_prev_white.clear()
+	for wb in white_bits:
+		_mlog_prev_white.append(bool(wb))
+	_mlog_has_prev_white = true
+
+	var gyro_avg := (_mlog_gyro_sum / float(_mlog_gyro_cnt)) if _mlog_gyro_cnt > 0 else _sim_w_rad_s
+	var obs_out := _mlog_pending_obs.duplicate(true)
+	obs_out["odometry_m"] = snappedf(_odometry_m, 0.0001)
+	if cam_read.has("flag_up"):
+		obs_out["flag_up"] = bool(cam_read["flag_up"])
+	if bool(cam_read.get("tag_visible", false)):
+		obs_out["tag_id"] = int(cam_read.get("tag_id", 0))
+
+	var tof_out: Array = []
+	for ti in range(4):
+		tof_out.append(_mlog_last_wall_tof[ti] if ti < _mlog_last_wall_tof.size() else null)
+
+	var ekf_p := _ekf.get_pose_in()
+	_mlog_records.append({
+		"v": 1,
+		"seq": _mlog_records.size(),
+		"t_s": snappedf(_t, 0.0001),
+		"enc": [_mlog_enc_accum.x, _mlog_enc_accum.y],
+		"gyro": snappedf(gyro_avg, 0.0001),
+		"white": white_bits,
+		"changes": changes,
+		"tof": tof_out,
+		"obs": obs_out,
+		"state": _phase,
+		"pose": [snappedf(ekf_p.x, 0.0001), snappedf(ekf_p.y, 0.0001), snappedf(ekf_p.z, 0.00001)],
+	})
+	_mlog_dt_accum = 0.0
+	_mlog_enc_accum = Vector2i.ZERO
+	_mlog_gyro_sum = 0.0
+	_mlog_gyro_cnt = 0
+	_mlog_pending_obs.clear()
+
+
+func get_mission_log_count() -> int:
+	return _mlog_records.size()
+
+
+func export_mission_log_jsonl() -> String:
+	var hdr := _mlog_header.duplicate(true)
+	if hdr.is_empty():
+		hdr = {
+			"v": 1,
+			"log": "mission",
+			"start_pose": [snappedf(_sim_pose_in.x, 0.0001), snappedf(_sim_pose_in.y, 0.0001), snappedf(_sim_pose_in.z, 0.00001)],
+			"dt_s": MISSION_LOG_DT_S,
+			"preset": preset_id,
+			"lap_length_m": snappedf(maxf(0.1, _lap_length_in * RobotConfig.IN_TO_M), 0.0001),
+			"stop_at_s": AUTO_STOP_S,
+			"sensing": "full",
+		}
+	var lines: PackedStringArray = PackedStringArray()
+	lines.append(JSON.stringify(hdr))
+	for rec in _mlog_records:
+		lines.append(JSON.stringify(rec))
+	return "\n".join(lines) + "\n"
 
 
 static func _is_finite_number(val: Variant) -> bool:

@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""End-to-end parity tests for Wave 60 exports:
+  1. Arena Sim canonical schemas/mission-log-v1.json JSONL export validated against
+     software/stockcar/replay.validate() AND replayed via tools/replay-log.py
+     (--sensing full and --sensing ranges_only) — read-only interop with software/ & tools/.
+  2. Pure-GDScript browser-native binary STL deck export cross-checked in Python
+     for closed 2-manifold topology, positive volume, and honest unmeasured header.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+PROJECT_DIR = REPO_ROOT / "arena_sim" / "project"
+INSTALL_GODOT = REPO_ROOT / "arena_sim" / "tools" / "install_godot.sh"
+REPLAY_LOG_TOOL = REPO_ROOT / "tools" / "replay-log.py"
+SCHEMA_PATH = REPO_ROOT / "schemas" / "mission-log-v1.json"
+
+sys.path.insert(0, str(REPO_ROOT / "software"))
+sys.path.insert(0, str(REPO_ROOT / "arena_sim" / "tools"))
+
+from stockcar import replay  # noqa: E402
+import export_compact_deck  # noqa: E402
+
+
+def _resolve_godot_bin() -> str:
+    out = subprocess.check_output(["bash", str(INSTALL_GODOT), "--print-bin"], text=True).strip()
+    if not out or not pathlib.Path(out).is_file():
+        raise RuntimeError(f"Godot binary unavailable from {INSTALL_GODOT}: {out!r}")
+    return out
+
+
+def _parse_binary_stl_triangles(raw: bytes) -> list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]]:
+    if len(raw) < 84:
+        raise AssertionError(f"STL too short: {len(raw)} bytes")
+    tri_count = struct.unpack_from("<I", raw, 80)[0]
+    expected = 84 + 50 * tri_count
+    if len(raw) != expected:
+        raise AssertionError(f"STL byte length {len(raw)} != expected {expected} ({tri_count} tris)")
+    tris = []
+    off = 84
+    for _ in range(tri_count):
+        vals = struct.unpack_from("<12fH", raw, off)
+        v0 = (vals[3], vals[4], vals[5])
+        v1 = (vals[6], vals[7], vals[8])
+        v2 = (vals[9], vals[10], vals[11])
+        tris.append((v0, v1, v2))
+        off += 50
+    return tris
+
+
+class MissionLogAndBrowserStlParityTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.TemporaryDirectory(prefix="arena_sim_w60_parity_")
+        cls.tmp_dir = pathlib.Path(cls._tmp.name)
+        cls.log_path = cls.tmp_dir / "mission_log_v1.jsonl"
+        cls.stl_round_path = cls.tmp_dir / "round_8_5in_deck.stl"
+        cls.stl_square_path = cls.tmp_dir / "square_10in_deck.stl"
+
+        dump_script = cls.tmp_dir / "dump_w60.gd"
+        dump_script.write_text(
+            f"""extends SceneTree
+func _init() -> void:
+\tvar cat := ArenaCatalog.load_default()
+\tvar w := RulesetWorld.build(cat, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush")
+\tvar cfg := RobotConfig.default_config(cat)
+\tcfg.apply_patch({{"chassis_id": "round_8_5in", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0}})
+\tvar lay := ArenaLayoutModel.from_world(w)
+\tvar mc := MissionController.new()
+\tmc.reset(w, cfg, lay, {{"controller_mode": "classical", "contact_aware_lanes": true, "pit_align_entry": true, "catalog": cat}})
+\tvar dt := 0.05
+\tfor i in range(600):
+\t\tvar t_s := float(i + 1) * dt
+\t\tvar out := mc.step({{"sim_time_s": t_s, "flag_up": t_s >= 0.65}}, dt)
+\t\tif str(out.get("phase", "")) in ["DONE", "STOPPED"]:
+\t\t\tbreak
+\tvar f_log := FileAccess.open("{cls.log_path.as_posix()}", FileAccess.WRITE)
+\tf_log.store_string(mc.export_mission_log_jsonl())
+\tf_log.close()
+
+\tvar stl_r := HardwareBridge.build_deck_stl_bytes(cfg)
+\tvar f_r := FileAccess.open("{cls.stl_round_path.as_posix()}", FileAccess.WRITE)
+\tf_r.store_buffer(stl_r)
+\tf_r.close()
+
+\tvar cfg_sq := RobotConfig.default_config(cat)
+\tcfg_sq.apply_patch({{"chassis_id": "square_10in", "mechanism_id": "fork_and_54mm_gate", "track_mm": 202.0}})
+\tvar stl_s := HardwareBridge.build_deck_stl_bytes(cfg_sq)
+\tvar f_s := FileAccess.open("{cls.stl_square_path.as_posix()}", FileAccess.WRITE)
+\tf_s.store_buffer(stl_s)
+\tf_s.close()
+\tquit(0)
+""",
+            encoding="utf-8",
+        )
+        godot_bin = _resolve_godot_bin()
+        proc = subprocess.run(
+            [godot_bin, "--headless", "--path", str(PROJECT_DIR), "--script", str(dump_script)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"Godot W60 dump failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp.cleanup()
+
+    def test_mission_log_v1_validates_against_stockcar_replay_and_schema(self) -> None:
+        text = self.log_path.read_text(encoding="utf-8")
+        header, records = replay.loads(text)
+        problems = replay.validate(header, records)
+        self.assertEqual(problems, [], f"stockcar.replay.validate reported problems: {problems[:10]}")
+        self.assertGreater(len(records), 100, "Expected >100 logged 20 Hz ticks")
+
+        schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+        req_hdr = set(schema["$defs"]["header"]["required"])
+        req_rec = set(schema["$defs"]["record"]["required"])
+        self.assertEqual(set(header.keys()), req_hdr)
+        for r in records[:25]:
+            self.assertEqual(set(r.keys()), req_rec)
+            self.assertEqual(len(r["white"]), 8)
+            self.assertEqual(len(r["tof"]), 4)
+            self.assertTrue(all(isinstance(x, int) and not isinstance(x, bool) for x in r["enc"]))
+
+    def test_tools_replay_log_cli_reruns_exported_jsonl_cleanly(self) -> None:
+        for mode in ("full", "ranges_only"):
+            proc = subprocess.run(
+                [sys.executable, "-I", str(REPLAY_LOG_TOOL), str(self.log_path), "--sensing", mode],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, f"tools/replay-log.py --sensing {mode} failed:\n{proc.stdout}\n{proc.stderr}")
+            self.assertIn("final estimate:", proc.stdout)
+            self.assertIn("updates:", proc.stdout)
+
+    def test_browser_native_gdscript_binary_stls_are_watertight_2_manifold(self) -> None:
+        for label, path in (("round_8_5in", self.stl_round_path), ("square_10in", self.stl_square_path)):
+            raw = path.read_bytes()
+            hdr = raw[:80].decode("ascii", errors="ignore")
+            self.assertIn("SYNTHETIC/UNMEASURED", hdr, f"{label} STL header must state synthetic/unmeasured provenance")
+            tris = _parse_binary_stl_triangles(raw)
+            self.assertGreater(len(tris), 500, f"{label} STL should have >500 triangles")
+            check = export_compact_deck.verify_manifold_stl_mesh(tris)
+            self.assertTrue(check["watertight_manifold"], f"{label} browser STL failed manifold check: {check}")
+            self.assertEqual(check["unpaired_half_edges"], 0, f"{label} STL has boundary edges: {check}")
+            self.assertEqual(check["non_manifold_half_edges"], 0, f"{label} STL has non-manifold edges: {check}")
+            self.assertGreater(check["volume_mm3"], 100000.0, f"{label} STL volume too small: {check}")
+            # Round-trip base64 sanity check
+            b64 = base64.b64encode(raw).decode("ascii")
+            self.assertEqual(base64.b64decode(b64), raw)
+
+
+if __name__ == "__main__":
+    unittest.main()

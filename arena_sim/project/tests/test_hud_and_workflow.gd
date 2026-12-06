@@ -972,6 +972,38 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_contains(duel_md, "rl_single_plush_policy", "Wave 59: duel Markdown names controller B")
 	hud.refresh_from_diagnostics(main.get_diagnostics())
 
+	# Wave 60: Browser-native binary STL download & canonical schemas/mission-log-v1.json JSONL export
+	var exp_stl_btn := hud.find_child("ExportDeckStlBtn", true, false) as Button
+	var exp_mlog_btn := hud.find_child("ExportMissionLogBtn", true, false) as Button
+	t.assert_not_null(exp_stl_btn, "Wave 60: ExportDeckStlBtn present in Assembly & BOM drawer")
+	t.assert_not_null(exp_mlog_btn, "Wave 60: ExportMissionLogBtn present in Save & RL drawer")
+	var stl_b64 := str(main.invoke_bridge_method("exportDeckStlBase64", []))
+	t.assert_gt(stl_b64.length(), 1000, "Wave 60: exportDeckStlBase64 returns non-empty binary STL payload")
+	var stl_raw := Marshalls.base64_to_raw(stl_b64)
+	var stl_chk := HardwareBridge.verify_stl_watertight(stl_raw)
+	t.assert_true(bool(stl_chk.get("watertight", false)), "Wave 60: bridge exportDeckStlBase64 decodes to watertight binary STL")
+
+	main.set_controller("classical")
+	main.invoke_bridge_method("stepTicks", [36])
+	var mlog_jsonl := str(main.invoke_bridge_method("exportMissionLogJsonl", []))
+	var mlog_lines := mlog_jsonl.split("\n", false)
+	t.assert_gt(mlog_lines.size(), 2, "Wave 60: exportMissionLogJsonl returns header + records")
+	var hdr_parsed: Variant = JSON.parse_string(mlog_lines[0])
+	t.assert_true(hdr_parsed is Dictionary, "Wave 60: mission-log-v1 header parses as JSON object")
+	if hdr_parsed is Dictionary:
+		var hd := hdr_parsed as Dictionary
+		t.assert_eq(int(hd.get("v", 0)), 1, "Wave 60: mission-log header v == 1")
+		t.assert_eq(str(hd.get("log", "")), "mission", "Wave 60: mission-log header log == 'mission'")
+		t.assert_eq(str(hd.get("sensing", "")), "full", "Wave 60: mission-log header sensing == 'full'")
+	var rec_parsed: Variant = JSON.parse_string(mlog_lines[1])
+	t.assert_true(rec_parsed is Dictionary, "Wave 60: mission-log-v1 record parses as JSON object")
+	if rec_parsed is Dictionary:
+		var rd := rec_parsed as Dictionary
+		t.assert_eq(int(rd.get("seq", -1)), 0, "Wave 60: first mission-log record has seq == 0")
+		t.assert_eq((rd.get("white", []) as Array).size(), 8, "Wave 60: mission-log record has 8 reflectance bits")
+		t.assert_eq((rd.get("tof", []) as Array).size(), 4, "Wave 60: mission-log record has 4 wall ToF slots")
+		t.assert_eq((rd.get("enc", []) as Array).size(), 2, "Wave 60: mission-log record has 2 encoder count deltas")
+
 	main.reset_build_layout()
 	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})
