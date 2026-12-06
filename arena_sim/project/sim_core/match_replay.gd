@@ -40,7 +40,8 @@ func record_sample(
 	blue_xf: Transform3D,
 	plush_xfs: Array[Transform3D],
 	wall_contact: bool,
-	vehicle_contact: bool
+	vehicle_contact: bool,
+	ekf_pose_in: Variant = null
 ) -> bool:
 	var rising_wall := wall_contact and not _prev_wall_contact
 	var rising_veh := vehicle_contact and not _prev_vehicle_contact
@@ -72,9 +73,11 @@ func record_sample(
 
 	var fidx := _frames.size()
 	_last_sample_time_s = sim_time_s
+	var eff_ekf: Vector3 = (ekf_pose_in as Vector3) if (ekf_pose_in is Vector3) else pose_in
 	_frames.append({
 		"time_s": sim_time_s,
 		"pose_in": pose_in,
+		"ekf_pose_in": eff_ekf,
 		"wheel_angles": wheel_angles,
 		"lift_m": lift_m,
 		"gate_open": gate_open,
@@ -117,6 +120,28 @@ func get_frame(idx: int) -> Dictionary:
 	if _frames.is_empty():
 		return {}
 	return _frames[clampi(idx, 0, _frames.size() - 1)]
+
+
+func get_trails_up_to(idx: int, min_spacing_in: float = 1.0) -> Dictionary:
+	var gt := PackedVector2Array()
+	var ekf := PackedVector2Array()
+	if _frames.is_empty():
+		return {"ground_truth": gt, "ekf": ekf}
+	var last_i := clampi(idx, 0, _frames.size() - 1)
+	var sp := maxf(0.1, min_spacing_in)
+	for i in range(last_i + 1):
+		var fr: Dictionary = _frames[i]
+		var p3: Vector3 = fr.get("pose_in", Vector3.ZERO) as Vector3
+		var p2 := Vector2(p3.x, p3.y)
+		if is_finite(p2.x) and is_finite(p2.y):
+			if gt.is_empty() or gt[gt.size() - 1].distance_to(p2) >= sp or i == last_i:
+				gt.append(p2)
+		var e3: Vector3 = fr.get("ekf_pose_in", p3) as Vector3
+		var e2 := Vector2(e3.x, e3.y)
+		if is_finite(e2.x) and is_finite(e2.y):
+			if ekf.is_empty() or ekf[ekf.size() - 1].distance_to(e2) >= sp or i == last_i:
+				ekf.append(e2)
+	return {"ground_truth": gt, "ekf": ekf}
 
 
 func get_duration_s() -> float:
@@ -277,6 +302,7 @@ func export_replay_dict(meta: Dictionary = {}) -> Dictionary:
 	var out_frames: Array[Dictionary] = []
 	for fr in _frames:
 		var p: Vector3 = fr.get("pose_in", Vector3.ZERO) as Vector3
+		var ep: Vector3 = fr.get("ekf_pose_in", p) as Vector3
 		var wa: Vector2 = fr.get("wheel_angles", Vector2.ZERO) as Vector2
 		var px_arr: Array = []
 		for pxf in (fr.get("plush_xfs", []) as Array):
@@ -285,6 +311,7 @@ func export_replay_dict(meta: Dictionary = {}) -> Dictionary:
 		out_frames.append({
 			"time_s": snappedf(float(fr.get("time_s", 0.0)), 0.001),
 			"pose_in": [snappedf(p.x, 0.001), snappedf(p.y, 0.001), snappedf(p.z, 0.0001)],
+			"ekf_pose_in": [snappedf(ep.x, 0.001), snappedf(ep.y, 0.001), snappedf(ep.z, 0.0001)],
 			"wheel_angles": [snappedf(wa.x, 0.001), snappedf(wa.y, 0.001)],
 			"lift_m": snappedf(float(fr.get("lift_m", 0.0)), 0.0001),
 			"gate_open": snappedf(float(fr.get("gate_open", 0.0)), 0.001),
@@ -335,6 +362,13 @@ func import_replay_dict(data: Dictionary) -> Dictionary:
 		var pose := Vector3(float(pa[0]), float(pa[1]), float(pa[2]))
 		if not (is_finite(pose.x) and is_finite(pose.y) and is_finite(pose.z)):
 			return {"ok": false, "error": "Non-finite pose_in at frame %d" % idx}
+		var ekf_pose := pose
+		var ep_raw: Variant = fd.get("ekf_pose_in", null)
+		if ep_raw is Array and (ep_raw as Array).size() >= 3:
+			var epa: Array = ep_raw as Array
+			var cand_e := Vector3(float(epa[0]), float(epa[1]), float(epa[2]))
+			if is_finite(cand_e.x) and is_finite(cand_e.y) and is_finite(cand_e.z):
+				ekf_pose = cand_e
 		var wa_raw: Variant = fd.get("wheel_angles", [0.0, 0.0])
 		var wa := Vector2(float(wa_raw[0]), float(wa_raw[1])) if (wa_raw is Array and (wa_raw as Array).size() >= 2) else Vector2.ZERO
 		var pxfs: Array[Transform3D] = []
@@ -350,6 +384,7 @@ func import_replay_dict(data: Dictionary) -> Dictionary:
 		parsed_frames.append({
 			"time_s": t_s,
 			"pose_in": pose,
+			"ekf_pose_in": ekf_pose,
 			"wheel_angles": wa,
 			"lift_m": float(fd.get("lift_m", 0.0)),
 			"gate_open": float(fd.get("gate_open", 0.0)),
@@ -547,6 +582,7 @@ func import_mission_log_jsonl(
 		parsed_frames.append({
 			"time_s": t_s,
 			"pose_in": last_pose,
+			"ekf_pose_in": last_pose,
 			"wheel_angles": wheel_ang,
 			"lift_m": 0.045 if (phase in ["LAP", "EXIT_PIT", "PARK", "DONE"]) else 0.0,
 			"gate_open": 1.0 if phase == "EXCHANGE" else 0.0,

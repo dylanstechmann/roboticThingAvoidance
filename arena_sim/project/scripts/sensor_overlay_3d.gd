@@ -20,7 +20,16 @@ const COLOR_CAM_TAG_LOCK := Color(0.32, 1.0, 0.45, 0.98)
 const COLOR_CAM_FLAG_UP := Color(0.98, 0.88, 0.20, 0.98)
 const COLOR_CAM_FLAG_DOWN := Color(0.95, 0.58, 0.22, 0.85)
 const COLOR_PATH_LINE := Color(0.24, 0.72, 1.0, 0.95)
+const COLOR_PATH_STRAIGHT := Color(0.18, 0.80, 1.0, 0.94)
+const COLOR_PATH_CURVE := Color(0.98, 0.76, 0.14, 0.96)
+const COLOR_PATH_HAIRPIN := Color(1.0, 0.36, 0.22, 0.98)
+const PATH_CHEVRON_SPACING_IN := 10.0
+const PATH_CHEVRON_BACK_IN := 1.35
+const PATH_CHEVRON_HALF_W_IN := 0.85
 const COLOR_DRIVEN_TRAIL := Color(0.20, 0.96, 0.70, 0.92)
+const COLOR_EKF_TRAIL := Color(0.68, 0.48, 1.0, 0.88)
+const EKF_DASH_LEN_IN := 0.85
+const EKF_GAP_LEN_IN := 0.45
 const COLOR_SENSED_MAP := Color(0.86, 0.34, 1.0, 0.94)
 const COLOR_CONTACT_WALL := Color(1.0, 0.74, 0.16, 0.98)
 const COLOR_CONTACT_VEHICLE := Color(1.0, 0.28, 0.28, 0.98)
@@ -57,11 +66,14 @@ var _meshes: Dictionary = {}
 var _collider_roots: Array[Node] = []
 var _layout_ref: ArenaLayoutModel = null
 var _trail_points: PackedVector2Array = PackedVector2Array()
+var _ekf_trail_points: PackedVector2Array = PackedVector2Array()
 var _contact_pins: Array[Dictionary] = []
 var _contact_pulses: Array[Dictionary] = []
 var _batch_heatmap_points: Array[Dictionary] = []
 var _prev_wall_contact: bool = false
 var _prev_veh_contact: bool = false
+var _last_path_chevron_count: int = 0
+var _last_path_max_curvature: float = 0.0
 
 
 func _init() -> void:
@@ -143,6 +155,7 @@ func set_layout_model(layout: ArenaLayoutModel) -> void:
 
 func clear_driven_trail() -> void:
 	_trail_points.clear()
+	_ekf_trail_points.clear()
 	_contact_pins.clear()
 	_contact_pulses.clear()
 	_prev_wall_contact = false
@@ -186,7 +199,40 @@ func get_heatmap_source_count() -> int:
 	return _contact_pins.size() + _batch_heatmap_points.size()
 
 
-func record_trail_sample(pose_in: Vector3, wall_contact: bool, vehicle_contact: bool, phase: String = "") -> void:
+func record_ekf_trail_sample(ekf_pose_in: Vector3) -> void:
+	var pt := Vector2(ekf_pose_in.x, ekf_pose_in.y)
+	if not is_finite(pt.x) or not is_finite(pt.y):
+		return
+	if _ekf_trail_points.is_empty():
+		_ekf_trail_points.append(pt)
+	elif _ekf_trail_points[_ekf_trail_points.size() - 1].distance_to(pt) >= 1.0:
+		if _ekf_trail_points.size() >= MAX_TRAIL_POINTS:
+			_ekf_trail_points.remove_at(0)
+		_ekf_trail_points.append(pt)
+
+
+func set_trail_points(pts: PackedVector2Array, ekf_pts: PackedVector2Array = PackedVector2Array()) -> void:
+	_trail_points.clear()
+	var start_gt := maxi(0, pts.size() - MAX_TRAIL_POINTS)
+	for i in range(start_gt, pts.size()):
+		var p := pts[i]
+		if is_finite(p.x) and is_finite(p.y):
+			_trail_points.append(p)
+	_ekf_trail_points.clear()
+	var start_ekf := maxi(0, ekf_pts.size() - MAX_TRAIL_POINTS)
+	for i in range(start_ekf, ekf_pts.size()):
+		var ep := ekf_pts[i]
+		if is_finite(ep.x) and is_finite(ep.y):
+			_ekf_trail_points.append(ep)
+
+
+func record_trail_sample(
+	pose_in: Vector3,
+	wall_contact: bool,
+	vehicle_contact: bool,
+	phase: String = "",
+	ekf_pose_in: Variant = null
+) -> void:
 	var pt := Vector2(pose_in.x, pose_in.y)
 	if not is_finite(pt.x) or not is_finite(pt.y):
 		return
@@ -196,6 +242,12 @@ func record_trail_sample(pose_in: Vector3, wall_contact: bool, vehicle_contact: 
 		if _trail_points.size() >= MAX_TRAIL_POINTS:
 			_trail_points.remove_at(0)
 		_trail_points.append(pt)
+
+	if ekf_pose_in is Vector3:
+		record_ekf_trail_sample(ekf_pose_in as Vector3)
+	elif ekf_pose_in is Vector2:
+		var ev2 := ekf_pose_in as Vector2
+		record_ekf_trail_sample(Vector3(ev2.x, ev2.y, 0.0))
 
 	var active_drive := phase in ["ENTER", "LAP", "TO_PIT", "EXIT_PIT"]
 	if active_drive:
@@ -224,6 +276,10 @@ func get_trail_point_count() -> int:
 	return _trail_points.size()
 
 
+func get_ekf_trail_point_count() -> int:
+	return _ekf_trail_points.size()
+
+
 func get_contact_pin_count() -> int:
 	return _contact_pins.size()
 
@@ -232,8 +288,87 @@ func get_trail_points() -> PackedVector2Array:
 	return _trail_points
 
 
+func get_ekf_trail_points() -> PackedVector2Array:
+	return _ekf_trail_points
+
+
+func get_planned_path_chevron_count() -> int:
+	return _last_path_chevron_count
+
+
+func get_last_path_max_curvature() -> float:
+	return _last_path_max_curvature
+
+
 func get_contact_pins() -> Array[Dictionary]:
 	return _contact_pins
+
+
+static func _sample_polyline_at_s(pts: PackedVector2Array, cum_s: PackedFloat32Array, target_s: float) -> Vector2:
+	var n := pts.size()
+	if n == 0:
+		return Vector2.ZERO
+	if n == 1 or target_s <= 0.0:
+		return pts[0]
+	var total := cum_s[n - 1]
+	if target_s >= total:
+		return pts[n - 1]
+	var lo := 0
+	var hi := n - 2
+	while lo < hi:
+		var mid := (lo + hi) >> 1
+		if cum_s[mid + 1] < target_s:
+			lo = mid + 1
+		else:
+			hi = mid
+	var seg_len := maxf(1e-6, cum_s[lo + 1] - cum_s[lo])
+	var t := clampf((target_s - cum_s[lo]) / seg_len, 0.0, 1.0)
+	return pts[lo].lerp(pts[lo + 1], t)
+
+
+static func compute_path_segment_curvatures(pts: PackedVector2Array) -> PackedFloat32Array:
+	var n := pts.size()
+	var out := PackedFloat32Array()
+	if n < 2:
+		return out
+	out.resize(n - 1)
+	var cum_s := PackedFloat32Array()
+	cum_s.resize(n)
+	cum_s[0] = 0.0
+	for i in range(1, n):
+		cum_s[i] = cum_s[i - 1] + pts[i - 1].distance_to(pts[i])
+	var total_s := cum_s[n - 1]
+	if total_s <= 1e-4:
+		for i in range(n - 1):
+			out[i] = 0.0
+		return out
+
+	var half_win := 3.5
+	var v_sev := PackedFloat32Array()
+	v_sev.resize(n)
+	for k in range(n):
+		var sk := cum_s[k]
+		var p_back := _sample_polyline_at_s(pts, cum_s, maxf(0.0, sk - half_win))
+		var p_mid := pts[k]
+		var p_fwd := _sample_polyline_at_s(pts, cum_s, minf(total_s, sk + half_win))
+		var v_in := p_mid - p_back
+		var v_out := p_fwd - p_mid
+		if v_in.length_squared() > 1e-6 and v_out.length_squared() > 1e-6:
+			var dtheta := absf(v_in.angle_to(v_out))
+			v_sev[k] = clampf((dtheta - 0.06) / 0.56, 0.0, 1.0)
+		else:
+			v_sev[k] = 0.0
+
+	for i in range(n - 1):
+		out[i] = 0.5 * (v_sev[i] + v_sev[i + 1])
+	return out
+
+
+static func curvature_to_color(severity: float) -> Color:
+	var s := clampf(severity, 0.0, 1.0)
+	if s <= 0.5:
+		return COLOR_PATH_STRAIGHT.lerp(COLOR_PATH_CURVE, s * 2.0)
+	return COLOR_PATH_CURVE.lerp(COLOR_PATH_HAIRPIN, (s - 0.5) * 2.0)
 
 
 func update_overlays(
@@ -249,7 +384,7 @@ func update_overlays(
 	_update_tof_rays(robot_state, mission_out, surf_y, inv_self)
 	_update_camera_cone(robot_state, mission_out, world, surf_y, inv_self)
 	_update_planned_path(robot_state, mission_out, surf_y, inv_self)
-	_update_driven_trail(surf_y, inv_self)
+	_update_driven_trail(robot_state, surf_y, inv_self)
 	_update_sensed_map(robot_state, mission_out, surf_y, inv_self)
 	_update_contact_heatmap(surf_y, inv_self)
 	_update_clearance_gaps(robot_state, mission_out, warnings, world, surf_y, inv_self)
@@ -396,6 +531,8 @@ func _update_planned_path(
 	surf_y: float,
 	inv_self: Transform3D
 ) -> void:
+	_last_path_chevron_count = 0
+	_last_path_max_curvature = 0.0
 	var im := _prepare_layer("planned_path")
 	if im == null:
 		return
@@ -412,13 +549,44 @@ func _update_planned_path(
 		return
 
 	var z_in := 0.30
+	var sevs := compute_path_segment_curvatures(pts)
+	var total_len := 0.0
+	for i in range(pts.size() - 1):
+		total_len += pts[i].distance_to(pts[i + 1])
+
 	var segs: Array[Array] = []
+	var accum_s := 0.0
+	var next_chev_s := 5.0
+	var chev_stop_s := maxf(0.0, total_len - 2.0)
+
 	for i in range(pts.size() - 1):
 		var a := pts[i]
 		var b := pts[i + 1]
+		var sev := float(sevs[i]) if i < sevs.size() else 0.0
+		_last_path_max_curvature = maxf(_last_path_max_curvature, sev)
+		var seg_col := curvature_to_color(sev)
 		var pa := inv_self * ArenaBuilder.arena_in_to_world(a.x, a.y, z_in, surf_y)
 		var pb := inv_self * ArenaBuilder.arena_in_to_world(b.x, b.y, z_in, surf_y)
-		_push_seg(segs, pa, pb, COLOR_PATH_LINE)
+		_push_seg(segs, pa, pb, seg_col)
+
+		var seg_len := a.distance_to(b)
+		if seg_len > 1e-4:
+			var fwd := (b - a) / seg_len
+			var perp := Vector2(-fwd.y, fwd.x)
+			var chev_col := seg_col.lightened(0.22)
+			while next_chev_s <= accum_s + seg_len and next_chev_s <= chev_stop_s:
+				var local_t := clampf((next_chev_s - accum_s) / seg_len, 0.0, 1.0)
+				var tip_in := a.lerp(b, local_t)
+				var wing_l := tip_in - fwd * PATH_CHEVRON_BACK_IN + perp * PATH_CHEVRON_HALF_W_IN
+				var wing_r := tip_in - fwd * PATH_CHEVRON_BACK_IN - perp * PATH_CHEVRON_HALF_W_IN
+				var tip_w := inv_self * ArenaBuilder.arena_in_to_world(tip_in.x, tip_in.y, z_in + 0.04, surf_y)
+				var wl_w := inv_self * ArenaBuilder.arena_in_to_world(wing_l.x, wing_l.y, z_in + 0.04, surf_y)
+				var wr_w := inv_self * ArenaBuilder.arena_in_to_world(wing_r.x, wing_r.y, z_in + 0.04, surf_y)
+				_push_seg(segs, wl_w, tip_w, chev_col)
+				_push_seg(segs, wr_w, tip_w, chev_col)
+				_last_path_chevron_count += 1
+				next_chev_s += PATH_CHEVRON_SPACING_IN
+		accum_s += seg_len
 
 	# Lookahead marker (explicit lookahead_in or 4.0 in ahead of nearest route point)
 	var pose_in: Vector3 = _resolve_pose(robot_state, mission_out)
@@ -437,11 +605,13 @@ func _update_planned_path(
 	_commit_segments(im, segs)
 
 
-func _update_driven_trail(surf_y: float, inv_self: Transform3D) -> void:
+func _update_driven_trail(robot_state: Dictionary, surf_y: float, inv_self: Transform3D) -> void:
 	var im := _prepare_layer("driven_trail")
 	if im == null:
 		return
-	if _trail_points.size() < 2 and _contact_pins.is_empty() and _contact_pulses.is_empty():
+	var show_ekf_trail := bool(robot_state.get("ekf_ghost_visible", false)) or bool(robot_state.get("replay_active", false))
+	var has_ekf_trail := show_ekf_trail and _ekf_trail_points.size() >= 2
+	if _trail_points.size() < 2 and not has_ekf_trail and _contact_pins.is_empty() and _contact_pulses.is_empty():
 		return
 
 	var segs: Array[Array] = []
@@ -452,6 +622,35 @@ func _update_driven_trail(surf_y: float, inv_self: Transform3D) -> void:
 		var pa := inv_self * ArenaBuilder.arena_in_to_world(a.x, a.y, z_trail, surf_y)
 		var pb := inv_self * ArenaBuilder.arena_in_to_world(b.x, b.y, z_trail, surf_y)
 		_push_seg(segs, pa, pb, COLOR_DRIVEN_TRAIL)
+
+	# Wave 73: EKF-estimated ghost trail (dashed violet ribbon alongside ground-truth driven trail)
+	if has_ekf_trail:
+		var z_ekf := 0.50
+		var in_dash := true
+		var rem_phase := EKF_DASH_LEN_IN
+		for i in range(_ekf_trail_points.size() - 1):
+			var ea := _ekf_trail_points[i]
+			var eb := _ekf_trail_points[i + 1]
+			var slen := ea.distance_to(eb)
+			if not is_finite(slen) or slen <= 1e-4:
+				continue
+			var dir := (eb - ea) / slen
+			var cur := 0.0
+			var guard := 0
+			while cur < slen - 1e-4 and guard < 64:
+				guard += 1
+				var step_d := minf(rem_phase, slen - cur)
+				if in_dash and step_d > 1e-4:
+					var p0 := ea + dir * cur
+					var p1 := ea + dir * (cur + step_d)
+					var w0 := inv_self * ArenaBuilder.arena_in_to_world(p0.x, p0.y, z_ekf, surf_y)
+					var w1 := inv_self * ArenaBuilder.arena_in_to_world(p1.x, p1.y, z_ekf, surf_y)
+					_push_seg(segs, w0, w1, COLOR_EKF_TRAIL)
+				cur += step_d
+				rem_phase -= step_d
+				if rem_phase <= 1e-4:
+					in_dash = not in_dash
+					rem_phase = EKF_DASH_LEN_IN if in_dash else EKF_GAP_LEN_IN
 
 	for pin in _contact_pins:
 		var pos: Vector2 = pin.get("pos", Vector2.ZERO)

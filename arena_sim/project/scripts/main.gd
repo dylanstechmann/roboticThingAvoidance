@@ -68,6 +68,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     events: {},
     runHistory: [],
     drivenTrailPoints: 0,
+    ekfTrailPoints: 0,
+    plannedPathChevrons: 0,
     contactPinCount: 0,
     pipFpvEnabled: false,
     replayActive: false,
@@ -600,6 +602,8 @@ func get_diagnostics() -> Dictionary:
 		"soft_contact_state": get_soft_contact_state(),
 		"run_history": _run_history.duplicate(true),
 		"driven_trail_points": sensor_overlay.get_trail_point_count() if sensor_overlay != null else 0,
+		"ekf_trail_points": sensor_overlay.get_ekf_trail_point_count() if sensor_overlay != null else 0,
+		"planned_path_chevrons": sensor_overlay.get_planned_path_chevron_count() if sensor_overlay != null else 0,
 		"contact_pin_count": sensor_overlay.get_contact_pin_count() if sensor_overlay != null else 0,
 		"pip_fpv_enabled": _pip_fpv_enabled,
 		"minimap_enabled": _minimap_enabled,
@@ -1480,12 +1484,18 @@ func _build_minimap_data() -> Dictionary:
 		for i in range(0, pp.size(), p_step):
 			plan_arr.append([snappedf(pp[i].x, 0.1), snappedf(pp[i].y, 0.1)])
 	var trail_arr: Array = []
+	var ekf_trail_arr: Array = []
 	var pins_arr: Array[Dictionary] = []
 	if sensor_overlay != null:
 		var tp := sensor_overlay.get_trail_points()
 		var t_step := maxi(1, int(ceilf(float(tp.size()) / 64.0)))
 		for i in range(0, tp.size(), t_step):
 			trail_arr.append([snappedf(tp[i].x, 0.1), snappedf(tp[i].y, 0.1)])
+		if _ekf_ghost_visible or _replay_active:
+			var etp := sensor_overlay.get_ekf_trail_points()
+			var et_step := maxi(1, int(ceilf(float(etp.size()) / 64.0)))
+			for i in range(0, etp.size(), et_step):
+				ekf_trail_arr.append([snappedf(etp[i].x, 0.1), snappedf(etp[i].y, 0.1)])
 		var raw_pins := sensor_overlay.get_contact_pins()
 		var start_p := maxi(0, raw_pins.size() - 40)
 		for i in range(start_p, raw_pins.size()):
@@ -1507,6 +1517,7 @@ func _build_minimap_data() -> Dictionary:
 		"sensed_vehicles": sv_arr,
 		"planned_path": plan_arr,
 		"driven_trail": trail_arr,
+		"ekf_trail": ekf_trail_arr,
 		"contact_pins": pins_arr,
 	}
 
@@ -1827,6 +1838,10 @@ func _capture_replay_live_snapshot() -> void:
 			if pb != null and is_instance_valid(pb):
 				plush_xfs.append(pb.global_transform if pb.is_inside_tree() else pb.transform)
 		snap["plush_xfs"] = plush_xfs
+	if sensor_overlay != null:
+		snap["trail_points"] = sensor_overlay.get_trail_points().duplicate()
+		snap["ekf_trail_points"] = sensor_overlay.get_ekf_trail_points().duplicate()
+	snap["ekf_pose_in"] = _last_mission_out.get("ekf_pose_in", snap.get("pose_in", Vector3.ZERO))
 	_replay_live_snapshot = snap
 
 
@@ -1855,6 +1870,16 @@ func _restore_replay_live_snapshot() -> void:
 		for i in range(mini(pxfs.size(), bodies.size())):
 			if pxfs[i] is Transform3D:
 				_teleport_rigid_body(bodies[i], pxfs[i] as Transform3D)
+	if sensor_overlay != null and _replay_live_snapshot.has("trail_points"):
+		sensor_overlay.set_trail_points(
+			_replay_live_snapshot.get("trail_points", PackedVector2Array()) as PackedVector2Array,
+			_replay_live_snapshot.get("ekf_trail_points", PackedVector2Array()) as PackedVector2Array
+		)
+	if robot_rig != null and is_instance_valid(robot_rig):
+		robot_rig.update_ekf_ghost(
+			_replay_live_snapshot.get("ekf_pose_in", robot_rig.get_pose_in()) as Vector3,
+			_ekf_ghost_visible
+		)
 
 
 func _apply_replay_frame(idx: int) -> void:
@@ -1870,6 +1895,16 @@ func _apply_replay_frame(idx: int) -> void:
 			float(fr.get("lift_m", 0.0)),
 			float(fr.get("gate_open", 0.0)),
 			bool(fr.get("flag_up", false))
+		)
+		robot_rig.update_ekf_ghost(
+			fr.get("ekf_pose_in", fr.get("pose_in", Vector3.ZERO)) as Vector3,
+			_ekf_ghost_visible or _replay_active
+		)
+	if sensor_overlay != null:
+		var trails := _replay.get_trails_up_to(idx)
+		sensor_overlay.set_trail_points(
+			trails.get("ground_truth", PackedVector2Array()) as PackedVector2Array,
+			trails.get("ekf", PackedVector2Array()) as PackedVector2Array
 		)
 	if arena_builder != null:
 		var rxf: Variant = fr.get("red_xf", Transform3D.IDENTITY)
@@ -1892,7 +1927,8 @@ func _record_replay_sample(
 	gate_open: float,
 	flag_up: bool,
 	wall_contact: bool,
-	vehicle_contact: bool
+	vehicle_contact: bool,
+	ekf_pose_in: Variant = null
 ) -> void:
 	if _replay == null:
 		return
@@ -1910,6 +1946,7 @@ func _record_replay_sample(
 			if pb != null and is_instance_valid(pb):
 				plush_xfs.append(pb.global_transform if pb.is_inside_tree() else pb.transform)
 	var sc: Dictionary = _last_mission_out.get("score_breakdown", {}) as Dictionary
+	var eff_ekf: Vector3 = (ekf_pose_in as Vector3) if (ekf_pose_in is Vector3) else (_last_mission_out.get("ekf_pose_in", pose_in) as Vector3)
 	_replay.record_sample(
 		_sim_time_s,
 		pose_in,
@@ -1925,7 +1962,8 @@ func _record_replay_sample(
 		blue_xf,
 		plush_xfs,
 		wall_contact,
-		vehicle_contact
+		vehicle_contact,
+		eff_ekf
 	)
 
 
@@ -2193,7 +2231,8 @@ func step_headless_ticks(n: int) -> Dictionary:
 		_last_mission_out = _mission.step(step_state, FIXED_DT)
 		if sensor_overlay != null:
 			var sp_pose: Vector3 = _last_mission_out.get("pose_in", Vector3.ZERO)
-			sensor_overlay.record_trail_sample(sp_pose, false, false, str(_last_mission_out.get("phase", "")))
+			var sp_ekf: Vector3 = _last_mission_out.get("ekf_pose_in", sp_pose)
+			sensor_overlay.record_trail_sample(sp_pose, false, false, str(_last_mission_out.get("phase", "")), sp_ekf)
 		_record_replay_sample(
 			_last_mission_out.get("pose_in", Vector3.ZERO) as Vector3,
 			Vector2.ZERO,
@@ -2201,7 +2240,8 @@ func step_headless_ticks(n: int) -> Dictionary:
 			float(_last_mission_out.get("gate_target_open", 0.0)),
 			bool(_mission._flag_servo_up) if _mission != null else false,
 			false,
-			false
+			false,
+			_last_mission_out.get("ekf_pose_in", _last_mission_out.get("pose_in", Vector3.ZERO))
 		)
 		_maybe_record_run_history()
 
@@ -2340,12 +2380,14 @@ func _step_live_physics_tick(dt: float) -> void:
 			state_dict[tk] = teleop[tk]
 
 	_last_mission_out = _mission.step(state_dict, dt)
+	var live_ekf_pose: Vector3 = _last_mission_out.get("ekf_pose_in", state_dict["pose_in"]) as Vector3
 	if sensor_overlay != null:
 		sensor_overlay.record_trail_sample(
 			state_dict["pose_in"] as Vector3,
 			bool(state_dict["wall_contact"]),
 			bool(state_dict["vehicle_contact"]),
-			str(_last_mission_out.get("phase", ""))
+			str(_last_mission_out.get("phase", "")),
+			live_ekf_pose
 		)
 	_maybe_record_run_history()
 	robot_rig.apply_drive_command(
@@ -2369,7 +2411,8 @@ func _step_live_physics_tick(dt: float) -> void:
 		float(state_dict["gate_open"]),
 		bool(_mission._flag_servo_up) if _mission != null else false,
 		bool(state_dict["wall_contact"]),
-		bool(state_dict["vehicle_contact"])
+		bool(state_dict["vehicle_contact"]),
+		live_ekf_pose
 	)
 
 
@@ -2524,6 +2567,8 @@ func _update_overlays() -> void:
 	snap["has_camera"] = _robot_cfg.has_camera if _robot_cfg != null else true
 	snap["camera_mode"] = camera_rig.get_mode() if camera_rig != null else "orbit"
 	snap["controller_mode"] = _controller_mode
+	snap["ekf_ghost_visible"] = _ekf_ghost_visible
+	snap["replay_active"] = _replay_active
 	snap["layout"] = _layout
 	var warnings := build_mode.get_clearance_warnings() if build_mode != null else []
 	var surf_y := arena_builder.get_arena_surface_y() if arena_builder != null else ArenaBuilder.ARENA_SURFACE_Y
@@ -3628,6 +3673,8 @@ func _build_js_bridge_state() -> Dictionary:
 		"events": d.get("events", {}),
 		"runHistory": d.get("run_history", []),
 		"drivenTrailPoints": int(d.get("driven_trail_points", 0)),
+		"ekfTrailPoints": int(d.get("ekf_trail_points", 0)),
+		"plannedPathChevrons": int(d.get("planned_path_chevrons", 0)),
 		"contactPinCount": int(d.get("contact_pin_count", 0)),
 		"pipFpvEnabled": bool(d.get("pip_fpv_enabled", false)),
 		"minimapEnabled": bool(d.get("minimap_enabled", false)),
