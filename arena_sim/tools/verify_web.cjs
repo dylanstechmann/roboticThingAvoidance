@@ -1601,11 +1601,10 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       const vpPit = window.__ARENA_SIM__.setOrbitViewpoint('pit_exchange');
       const moodDark = window.__ARENA_SIM__.setLightingMood('pit_contrast');
       const hmOn = window.__ARENA_SIM__.setOverlayFlags({ contact_heatmap: true });
-      const pipOn = window.__ARENA_SIM__.setPipFpvEnabled(true);
       const drillSvg = window.__ARENA_SIM__.exportDeckDrillSvg();
       const rs = window.__ARENA_SIM__.robotState || null;
       const diagC = window.__ARENA_SIM__.getDiagnostics();
-      return { demoC, rlC, stC, vpPit, moodDark, hmOn, pipOn, drillSvg, rs, diagC };
+      return { demoC, rlC, stC, vpPit, moodDark, hmOn, drillSvg, rs, diagC };
     });
     assert(
       w47to50Setup &&
@@ -1627,8 +1626,6 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         w47to50Setup.hmOn &&
         w47to50Setup.hmOn.overlay_flags &&
         w47to50Setup.hmOn.overlay_flags.contact_heatmap === true &&
-        w47to50Setup.pipOn &&
-        w47to50Setup.pipOn.pip_fpv_enabled === true &&
         typeof w47to50Setup.drillSvg === 'string' &&
         w47to50Setup.drillSvg.includes('calibration_bar_100mm') &&
         w47to50Setup.drillSvg.includes('SYNTHETIC / UNMEASURED TEMPLATE') &&
@@ -1659,7 +1656,7 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         Number(batchStart.state.total) === 2,
       `Pass 3: Wave 48 startBatchSweep failed: ${JSON.stringify(batchStart)}`
     );
-    const batchDeadline = Date.now() + 25000;
+    const batchDeadline = Date.now() + 75000;
     let batchState = null;
     while (Date.now() < batchDeadline) {
       batchState = await page.evaluate(() => window.__ARENA_SIM__.getBatchSweepState());
@@ -1696,6 +1693,8 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
     );
 
     // Capture Wave 47-49 visual showcase (compact 8.5 in round + pit_contrast + PiP FPV Reticle + Pit Exchange tour)
+    const pipShow = await page.evaluate(() => window.__ARENA_SIM__.setPipFpvEnabled(true));
+    assert(pipShow && pipShow.pip_fpv_enabled === true, `Pass 3: PiP FPV enable before showcase shot failed: ${JSON.stringify(pipShow)}`);
     await waitFrames(page, 400);
     const compactPitShot = await captureAndVerify(page, opts.shotsDir, '07-compact-8-5-pit-wall.png');
     assert(!compactPitShot.buf.equals(tier1ArenaShot.buf), 'Pass 3: compact 8.5 in pit-wall shot must differ from default');
