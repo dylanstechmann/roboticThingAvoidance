@@ -1720,8 +1720,101 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
     const compactPitShot = await captureAndVerify(page, opts.shotsDir, '07-compact-8-5-pit-wall.png');
     assert(!compactPitShot.buf.equals(tier1ArenaShot.buf), 'Pass 3: compact 8.5 in pit-wall shot must differ from default');
 
-    // Restore clean baseline defaults after Waves 47-55 checks
+    // Wave 59: Browser Paired-CRN A/B Controller Duel & Live RL Policy Inspector
     await page.evaluate(() => {
+      window.__ARENA_SIM__.setPipFpvEnabled(false);
+      window.__ARENA_SIM__.setMinimapEnabled(false);
+      window.__ARENA_SIM__.setOrbitViewpoint('overview');
+      window.__ARENA_SIM__.setController('rl_compact_8_5_policy');
+      window.__ARENA_SIM__.stepTicks(60);
+      window.__ARENA_SIM__.setActiveDrawer('save_rl');
+    });
+    await waitFrames(page, 350);
+    const rlInspState = await page.evaluate(() => {
+      const st = window.__ARENA_SIM__.getState() || {};
+      return st.policy_inspection || st.policyInspection || {};
+    });
+    assert(
+      rlInspState.is_rl_active === true &&
+        rlInspState.arch === 'linear' &&
+        Array.isArray(rlInspState.obs) &&
+        rlInspState.obs.length === 18 &&
+        Array.isArray(rlInspState.top_v_contrib) &&
+        rlInspState.top_v_contrib.length === 3,
+      `Pass 3: Wave 59 policyInspection invalid: ${JSON.stringify(rlInspState)}`
+    );
+    const rlInspectorShot = await captureAndVerify(page, opts.shotsDir, '08-rl-inspector.png');
+    assert(!rlInspectorShot.buf.equals(compactPitShot.buf), 'Pass 3: Wave 59 RL inspector shot must differ from pit-wall shot');
+
+    const duelStart = await page.evaluate(() =>
+      window.__ARENA_SIM__.startBatchDuel('classical', 'rl_compact_8_5_policy', [100, 101], 'nominal', 'E2E Duel')
+    );
+    assert(duelStart && duelStart.ok === true, `Pass 3: Wave 59 startBatchDuel failed: ${JSON.stringify(duelStart)}`);
+    let duelState = null;
+    const duelDeadline = Date.now() + 75000;
+    while (Date.now() < duelDeadline) {
+      duelState = await page.evaluate(() => window.__ARENA_SIM__.getBatchDuelState());
+      if (duelState && !duelState.active && Number(duelState.completed_pairs || 0) >= 2) {
+        break;
+      }
+      await page.waitForTimeout(250);
+    }
+    assert(
+      duelState &&
+        duelState.active === false &&
+        duelState.is_duel === true &&
+        Number(duelState.completed_pairs || 0) === 2 &&
+        Number(duelState.wins_b || 0) + Number(duelState.ties || 0) + Number(duelState.losses_b || 0) === 2,
+      `Pass 3: Wave 59 paired-CRN A/B duel did not complete cleanly: ${JSON.stringify(duelState)}`
+    );
+    const duelMd = await page.evaluate(() => window.__ARENA_SIM__.exportBatchDuelMarkdown());
+    assert(
+      typeof duelMd === 'string' &&
+        duelMd.includes('Paired-CRN Controller Duel') &&
+        duelMd.includes('rl_compact_8_5_policy'),
+      `Pass 3: Wave 59 duel Markdown invalid: ${String(duelMd).slice(0, 140)}`
+    );
+
+    // Wave 60: Browser-native binary STL deck export & canonical schemas/mission-log-v1.json JSONL export
+    const w60Exports = await page.evaluate(() => {
+      const stlB64 = String(window.__ARENA_SIM__.exportDeckStlBase64() || '');
+      window.__ARENA_SIM__.setController('classical');
+      window.__ARENA_SIM__.stepTicks(36);
+      const mlog = String(window.__ARENA_SIM__.exportMissionLogJsonl() || '');
+      return { stlB64, mlog };
+    });
+    const stlBuf = Buffer.from(w60Exports.stlB64, 'base64');
+    assert(stlBuf.length >= 84, `Pass 3: Wave 60 binary STL buffer too short (${stlBuf.length})`);
+    const stlTriCount = stlBuf.readUInt32LE(80);
+    const stlHeader = stlBuf.subarray(0, 80).toString('ascii');
+    assert(
+      stlTriCount > 500 &&
+        stlBuf.length === 84 + 50 * stlTriCount &&
+        stlHeader.includes('SYNTHETIC/UNMEASURED'),
+      `Pass 3: Wave 60 binary STL malformed (tris=${stlTriCount}, len=${stlBuf.length}, hdr=${stlHeader.slice(0, 48)})`
+    );
+    const mlogLines = w60Exports.mlog.trim().split('\n').filter(Boolean);
+    assert(mlogLines.length >= 2, `Pass 3: Wave 60 mission-log-v1 JSONL missing records (${mlogLines.length} lines)`);
+    const mlogHdr = JSON.parse(mlogLines[0]);
+    const mlogRec0 = JSON.parse(mlogLines[1]);
+    assert(
+      mlogHdr.v === 1 &&
+        mlogHdr.log === 'mission' &&
+        mlogHdr.sensing === 'full' &&
+        mlogRec0.v === 1 &&
+        mlogRec0.seq === 0 &&
+        Array.isArray(mlogRec0.white) &&
+        mlogRec0.white.length === 8 &&
+        Array.isArray(mlogRec0.tof) &&
+        mlogRec0.tof.length === 4 &&
+        Array.isArray(mlogRec0.enc) &&
+        mlogRec0.enc.length === 2,
+      `Pass 3: Wave 60 mission-log-v1 JSONL schema check failed: ${JSON.stringify({ mlogHdr, mlogRec0 })}`
+    );
+
+    // Restore clean baseline defaults after Waves 47-60 checks
+    await page.evaluate(() => {
+      window.__ARENA_SIM__.setActiveDrawer('');
       window.__ARENA_SIM__.setPipFpvEnabled(false);
       window.__ARENA_SIM__.setMinimapEnabled(false);
       window.__ARENA_SIM__.setOverlayFlags({ contact_heatmap: false });
@@ -1831,6 +1924,7 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         buildModeSwap: buildShot.stats,
         mujocoSoftContact: mujocoShot.stats,
         compactPitWall: compactPitShot.stats,
+        rlInspector: rlInspectorShot.stats,
       },
       waves47to55: {
         compactChassis: w47to50Setup.stC.robot_config.chassis_id,
@@ -1841,6 +1935,17 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         drillSvgBytes: w47to50Setup.drillSvg.length,
         wiringSvgBytes: w47to50Setup.wireSvg.length,
         replayImportOk: Boolean(w47to50Setup.goodRep && w47to50Setup.goodRep.ok),
+      },
+      waves58to60: {
+        policyInspectionArch: rlInspState.arch,
+        policyInspectionObsCount: rlInspState.obs.length,
+        duelCompletedPairs: duelState.completed_pairs,
+        duelWinsB: duelState.wins_b,
+        duelTies: duelState.ties,
+        duelLossesB: duelState.losses_b,
+        stlTriCount,
+        stlBytes: stlBuf.length,
+        missionLogLines: mlogLines.length,
       },
       errors: guards.counts(),
     };

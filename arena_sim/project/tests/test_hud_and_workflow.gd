@@ -938,6 +938,72 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_contains(wire_svg, "GP6", "Wave 55: wiring SVG documents GP6 encoder pin")
 	t.assert_contains(wire_svg, "GP28", "Wave 55: wiring SVG documents GP28 battery ADC pin")
 
+	# Wave 59: Browser Paired-CRN A/B Controller Duel & Live RL Policy Inspector
+	var duel_opt := hud.find_child("BatchDuelTargetOption", true, false) as OptionButton
+	var duel_btn := hud.find_child("BatchDuel5Btn", true, false) as Button
+	var duel_md_btn := hud.find_child("CopyDuelMdBtn", true, false) as Button
+	var rl_insp := hud.get_rl_inspector_panel()
+	t.assert_not_null(duel_opt, "Wave 59: BatchDuelTargetOption present in World & Run batch card")
+	t.assert_not_null(duel_btn, "Wave 59: BatchDuel5Btn present in World & Run batch card")
+	t.assert_not_null(duel_md_btn, "Wave 59: CopyDuelMdBtn present in World & Run batch card")
+	t.assert_not_null(rl_insp, "Wave 59: RlInspectorPanel present in Save & RL tab")
+	main.set_controller("rl_compact_8_5_policy")
+	main.invoke_bridge_method("stepTicks", [12])
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	if rl_insp != null:
+		var insp_d := rl_insp.get_inspection()
+		t.assert_true(bool(insp_d.get("is_rl_active", false)), "Wave 59: RlInspectorPanel reflects active RL policy")
+		t.assert_eq((insp_d.get("obs", []) as Array).size(), 18, "Wave 59: RlInspectorPanel displays all 18 normalized inputs")
+	var bad_duel: Dictionary = main.invoke_bridge_method("startBatchDuel", ["classical", "manual_teleop", [100], "nominal", ""])
+	t.assert_false(bool(bad_duel.get("ok", true)), "Wave 59: startBatchDuel rejects manual_teleop opponent")
+	var duel_start: Dictionary = main.invoke_bridge_method("startBatchDuel", ["classical", "rl_single_plush_policy", [100, 101], "nominal", "Test Duel"])
+	t.assert_true(bool(duel_start.get("ok", false)), "Wave 59: startBatchDuel launches paired-CRN duel cleanly")
+	for _dk in range(120):
+		var dst: Dictionary = main.step_batch_sweep_budget(200)
+		if not bool(dst.get("active", false)):
+			break
+	var duel_done: Dictionary = main.invoke_bridge_method("getBatchDuelState", [])
+	t.assert_false(bool(duel_done.get("active", true)), "Wave 59: 2-seed paired-CRN duel completes within frame budget")
+	t.assert_true(bool(duel_done.get("is_duel", false)), "Wave 59: getBatchDuelState reports is_duel=true")
+	t.assert_eq(int(duel_done.get("completed_pairs", 0)), 2, "Wave 59: paired-CRN duel completed both seeds (100, 101)")
+	t.assert_eq(int(duel_done.get("wins_b", 0)) + int(duel_done.get("ties", 0)) + int(duel_done.get("losses_b", 0)), 2, "Wave 59: W+T+L sums to completed_pairs")
+	var duel_md := str(main.invoke_bridge_method("exportBatchDuelMarkdown", []))
+	t.assert_contains(duel_md, "Paired-CRN Controller Duel", "Wave 59: duel Markdown carries honest paired-CRN header")
+	t.assert_contains(duel_md, "rl_single_plush_policy", "Wave 59: duel Markdown names controller B")
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+
+	# Wave 60: Browser-native binary STL download & canonical schemas/mission-log-v1.json JSONL export
+	var exp_stl_btn := hud.find_child("ExportDeckStlBtn", true, false) as Button
+	var exp_mlog_btn := hud.find_child("ExportMissionLogBtn", true, false) as Button
+	t.assert_not_null(exp_stl_btn, "Wave 60: ExportDeckStlBtn present in Assembly & BOM drawer")
+	t.assert_not_null(exp_mlog_btn, "Wave 60: ExportMissionLogBtn present in Save & RL drawer")
+	var stl_b64 := str(main.invoke_bridge_method("exportDeckStlBase64", []))
+	t.assert_gt(stl_b64.length(), 1000, "Wave 60: exportDeckStlBase64 returns non-empty binary STL payload")
+	var stl_raw := Marshalls.base64_to_raw(stl_b64)
+	var stl_chk := HardwareBridge.verify_stl_watertight(stl_raw)
+	t.assert_true(bool(stl_chk.get("watertight", false)), "Wave 60: bridge exportDeckStlBase64 decodes to watertight binary STL")
+
+	main.set_controller("classical")
+	main.invoke_bridge_method("stepTicks", [36])
+	var mlog_jsonl := str(main.invoke_bridge_method("exportMissionLogJsonl", []))
+	var mlog_lines := mlog_jsonl.split("\n", false)
+	t.assert_gt(mlog_lines.size(), 2, "Wave 60: exportMissionLogJsonl returns header + records")
+	var hdr_parsed: Variant = JSON.parse_string(mlog_lines[0])
+	t.assert_true(hdr_parsed is Dictionary, "Wave 60: mission-log-v1 header parses as JSON object")
+	if hdr_parsed is Dictionary:
+		var hd := hdr_parsed as Dictionary
+		t.assert_eq(int(hd.get("v", 0)), 1, "Wave 60: mission-log header v == 1")
+		t.assert_eq(str(hd.get("log", "")), "mission", "Wave 60: mission-log header log == 'mission'")
+		t.assert_eq(str(hd.get("sensing", "")), "full", "Wave 60: mission-log header sensing == 'full'")
+	var rec_parsed: Variant = JSON.parse_string(mlog_lines[1])
+	t.assert_true(rec_parsed is Dictionary, "Wave 60: mission-log-v1 record parses as JSON object")
+	if rec_parsed is Dictionary:
+		var rd := rec_parsed as Dictionary
+		t.assert_eq(int(rd.get("seq", -1)), 0, "Wave 60: first mission-log record has seq == 0")
+		t.assert_eq((rd.get("white", []) as Array).size(), 8, "Wave 60: mission-log record has 8 reflectance bits")
+		t.assert_eq((rd.get("tof", []) as Array).size(), 4, "Wave 60: mission-log record has 4 wall ToF slots")
+		t.assert_eq((rd.get("enc", []) as Array).size(), 2, "Wave 60: mission-log record has 2 encoder count deltas")
+
 	main.reset_build_layout()
 	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})

@@ -357,7 +357,62 @@ static func _svg_arc_points(radius: float, a0: float, a1: float, step_rad: float
 	return pts
 
 
-static func format_deck_drill_svg(cfg: RobotConfig) -> String:
+static func _dedup_ring_2d(pts: Array[Vector2], eps: float = 1e-4) -> Array[Vector2]:
+	var out: Array[Vector2] = []
+	for p in pts:
+		var rp := Vector2(snappedf(p.x, 0.00001), snappedf(p.y, 0.00001))
+		if out.is_empty() or rp.distance_to(out[out.size() - 1]) > eps:
+			out.append(rp)
+	if out.size() >= 2 and out[0].distance_to(out[out.size() - 1]) <= eps:
+		out.pop_back()
+	return out
+
+
+static func _subdivide_ring_edges(pts: Array[Vector2], max_seg_mm: float = 8.0) -> Array[Vector2]:
+	var out: Array[Vector2] = []
+	var n := pts.size()
+	for i in range(n):
+		var a := pts[i]
+		var b := pts[(i + 1) % n]
+		var d := a.distance_to(b)
+		var steps := maxi(1, int(ceilf(d / maxf(1.0, max_seg_mm))))
+		for k in range(steps):
+			out.append(a.lerp(b, float(k) / float(steps)))
+	return _dedup_ring_2d(out)
+
+
+static func _cross2d(a: Vector2, b: Vector2, c: Vector2) -> float:
+	return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+
+
+static func _point_in_poly_2d(p: Vector2, poly: Array[Vector2]) -> bool:
+	var inside := false
+	var n := poly.size()
+	for i in range(n):
+		var a := poly[i]
+		var b := poly[(i + 1) % n]
+		if (a.y > p.y) != (b.y > p.y):
+			var x_int := a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y)
+			if p.x < x_int:
+				inside = not inside
+	return inside
+
+
+static func _point_to_poly_dist_2d(p: Vector2, poly: Array[Vector2]) -> float:
+	var best := INF
+	var n := poly.size()
+	for i in range(n):
+		var a := poly[i]
+		var b := poly[(i + 1) % n]
+		var ab := b - a
+		var l2 := ab.length_squared()
+		var d := p.distance_to(a) if l2 <= 1e-12 else p.distance_to(a + ab * clampf((p - a).dot(ab) / l2, 0.0, 1.0))
+		if d < best:
+			best = d
+	return best
+
+
+static func build_deck_geometry(cfg: RobotConfig) -> Dictionary:
 	var c := cfg if cfg != null else RobotConfig.default_config(null)
 	var gates := c.evaluate_gates()
 	var width_mm := c.chassis_width_in * 25.4
@@ -430,32 +485,82 @@ static func format_deck_drill_svg(cfg: RobotConfig) -> String:
 				outer_pts.append_array(_svg_arc_points(r, TAU - ang_wf, TAU))
 			else:
 				outer_pts.append_array(_svg_arc_points(r, 0.0, TAU))
+	outer_pts = _dedup_ring_2d(outer_pts)
 
-	var holes: Array[Dictionary] = []
+	var raw_holes: Array[Dictionary] = []
 	var motor_hole_y := maxf(30.0, minf(wheel_slot_inner_y - 10.0, half_track - 23.75))
 	for side in [-1.0, 1.0]:
 		for dx in [-14.8, 0.0, 14.8]:
-			holes.append({"x": dx, "y": side * motor_hole_y, "d": 3.4})
+			raw_holes.append({"x": dx, "y": side * motor_hole_y, "d": 3.4})
 	var rear_caster_x := -minf(half_l - 22.0, 84.0)
-	holes.append({"x": rear_caster_x, "y": -7.35, "d": 2.5})
-	holes.append({"x": rear_caster_x, "y": 7.35, "d": 2.5})
+	raw_holes.append({"x": rear_caster_x, "y": -7.35, "d": 2.5})
+	raw_holes.append({"x": rear_caster_x, "y": 7.35, "d": 2.5})
 	if has_pickup:
 		var skid_z := minf(72.0, half_w - 28.0)
 		var skid_x := 0.36 * length_mm
 		if is_round:
 			var max_skid_r := maxf(55.0, half_w - 14.0)
 			skid_x = minf(0.38 * length_mm, sqrt(maxf(100.0, max_skid_r * max_skid_r - skid_z * skid_z)))
-		holes.append({"x": skid_x, "y": -skid_z, "d": 3.2})
-		holes.append({"x": skid_x, "y": skid_z, "d": 3.2})
+		raw_holes.append({"x": skid_x, "y": -skid_z, "d": 3.2})
+		raw_holes.append({"x": skid_x, "y": skid_z, "d": 3.2})
 	for dx_p in [-23.5, 23.5]:
 		for dy_p in [-8.5, 8.5]:
-			holes.append({"x": -38.0 + dx_p, "y": dy_p, "d": 2.4})
+			raw_holes.append({"x": -38.0 + dx_p, "y": dy_p, "d": 2.4})
 	for bx in [-56.0, -18.0]:
 		for by in [-30.0, 30.0]:
-			holes.append({"x": bx, "y": by, "d": 3.2})
+			raw_holes.append({"x": bx, "y": by, "d": 3.2})
 	var estop_x := -minf(half_l - 38.0, 64.0)
 	var estop_y := minf(half_w - 52.0, 48.0)
-	holes.append({"x": estop_x, "y": estop_y, "d": 16.2})
+	raw_holes.append({"x": estop_x, "y": estop_y, "d": 16.2})
+
+	# Ligament validation matching export_compact_deck.py
+	var holes: Array[Dictionary] = []
+	var min_lig := 999.0
+	for h in raw_holes:
+		var hp := Vector2(float(h["x"]), float(h["y"]))
+		var hr := 0.5 * float(h["d"])
+		if not _point_in_poly_2d(hp, outer_pts):
+			continue
+		var edge_d := _point_to_poly_dist_2d(hp, outer_pts) - hr
+		if edge_d < 2.5:
+			continue
+		var overlap := false
+		for prev in holes:
+			var pp := Vector2(float(prev["x"]), float(prev["y"]))
+			var lig := hp.distance_to(pp) - hr - 0.5 * float(prev["d"])
+			if lig < 2.0:
+				overlap = true
+				break
+			min_lig = minf(min_lig, lig)
+		if overlap:
+			continue
+		min_lig = minf(min_lig, edge_d)
+		holes.append(h)
+
+	return {
+		"config": c,
+		"gates": gates,
+		"outer_pts": outer_pts,
+		"holes": holes,
+		"thickness_mm": 5.0,
+		"width_mm": width_mm,
+		"length_mm": length_mm,
+		"half_w": half_w,
+		"half_l": half_l,
+		"min_ligament_mm": min_lig,
+	}
+
+
+static func format_deck_drill_svg(cfg: RobotConfig) -> String:
+	var geom := build_deck_geometry(cfg)
+	var c: RobotConfig = geom["config"] as RobotConfig
+	var gates: Dictionary = geom["gates"] as Dictionary
+	var outer_pts: Array[Vector2] = geom["outer_pts"]
+	var holes: Array[Dictionary] = geom["holes"]
+	var width_mm := float(geom["width_mm"])
+	var length_mm := float(geom["length_mm"])
+	var half_w := float(geom["half_w"])
+	var half_l := float(geom["half_l"])
 
 	var pad := 22.0
 	var vb_x0 := -half_l - pad
@@ -567,3 +672,319 @@ static func format_pico2_wiring_svg(cfg: RobotConfig) -> String:
 	lines.append("  <text x=\"480\" y=\"518\" text-anchor=\"middle\" font-family=\"monospace\" font-size=\"11\" fill=\"#94a3b8\">AI-assisted hobby/learning template — does not overwrite firmware/pico2/config.py; verify continuity with wheels elevated (E02).</text>")
 	lines.append("</svg>")
 	return "\n".join(lines) + "\n"
+
+
+static func _pt_in_tri_ccw(p: Vector2, a: Vector2, b: Vector2, c: Vector2, eps: float = 1e-7) -> bool:
+	return _cross2d(a, b, p) >= -eps and _cross2d(b, c, p) >= -eps and _cross2d(c, a, p) >= -eps
+
+
+static func _make_hole_ring_cw(cx: float, cy: float, radius: float, segments: int = 16) -> Array[Vector2]:
+	var ring: Array[Vector2] = []
+	for i in range(segments):
+		var a := -TAU * float(i) / float(segments)
+		ring.append(Vector2(snappedf(cx + radius * cos(a), 0.00001), snappedf(cy + radius * sin(a), 0.00001)))
+	return ring
+
+
+static func _bridge_holes_eberly(outer_pts: Array[Vector2], hole_rings: Array) -> Dictionary:
+	var verts: Array[Vector2] = []
+	verts.append_array(outer_pts)
+	var merged: Array[int] = []
+	for i in range(outer_pts.size()):
+		merged.append(i)
+	var hole_loops: Array = []
+	var indexed: Array[Dictionary] = []
+	for hr_v in hole_rings:
+		var hr: Array[Vector2] = hr_v
+		var base := verts.size()
+		verts.append_array(hr)
+		var h_ids: Array[int] = []
+		var rm_local := 0
+		var rm_x := -INF
+		var rm_y := -INF
+		for k in range(hr.size()):
+			h_ids.append(base + k)
+			if hr[k].x > rm_x or (absf(hr[k].x - rm_x) <= 1e-9 and hr[k].y > rm_y):
+				rm_x = hr[k].x
+				rm_y = hr[k].y
+				rm_local = k
+		hole_loops.append(h_ids)
+		indexed.append({"rm_x": rm_x, "rm_local": rm_local, "h_ids": h_ids})
+
+	indexed.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["rm_x"]) > float(b["rm_x"]))
+
+	for item in indexed:
+		var rm_local := int(item["rm_local"])
+		var h_ids: Array[int] = item["h_ids"]
+		var m_idx := h_ids[rm_local]
+		var mp := verts[m_idx]
+		var best_x := INF
+		var best_edge := -1
+		var n_m := merged.size()
+		for i in range(n_m):
+			var a := verts[merged[i]]
+			var b := verts[merged[(i + 1) % n_m]]
+			if (a.y <= mp.y and mp.y < b.y) or (b.y <= mp.y and mp.y < a.y):
+				var x_hit := a.x + (mp.y - a.y) * (b.x - a.x) / (b.y - a.y)
+				if x_hit >= mp.x - 1e-7 and x_hit < best_x:
+					best_x = x_hit
+					best_edge = i
+			elif absf(a.y - mp.y) <= 1e-7 and a.x >= mp.x - 1e-7 and a.x < best_x:
+				best_x = a.x
+				best_edge = i
+
+		var bridge_pos := 0
+		if best_edge < 0:
+			var best_d := INF
+			for i in range(n_m):
+				var d := verts[merged[i]].distance_to(mp)
+				if d < best_d:
+					best_d = d
+					bridge_pos = i
+		else:
+			var a_pos := best_edge
+			var b_pos := (best_edge + 1) % n_m
+			var p_pos := a_pos if verts[merged[a_pos]].x >= verts[merged[b_pos]].x else b_pos
+			var p_pt := verts[merged[p_pos]]
+			var i_pt := Vector2(best_x, mp.y)
+			var t0 := mp
+			var t1 := i_pt
+			var t2 := p_pt
+			if _cross2d(t0, t1, t2) < 0.0:
+				t1 = p_pt
+				t2 = i_pt
+			var best_pos := p_pos
+			var best_ang := INF
+			var best_dist := INF
+			for k in range(n_m):
+				var vk_id := merged[k]
+				if vk_id == m_idx or vk_id == merged[p_pos]:
+					continue
+				var vk := verts[vk_id]
+				if vk.x < mp.x - 1e-7:
+					continue
+				var prev_k := verts[merged[(k - 1 + n_m) % n_m]]
+				var next_k := verts[merged[(k + 1) % n_m]]
+				if _cross2d(prev_k, vk, next_k) >= 0.0:
+					continue
+				if _pt_in_tri_ccw(vk, t0, t1, t2):
+					var ang := absf(atan2(vk.y - mp.y, vk.x - mp.x))
+					var dist := vk.distance_to(mp)
+					if ang < best_ang - 1e-7 or (absf(ang - best_ang) <= 1e-7 and dist < best_dist):
+						best_ang = ang
+						best_dist = dist
+						best_pos = k
+			bridge_pos = best_pos
+
+		var rot_hole: Array[int] = []
+		for k in range(h_ids.size()):
+			rot_hole.append(h_ids[(rm_local + k) % h_ids.size()])
+		var bridge_v := merged[bridge_pos]
+		var next_merged: Array[int] = []
+		for k in range(bridge_pos + 1):
+			next_merged.append(merged[k])
+		next_merged.append_array(rot_hole)
+		next_merged.append(rot_hole[0])
+		next_merged.append(bridge_v)
+		for k in range(bridge_pos + 1, n_m):
+			next_merged.append(merged[k])
+		merged = next_merged
+
+	return {"verts": verts, "merged": merged, "hole_loops": hole_loops}
+
+
+static func _ear_clip_triangulate_2d(verts: Array[Vector2], loop: Array[int]) -> Array[Vector3i]:
+	var poly: Array[int] = loop.duplicate()
+	var tris: Array[Vector3i] = []
+	var guard := poly.size() * poly.size() + 64
+	while poly.size() > 3 and guard > 0:
+		guard -= 1
+		var ear_found := false
+		var n := poly.size()
+		for i in range(n):
+			var i_prev := poly[(i - 1 + n) % n]
+			var i_curr := poly[i]
+			var i_next := poly[(i + 1) % n]
+			if i_prev == i_curr or i_curr == i_next or i_prev == i_next:
+				poly.remove_at(i)
+				ear_found = true
+				break
+			var a := verts[i_prev]
+			var b := verts[i_curr]
+			var c := verts[i_next]
+			if _cross2d(a, b, c) <= 1e-8:
+				continue
+			var blocked := false
+			for j in range(n):
+				var vj_id := poly[j]
+				if vj_id == i_prev or vj_id == i_curr or vj_id == i_next:
+					continue
+				var vj := verts[vj_id]
+				if (
+					(absf(vj.x - a.x) < 1e-7 and absf(vj.y - a.y) < 1e-7)
+					or (absf(vj.x - b.x) < 1e-7 and absf(vj.y - b.y) < 1e-7)
+					or (absf(vj.x - c.x) < 1e-7 and absf(vj.y - c.y) < 1e-7)
+				):
+					continue
+				if _pt_in_tri_ccw(vj, a, b, c):
+					blocked = true
+					break
+			if not blocked:
+				tris.append(Vector3i(i_prev, i_curr, i_next))
+				poly.remove_at(i)
+				ear_found = true
+				break
+		if not ear_found:
+			var removed := false
+			for i in range(poly.size()):
+				var nn := poly.size()
+				var a := verts[poly[(i - 1 + nn) % nn]]
+				var b := verts[poly[i]]
+				var c := verts[poly[(i + 1) % nn]]
+				if absf(_cross2d(a, b, c)) <= 1e-6:
+					poly.remove_at(i)
+					removed = true
+					break
+			if not removed:
+				break
+	if poly.size() == 3:
+		if _cross2d(verts[poly[0]], verts[poly[1]], verts[poly[2]]) > 1e-8:
+			tris.append(Vector3i(poly[0], poly[1], poly[2]))
+	return tris
+
+
+static func _append_stl_tri(buf: StreamPeerBuffer, v0: Vector3, v1: Vector3, v2: Vector3) -> void:
+	var n := (v1 - v0).cross(v2 - v0)
+	var nl := n.length()
+	if nl > 1e-12:
+		n /= nl
+	else:
+		n = Vector3.ZERO
+	buf.put_float(n.x)
+	buf.put_float(n.y)
+	buf.put_float(n.z)
+	buf.put_float(v0.x)
+	buf.put_float(v0.y)
+	buf.put_float(v0.z)
+	buf.put_float(v1.x)
+	buf.put_float(v1.y)
+	buf.put_float(v1.z)
+	buf.put_float(v2.x)
+	buf.put_float(v2.y)
+	buf.put_float(v2.z)
+	buf.put_u16(0)
+
+
+static func build_deck_stl_bytes(cfg: RobotConfig, hole_segments: int = 16) -> PackedByteArray:
+	var geom := build_deck_geometry(cfg)
+	var c: RobotConfig = geom["config"] as RobotConfig
+	var outer_pts: Array[Vector2] = _subdivide_ring_edges(geom["outer_pts"], 8.0)
+	var holes: Array[Dictionary] = geom["holes"]
+	var thickness := float(geom["thickness_mm"])
+
+	var hole_rings: Array = []
+	for h in holes:
+		hole_rings.append(_make_hole_ring_cw(float(h["x"]), float(h["y"]), 0.5 * float(h["d"]), hole_segments))
+
+	var br := _bridge_holes_eberly(outer_pts, hole_rings)
+	var verts_2d: Array[Vector2] = br["verts"]
+	var merged_loop: Array[int] = br["merged"]
+	var hole_loops: Array = br["hole_loops"]
+	var tris_2d := _ear_clip_triangulate_2d(verts_2d, merged_loop)
+
+	var top_v: Array[Vector3] = []
+	var bot_v: Array[Vector3] = []
+	for p in verts_2d:
+		top_v.append(Vector3(p.x, p.y, thickness))
+		bot_v.append(Vector3(p.x, p.y, 0.0))
+
+	var n_out := outer_pts.size()
+	var hole_edge_count := 0
+	for hl in hole_loops:
+		hole_edge_count += (hl as Array).size()
+	var tri_count := tris_2d.size() * 2 + n_out * 2 + hole_edge_count * 2
+
+	var buf := StreamPeerBuffer.new()
+	buf.big_endian = false
+	buf.resize(84 + 50 * tri_count)
+	var hdr_str := "SYNTHETIC/UNMEASURED Arena Sim deck (%s track=%.1fmm)" % [c.chassis_id, c.track_mm]
+	var hdr_bytes := hdr_str.to_ascii_buffer()
+	var padded := PackedByteArray()
+	padded.resize(80)
+	for i in range(mini(80, hdr_bytes.size())):
+		padded[i] = hdr_bytes[i]
+	buf.put_data(padded)
+	buf.put_u32(tri_count)
+
+	for tri in tris_2d:
+		_append_stl_tri(buf, top_v[tri.x], top_v[tri.y], top_v[tri.z])
+		_append_stl_tri(buf, bot_v[tri.x], bot_v[tri.z], bot_v[tri.y])
+	for i in range(n_out):
+		var j := (i + 1) % n_out
+		_append_stl_tri(buf, bot_v[i], bot_v[j], top_v[j])
+		_append_stl_tri(buf, bot_v[i], top_v[j], top_v[i])
+	for hl_v in hole_loops:
+		var hl: Array = hl_v
+		var nh := hl.size()
+		for k in range(nh):
+			var a := int(hl[k])
+			var b := int(hl[(k + 1) % nh])
+			_append_stl_tri(buf, bot_v[a], bot_v[b], top_v[b])
+			_append_stl_tri(buf, bot_v[a], top_v[b], top_v[a])
+	return buf.data_array
+
+
+static func build_deck_stl_base64(cfg: RobotConfig, hole_segments: int = 16) -> String:
+	return Marshalls.raw_to_base64(build_deck_stl_bytes(cfg, hole_segments))
+
+
+static func verify_stl_watertight(stl_bytes: PackedByteArray) -> Dictionary:
+	if stl_bytes.size() < 84:
+		return {"ok": false, "watertight": false, "error": "STL buffer shorter than 84-byte header"}
+	var buf := StreamPeerBuffer.new()
+	buf.big_endian = false
+	buf.data_array = stl_bytes
+	buf.seek(80)
+	var tri_count := int(buf.get_u32())
+	var expected_bytes := 84 + 50 * tri_count
+	if stl_bytes.size() != expected_bytes or tri_count <= 0:
+		return {"ok": false, "watertight": false, "tri_count": tri_count, "error": "Byte count mismatch (%d != %d)" % [stl_bytes.size(), expected_bytes]}
+
+	var directed := {}
+	var vol6 := 0.0
+	for _t in range(tri_count):
+		buf.get_float(); buf.get_float(); buf.get_float()
+		var v0 := Vector3(buf.get_float(), buf.get_float(), buf.get_float())
+		var v1 := Vector3(buf.get_float(), buf.get_float(), buf.get_float())
+		var v2 := Vector3(buf.get_float(), buf.get_float(), buf.get_float())
+		buf.get_u16()
+		vol6 += v0.dot(v1.cross(v2))
+		var q0 := "%d,%d,%d" % [int(roundf(v0.x * 1000.0)), int(roundf(v0.y * 1000.0)), int(roundf(v0.z * 1000.0))]
+		var q1 := "%d,%d,%d" % [int(roundf(v1.x * 1000.0)), int(roundf(v1.y * 1000.0)), int(roundf(v1.z * 1000.0))]
+		var q2 := "%d,%d,%d" % [int(roundf(v2.x * 1000.0)), int(roundf(v2.y * 1000.0)), int(roundf(v2.z * 1000.0))]
+		for e in [[q0, q1], [q1, q2], [q2, q0]]:
+			var key := "%s>%s" % [e[0], e[1]]
+			directed[key] = int(directed.get(key, 0)) + 1
+
+	var boundary := 0
+	var non_manifold := 0
+	for k in directed.keys():
+		var cnt := int(directed[k])
+		if cnt != 1:
+			non_manifold += 1
+		var parts := str(k).split(">")
+		var rev := "%s>%s" % [parts[1], parts[0]]
+		if int(directed.get(rev, 0)) != 1:
+			boundary += 1
+
+	var vol := vol6 / 6.0
+	var is_wt := (boundary == 0 and non_manifold == 0 and vol > 0.0)
+	return {
+		"ok": is_wt,
+		"watertight": is_wt,
+		"tri_count": tri_count,
+		"byte_length": stl_bytes.size(),
+		"boundary_edges": boundary,
+		"non_manifold_edges": non_manifold,
+		"volume_mm3": snappedf(vol, 0.1),
+	}

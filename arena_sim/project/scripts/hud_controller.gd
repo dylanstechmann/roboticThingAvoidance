@@ -258,6 +258,15 @@ var _batch_status_lbl: Label = null
 var _batch_progress: ProgressBar = null
 var _batch_summary_lbl: RichTextLabel = null
 var _batch_cancel_btn: Button = null
+var _batch_duel_opt: OptionButton = null
+var _batch_duel_ids: Array[String] = [
+	"rl_compact_8_5_policy",
+	"sensed_recovery",
+	"rl_single_plush_policy",
+	"classical",
+	"rl_v3_primary_policy",
+	"custom_rl_policy",
+]
 
 # Swap Parts Configurator controls
 var _chassis_opt: OptionButton = null
@@ -322,6 +331,7 @@ var _soft_overload_btn: Button = null
 var _soft_reset_btn: Button = null
 var _soft_hazard_banner: PanelContainer = null
 var _soft_hazard_lbl: Label = null
+var _soft_contact_viz: SoftContactVisualizerPanel = null
 var _soft_readout_lbl: RichTextLabel = null
 var _last_synced_soft_bench_id: String = ""
 var _last_synced_soft_mu_sig: String = ""
@@ -329,6 +339,7 @@ var _last_synced_soft_mu_sig: String = ""
 # Save / RL / Telemetry controls
 var _json_text_edit: TextEdit = null
 var _lbl_custom_policy_meta: Label = null
+var _rl_inspector_panel: RlInspectorPanel = null
 var _lbl_save_status: Label = null
 
 # Mobile Touch HUD controls
@@ -548,6 +559,7 @@ func set_soft_contact_slot_content(custom_panel: Control) -> void:
 	_soft_reset_btn = null
 	_soft_hazard_banner = null
 	_soft_hazard_lbl = null
+	_soft_contact_viz = null
 	_soft_readout_lbl = null
 	_last_synced_soft_bench_id = ""
 	_last_synced_soft_mu_sig = ""
@@ -1518,6 +1530,34 @@ func _build_world_tab(parent: Control) -> void:
 	var b_md_btn := _make_chip_button("Copy Sweep MD", "CopyBatchMdBtn", COL_EMERALD, false)
 	b_md_btn.pressed.connect(_on_copy_batch_md_pressed)
 	batch_exp_row.add_child(b_md_btn)
+	var duel_md_btn := _make_chip_button("Copy Duel MD", "CopyDuelMdBtn", COL_EMERALD, false)
+	duel_md_btn.tooltip_text = "Copy paired-CRN A/B duel table as GitHub Markdown"
+	duel_md_btn.pressed.connect(_on_copy_duel_md_pressed)
+	batch_exp_row.add_child(duel_md_btn)
+
+	# Wave 59: Paired-CRN A/B Controller Duel inside Browser Batch Sweep Lab
+	var duel_row := HBoxContainer.new()
+	duel_row.add_theme_constant_override("separation", 6)
+	batch_card.add_child(duel_row)
+	duel_row.add_child(_make_label("Duel vs:", COL_MUTED, 11))
+	_batch_duel_opt = OptionButton.new()
+	_batch_duel_opt.name = "BatchDuelTargetOption"
+	_batch_duel_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_batch_duel_opt.focus_mode = Control.FOCUS_NONE
+	_batch_duel_opt.add_theme_font_size_override("font_size", 11)
+	for did in _batch_duel_ids:
+		_batch_duel_opt.add_item(did)
+	_batch_duel_opt.select(0)
+	duel_row.add_child(_batch_duel_opt)
+	var duel_btn := _make_chip_button("Duel A vs B (5)", "BatchDuel5Btn", COL_CYAN, false)
+	duel_btn.tooltip_text = "Run paired Common Random Numbers (CRN) A/B duel over seeds 100-104 (active controller vs selected opponent)"
+	duel_btn.pressed.connect(func() -> void:
+		var idx := _batch_duel_opt.selected if _batch_duel_opt != null else 0
+		var ctrl_b := _batch_duel_ids[clampi(idx, 0, _batch_duel_ids.size() - 1)]
+		_call_main("start_batch_duel", ["", ctrl_b, [100, 101, 102, 103, 104], "", ""])
+		show_toast("Started 5-seed paired-CRN A/B duel vs %s." % ctrl_b, false)
+	)
+	duel_row.add_child(duel_btn)
 
 
 func _build_parts_tab(parent: Control) -> void:
@@ -1863,6 +1903,11 @@ func _build_assembly_tab(parent: Control) -> void:
 	exp_wire_btn.pressed.connect(_on_export_pico2_wiring_svg_pressed)
 	asm_exp_row.add_child(exp_wire_btn)
 
+	var exp_stl_btn := _make_chip_button("Export Deck STL (3D)", "ExportDeckStlBtn", COL_EMERALD, false)
+	exp_stl_btn.tooltip_text = "Download watertight closed 2-manifold binary STL of the active parametric deck directly from the browser (synthetic/unmeasured — verify with calipers before printing)"
+	exp_stl_btn.pressed.connect(_on_export_deck_stl_pressed)
+	asm_exp_row.add_child(exp_stl_btn)
+
 	var imp_cal_open_btn := _make_chip_button("Import Caliper / Bench JSON", "OpenBenchImportBtn", COL_AMBER, false)
 	imp_cal_open_btn.tooltip_text = "Open Save & RL tab with a caliper-bench/1 template (also accepts tools/bench/fit_motor.py motor-calibration/v1)"
 	imp_cal_open_btn.pressed.connect(func() -> void:
@@ -2072,6 +2117,10 @@ func _build_soft_contact_tab(parent: Control) -> void:
 	_soft_hazard_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_soft_hazard_banner.add_child(_soft_hazard_lbl)
 
+	var viz_card := _make_section_card(_soft_contact_slot, "Live Soft-Contact Physics Cross-Section")
+	_soft_contact_viz = SoftContactVisualizerPanel.new()
+	viz_card.add_child(_soft_contact_viz)
+
 	var cmd_card := _make_section_card(_soft_contact_slot, "Unclamped Commands & Sweep Controls")
 	cmd_card.add_theme_constant_override("separation", 4)
 	_soft_cmd_sliders.clear()
@@ -2142,6 +2191,10 @@ func _build_soft_contact_tab(parent: Control) -> void:
 func _build_save_rl_tab(parent: Control) -> void:
 	var page := _make_drawer_page(parent, "save_rl")
 
+	var rl_insp_card := _make_section_card(page, "Live RL Observation & Action Inspector (18 Features)")
+	_rl_inspector_panel = RlInspectorPanel.new()
+	rl_insp_card.add_child(_rl_inspector_panel)
+
 	var act_card := _make_section_card(page, "Save Scenario, Custom RL Policy & Telemetry")
 	var btn_row := HFlowContainer.new()
 	btn_row.add_theme_constant_override("h_separation", 6)
@@ -2209,6 +2262,11 @@ func _build_save_rl_tab(parent: Control) -> void:
 	imp_rep_btn.tooltip_text = "Load an arena-sim/replay/1 JSON trace from the editor and open Replay Scrubber"
 	imp_rep_btn.pressed.connect(_on_import_replay_json_pressed)
 	btn_row.add_child(imp_rep_btn)
+
+	var exp_mlog_btn := _make_chip_button("Export Mission Log (.jsonl)", "ExportMissionLogBtn", COL_EMERALD, false)
+	exp_mlog_btn.tooltip_text = "Download canonical schemas/mission-log-v1.json JSONL compatible with software/stockcar/replay.py & tools/replay-log.py"
+	exp_mlog_btn.pressed.connect(_on_export_mission_log_pressed)
+	btn_row.add_child(exp_mlog_btn)
 
 	_lbl_custom_policy_meta = _make_label("Custom RL: none loaded", COL_MUTED, 11)
 	_lbl_custom_policy_meta.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -3285,13 +3343,51 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 	if _batch_status_lbl != null and _batch_progress != null and _batch_summary_lbl != null:
 		var bs_raw: Variant = diag.get("batch_sweep", {})
 		var bs: Dictionary = (bs_raw as Dictionary) if (bs_raw is Dictionary) else {}
+		var bd_raw: Variant = diag.get("batch_duel", {})
+		var bd: Dictionary = (bd_raw as Dictionary) if (bd_raw is Dictionary) else {}
+		var is_duel := bool(bd.get("is_duel", false))
 		var b_active := bool(bs.get("active", false))
 		var b_comp := int(bs.get("completed", 0))
 		var b_tot := int(bs.get("total", 0))
-		_batch_progress.value = float(bs.get("progress_frac", 0.0)) * 100.0
+		_batch_progress.value = (float(bd.get("progress_frac", 0.0)) if is_duel else float(bs.get("progress_frac", 0.0))) * 100.0
 		if _batch_cancel_btn != null:
 			_batch_cancel_btn.visible = b_active
-		if b_active:
+		if is_duel:
+			var cp := int(bd.get("completed_pairs", 0))
+			var tp := int(bd.get("total_pairs", 0))
+			var ca := str(bd.get("controller_a", "A"))
+			var cb := str(bd.get("controller_b", "B"))
+			if b_active:
+				_batch_status_lbl.text = "Duel %d/%d CRN pairs: %s vs %s..." % [cp, tp, ca, cb]
+				_batch_status_lbl.add_theme_color_override("font_color", COL_CYAN)
+			elif cp > 0:
+				_batch_status_lbl.text = "Duel (%d/%d): %.1f vs %.1f (%+.1f) · W/T/L %d/%d/%d" % [
+					cp, tp,
+					float(bd.get("mean_a", 0.0)),
+					float(bd.get("mean_b", 0.0)),
+					float(bd.get("delta_mean", 0.0)),
+					int(bd.get("wins_b", 0)),
+					int(bd.get("ties", 0)),
+					int(bd.get("losses_b", 0)),
+				]
+				_batch_status_lbl.add_theme_color_override("font_color", COL_EMERALD)
+			var p_arr: Array = bd.get("pairs", [])
+			if p_arr.is_empty():
+				_batch_summary_lbl.text = "Running paired CRN duel (20 Hz synthetic surrogate)..."
+			else:
+				var dchips: Array[String] = []
+				for item in p_arr:
+					if item is Dictionary:
+						var pd := item as Dictionary
+						dchips.append("#%d:%d/%d(%+d)" % [int(pd.get("seed", 0)), int(pd.get("pts_a", 0)), int(pd.get("pts_b", 0)), int(pd.get("delta_pts", 0))])
+				_batch_summary_lbl.text = (
+					"A=%s (%.1fs, 390:%d) vs B=%s (%.1fs, 390:%d) [20 Hz CRN]\n%s" % [
+						ca, float(bd.get("avg_time_a", 0.0)), int(bd.get("perfect_a", 0)),
+						cb, float(bd.get("avg_time_b", 0.0)), int(bd.get("perfect_b", 0)),
+						"  ".join(dchips),
+					]
+				)
+		elif b_active:
 			_batch_status_lbl.text = "Running %s: %d/%d seeds (%s · %s)..." % [
 				str(bs.get("label", "Sweep")),
 				b_comp,
@@ -3318,27 +3414,28 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 			_batch_status_lbl.text = "Idle — pick a preset to sweep current robot & controller across eval seeds."
 			_batch_status_lbl.add_theme_color_override("font_color", COL_MUTED)
 
-		var b_res: Array = bs.get("results", [])
-		if b_res.is_empty():
-			_batch_summary_lbl.text = "No sweep results yet. Fast 20 Hz browser surrogate (use benchmark_suite.py for 120 Hz 3D Jolt)."
-		else:
-			var chips: Array[String] = []
-			for item in b_res:
-				if item is Dictionary:
-					var rd := item as Dictionary
-					chips.append("#%d:%d" % [int(rd.get("seed", 0)), int(rd.get("total_pts", 0))])
-			var sm2: Dictionary = bs.get("summary", {})
-			_batch_summary_lbl.text = (
-				"DONE %d/%d | Avg %.1fs | Min %d / Max %d | Contacts %d (20 Hz synthetic)\n%s" % [
-					int(sm2.get("done", 0)),
-					b_comp,
-					float(sm2.get("avg_time_s", 0.0)),
-					int(sm2.get("min_pts", 0)),
-					int(sm2.get("max_pts", 0)),
-					int(bs.get("contact_count", 0)),
-					"  ".join(chips),
-				]
-			)
+		if not is_duel:
+			var b_res: Array = bs.get("results", [])
+			if b_res.is_empty():
+				_batch_summary_lbl.text = "No sweep results yet. Fast 20 Hz browser surrogate (use benchmark_suite.py for 120 Hz 3D Jolt)."
+			else:
+				var chips: Array[String] = []
+				for item in b_res:
+					if item is Dictionary:
+						var rd := item as Dictionary
+						chips.append("#%d:%d" % [int(rd.get("seed", 0)), int(rd.get("total_pts", 0))])
+				var sm2: Dictionary = bs.get("summary", {})
+				_batch_summary_lbl.text = (
+					"DONE %d/%d | Avg %.1fs | Min %d / Max %d | Contacts %d (20 Hz synthetic)\n%s" % [
+						int(sm2.get("done", 0)),
+						b_comp,
+						float(sm2.get("avg_time_s", 0.0)),
+						int(sm2.get("min_pts", 0)),
+						int(sm2.get("max_pts", 0)),
+						int(bs.get("contact_count", 0)),
+						"  ".join(chips),
+					]
+				)
 
 
 func _refresh_parts_tab(diag: Dictionary) -> void:
@@ -3603,6 +3700,9 @@ func _refresh_soft_contact_slot(diag: Dictionary) -> void:
 				float(sc.get("displacement_mm", 0.0)),
 			]
 
+	if _soft_contact_viz != null:
+		_soft_contact_viz.update_soft_state(sc)
+
 	if _soft_readout_lbl != null:
 		var delta_line := ""
 		var delta_nom: Dictionary = sc.get("delta_vs_nominal", {}) as Dictionary
@@ -3791,6 +3891,10 @@ func _on_soft_reset_pressed() -> void:
 
 
 func _refresh_save_rl_tab(diag: Dictionary) -> void:
+	if _rl_inspector_panel != null:
+		var insp_raw: Variant = diag.get("policy_inspection", {})
+		if insp_raw is Dictionary:
+			_rl_inspector_panel.update_inspection(insp_raw as Dictionary)
 	if _lbl_custom_policy_meta == null:
 		return
 	var loaded := bool(diag.get("custom_policy_loaded", false))
@@ -4156,6 +4260,25 @@ func _on_copy_batch_md_pressed() -> void:
 	show_toast("Copied Browser Batch Sweep Markdown summary.", false)
 
 
+func get_rl_inspector_panel() -> RlInspectorPanel:
+	return _rl_inspector_panel
+
+
+func _on_copy_duel_md_pressed() -> void:
+	if _main == null or not _main.has_method("export_batch_duel_markdown"):
+		return
+	var md_str := str(_main.call("export_batch_duel_markdown"))
+	if OS.has_feature("web"):
+		JavaScriptBridge.eval("try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(%s); } catch (_) {}" % JSON.stringify(md_str), true)
+	else:
+		DisplayServer.clipboard_set(md_str)
+	show_toast("Copied Paired-CRN A/B Duel Markdown summary.", false)
+
+
+func get_soft_contact_visualizer() -> SoftContactVisualizerPanel:
+	return _soft_contact_viz
+
+
 func _on_export_soft_contact_json_pressed() -> void:
 	if _main == null or not _main.has_method("export_soft_contact_json"):
 		return
@@ -4164,18 +4287,61 @@ func _on_export_soft_contact_json_pressed() -> void:
 	show_toast("Exported MuJoCo soft-contact bench JSON (%d bytes)." % json_str.length(), false)
 
 
+func _on_export_deck_stl_pressed() -> void:
+	if _main == null or not _main.has_method("export_deck_stl_bytes"):
+		return
+	var stl_bytes: PackedByteArray = _main.call("export_deck_stl_bytes")
+	if stl_bytes.size() < 84:
+		show_toast("Failed to build deck binary STL.", true)
+		return
+	var rc: Dictionary = _last_diag.get("robot_config", {})
+	var ch_id := str(rc.get("chassis_id", "deck")).strip_edges()
+	var fname := "%s_deck.stl" % (ch_id if not ch_id.is_empty() else "arena_sim")
+	_trigger_binary_download(fname, stl_bytes, "model/stl")
+	var tri_n := (stl_bytes.size() - 84) / 50
+	show_toast("Exported watertight %s (%d tris, %d B) — synthetic/unmeasured template." % [fname, tri_n, stl_bytes.size()], false)
+
+
+func _on_export_mission_log_pressed() -> void:
+	if _main == null or not _main.has_method("export_mission_log_jsonl"):
+		return
+	var jsonl := str(_main.call("export_mission_log_jsonl"))
+	if _json_text_edit != null:
+		_json_text_edit.text = jsonl
+	_trigger_download_or_clipboard("arena-sim-mission-log-v1.jsonl", jsonl)
+	var line_cnt := maxi(0, jsonl.split("\n", false).size() - 1)
+	show_toast("Exported schemas/mission-log-v1.json JSONL (%d records — compatible with tools/replay-log.py)." % line_cnt, false)
+
+
+func _infer_mime_type(filename: String) -> String:
+	var low := filename.to_lower()
+	if low.ends_with(".svg"):
+		return "image/svg+xml;charset=utf-8"
+	if low.ends_with(".csv"):
+		return "text/csv;charset=utf-8"
+	if low.ends_with(".py"):
+		return "text/x-python;charset=utf-8"
+	if low.ends_with(".md"):
+		return "text/markdown;charset=utf-8"
+	if low.ends_with(".jsonl"):
+		return "application/x-ndjson;charset=utf-8"
+	return "application/json;charset=utf-8"
+
+
 func _trigger_download_or_clipboard(filename: String, content: String) -> void:
 	if OS.has_feature("web"):
 		var win := JavaScriptBridge.get_interface("window")
 		if win != null:
 			win._arenaSimDownloadPayload = content
 			win._arenaSimDownloadFilename = filename
+			win._arenaSimDownloadMime = _infer_mime_type(filename)
 			JavaScriptBridge.eval("""
 			(function() {
 			  try {
 			    var txt = String(window._arenaSimDownloadPayload || "");
 			    var name = String(window._arenaSimDownloadFilename || "arena-sim.json");
-			    var blob = new Blob([txt], {type: "application/json;charset=utf-8"});
+			    var mime = String(window._arenaSimDownloadMime || "application/json;charset=utf-8");
+			    var blob = new Blob([txt], {type: mime});
 			    var url = URL.createObjectURL(blob);
 			    var a = document.createElement("a");
 			    a.href = url;
@@ -4193,6 +4359,43 @@ func _trigger_download_or_clipboard(filename: String, content: String) -> void:
 		return
 	if DisplayServer.get_name() != "headless":
 		DisplayServer.clipboard_set(content)
+
+
+func _trigger_binary_download(filename: String, data: PackedByteArray, mime_type: String = "application/octet-stream") -> void:
+	var b64 := Marshalls.raw_to_base64(data)
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win != null:
+			win._arenaSimBinaryB64 = b64
+			win._arenaSimDownloadFilename = filename
+			win._arenaSimDownloadMime = mime_type
+			JavaScriptBridge.eval("""
+			(function() {
+			  try {
+			    var b64 = String(window._arenaSimBinaryB64 || "");
+			    var raw = atob(b64);
+			    var arr = new Uint8Array(raw.length);
+			    for (var i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+			    var name = String(window._arenaSimDownloadFilename || "arena-sim.bin");
+			    var mime = String(window._arenaSimDownloadMime || "application/octet-stream");
+			    var blob = new Blob([arr], {type: mime});
+			    var url = URL.createObjectURL(blob);
+			    var a = document.createElement("a");
+			    a.href = url;
+			    a.download = name;
+			    document.body.appendChild(a);
+			    a.click();
+			    setTimeout(function() {
+			      document.body.removeChild(a);
+			      URL.revokeObjectURL(url);
+			      window._arenaSimBinaryB64 = null;
+			    }, 250);
+			  } catch (e) {}
+			})();
+			""", true)
+		return
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.clipboard_set(b64)
 
 
 func _on_mobile_cycle_camera() -> void:

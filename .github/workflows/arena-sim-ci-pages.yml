@@ -2,9 +2,9 @@ name: Arena Sim CI & GitHub Pages
 
 on:
   push:
-    branches: [arena-sim-godot, arena-sim-v2, arena-sim-v3, main]
+    branches: [arena-sim-godot, arena-sim-v2, arena-sim-v3, arena-sim-v4, main]
   pull_request:
-    branches: [arena-sim-godot, arena-sim-v2, arena-sim-v3, main]
+    branches: [arena-sim-godot, arena-sim-v2, arena-sim-v3, arena-sim-v4, main]
   workflow_dispatch:
 
 permissions:
@@ -83,6 +83,7 @@ jobs:
         run: |
           "${{ steps.godot.outputs.bin }}" --headless --path ./arena_sim/project --import --quit
           "${{ steps.godot.outputs.bin }}" --headless --path ./arena_sim/project --script res://tests/run_tests.gd
+          python3 -B -m unittest arena_sim/tools/test_mission_log_parity.py -v
 
       - name: Export Dual MT/ST WebAssembly and Native Desktop targets
         run: bash arena_sim/tools/export_all.sh --target all --skip-import
