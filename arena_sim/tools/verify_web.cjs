@@ -1602,9 +1602,14 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       const moodDark = window.__ARENA_SIM__.setLightingMood('pit_contrast');
       const hmOn = window.__ARENA_SIM__.setOverlayFlags({ contact_heatmap: true });
       const drillSvg = window.__ARENA_SIM__.exportDeckDrillSvg();
+      const wireSvg = window.__ARENA_SIM__.exportPico2WiringSvg();
+      const repJson = window.__ARENA_SIM__.exportReplayJson();
+      const badRep = window.__ARENA_SIM__.importReplayJson('{"schema":"arena-sim/replay/99","frames":[]}');
+      const goodRep = window.__ARENA_SIM__.importReplayJson(repJson);
+      window.__ARENA_SIM__.setReplayActive(false);
       const rs = window.__ARENA_SIM__.robotState || null;
       const diagC = window.__ARENA_SIM__.getDiagnostics();
-      return { demoC, rlC, stC, vpPit, moodDark, hmOn, drillSvg, rs, diagC };
+      return { demoC, rlC, stC, vpPit, moodDark, hmOn, drillSvg, wireSvg, repJson, badRep, goodRep, rs, diagC };
     });
     assert(
       w47to50Setup &&
@@ -1630,6 +1635,16 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         w47to50Setup.drillSvg.includes('calibration_bar_100mm') &&
         w47to50Setup.drillSvg.includes('SYNTHETIC / UNMEASURED TEMPLATE') &&
         w47to50Setup.drillSvg.includes('round_8_5in') &&
+        typeof w47to50Setup.wireSvg === 'string' &&
+        w47to50Setup.wireSvg.includes('PROVISIONAL / UNVALIDATED') &&
+        w47to50Setup.wireSvg.includes('GP6') &&
+        w47to50Setup.wireSvg.includes('GP28') &&
+        typeof w47to50Setup.repJson === 'string' &&
+        w47to50Setup.repJson.includes('arena-sim/replay/1') &&
+        w47to50Setup.badRep &&
+        w47to50Setup.badRep.ok === false &&
+        w47to50Setup.goodRep &&
+        w47to50Setup.goodRep.ok === true &&
         w47to50Setup.diagC &&
         w47to50Setup.diagC.robot_state &&
         typeof w47to50Setup.diagC.robot_state.bus_v === 'number' &&
@@ -1692,16 +1707,23 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       })}`
     );
 
-    // Capture Wave 47-49 visual showcase (compact 8.5 in round + pit_contrast + PiP FPV Reticle + Pit Exchange tour)
-    const pipShow = await page.evaluate(() => window.__ARENA_SIM__.setPipFpvEnabled(true));
-    assert(pipShow && pipShow.pip_fpv_enabled === true, `Pass 3: PiP FPV enable before showcase shot failed: ${JSON.stringify(pipShow)}`);
+    // Capture Wave 47-55 visual showcase (compact 8.5 in + pit_contrast + PiP FPV Reticle + 2D Tactical Minimap)
+    const hudVis = await page.evaluate(() => ({
+      pip: window.__ARENA_SIM__.setPipFpvEnabled(true),
+      mm: window.__ARENA_SIM__.setMinimapEnabled(true),
+    }));
+    assert(
+      hudVis.pip && hudVis.pip.pip_fpv_enabled === true && hudVis.mm && hudVis.mm.minimap_enabled === true,
+      `Pass 3: PiP FPV / Tactical Minimap enable failed: ${JSON.stringify(hudVis)}`
+    );
     await waitFrames(page, 400);
     const compactPitShot = await captureAndVerify(page, opts.shotsDir, '07-compact-8-5-pit-wall.png');
     assert(!compactPitShot.buf.equals(tier1ArenaShot.buf), 'Pass 3: compact 8.5 in pit-wall shot must differ from default');
 
-    // Restore clean baseline defaults after Waves 47-50 checks
+    // Restore clean baseline defaults after Waves 47-55 checks
     await page.evaluate(() => {
       window.__ARENA_SIM__.setPipFpvEnabled(false);
+      window.__ARENA_SIM__.setMinimapEnabled(false);
       window.__ARENA_SIM__.setOverlayFlags({ contact_heatmap: false });
       window.__ARENA_SIM__.setLightingMood('studio_bright');
       window.__ARENA_SIM__.setOrbitViewpoint('overview');
@@ -1810,13 +1832,15 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         mujocoSoftContact: mujocoShot.stats,
         compactPitWall: compactPitShot.stats,
       },
-      waves47to50: {
+      waves47to55: {
         compactChassis: w47to50Setup.stC.robot_config.chassis_id,
         compactRlMode: w47to50Setup.stC.controller_mode,
         batchCompleted: batchState.completed,
         batchDoneCount: batchState.summary.done,
         batchMeanScore: batchState.summary.mean_pts,
         drillSvgBytes: w47to50Setup.drillSvg.length,
+        wiringSvgBytes: w47to50Setup.wireSvg.length,
+        replayImportOk: Boolean(w47to50Setup.goodRep && w47to50Setup.goodRep.ok),
       },
       errors: guards.counts(),
     };

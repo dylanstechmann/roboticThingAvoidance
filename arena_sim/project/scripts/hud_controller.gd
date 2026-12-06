@@ -2268,7 +2268,7 @@ func _build_bottom_strip() -> void:
 	_bottom_prov_lbl.clip_text = true
 	hb.add_child(_bottom_prov_lbl)
 
-	_bottom_keys_lbl = _make_label("1-4 Cam | I PiP | M Map | WASD Drive | Q/E Lift | F Gate | B Build | [/] Seed | +/- Spd | R Reset | P Pause | ? Help", COL_CYAN, 11)
+	_bottom_keys_lbl = _make_label("1-4 Cam | I PiP | M Map | WASD | Q/E Lift | F Gate | B Build | [/] Seed | +/- Spd | R | P | ? Help", COL_CYAN, 11)
 	hb.add_child(_bottom_keys_lbl)
 
 
