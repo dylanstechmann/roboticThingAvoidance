@@ -313,6 +313,43 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 	t.assert_false(bool(insp_cls.get("is_rl_active", true)), "Wave 59: classical mode reports is_rl_active=false preview")
 	t.assert_eq((insp_cls.get("obs", []) as Array).size(), 18, "Wave 59: non-RL preview still exposes all 18 live observations")
 
+	# 8. Wave 70: Live In-Browser CEM RL Policy Trainer (disjoint train seeds, non-blocking budget, rl-policy/1 export & live load)
+	var bad_seed_res: Dictionary = main.start_browser_cem_train(2, 4, [100], 42)
+	t.assert_false(bool(bad_seed_res.get("ok", true)), "Wave 70: rejects train seed 100 overlapping held-out eval split (100-119)")
+
+	var cem_start: Dictionary = main.start_browser_cem_train(2, 4, [0], 42)
+	t.assert_true(bool(cem_start.get("ok", false)), "Wave 70: start_browser_cem_train(2 gen x 4 pop, seed [0]) succeeds")
+	var cem_st: Dictionary = main.get_browser_cem_state()
+	t.assert_true(bool(cem_st.get("active", false)), "Wave 70: browser CEM trainer active after start")
+	var guard_iters := 0
+	while bool(cem_st.get("active", false)) and guard_iters < 400:
+		cem_st = main.step_browser_cem_budget(250)
+		guard_iters += 1
+	t.assert_true(bool(cem_st.get("finished", false)), "Wave 70: browser CEM finishes within budget (%d slices)" % guard_iters)
+	t.assert_true(bool(cem_st.get("has_policy", false)), "Wave 70: browser CEM produces an evolved 38-weight policy")
+	t.assert_eq((cem_st.get("history", []) as Array).size(), 2, "Wave 70: history records 2 generation summaries")
+	t.assert_gt(float(cem_st.get("best_score", 0.0)), 100.0, "Wave 70: evolved browser CEM achieves meaningful GM2 V3.1 score (got %.1f)" % float(cem_st.get("best_score", 0.0)))
+
+	var cem_json: String = main.export_browser_cem_policy_json()
+	var cem_parsed: Variant = JSON.parse_string(cem_json)
+	t.assert_true(cem_parsed is Dictionary, "Wave 70: export_browser_cem_policy_json emits valid JSON object")
+	if cem_parsed is Dictionary:
+		var cd := cem_parsed as Dictionary
+		t.assert_eq(str(cd.get("schema", "")), "rl-policy/1", "Wave 70: exported policy schema is rl-policy/1")
+		t.assert_eq((cd.get("weights", []) as Array).size(), 38, "Wave 70: exported policy has 38 weights")
+		t.assert_true(bool(cd.get("ego_symmetric", false)), "Wave 70: exported policy marks ego_symmetric=true")
+		var ts_arr: Array = cd.get("train_seeds", [])
+		t.assert_eq(ts_arr.size(), 1, "Wave 70: exported policy preserves 1 disjoint train seed")
+		t.assert_eq(int(ts_arr[0]), 0, "Wave 70: exported policy preserves disjoint train_seeds[0] == 0")
+
+	var cem_load: Dictionary = main.load_browser_cem_policy()
+	t.assert_true(bool(cem_load.get("ok", false)), "Wave 70: load_browser_cem_policy loads evolved policy into live MissionController")
+	var d_cem_live: Dictionary = main.step_headless_ticks(20)
+	t.assert_eq(str(d_cem_live.get("controller_mode", "")), "custom_rl_policy", "Wave 70: loading browser CEM activates custom_rl_policy")
+	var insp_cem: Dictionary = d_cem_live.get("policy_inspection", {})
+	t.assert_true(bool(insp_cem.get("is_rl_active", false)), "Wave 70: RlInspectorPanel inspects live browser-trained CEM policy")
+	t.assert_contains(str(insp_cem.get("policy_id", "")), "browser_cem_", "Wave 70: inspector displays browser_cem policy_id")
+
 
 func _resolve_uv_command() -> String:
 	var out: Array = []

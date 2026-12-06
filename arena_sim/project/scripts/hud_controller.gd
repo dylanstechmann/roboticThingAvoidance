@@ -350,6 +350,13 @@ var _last_synced_soft_mu_sig: String = ""
 var _json_text_edit: TextEdit = null
 var _lbl_custom_policy_meta: Label = null
 var _rl_inspector_panel: RlInspectorPanel = null
+var _cem_train_btn: Button = null
+var _cem_load_btn: Button = null
+var _cem_export_btn: Button = null
+var _cem_cancel_btn: Button = null
+var _cem_progress: ProgressBar = null
+var _cem_status_lbl: Label = null
+var _cem_curve_lbl: RichTextLabel = null
 var _lbl_save_status: Label = null
 
 # Mobile Touch HUD controls
@@ -2292,6 +2299,67 @@ func _build_save_rl_tab(parent: Control) -> void:
 	_rl_inspector_panel = RlInspectorPanel.new()
 	rl_insp_card.add_child(_rl_inspector_panel)
 
+	# Wave 70: Live In-Browser CEM RL Policy Trainer (20 Hz Fast-Kinematics Surrogate)
+	var cem_card := _make_section_card(page, "In-Browser RL Policy Trainer (20 Hz CEM · Disjoint Seeds 0-1)")
+	var cem_btn_row := HFlowContainer.new()
+	cem_btn_row.add_theme_constant_override("h_separation", 6)
+	cem_btn_row.add_theme_constant_override("v_separation", 4)
+	cem_card.add_child(cem_btn_row)
+
+	_cem_train_btn = _make_chip_button("Train Custom RL (4 Gen)", "BrowserCemTrainBtn", COL_EMERALD, false)
+	_cem_train_btn.tooltip_text = "Evolve a 38-weight ego-symmetric rl-policy/1 live in-browser over disjoint train seeds [0, 1] (4 gen x 8 pop, non-blocking 20 Hz surrogate)"
+	_cem_train_btn.pressed.connect(func() -> void:
+		_call_main("start_browser_cem_train", [4, 8, [0, 1], 42])
+		show_toast("Started in-browser 20 Hz CEM RL training (4 gen x 8 pop, disjoint seeds 0-1).", false)
+	)
+	cem_btn_row.add_child(_cem_train_btn)
+
+	_cem_load_btn = _make_chip_button("Load Trained Policy", "BrowserCemLoadBtn", COL_CYAN, false)
+	_cem_load_btn.disabled = true
+	_cem_load_btn.tooltip_text = "Load the best evolved in-browser CEM policy into live 3D Jolt and RL Inspector (also ready for Batch Duel on eval seeds 100-104)"
+	_cem_load_btn.pressed.connect(func() -> void:
+		if _main != null and _main.has_method("load_browser_cem_policy"):
+			var res: Variant = _main.call("load_browser_cem_policy")
+			if res is Dictionary and not bool((res as Dictionary).get("ok", false)):
+				show_toast("Load failed: %s" % str((res as Dictionary).get("error", "no policy")), true)
+	)
+	cem_btn_row.add_child(_cem_load_btn)
+
+	_cem_export_btn = _make_chip_button("Export Trained JSON", "BrowserCemExportBtn", COL_BORDER, false)
+	_cem_export_btn.disabled = true
+	_cem_export_btn.tooltip_text = "Download the evolved rl-policy/1 JSON (synthetic 20 Hz browser CEM)"
+	_cem_export_btn.pressed.connect(_on_export_browser_cem_pressed)
+	cem_btn_row.add_child(_cem_export_btn)
+
+	_cem_cancel_btn = _make_chip_button("Cancel", "BrowserCemCancelBtn", COL_RED, false)
+	_cem_cancel_btn.visible = false
+	_cem_cancel_btn.pressed.connect(func() -> void:
+		_call_main("cancel_browser_cem_train", [])
+		show_toast("Cancelled in-browser CEM RL training.", false)
+	)
+	cem_btn_row.add_child(_cem_cancel_btn)
+
+	_cem_progress = ProgressBar.new()
+	_cem_progress.name = "BrowserCemProgress"
+	_cem_progress.min_value = 0.0
+	_cem_progress.max_value = 100.0
+	_cem_progress.value = 0.0
+	_cem_progress.show_percentage = false
+	_cem_progress.custom_minimum_size = Vector2(0.0, 8.0)
+	_cem_progress.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cem_card.add_child(_cem_progress)
+
+	_cem_status_lbl = _make_label("Idle — click Train Custom RL to evolve an ego-symmetric rl-policy/1 live in-browser.", COL_MUTED, 11)
+	_cem_status_lbl.name = "BrowserCemStatusLabel"
+	_cem_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_cem_status_lbl.custom_minimum_size = Vector2(40.0, 0.0)
+	_cem_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cem_card.add_child(_cem_status_lbl)
+
+	_cem_curve_lbl = _make_rich_label("BrowserCemCurveLabel", 54.0)
+	_cem_curve_lbl.text = "20 Hz browser surrogate (synthetic — disjoint train seeds 0-1, eval held out on 100-119; not physical hardware)."
+	cem_card.add_child(_cem_curve_lbl)
+
 	var act_card := _make_section_card(page, "Save Scenario, Custom RL Policy & Telemetry")
 	var btn_row := HFlowContainer.new()
 	btn_row.add_theme_constant_override("h_separation", 6)
@@ -4055,6 +4123,62 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 		var insp_raw: Variant = diag.get("policy_inspection", {})
 		if insp_raw is Dictionary:
 			_rl_inspector_panel.update_inspection(insp_raw as Dictionary)
+	if _cem_status_lbl != null and _cem_progress != null and _cem_curve_lbl != null:
+		var bc_raw: Variant = diag.get("browser_cem", {})
+		var bc: Dictionary = (bc_raw as Dictionary) if (bc_raw is Dictionary) else {}
+		var bc_act := bool(bc.get("active", false))
+		var bc_fin := bool(bc.get("finished", false))
+		var bc_has := bool(bc.get("has_policy", false))
+		_cem_progress.value = float(bc.get("progress_frac", 0.0)) * 100.0
+		if _cem_cancel_btn != null:
+			_cem_cancel_btn.visible = bc_act
+		if _cem_train_btn != null:
+			_cem_train_btn.disabled = bc_act
+		if _cem_load_btn != null:
+			_cem_load_btn.disabled = not bc_has or bc_act
+		if _cem_export_btn != null:
+			_cem_export_btn.disabled = not bc_has or bc_act
+		if bc_act:
+			_cem_status_lbl.text = "Training Gen %d/%d · Cand %d/%d (%d/%d evals) · Best %.1f/390..." % [
+				int(bc.get("current_generation", 0)) + 1,
+				int(bc.get("generations", 4)),
+				int(bc.get("current_candidate", 0)) + 1,
+				int(bc.get("pop_size", 8)),
+				int(bc.get("completed_evals", 0)),
+				int(bc.get("total_evals", 1)),
+				float(bc.get("best_score", 0.0)),
+			]
+			_cem_status_lbl.add_theme_color_override("font_color", COL_CYAN)
+		elif bc_fin and bc_has:
+			_cem_status_lbl.text = "Done (%d gen): Best %.1f/390 (fit %.1f, DONE %d%%) — ready to Load & Duel!" % [
+				int(bc.get("generations", 4)),
+				float(bc.get("best_score", 0.0)),
+				float(bc.get("best_fitness", 0.0)),
+				int(roundf(float(bc.get("best_done_rate", 0.0)) * 100.0)),
+			]
+			_cem_status_lbl.add_theme_color_override("font_color", COL_EMERALD)
+		elif bc_has:
+			_cem_status_lbl.text = "Paused/Stopped — Best %.1f/390 (fit %.1f) available to Load." % [
+				float(bc.get("best_score", 0.0)),
+				float(bc.get("best_fitness", 0.0)),
+			]
+			_cem_status_lbl.add_theme_color_override("font_color", COL_AMBER)
+		else:
+			_cem_status_lbl.text = "Idle — click Train Custom RL to evolve an ego-symmetric rl-policy/1 live in-browser."
+			_cem_status_lbl.add_theme_color_override("font_color", COL_MUTED)
+		var hist_arr: Array = bc.get("history", [])
+		if hist_arr.is_empty():
+			_cem_curve_lbl.text = "20 Hz browser surrogate (synthetic — disjoint train seeds 0-1, eval held out on 100-119; not physical hardware)."
+		else:
+			var g_parts: Array[String] = []
+			for h_v in hist_arr:
+				if h_v is Dictionary:
+					var hd := h_v as Dictionary
+					g_parts.append("G%d:%.0f(fit %.0f)" % [int(hd.get("generation", 0)) + 1, float(hd.get("best_score", 0.0)), float(hd.get("best_fitness", 0.0))])
+			_cem_curve_lbl.text = "Curve: %s\n20 Hz synthetic CEM (disjoint train %s; verify on 120 Hz Jolt eval 100-119)." % [
+				" -> ".join(g_parts),
+				str(bc.get("train_seeds", [0, 1])),
+			]
 	if _lbl_custom_policy_meta == null:
 		return
 	var loaded := bool(diag.get("custom_policy_loaded", false))
@@ -4505,6 +4629,19 @@ func _on_export_fab_pack_zip_pressed() -> void:
 	var ch_id := str((_last_diag.get("robot_config", {}) as Dictionary).get("chassis_id", "robot"))
 	_trigger_binary_download("arena_sim_%s_fab_pack.zip" % ch_id, zip_bytes, "application/zip")
 	show_toast("Downloaded 9-file Fabrication Pack ZIP (%.1f KB) — 3 STLs, 2 SVGs, DXF, Fit JSON, Pico 2 .py & Checklist." % (float(zip_bytes.size()) / 1024.0), false)
+
+
+func _on_export_browser_cem_pressed() -> void:
+	if _main == null or not _main.has_method("export_browser_cem_policy_json"):
+		return
+	var txt := str(_main.call("export_browser_cem_policy_json"))
+	if txt.is_empty():
+		show_toast("Train a browser CEM policy first before exporting JSON.", true)
+		return
+	if _json_text_edit != null:
+		_json_text_edit.text = txt
+	_trigger_download_or_clipboard("arena-sim-browser-cem-policy.json", txt)
+	show_toast("Exported browser-trained rl-policy/1 JSON (%d bytes) — 20 Hz synthetic CEM." % txt.length(), false)
 
 
 func get_replay_timeline_bar() -> ReplayTimelineBar:

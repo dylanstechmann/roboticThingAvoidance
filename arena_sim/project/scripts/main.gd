@@ -190,7 +190,20 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     getBatchDuelState: function() { return this._call("getBatchDuelState", []); },
     exportBatchDuelMarkdown: function() { return this._call("exportBatchDuelMarkdown", []); },
     setOrbitViewpoint: function(presetId) { return this._call("setOrbitViewpoint", [String(presetId || "overview")]); },
-    setLightingMood: function(moodId) { return this._call("setLightingMood", [String(moodId || "studio_bright")]); }
+    setLightingMood: function(moodId) { return this._call("setLightingMood", [String(moodId || "studio_bright")]); },
+    startBrowserCemTrain: function(generations, popSize, trainSeeds, masterSeed) {
+      return this._call("startBrowserCemTrain", [
+        generations === undefined ? 4 : Number(generations),
+        popSize === undefined ? 8 : Number(popSize),
+        trainSeeds === undefined ? null : trainSeeds,
+        masterSeed === undefined ? 42 : Number(masterSeed)
+      ]);
+    },
+    cancelBrowserCemTrain: function() { return this._call("cancelBrowserCemTrain", []); },
+    stepBrowserCemBudget: function(maxTicks) { return this._call("stepBrowserCemBudget", [maxTicks === undefined ? 120 : Number(maxTicks)]); },
+    getBrowserCemState: function() { return this._call("getBrowserCemState", []); },
+    loadBrowserCemPolicy: function() { return this._call("loadBrowserCemPolicy", []); },
+    exportBrowserCemPolicyJson: function() { return this._call("exportBrowserCemPolicyJson", []); }
   };
 })();
 """
@@ -271,6 +284,9 @@ const BATCH_SWEEP_MAX_SEEDS: int = 25
 const BATCH_SWEEP_DT_S: float = 0.05
 const BATCH_SWEEP_TICKS_PER_FRAME: int = 120
 const BATCH_SWEEP_MAX_TICKS_PER_SEED: int = 3700
+const CEM_TRAIN_TICKS_PER_FRAME: int = 120
+
+var _cem_trainer: BrowserCemTrainer = BrowserCemTrainer.new()
 
 var _batch_active: bool = false
 var _batch_seeds: Array[int] = []
@@ -411,6 +427,8 @@ func _process(delta: float) -> void:
 
 	if _batch_active:
 		step_batch_sweep_budget(BATCH_SWEEP_TICKS_PER_FRAME)
+	if _cem_trainer != null and _cem_trainer.is_active():
+		step_browser_cem_budget(CEM_TRAIN_TICKS_PER_FRAME)
 
 	_hud_refresh_accum += real_dt
 	if _hud_refresh_accum >= HUD_REFRESH_INTERVAL_S:
@@ -600,6 +618,7 @@ func get_diagnostics() -> Dictionary:
 		"camera_read": _summarize_camera_read(),
 		"batch_sweep": get_batch_sweep_state(),
 		"batch_duel": get_batch_duel_state(),
+		"browser_cem": get_browser_cem_state(),
 		"policy_inspection": _mission.get_policy_inspection() if _mission != null else {},
 		"clearance_margins": _last_mission_out.get("clearance_margins", _mission.get_clearance_margins() if _mission != null else {}),
 	}
@@ -3471,6 +3490,87 @@ func export_batch_duel_markdown() -> String:
 
 
 # ==============================================================================
+# Wave 70: Live In-Browser CEM RL Policy Trainer (20 Hz Fast-Kinematics)
+# ==============================================================================
+
+func start_browser_cem_train(
+	generations: int = 4,
+	pop_size: int = 8,
+	train_seeds: Variant = null,
+	master_seed: int = 42
+) -> Dictionary:
+	if _cem_trainer == null:
+		_cem_trainer = BrowserCemTrainer.new()
+	var seeds_opt: Variant = train_seeds if (train_seeds is Array and not (train_seeds as Array).is_empty()) else [0, 1]
+	var res := _cem_trainer.start(_catalog, _world, _robot_cfg, {
+		"generations": generations,
+		"pop_size": pop_size,
+		"train_seeds": seeds_opt,
+		"master_seed": master_seed,
+		"physical_exchange": _physical_exchange,
+		"robot_config_sha256": get_robot_config_sha256(),
+	})
+	_hud_dirty = true
+	if hud != null:
+		hud.refresh_from_diagnostics(get_diagnostics())
+	_push_js_bridge_state()
+	return res
+
+
+func cancel_browser_cem_train() -> Dictionary:
+	if _cem_trainer != null:
+		_cem_trainer.cancel()
+	_hud_dirty = true
+	if hud != null:
+		hud.refresh_from_diagnostics(get_diagnostics())
+	_push_js_bridge_state()
+	return {"ok": true, "state": get_browser_cem_state()}
+
+
+func step_browser_cem_budget(max_ticks: int = CEM_TRAIN_TICKS_PER_FRAME) -> Dictionary:
+	if _cem_trainer == null or not _cem_trainer.is_active():
+		return get_browser_cem_state()
+	var step_res := _cem_trainer.step_budget(max_ticks)
+	if bool(step_res.get("changed", false)):
+		_hud_dirty = true
+		if hud != null:
+			hud.refresh_from_diagnostics(get_diagnostics())
+			var st_d: Dictionary = step_res.get("state", {}) as Dictionary
+			if bool(st_d.get("finished", false)) and not _headless_stepping:
+				hud.show_toast(
+					"Browser CEM finished (%d gen): Best %.1f/390 — click Load Trained Policy to test live." % [
+						int(st_d.get("generations", 0)),
+						float(st_d.get("best_score", 0.0)),
+					],
+					false
+				)
+		_push_js_bridge_state()
+	return step_res.get("state", {}) as Dictionary
+
+
+func get_browser_cem_state() -> Dictionary:
+	if _cem_trainer == null:
+		return {"active": false, "finished": false, "has_policy": false}
+	return _cem_trainer.get_state()
+
+
+func export_browser_cem_policy_json() -> String:
+	if _cem_trainer == null or not _cem_trainer.has_policy():
+		return ""
+	return _cem_trainer.export_policy_json()
+
+
+func load_browser_cem_policy() -> Dictionary:
+	if _cem_trainer == null or not _cem_trainer.has_policy():
+		return {"ok": false, "error": "No trained browser CEM policy available yet"}
+	var json_txt := _cem_trainer.export_policy_json()
+	var res := import_rl_policy_json(json_txt)
+	if bool(res.get("ok", false)) and hud != null and not _headless_stepping:
+		hud.show_toast("Loaded browser-trained CEM policy (%s) into live 3D Jolt & RL Inspector." % str(res.get("policy_id", "browser_cem")), false)
+	return res
+
+
+# ==============================================================================
 # Web JS Bridge (window.__ARENA_SIM__)
 # ==============================================================================
 
@@ -3542,6 +3642,7 @@ func _build_js_bridge_state() -> Dictionary:
 		"robotState": d.get("robot_state", {}),
 		"batchSweep": d.get("batch_sweep", {}),
 		"batchDuel": d.get("batch_duel", {}),
+		"browserCem": d.get("browser_cem", {}),
 		"policyInspection": d.get("policy_inspection", {}),
 		"clearanceMargins": d.get("clearance_margins", {}),
 		"softContactSlotReady": bool(d.get("soft_contact_slot_ready", false)),
@@ -3799,6 +3900,23 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = set_orbit_viewpoint(_arg_str(args, 0, "overview"))
 		"setLightingMood":
 			result = set_lighting_mood(_arg_str(args, 0, "studio_bright"))
+		"startBrowserCemTrain":
+			result = start_browser_cem_train(
+				_arg_int(args, 0, 4),
+				_arg_int(args, 1, 8),
+				args[2] if args.size() > 2 else null,
+				_arg_int(args, 3, 42)
+			)
+		"cancelBrowserCemTrain":
+			result = cancel_browser_cem_train()
+		"stepBrowserCemBudget":
+			result = step_browser_cem_budget(_arg_int(args, 0, CEM_TRAIN_TICKS_PER_FRAME))
+		"getBrowserCemState":
+			result = get_browser_cem_state()
+		"loadBrowserCemPolicy":
+			result = load_browser_cem_policy()
+		"exportBrowserCemPolicyJson":
+			result = export_browser_cem_policy_json()
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}
 
