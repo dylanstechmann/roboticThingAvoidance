@@ -213,6 +213,9 @@ var _seed_spin: SpinBox = null
 var _seed_split_lbl: Label = null
 var _ctrl_opt: OptionButton = null
 var _ctrl_ids: Array[String] = []
+var _hw_noise_opt: OptionButton = null
+var _hw_noise_ids: Array[String] = []
+var _lbl_hw_noise_info: Label = null
 var _chk_physical_exchange: CheckButton = null
 var _chk_movable_plush: CheckButton = null
 var _btn_start_flag: Button = null
@@ -1198,6 +1201,21 @@ func _build_world_tab(parent: Control) -> void:
 		_call_main("set_controller", [_ctrl_ids[idx]])
 	)
 
+	_hw_noise_opt = _add_labeled_option(run_card, "Sim-to-Real", "HardwareNoiseOption")
+	_hw_noise_ids.clear()
+	for pid in HardwareNoiseProfile.PROFILE_ORDER:
+		_hw_noise_ids.append(pid)
+		_hw_noise_opt.add_item(HardwareNoiseProfile.get_profile_label(pid))
+	_hw_noise_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= _hw_noise_ids.size():
+			return
+		_call_main("set_hardware_noise_profile", [_hw_noise_ids[idx]])
+	)
+	_lbl_hw_noise_info = _make_label("Noise: nominal (clean 120 Hz baseline, 0 bias).", COL_MUTED, 11)
+	_lbl_hw_noise_info.name = "HardwareNoiseInfoLabel"
+	_lbl_hw_noise_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	run_card.add_child(_lbl_hw_noise_info)
+
 	_chk_physical_exchange = CheckButton.new()
 	_chk_physical_exchange.name = "PhysicalExchangeToggle"
 	_chk_physical_exchange.text = "Physical Jolt Tire Exchange (off = 8.0s Timed Parity)"
@@ -1664,9 +1682,34 @@ func _build_assembly_tab(parent: Control) -> void:
 		chk_card.add_child(cb)
 		_caliper_checks.append(cb)
 
+	var asm_exp_row := HFlowContainer.new()
+	asm_exp_row.add_theme_constant_override("h_separation", 6)
+	asm_exp_row.add_theme_constant_override("v_separation", 4)
+	chk_card.add_child(asm_exp_row)
+
 	var exp_md_btn := _make_chip_button("Export Build Sheet (.md)", "ExportBuildSheetBtn", COL_CYAN, false)
 	exp_md_btn.pressed.connect(_on_export_build_sheet_pressed)
-	chk_card.add_child(exp_md_btn)
+	asm_exp_row.add_child(exp_md_btn)
+
+	var exp_pico_btn := _make_chip_button("Export Pico 2 config (.py)", "ExportPico2ConfigBtn", COL_EMERALD, false)
+	exp_pico_btn.tooltip_text = "Export simulation-derived Pico 2 config_sim_export.py mapped 1:1 to firmware/pico2/config.py (unvalidated starting values)"
+	exp_pico_btn.pressed.connect(_on_export_pico2_config_pressed)
+	asm_exp_row.add_child(exp_pico_btn)
+
+	var exp_fw_json_btn := _make_chip_button("Export Firmware JSON", "ExportFirmwareParamsBtn", COL_CYAN, false)
+	exp_fw_json_btn.tooltip_text = "Export arena-sim/firmware-params/1 JSON matching firmware/pico2/config.py constants"
+	exp_fw_json_btn.pressed.connect(_on_export_firmware_params_pressed)
+	asm_exp_row.add_child(exp_fw_json_btn)
+
+	var imp_cal_open_btn := _make_chip_button("Import Caliper / Bench JSON", "OpenBenchImportBtn", COL_AMBER, false)
+	imp_cal_open_btn.tooltip_text = "Open Save & RL tab with a caliper-bench/1 template (also accepts tools/bench/fit_motor.py motor-calibration/v1)"
+	imp_cal_open_btn.pressed.connect(func() -> void:
+		if _json_text_edit != null and _json_text_edit.text.strip_edges().is_empty():
+			_json_text_edit.text = HardwareBridge.sample_caliper_bench_json()
+		_request_drawer("save_rl")
+		show_toast("Paste caliper-bench/1 or fit_motor.py JSON and click Import Bench JSON.", false)
+	)
+	asm_exp_row.add_child(imp_cal_open_btn)
 
 
 func _build_build_tab(parent: Control) -> void:
@@ -1976,6 +2019,24 @@ func _build_save_rl_tab(parent: Control) -> void:
 	copy_link.tooltip_text = "Copy a direct URL linking to the active world, seed, controller, and camera"
 	copy_link.pressed.connect(_on_copy_share_link_pressed)
 	btn_row.add_child(copy_link)
+
+	var imp_bench := _make_chip_button("Import Bench JSON", "ImportBenchJsonBtn", COL_AMBER, false)
+	imp_bench.tooltip_text = "Import caliper-bench/1 or tools/bench/fit_motor.py motor-calibration/v1 JSON"
+	imp_bench.pressed.connect(_on_import_bench_json_pressed)
+	btn_row.add_child(imp_bench)
+
+	var tpl_bench := _make_chip_button("Bench Template", "SampleBenchJsonBtn", COL_BORDER, false)
+	tpl_bench.tooltip_text = "Populate editor with an example caliper-bench/1 JSON template"
+	tpl_bench.pressed.connect(func() -> void:
+		if _json_text_edit != null:
+			_json_text_edit.text = HardwareBridge.sample_caliper_bench_json()
+		show_toast("Loaded caliper-bench/1 template into editor.", false)
+	)
+	btn_row.add_child(tpl_bench)
+
+	var exp_pico_save := _make_chip_button("Export Pico 2 (.py)", "SaveExportPico2Btn", COL_EMERALD, false)
+	exp_pico_save.pressed.connect(_on_export_pico2_config_pressed)
+	btn_row.add_child(exp_pico_save)
 
 	_lbl_custom_policy_meta = _make_label("Custom RL: none loaded", COL_MUTED, 11)
 	_lbl_custom_policy_meta.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -2719,6 +2780,28 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 	var cmode := str(diag.get("controller_mode", "classical"))
 	if _ctrl_opt != null and _ctrl_ids.has(cmode):
 		_ctrl_opt.select(_ctrl_ids.find(cmode))
+	var hnp := str(diag.get("hardware_noise_profile", "nominal"))
+	if _hw_noise_opt != null and _hw_noise_ids.has(hnp):
+		_hw_noise_opt.select(_hw_noise_ids.find(hnp))
+	if _lbl_hw_noise_info != null:
+		var hnr: Dictionary = diag.get("hardware_noise_realized", {}) as Dictionary
+		if hnp == "nominal" or bool(hnr.get("is_nominal", true)):
+			_lbl_hw_noise_info.text = "Noise: nominal (clean 120 Hz baseline, zero sag/bias/dropout)."
+			_lbl_hw_noise_info.add_theme_color_override("font_color", COL_MUTED)
+		else:
+			_lbl_hw_noise_info.text = (
+				"Active (%s, seed %d): -%.1fV sag, mu x%.2f, enc L%.3f/R%.3f, gyro %+.3f rad/s, ToF %.0f%% drop" % [
+					hnp,
+					int(hnr.get("seed", 100)),
+					float(hnr.get("voltage_drop_v", 0.0)),
+					float(hnr.get("surface_mu_scale", 1.0)),
+					float(hnr.get("enc_scale_left", 1.0)),
+					float(hnr.get("enc_scale_right", 1.0)),
+					float(hnr.get("gyro_bias_rad_s", 0.0)),
+					float(hnr.get("tof_dropout", 0.0)) * 100.0,
+				]
+			)
+			_lbl_hw_noise_info.add_theme_color_override("font_color", COL_AMBER)
 	if _chk_physical_exchange != null:
 		_chk_physical_exchange.button_pressed = bool(diag.get("physical_exchange", true))
 	if _chk_movable_plush != null:
@@ -3509,6 +3592,44 @@ func _on_export_build_sheet_pressed() -> void:
 		_json_text_edit.text = md
 	_trigger_download_or_clipboard("arena-sim-build-sheet.md", md)
 	show_toast("Exported Markdown build sheet (%d bytes)." % md.length(), false)
+
+
+func _on_export_pico2_config_pressed() -> void:
+	if _main == null or not _main.has_method("export_pico2_config_py"):
+		return
+	var py_str := str(_main.call("export_pico2_config_py"))
+	if _json_text_edit != null:
+		_json_text_edit.text = py_str
+	_trigger_download_or_clipboard("config_sim_export.py", py_str)
+	if _lbl_save_status != null:
+		_lbl_save_status.text = "Exported config_sim_export.py (%d bytes — unvalidated starting values)" % py_str.length()
+	show_toast("Exported Pico 2 config_sim_export.py (unvalidated sim starting values).", false)
+
+
+func _on_export_firmware_params_pressed() -> void:
+	if _main == null or not _main.has_method("export_firmware_params_json"):
+		return
+	var json_str := str(_main.call("export_firmware_params_json"))
+	if _json_text_edit != null:
+		_json_text_edit.text = json_str
+	_trigger_download_or_clipboard("arena-sim-firmware-params.json", json_str)
+	if _lbl_save_status != null:
+		_lbl_save_status.text = "Exported arena-sim/firmware-params/1 (%d bytes)" % json_str.length()
+	show_toast("Exported arena-sim/firmware-params/1 JSON.", false)
+
+
+func _on_import_bench_json_pressed() -> void:
+	if _main == null or not _main.has_method("import_caliper_bench_json") or _json_text_edit == null:
+		return
+	var res: Dictionary = _main.call("import_caliper_bench_json", _json_text_edit.text)
+	if bool(res.get("ok", false)):
+		if _lbl_save_status != null:
+			_lbl_save_status.text = "Imported %s: %s" % [str(res.get("schema", "bench")), str(res.get("summary", "ok"))]
+	else:
+		var err := str(res.get("error", "Bench JSON rejected"))
+		if _lbl_save_status != null:
+			_lbl_save_status.text = "Rejected: %s" % err
+		show_toast("Bench JSON rejected: %s" % err, true)
 
 
 func _on_export_robot_config_pressed() -> void:

@@ -11,7 +11,8 @@ static func wheel_commands_to_forces(
 	w_cmd_norm: float,
 	current_v_m_s: float,
 	current_w_rad_s: float,
-	surface_mu: float
+	surface_mu: float,
+	noise_params: Dictionary = {}
 ) -> Dictionary:
 	if cfg == null or not _all_finite([v_cmd_norm, w_cmd_norm, current_v_m_s, current_w_rad_s, surface_mu]):
 		return _zero_result()
@@ -24,8 +25,10 @@ static func wheel_commands_to_forces(
 		return _zero_result()
 
 	var rated_v := maxf(1e-6, cfg.motor_voltage_v)
-	var source_v := maxf(0.0, cfg.source_voltage_v)
-	var r_source := maxf(0.0, cfg.source_resistance_ohm)
+	var v_drop := float(noise_params.get("voltage_drop_v", 0.0)) if (not noise_params.is_empty() and not bool(noise_params.get("is_nominal", true))) else 0.0
+	var extra_r := float(noise_params.get("extra_r_ohm", 0.0)) if (not noise_params.is_empty() and not bool(noise_params.get("is_nominal", true))) else 0.0
+	var source_v := maxf(0.0, cfg.source_voltage_v - maxf(0.0, v_drop))
+	var r_source := maxf(0.0, cfg.source_resistance_ohm + maxf(0.0, extra_r))
 	var limit_a := maxf(1e-6, cfg.driver_current_limit_a)
 	var no_load_omega := maxf(1e-6, cfg.motor_no_load_rpm * TAU / 60.0)
 	var stall_a := maxf(1e-6, cfg.motor_stall_a)

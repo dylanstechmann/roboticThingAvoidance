@@ -250,6 +250,17 @@ func get_plush_bodies() -> Array[RigidBody3D]:
 	return _plush_bodies.duplicate()
 
 
+func apply_plush_noise(mass_scale: float, friction_scale: float) -> void:
+	var m_sc := clampf(mass_scale, 0.25, 4.0) if is_finite(mass_scale) else 1.0
+	var f_sc := clampf(friction_scale, 0.25, 3.0) if is_finite(friction_scale) else 1.0
+	for body in _plush_bodies:
+		if body == null or not is_instance_valid(body):
+			continue
+		body.mass = PLUSH_MASS_KG * m_sc
+		if body.physics_material_override != null:
+			body.physics_material_override.friction = clampf(0.55 * f_sc, 0.08, 1.5)
+
+
 func get_live_plush_obstacles() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	var layout_by_id: Dictionary = {}

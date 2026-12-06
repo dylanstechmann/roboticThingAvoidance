@@ -1168,8 +1168,11 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       const repOn = window.__ARENA_SIM__.setReplayActive(true);
       const repScrub = window.__ARENA_SIM__.scrubReplayIndex(0);
       const repOff = window.__ARENA_SIM__.setReplayActive(false);
+      const hnOn = window.__ARENA_SIM__.setHardwareNoiseProfile('bench_conservative');
+      const hnOff = window.__ARENA_SIM__.setHardwareNoiseProfile('nominal');
+      const picoPy = window.__ARENA_SIM__.exportPico2ConfigPy();
       window.__ARENA_SIM__.applyUrlParams({ cam: 'orbit', speed: 1, ctrl: 'classical' });
-      return { scRes, smOff, smOn, stSensed, mtRes, stManual, urlRes, shareQ, pipOn, pipOff, repOn, repScrub, repOff };
+      return { scRes, smOff, smOn, stSensed, mtRes, stManual, urlRes, shareQ, pipOn, pipOff, repOn, repScrub, repOff, hnOn, hnOff, picoPy };
     });
     assert(
       sensedAndTeleop &&
@@ -1211,7 +1214,17 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         Number(sensedAndTeleop.repScrub.replay_index) === 0 &&
         sensedAndTeleop.repOff &&
         sensedAndTeleop.repOff.ok === true &&
-        sensedAndTeleop.repOff.replay_active === false,
+        sensedAndTeleop.repOff.replay_active === false &&
+        sensedAndTeleop.hnOn &&
+        sensedAndTeleop.hnOn.ok === true &&
+        sensedAndTeleop.hnOn.hardware_noise_profile === 'bench_conservative' &&
+        sensedAndTeleop.hnOff &&
+        sensedAndTeleop.hnOff.ok === true &&
+        sensedAndTeleop.hnOff.hardware_noise_profile === 'nominal' &&
+        typeof sensedAndTeleop.picoPy === 'string' &&
+        sensedAndTeleop.picoPy.includes('COUNTS_PER_OUTPUT_REV = 800') &&
+        sensedAndTeleop.picoPy.includes('AUTO_STOP_MS = 178000') &&
+        sensedAndTeleop.picoPy.includes('UNVALIDATED simulation-derived starting values'),
       `Pass 3: sensed_recovery / sensed_map / manual_teleop WASM check failed: ${JSON.stringify({
         sensedCount: sensedAndTeleop && sensedAndTeleop.stSensed && sensedAndTeleop.stSensed.sensed_vehicle_count,
         cameraRead: sensedAndTeleop && sensedAndTeleop.stSensed && sensedAndTeleop.stSensed.camera_read,

@@ -260,6 +260,7 @@ var _speed_scale: float = 1.0
 var _attempt_exchange: bool = true
 var _max_exchange_attempts: int = 2
 var _sensor_noise_enabled: bool = false
+var _hw_noise: Dictionary = {}
 
 
 func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, options: Dictionary = {}) -> void:
@@ -304,6 +305,8 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_sensor_rng = RandomNumberGenerator.new()
 	_sensor_rng.seed = seed_val
 	_sensor_noise_enabled = bool(options.get("sensor_noise", false))
+	var hw_n_raw: Variant = options.get("hardware_noise", {})
+	_hw_noise = (hw_n_raw as Dictionary).duplicate(true) if (hw_n_raw is Dictionary) else {}
 	_exchange_success_sim = bool(options.get("exchange_success", true))
 
 	var start_c := Vector2(19.479, 39.0)
@@ -737,6 +740,17 @@ func _sample_camera(pose_in: Vector3, state: Dictionary, record_votes: bool) -> 
 
 func _sample_tof(pose_in: Vector3, plush_obstacles: Array) -> Array[Dictionary]:
 	var suite_id := _cfg.sensor_suite_id if _cfg != null else "tof_5ray_plus_cam"
+	var hw_active := (not _hw_noise.is_empty()) and (not bool(_hw_noise.get("is_nominal", true)))
+	if hw_active:
+		return SensorSuite.scan_tof(
+			pose_in,
+			_world,
+			plush_obstacles,
+			suite_id,
+			_sensor_rng,
+			float(_hw_noise.get("tof_noise_in", SensorSuite.TOF_NOISE_IN)),
+			float(_hw_noise.get("tof_dropout", SensorSuite.TOF_DROPOUT))
+		)
 	var scan_rng := _sensor_rng if _sensor_noise_enabled else null
 	return SensorSuite.scan_tof(pose_in, _world, plush_obstacles, suite_id, scan_rng)
 
@@ -756,6 +770,14 @@ func _run_ekf_step(
 	else:
 		enc_delta = _compute_encoder_delta(v_in_s, w_rad_s, dt)
 	var gyro_val := float(state.get("gyro_rad_s", w_rad_s))
+	if not _hw_noise.is_empty() and not bool(_hw_noise.get("is_nominal", true)):
+		enc_delta = Vector2(
+			enc_delta.x * float(_hw_noise.get("enc_scale_left", 1.0)),
+			enc_delta.y * float(_hw_noise.get("enc_scale_right", 1.0))
+		)
+		var g_bias := float(_hw_noise.get("gyro_bias_rad_s", 0.0))
+		var g_std := float(_hw_noise.get("gyro_noise_rad_s", 0.0))
+		gyro_val += g_bias + (_sensor_rng.randfn(0.0, g_std) if g_std > 0.0 else 0.0)
 	_ekf.predict(enc_delta, gyro_val, dt)
 	if state.has("plush_obstacles_live") and (bool(state.get("wall_contact", false)) or bool(state.get("vehicle_contact", false))):
 		_ekf.inflate_contact_uncertainty(dt)

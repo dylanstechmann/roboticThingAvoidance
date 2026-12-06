@@ -38,6 +38,7 @@ var _cmd_updated_this_tick: bool = false
 var _wheel_angles_rad: Vector2 = Vector2.ZERO
 var _roller_angle_rad: float = 0.0
 var _last_drive_forces: Dictionary = {}
+var _hw_noise: Dictionary = {}
 
 var _carriage: AnimatableBody3D = null
 var _gate: AnimatableBody3D = null
@@ -85,6 +86,10 @@ func set_visual_tier(tier: String) -> void:
 
 func set_arena_refs(arena: ArenaBuilder) -> void:
 	_arena_ref = arena
+
+
+func set_hardware_noise(realization: Dictionary) -> void:
+	_hw_noise = realization.duplicate(true) if realization != null else {}
 
 
 func get_config() -> RobotConfig:
@@ -292,13 +297,18 @@ func _apply_wheel_dynamics_and_grip(dt: float) -> void:
 	var current_w := angular_velocity.dot(up_dir)
 	var current_lat := linear_velocity.dot(right_dir)
 
+	var mu_eff := _cfg.surface_mu
+	if not _hw_noise.is_empty() and not bool(_hw_noise.get("is_nominal", true)):
+		mu_eff = maxf(0.05, _cfg.surface_mu * float(_hw_noise.get("surface_mu_scale", 1.0)))
+
 	var dyn := RobotDynamics.wheel_commands_to_forces(
 		_cfg,
 		_cmd_v,
 		_cmd_w,
 		current_v,
 		current_w,
-		_cfg.surface_mu
+		mu_eff,
+		_hw_noise
 	)
 	_last_drive_forces = dyn
 
@@ -313,7 +323,7 @@ func _apply_wheel_dynamics_and_grip(dt: float) -> void:
 		yaw_torque -= current_w * 0.25
 
 	# Anisotropic lateral wheel grip capped at Coulomb tire friction
-	var max_lat_force := _cfg.surface_mu * _cfg.driven_weight_fraction * mass * RobotConfig.G_MPS2
+	var max_lat_force := mu_eff * _cfg.driven_weight_fraction * mass * RobotConfig.G_MPS2
 	var lat_force := clampf(-current_lat * mass * 28.0, -max_lat_force, max_lat_force)
 
 	apply_central_force(fwd_dir * (fwd_force - roll_n) + right_dir * lat_force)

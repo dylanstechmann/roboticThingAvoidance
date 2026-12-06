@@ -75,6 +75,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     replayIndex: 0,
     replaySpeed: 1.0,
     replaySummary: {},
+    hardwareNoiseProfile: "nominal",
+    hardwareNoiseRealized: {},
     softContactSlotReady: true,
     softContactState: {},
     _applyState: function(state) {
@@ -159,7 +161,11 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     scrubReplayIndex: function(idx) { return this._call("scrubReplayIndex", [idx]); },
     jumpReplayContact: function(dir) { return this._call("jumpReplayContact", [dir === undefined ? 1 : dir]); },
     setReplayPlaying: function(playing) { return this._call("setReplayPlaying", [Boolean(playing)]); },
-    setReplaySpeed: function(speed) { return this._call("setReplaySpeed", [speed]); }
+    setReplaySpeed: function(speed) { return this._call("setReplaySpeed", [speed]); },
+    setHardwareNoiseProfile: function(profileId) { return this._call("setHardwareNoiseProfile", [profileId]); },
+    importCaliperBenchJson: function(text) { return this._call("importCaliperBenchJson", [text]); },
+    exportPico2ConfigPy: function() { return this._call("exportPico2ConfigPy", []); },
+    exportFirmwareParamsJson: function() { return this._call("exportFirmwareParamsJson", []); }
   };
 })();
 """
@@ -199,6 +205,8 @@ var _replay_speed: float = 1.0
 var _replay_play_time_s: float = 0.0
 var _replay_was_paused: bool = false
 var _replay_live_snapshot: Dictionary = {}
+var _hardware_noise_profile: String = "nominal"
+var _hardware_noise_realized: Dictionary = {}
 var _active_preset: String = "run_match"
 var _active_drawer: String = ""
 
@@ -509,6 +517,8 @@ func get_diagnostics() -> Dictionary:
 		"replay_speed": _replay_speed,
 		"replay_summary": _replay.get_summary() if _replay != null else {},
 		"replay_frame": _summarize_replay_frame(_replay.get_frame(_replay_index)) if (_replay_active and _replay != null and _replay.get_frame_count() > 0) else {},
+		"hardware_noise_profile": _hardware_noise_profile,
+		"hardware_noise_realized": _hardware_noise_realized.duplicate(true),
 		"sensed_vehicle_count": (_last_mission_out.get("sensed_vehicles", []) as Array).size() if (_last_mission_out.get("sensed_vehicles", []) is Array) else 0,
 		"camera_read": _summarize_camera_read(),
 	}
@@ -1418,6 +1428,60 @@ func set_replay_speed(speed: float) -> Dictionary:
 	return {"ok": true, "replay_speed": _replay_speed}
 
 
+func set_hardware_noise_profile(profile_id: String) -> Dictionary:
+	if not HardwareNoiseProfile.is_valid_profile(profile_id):
+		return {"ok": false, "error": "Unknown hardware noise profile '%s'" % profile_id}
+	var clean := HardwareNoiseProfile.normalize_profile_id(profile_id)
+	_hardware_noise_profile = clean
+	_rebuild_simulation_state(true, true, true)
+	return {
+		"ok": true,
+		"hardware_noise_profile": _hardware_noise_profile,
+		"hardware_noise_realized": _hardware_noise_realized.duplicate(true),
+	}
+
+
+func import_caliper_bench_json(text: String) -> Dictionary:
+	var parsed := HardwareBridge.parse_caliper_or_bench_json(text, _robot_cfg)
+	if not bool(parsed.get("ok", false)):
+		return parsed
+	var r_patch: Dictionary = parsed.get("robot_patch", {}) as Dictionary
+	var obs_sz: Variant = parsed.get("obstacle_size_in", null)
+	if not r_patch.is_empty():
+		var p_res := apply_robot_patch(r_patch)
+		if not bool(p_res.get("ok", false)):
+			return p_res
+	var obs_updated := 0
+	if obs_sz is Vector2:
+		var osz := obs_sz as Vector2
+		var o_res := resize_all_obstacles(osz.x, osz.y)
+		if bool(o_res.get("ok", false)):
+			obs_updated = int(o_res.get("updated_count", 0))
+	var out := {
+		"ok": true,
+		"schema": str(parsed.get("schema", "")),
+		"summary": str(parsed.get("summary", "")),
+		"robot_patch": r_patch,
+		"obstacles_updated": obs_updated,
+		"gates": _robot_cfg.evaluate_gates() if _robot_cfg != null else {},
+		"robot_config": _robot_cfg.to_dict() if _robot_cfg != null else {},
+	}
+	if hud != null:
+		hud.show_toast("Imported %s (%s)." % [str(parsed.get("schema", "bench")), str(parsed.get("summary", "applied"))], false)
+	return out
+
+
+func export_pico2_config_py() -> String:
+	var cat_sha := _catalog.get_catalog_sha256() if _catalog != null else ""
+	return HardwareBridge.format_pico2_config_py(_robot_cfg, _hardware_noise_profile, cat_sha)
+
+
+func export_firmware_params_json() -> String:
+	var cat_sha := _catalog.get_catalog_sha256() if _catalog != null else ""
+	var payload := HardwareBridge.build_firmware_params_v1(_robot_cfg, _hardware_noise_profile, cat_sha)
+	return JSON.stringify(_to_json_safe(payload), "\t")
+
+
 func _capture_replay_live_snapshot() -> void:
 	var snap: Dictionary = {}
 	if robot_rig != null and is_instance_valid(robot_rig):
@@ -1668,6 +1732,7 @@ func export_save_json() -> String:
 	var meta := {
 		"robot_config": _robot_cfg.to_dict() if _robot_cfg != null else {},
 		"controller_mode": _controller_mode,
+		"hardware_noise_profile": _hardware_noise_profile,
 		"physical_exchange": _physical_exchange,
 		"movable_plush": _movable_plush,
 		"visual_tier": _visual_tier,
@@ -1708,6 +1773,8 @@ func import_save_json(text: String) -> Dictionary:
 		_movable_plush = bool(data["movable_plush"])
 	if data.has("controller_mode") and str(data["controller_mode"]) in MissionController.VALID_MODES:
 		_controller_mode = str(data["controller_mode"])
+	if data.has("hardware_noise_profile") and HardwareNoiseProfile.is_valid_profile(str(data["hardware_noise_profile"])):
+		_hardware_noise_profile = HardwareNoiseProfile.normalize_profile_id(str(data["hardware_noise_profile"]))
 	if data.has("visual_tier") and data["visual_tier"] is String:
 		_visual_tier = AssetLibrary.normalize_visual_tier(str(data["visual_tier"]))
 		if _asset_library != null:
@@ -1753,6 +1820,8 @@ func export_run_telemetry_json() -> String:
 		"assigned_box": diag.get("assigned_box", 1),
 		"catalog_sha256": diag.get("catalog_sha256", ""),
 		"controller_mode": diag.get("controller_mode", "classical"),
+		"hardware_noise_profile": diag.get("hardware_noise_profile", "nominal"),
+		"hardware_noise_realized": diag.get("hardware_noise_realized", {}),
 		"physical_exchange": diag.get("physical_exchange", true),
 		"movable_plush": diag.get("movable_plush", true),
 		"sim_time_s": diag.get("sim_time_s", 0.0),
@@ -2010,13 +2079,22 @@ func _rebuild_simulation_state(
 		start_c = _world.start_box_in["center_in"]
 	var spawn_pose := Vector3(start_c.x, start_c.y, 0.0)
 
+	var seed_for_noise := _world.seed if _world != null else 100
+	_hardware_noise_realized = HardwareNoiseProfile.sample_realization(_hardware_noise_profile, seed_for_noise)
+
 	if rebuild_arena_flag and arena_builder != null:
 		arena_builder.set_start_flag_up(false)
 		arena_builder.rebuild_arena(_world, _layout, _movable_plush, _physical_exchange)
+		if not bool(_hardware_noise_realized.get("is_nominal", true)):
+			arena_builder.apply_plush_noise(
+				float(_hardware_noise_realized.get("plush_mass_scale", 1.0)),
+				float(_hardware_noise_realized.get("plush_friction_scale", 1.0))
+			)
 		_tire_contact_settle_ticks = 4
 
 	if rebuild_robot_flag and robot_rig != null:
 		robot_rig.set_arena_refs(arena_builder)
+		robot_rig.set_hardware_noise(_hardware_noise_realized)
 		var surf_y := arena_builder.get_arena_surface_y() if arena_builder != null else ArenaBuilder.ARENA_SURFACE_Y
 		robot_rig.rebuild_from_config(_robot_cfg, spawn_pose, surf_y)
 		robot_rig.set_victory_flag_up(false)
@@ -2033,6 +2111,7 @@ func _rebuild_simulation_state(
 			"contact_aware_lanes": true,
 			"pit_align_entry": true,
 			"catalog": _catalog,
+			"hardware_noise": _hardware_noise_realized,
 		})
 		_last_mission_out = _mission.step({
 			"sim_time_s": 0.0,
@@ -2563,6 +2642,8 @@ func _build_js_bridge_state() -> Dictionary:
 		"replayIndex": int(d.get("replay_index", 0)),
 		"replaySpeed": float(d.get("replay_speed", 1.0)),
 		"replaySummary": d.get("replay_summary", {}),
+		"hardwareNoiseProfile": str(d.get("hardware_noise_profile", "nominal")),
+		"hardwareNoiseRealized": d.get("hardware_noise_realized", {}),
 		"softContactSlotReady": bool(d.get("soft_contact_slot_ready", false)),
 		"softContactState": _soft_contact_state_to_js(d.get("soft_contact_state", {})),
 	}
@@ -2750,6 +2831,14 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = set_replay_playing(_arg_bool(args, 0, false))
 		"setReplaySpeed":
 			result = set_replay_speed(_arg_float(args, 0, 1.0))
+		"setHardwareNoiseProfile":
+			result = set_hardware_noise_profile(_arg_str(args, 0, "nominal"))
+		"importCaliperBenchJson":
+			result = import_caliper_bench_json(_arg_str(args, 0, ""))
+		"exportPico2ConfigPy":
+			result = export_pico2_config_py()
+		"exportFirmwareParamsJson":
+			result = export_firmware_params_json()
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}
 

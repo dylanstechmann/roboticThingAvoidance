@@ -49,6 +49,7 @@ jobs:
           python3 -B arena_sim/tools/sync_repo_data.py --check --offline
           python3 -B -m unittest arena_sim/tools/test_sync_repo_data.py -v
           python3 -B -m unittest arena_sim/tools/test_benchmark_suite.py -v
+          python3 -B -m unittest arena_sim/tools/test_firmware_parity.py -v
           uv run --with "mujoco>=4.1,<5" python -B -m unittest arena_sim/tools/test_train_modular_rl.py -v
 
       - name: Verify MuJoCo 4.1.0 soft-contact MJCF benches
