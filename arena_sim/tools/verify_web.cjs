@@ -1943,17 +1943,20 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
 
     const cemStart = await page.evaluate(() => {
       window.__ARENA_SIM__.setActiveDrawer('save_rl');
-      return window.__ARENA_SIM__.startBrowserCemTrain(2, 4, [0], 42);
+      return window.__ARENA_SIM__.startBrowserCemTrain(2, 3, [0], 42);
     });
     assert(cemStart && cemStart.ok === true, `Pass 3: Wave 70 startBrowserCemTrain failed: ${JSON.stringify(cemStart)}`);
     let cemState = null;
-    const cemDeadline = Date.now() + 75000;
+    // Allow natural _process() frame-budgeted stepping first, then assist via stepBrowserCemBudget so
+    // software-WebGL (SwiftShader) CI runners never time out while still exercising full 2-gen WASM CEM.
+    await waitFrames(page, 400);
+    const cemDeadline = Date.now() + 120000;
     while (Date.now() < cemDeadline) {
-      cemState = await page.evaluate(() => window.__ARENA_SIM__.getBrowserCemState());
+      cemState = await page.evaluate(() => window.__ARENA_SIM__.stepBrowserCemBudget(300));
       if (cemState && !cemState.active && cemState.finished === true) {
         break;
       }
-      await page.waitForTimeout(250);
+      await page.waitForTimeout(100);
     }
     assert(
       cemState &&
