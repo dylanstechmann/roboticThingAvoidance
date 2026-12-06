@@ -89,6 +89,7 @@ class BenchmarkSuiteTests(unittest.TestCase):
             mechanism_id="compliant_roller_scoop",
             motor_id="high_speed_50to1",
             wheel_id="80mm_rubber",
+            sensor_suite_id="tof_9ray_wide_plus_cam",
             track_mm=202.0,
             divider_variant="v3_1x2_on_edge_actual",
             wall_thickness_in=0.75,
@@ -102,6 +103,7 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertIn("--divider=v3_1x2_on_edge_actual", cmd)
         self.assertIn("--wall-in=0.750", cmd)
         self.assertIn("--noise-profile=bench_conservative", cmd)
+        self.assertIn("--sensor-suite=tof_9ray_wide_plus_cam", cmd)
         self.assertIn("--trace-contacts", cmd)
 
         self.assertEqual(len(bs.build_preset_suites("quick")), 2)
@@ -115,6 +117,9 @@ class BenchmarkSuiteTests(unittest.TestCase):
         noise_audit = bs.build_preset_suites("noise_audit")
         self.assertEqual(len(noise_audit), 4)
         self.assertEqual([s.noise_profile for s in noise_audit], ["nominal", "bench_conservative", "harsh_floor", "bench_conservative"])
+        compact_audit = bs.build_preset_suites("compact_audit")
+        self.assertEqual(len(compact_audit), 7)
+        self.assertTrue(all(s.chassis_id == "round_8_5in" and s.track_mm == 202.0 for s in compact_audit))
         with self.assertRaises(ValueError):
             bs.build_preset_suites("nonexistent")
 

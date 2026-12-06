@@ -240,7 +240,11 @@ var _viewpoint_buttons: Dictionary = {}
 var _lighting_buttons: Dictionary = {}
 var _btn_walk_persp: Button = null
 var _btn_pip_fpv: Button = null
+var _btn_minimap_toggle: Button = null
 var _btn_replay_toggle: Button = null
+var _minimap_panel: PanelContainer = null
+var _minimap_canvas: TacticalMinimapPanel = null
+var _minimap_hdr_lbl: Label = null
 var _pip_reticle_overlay: FpvReticleOverlay = null
 var _onboard_reticle_overlay: FpvReticleOverlay = null
 var _overlay_checks: Dictionary = {}
@@ -838,6 +842,7 @@ func refresh_from_diagnostics(diag: Dictionary) -> void:
 	_refresh_save_rl_tab(diag)
 	_refresh_replay_bar(diag)
 	_refresh_pip_fpv(diag)
+	_refresh_minimap(diag)
 	_refresh_live_mode_pill(diag)
 	_sync_center_overlay_bounds()
 
@@ -890,6 +895,7 @@ func _ensure_ui_built() -> void:
 	_build_live_mode_pill()
 	_build_replay_bar()
 	_build_pip_fpv_panel()
+	_build_minimap_panel()
 	_build_status_toast()
 	_build_mobile_touch_hud()
 	_build_help_modal()
@@ -1328,6 +1334,14 @@ func _build_world_tab(parent: Control) -> void:
 		_call_main("set_pip_fpv_enabled", [not cur_pip])
 	)
 	cam_row.add_child(_btn_pip_fpv)
+
+	_btn_minimap_toggle = _make_chip_button("Minimap (M)", "MinimapToggleBtn", COL_EMERALD, false)
+	_btn_minimap_toggle.tooltip_text = "Toggle bottom-left 2D Tactical Track Radar minimap (key M)"
+	_btn_minimap_toggle.pressed.connect(func() -> void:
+		var cur_mm := bool(_last_diag.get("minimap_enabled", false))
+		_call_main("set_minimap_enabled", [not cur_mm])
+	)
+	cam_row.add_child(_btn_minimap_toggle)
 
 	_btn_replay_toggle = _make_chip_button("Replay", "ReplayToggleBtn", COL_AMBER, false)
 	_btn_replay_toggle.tooltip_text = "Open 20 Hz Match Replay & Contact-Event Scrubber"
@@ -1844,6 +1858,11 @@ func _build_assembly_tab(parent: Control) -> void:
 	exp_svg_btn.pressed.connect(_on_export_deck_drill_svg_pressed)
 	asm_exp_row.add_child(exp_svg_btn)
 
+	var exp_wire_btn := _make_chip_button("Export Pico 2 Wiring SVG", "ExportPico2WiringSvgBtn", COL_CYAN, false)
+	exp_wire_btn.tooltip_text = "Download provisional Raspberry Pi Pico 2 (RP2350) wiring & GPIO pinout SVG matching firmware/pico2/config.py (5V to 3.3V encoder level-shifting required)"
+	exp_wire_btn.pressed.connect(_on_export_pico2_wiring_svg_pressed)
+	asm_exp_row.add_child(exp_wire_btn)
+
 	var imp_cal_open_btn := _make_chip_button("Import Caliper / Bench JSON", "OpenBenchImportBtn", COL_AMBER, false)
 	imp_cal_open_btn.tooltip_text = "Open Save & RL tab with a caliper-bench/1 template (also accepts tools/bench/fit_motor.py motor-calibration/v1)"
 	imp_cal_open_btn.pressed.connect(func() -> void:
@@ -2181,6 +2200,16 @@ func _build_save_rl_tab(parent: Control) -> void:
 	exp_pico_save.pressed.connect(_on_export_pico2_config_pressed)
 	btn_row.add_child(exp_pico_save)
 
+	var exp_rep_btn := _make_chip_button("Export Replay JSON", "SaveExportReplayBtn", COL_AMBER, false)
+	exp_rep_btn.tooltip_text = "Export recorded 20 Hz arena-sim/replay/1 JSON trace"
+	exp_rep_btn.pressed.connect(_on_export_replay_json_pressed)
+	btn_row.add_child(exp_rep_btn)
+
+	var imp_rep_btn := _make_chip_button("Import Replay JSON", "ImportReplayJsonBtn", COL_CYAN, false)
+	imp_rep_btn.tooltip_text = "Load an arena-sim/replay/1 JSON trace from the editor and open Replay Scrubber"
+	imp_rep_btn.pressed.connect(_on_import_replay_json_pressed)
+	btn_row.add_child(imp_rep_btn)
+
 	_lbl_custom_policy_meta = _make_label("Custom RL: none loaded", COL_MUTED, 11)
 	_lbl_custom_policy_meta.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_lbl_custom_policy_meta.custom_minimum_size = Vector2(40.0, 0.0)
@@ -2188,7 +2217,7 @@ func _build_save_rl_tab(parent: Control) -> void:
 	act_card.add_child(_lbl_custom_policy_meta)
 
 	var rl_hint := _make_label(
-		"Built-in synthetic CEM policies (disjoint train seeds 0-5, agent-run 120 Hz Jolt eval 100-119): rl_single_plush_cem.json (10\" sq: 20/20 DONE, mean 320.8/390) & rl_compact_8_5_cem.json (8.5\" round bidir: 20/20 DONE, 18/20 390/390, mean 382.5/390, 62.7s). Train via train_modular_rl.py or sweep via benchmark_suite.py.",
+		"Built-in synthetic CEM policies (disjoint train seeds 0-5, agent-run 120 Hz Jolt eval 100-119): rl_single_plush_cem.json (10\" sq: 20/20 DONE, mean 320.8/390) & rl_compact_8_5_cem.json (8.5\" round bidir: 20/20 DONE, 20/20 390/390, 63.0s). Train via train_modular_rl.py or sweep via benchmark_suite.py.",
 		COL_MUTED,
 		11
 	)
@@ -2239,7 +2268,7 @@ func _build_bottom_strip() -> void:
 	_bottom_prov_lbl.clip_text = true
 	hb.add_child(_bottom_prov_lbl)
 
-	_bottom_keys_lbl = _make_label("1-4 Cam | I PiP | WASD Drive | Q/E Lift | F Gate | B Build | [/] Seed | +/- Spd | R Reset | P Pause | ? Help", COL_CYAN, 11)
+	_bottom_keys_lbl = _make_label("1-4 Cam | I PiP | M Map | WASD | Q/E Lift | F Gate | B Build | [/] Seed | +/- Spd | R | P | ? Help", COL_CYAN, 11)
 	hb.add_child(_bottom_keys_lbl)
 
 
@@ -2329,6 +2358,11 @@ func _build_replay_bar() -> void:
 	_lbl_replay_info.clip_text = true
 	_lbl_replay_info.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	row.add_child(_lbl_replay_info)
+
+	var btn_rep_exp := _make_chip_button("Export", "ReplayExportBtn", COL_EMERALD, false)
+	btn_rep_exp.tooltip_text = "Download recorded 20 Hz arena-sim/replay/1 JSON trace"
+	btn_rep_exp.pressed.connect(_on_export_replay_json_pressed)
+	row.add_child(btn_rep_exp)
 
 	_btn_replay_exit = _make_chip_button("Exit Live", "ReplayExitBtn", COL_CYAN, true)
 	_btn_replay_exit.tooltip_text = "Exit replay and restore exact live physics state (Esc)"
@@ -2479,6 +2513,64 @@ func _refresh_pip_fpv(diag: Dictionary) -> void:
 		else:
 			_pip_fpv_tag_lbl.text = "Tag --"
 			_pip_fpv_tag_lbl.add_theme_color_override("font_color", COL_MUTED)
+
+
+func _build_minimap_panel() -> void:
+	_minimap_panel = PanelContainer.new()
+	_minimap_panel.name = "MinimapPanel"
+	_minimap_panel.anchor_left = 0.0
+	_minimap_panel.anchor_right = 0.0
+	_minimap_panel.anchor_top = 1.0
+	_minimap_panel.anchor_bottom = 1.0
+	_minimap_panel.offset_left = 12.0
+	_minimap_panel.offset_right = 264.0
+	_minimap_panel.offset_top = -194.0
+	_minimap_panel.offset_bottom = -42.0
+	_minimap_panel.visible = false
+	_minimap_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_minimap_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.08, 0.13, 0.94), COL_EMERALD, 8, 2, 6, 5))
+	_root.add_child(_minimap_panel)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 3)
+	_minimap_panel.add_child(vb)
+
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 4)
+	vb.add_child(hdr)
+
+	_minimap_hdr_lbl = _make_label("TACTICAL MAP · CCW", COL_EMERALD, 10)
+	_minimap_hdr_lbl.name = "MinimapHeaderLabel"
+	_minimap_hdr_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr.add_child(_minimap_hdr_lbl)
+
+	var btn_cls := _make_chip_button("x", "MinimapCloseBtn", COL_BORDER, false)
+	btn_cls.tooltip_text = "Hide 2D Tactical Minimap (key M)"
+	btn_cls.set_meta("chip_compact", true)
+	_style_chip_button(btn_cls, COL_BORDER, false)
+	btn_cls.pressed.connect(func() -> void: _call_main("set_minimap_enabled", [false]))
+	hdr.add_child(btn_cls)
+
+	_minimap_canvas = TacticalMinimapPanel.new()
+	vb.add_child(_minimap_canvas)
+
+
+func _refresh_minimap(diag: Dictionary) -> void:
+	if _minimap_panel == null or _minimap_canvas == null:
+		return
+	var mm_req := bool(diag.get("minimap_enabled", false))
+	var should_show := mm_req and not _portrait_layout_active and not is_touch_controls_visible()
+	_minimap_panel.visible = should_show
+	if not should_show:
+		return
+	var mdata_raw: Variant = diag.get("minimap_data", {})
+	var mdata: Dictionary = mdata_raw as Dictionary if mdata_raw is Dictionary else {}
+	_minimap_canvas.update_minimap(mdata)
+	if _minimap_hdr_lbl != null:
+		var dir_s := str(mdata.get("direction", "ccw")).to_upper()
+		var b_num := int(mdata.get("assigned_box", 1))
+		var ph := str(diag.get("phase", "WAIT_START"))
+		_minimap_hdr_lbl.text = "TACTICAL MAP · %s · BOX #%d · %s" % [dir_s, b_num, ph]
 
 
 func _refresh_replay_bar(diag: Dictionary) -> void:
@@ -2665,7 +2757,7 @@ func _build_help_modal() -> void:
 	body.add_theme_color_override("default_color", COL_TEXT)
 	body.text = (
 		"[color=#38bdf8][b]Cameras & Navigation[/b][/color]\n"
-		+ "• [b]1[/b] Pit-Wall Orbit   [b]2[/b] Chase   [b]3[/b] Onboard FPV (+4.5 in, 90 deg FOV, AprilTag lock)   [b]4[/b] Workshop Walk   [b]I[/b] PiP FPV\n"
+		+ "• [b]1[/b] Pit-Wall Orbit   [b]2[/b] Chase   [b]3[/b] Onboard FPV (+4.5 in, 90 deg FOV, AprilTag lock)   [b]4[/b] Workshop Walk   [b]I[/b] PiP FPV   [b]M[/b] 2D Minimap\n"
 		+ "• Drag to orbit/pan, scroll to zoom, [b]0 / Home[/b] re-center camera; in Walk use [b]WASD[/b], [b]Shift[/b] sprint, [b]C[/b] crouch, [b]V[/b] 1P/3P.\n\n"
 		+ "[color=#38bdf8][b]Match, Speed, Replay, Demos & Seed Shortcuts[/b][/color]\n"
 		+ "• [b]P[/b] Pause/Resume   [b]. / Shift+.[/b] Step +0.1s / 1 tick   [b]R[/b] Reset   [b]+ / -[/b] Speed (0.5x-8x)   [b][ / ][/b] Eval seed   [b]? / H[/b] Help\n"
@@ -2987,6 +3079,10 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 		var pip_on := bool(diag.get("pip_fpv_enabled", false))
 		_btn_pip_fpv.text = "PiP FPV: ON" if pip_on else "PiP FPV (I)"
 		_style_chip_button(_btn_pip_fpv, COL_CYAN if pip_on else COL_BORDER, pip_on)
+	if _btn_minimap_toggle != null:
+		var mm_on := bool(diag.get("minimap_enabled", false))
+		_btn_minimap_toggle.text = "Minimap: ON" if mm_on else "Minimap (M)"
+		_style_chip_button(_btn_minimap_toggle, COL_EMERALD if mm_on else COL_BORDER, mm_on)
 	if _btn_replay_toggle != null:
 		var rep_on := bool(diag.get("replay_active", false))
 		var rsum_w: Dictionary = diag.get("replay_summary", {}) as Dictionary
@@ -3874,6 +3970,16 @@ func _on_export_deck_drill_svg_pressed() -> void:
 	show_toast("Exported 1:1 Deck Drill SVG (verify 100.0 mm scale bar before drilling).", false)
 
 
+func _on_export_pico2_wiring_svg_pressed() -> void:
+	if _main == null or not _main.has_method("export_pico2_wiring_svg"):
+		return
+	var svg_str := str(_main.call("export_pico2_wiring_svg"))
+	_trigger_download_or_clipboard("arena-sim-pico2-wiring.svg", svg_str)
+	if _lbl_save_status != null:
+		_lbl_save_status.text = "Exported Provisional Pico 2 Wiring SVG (%d bytes — verify 5V to 3.3V level shift)" % svg_str.length()
+	show_toast("Exported Provisional Pico 2 Wiring SVG (matches firmware/pico2/config.py).", false)
+
+
 func _on_import_bench_json_pressed() -> void:
 	if _main == null or not _main.has_method("import_caliper_bench_json") or _json_text_edit == null:
 		return
@@ -3950,6 +4056,33 @@ func _on_export_telemetry_pressed() -> void:
 	if _lbl_save_status != null:
 		_lbl_save_status.text = "Exported Run Telemetry JSON (%d bytes)" % json_str.length()
 	show_toast("Exported Run Telemetry JSON.", false)
+
+
+func _on_export_replay_json_pressed() -> void:
+	if _main == null or not _main.has_method("export_replay_json"):
+		return
+	var json_str := str(_main.call("export_replay_json"))
+	if _json_text_edit != null:
+		_json_text_edit.text = json_str
+	_trigger_download_or_clipboard("arena-sim-replay.json", json_str)
+	if _lbl_save_status != null:
+		_lbl_save_status.text = "Exported arena-sim/replay/1 JSON (%d bytes)" % json_str.length()
+	show_toast("Exported 20 Hz Replay JSON (%d bytes)." % json_str.length(), false)
+
+
+func _on_import_replay_json_pressed() -> void:
+	if _main == null or not _main.has_method("import_replay_json") or _json_text_edit == null:
+		return
+	var res: Dictionary = _main.call("import_replay_json", _json_text_edit.text)
+	if bool(res.get("ok", false)):
+		var sm: Dictionary = res.get("summary", {}) as Dictionary
+		if _lbl_save_status != null:
+			_lbl_save_status.text = "Imported replay: %d frames (%.1fs)" % [int(sm.get("frame_count", 0)), float(sm.get("duration_s", 0.0))]
+	else:
+		var err := str(res.get("error", "invalid replay JSON"))
+		if _lbl_save_status != null:
+			_lbl_save_status.text = "Replay rejected: %s" % err
+		show_toast("Replay rejected: %s" % err, true)
 
 
 func build_share_url() -> String:

@@ -1947,3 +1947,34 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 		if mc_donut._stall_recoveries > 0:
 			break
 	t.assert_eq(mc_donut._stall_recoveries, 1, "Wave 28: 1.4 in spin-orbit limit cycle triggers spin_stalled recovery within 5 s")
+
+	# 15. Wave 52: Physically calibrated VehicleMap ray-depth center estimation & 9-ray ±10 deg gap closure
+	var rays9 := SensorSuite.get_tof_rays("tof_9ray_wide_plus_cam")
+	var has_10deg := false
+	for r9 in rays9:
+		if absf(absf(float((r9 as Dictionary).get("angle_rad", 0.0))) - deg_to_rad(10.0)) < 0.01:
+			has_10deg = true
+			break
+	t.assert_true(has_10deg, "Wave 52: tof_9ray_wide_plus_cam includes ±10 deg rays closing the forward blind wedge")
+	var vm_est := SensorSuite.VehicleMap.new(2, 4.5, 5.0, 4.2, SensorSuite.CENTRE_Y_IN, true)
+	# Eastbound hits on west front face of a car centered at (60.0, 12.0) -> face at x=57.5
+	vm_est.add([
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(45.0, 12.0), "world_xy": Vector2(57.5, 11.2)},
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(45.0, 12.0), "world_xy": Vector2(57.5, 12.8)},
+	], Vector3(45.0, 12.0, 0.0))
+	var evs := vm_est.vehicles()
+	t.assert_eq(evs.size(), 1, "Wave 52: estimate_center VehicleMap creates 1 cluster after 2 front-face hits")
+	t.assert_near(float(evs[0]["cx_in"]), 60.0, 0.25, "Wave 52: eastbound front-face hits back-project +2.5 in to true car center x=60.0")
+	t.assert_near(float(evs[0]["cy_in"]), 12.0, 0.25, "Wave 52: lateral bounding-box midpoint centers y=12.0")
+	# Once opposite face is also observed (span_x = 5.0), hidden-depth offset smoothly converges to 0
+	vm_est.add([
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(72.0, 12.0), "world_xy": Vector2(62.5, 12.0)},
+	], Vector3(72.0, 12.0, PI))
+	var evs2 := vm_est.vehicles()
+	t.assert_near(float(evs2[0]["cx_in"]), 60.0, 0.25, "Wave 52: seeing both faces converges bounding-box center to x=60.0")
+	var cfg_r85 := RobotConfig.default_config(catalog)
+	cfg_r85.apply_patch({"chassis_id": "round_8_5in", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0})
+	var mc_r85_s := MissionController.new()
+	mc_r85_s.reset(w_single, cfg_r85, l_single, {"controller_mode": "sensed_recovery", "contact_aware_lanes": true, "pit_align_entry": true, "catalog": catalog})
+	t.assert_true(mc_r85_s._sensed_precision_mode and mc_r85_s._vmap.estimate_center, "Wave 52: compact 8.5 in enables precision VehicleMap center estimation")
+	t.assert_false(mc_donut._sensed_precision_mode, "Wave 52: 10 in square preserves legacy VehicleMap behavior for zero regressions")

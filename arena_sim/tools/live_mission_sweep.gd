@@ -19,6 +19,7 @@ var _chassis_id: String = ""
 var _mechanism_id: String = ""
 var _motor_id: String = ""
 var _wheel_id: String = ""
+var _sensor_suite_id: String = ""
 var _track_mm: float = -1.0
 var _obstacle_preset: String = ""
 var _policy_path: String = ""
@@ -57,6 +58,8 @@ func _initialize() -> void:
 			_motor_id = arg.substr(8).strip_edges()
 		elif arg.begins_with("--wheel="):
 			_wheel_id = arg.substr(8).strip_edges()
+		elif arg.begins_with("--sensor-suite="):
+			_sensor_suite_id = arg.substr(15).strip_edges()
 		elif arg.begins_with("--track-mm="):
 			_track_mm = float(arg.substr(11))
 		elif arg.begins_with("--obstacle-preset="):
@@ -110,6 +113,8 @@ func _physics_process(_delta: float) -> bool:
 			patch["motor_id"] = _motor_id
 		if not _wheel_id.is_empty():
 			patch["wheel_id"] = _wheel_id
+		if not _sensor_suite_id.is_empty():
+			patch["sensor_suite_id"] = _sensor_suite_id
 		if _track_mm > 0.0:
 			patch["track_mm"] = _track_mm
 		if not patch.is_empty():

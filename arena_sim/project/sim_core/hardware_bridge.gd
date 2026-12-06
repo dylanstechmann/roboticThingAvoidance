@@ -506,3 +506,64 @@ static func format_deck_drill_svg(cfg: RobotConfig) -> String:
 	lines.append("  </g>")
 	lines.append("</svg>")
 	return "\n".join(lines) + "\n"
+
+
+static func format_pico2_wiring_svg(cfg: RobotConfig) -> String:
+	var c := cfg if cfg != null else RobotConfig.default_config(null)
+	var left_pins: Array = [
+		["GP4", "I2C0 SDA — ToF bus / IMU (3.3V)", "#0ea5e9"],
+		["GP5", "I2C0 SCL — ToF bus / IMU (3.3V)", "#0ea5e9"],
+		["GP6", "Left Encoder A (5V to 3.3V level-shift!)", "#f59e0b"],
+		["GP7", "Left Encoder B (5V to 3.3V level-shift!)", "#f59e0b"],
+		["GP8", "Right Encoder A (5V to 3.3V level-shift!)", "#f59e0b"],
+		["GP9", "Right Encoder B (5V to 3.3V level-shift!)", "#f59e0b"],
+		["GP10", "Left Motor PWM (20 kHz)", "#10b981"],
+		["GP11", "Left Motor DIR (+1 fwd)", "#10b981"],
+		["GP12", "Right Motor PWM (20 kHz)", "#10b981"],
+		["GP13", "Right Motor DIR (-1 fwd)", "#10b981"],
+	]
+	var right_pins: Array = [
+		["GP14", "Motor Driver ENABLE (active safety gate)", "#10b981"],
+		["GP15", "Motor Driver FAULT (input pull-up)", "#ef4444"],
+		["GP16", "E-STOP SENSE (hardware kill monitor)", "#ef4444"],
+		["GP17", "START SWITCH (5 s static arming)", "#8b5cf6"],
+		["GP26", "ADC0 — Left Motor Current Sense", "#a855f7"],
+		["GP27", "ADC1 — Right Motor Current Sense", "#a855f7"],
+		["GP28", "ADC2 — 12V Battery Divider (max 3.3V!)", "#a855f7"],
+		["VSYS", "5V Regulated Buck Input (from E-Stop bus)", "#dc2626"],
+		["3V3", "3.3V Sensor Rail (ToF / Level-Shifter LV)", "#0284c7"],
+		["GND", "Common Logic &amp; Power Ground Star", "#475569"],
+	]
+	var lines: PackedStringArray = PackedStringArray([
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+		"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"960\" height=\"540\" viewBox=\"0 0 960 540\">",
+		"  <title>Provisional Pico 2 (RP2350) Wiring Schematic — %s</title>" % c.chassis_id,
+		"  <rect x=\"0\" y=\"0\" width=\"960\" height=\"540\" fill=\"#0b1120\"/>",
+		"  <rect x=\"16\" y=\"14\" width=\"928\" height=\"62\" rx=\"8\" fill=\"#1e293b\" stroke=\"#38bdf8\" stroke-width=\"1.5\"/>",
+		"  <text x=\"32\" y=\"39\" font-family=\"monospace\" font-size=\"16\" font-weight=\"bold\" fill=\"#f8fafc\">RASPBERRY PI PICO 2 (RP2350) — PROVISIONAL PIN MAP (%s, %s, track=%.1f mm)</text>" % [c.chassis_id, c.motor_id, c.track_mm],
+		"  <text x=\"32\" y=\"61\" font-family=\"monospace\" font-size=\"12\" fill=\"#fca5a5\">PROVISIONAL / UNVALIDATED (matches firmware/pico2/config.py) — level-shift 5V to 3.3V on 37D encoders &amp; verify driver datasheet before energizing.</text>",
+		"  <rect x=\"380\" y=\"96\" width=\"200\" height=\"390\" rx=\"10\" fill=\"#064e3b\" stroke=\"#10b981\" stroke-width=\"2.5\"/>",
+		"  <rect x=\"444\" y=\"88\" width=\"72\" height=\"18\" rx=\"3\" fill=\"#94a3b8\"/>",
+		"  <text x=\"480\" y=\"138\" text-anchor=\"middle\" font-family=\"monospace\" font-size=\"15\" font-weight=\"bold\" fill=\"#ecfdf5\">PICO 2</text>",
+		"  <text x=\"480\" y=\"158\" text-anchor=\"middle\" font-family=\"monospace\" font-size=\"11\" fill=\"#a7f3d0\">RP2350 · 3.3V Logic</text>",
+		"  <text x=\"480\" y=\"176\" text-anchor=\"middle\" font-family=\"monospace\" font-size=\"10\" fill=\"#6ee7b7\">200 Hz Ctrl / 20 kHz PWM</text>",
+	])
+	for i in range(left_pins.size()):
+		var lp: Array = left_pins[i]
+		var y := 118 + i * 36
+		lines.append("  <line x1=\"340\" y1=\"%d\" x2=\"380\" y2=\"%d\" stroke=\"%s\" stroke-width=\"2.5\"/>" % [y, y, str(lp[2])])
+		lines.append("  <circle cx=\"380\" cy=\"%d\" r=\"4.5\" fill=\"%s\"/>" % [y, str(lp[2])])
+		lines.append("  <rect x=\"24\" y=\"%d\" width=\"316\" height=\"26\" rx=\"4\" fill=\"#111827\" stroke=\"%s\" stroke-width=\"1.2\"/>" % [y - 13, str(lp[2])])
+		lines.append("  <text x=\"34\" y=\"%d\" font-family=\"monospace\" font-size=\"11\" font-weight=\"bold\" fill=\"%s\">%s</text>" % [y + 4, str(lp[2]), str(lp[0])])
+		lines.append("  <text x=\"74\" y=\"%d\" font-family=\"monospace\" font-size=\"10.5\" fill=\"#e2e8f0\">%s</text>" % [y + 4, str(lp[1])])
+	for i in range(right_pins.size()):
+		var rp: Array = right_pins[i]
+		var y := 118 + i * 36
+		lines.append("  <line x1=\"580\" y1=\"%d\" x2=\"620\" y2=\"%d\" stroke=\"%s\" stroke-width=\"2.5\"/>" % [y, y, str(rp[2])])
+		lines.append("  <circle cx=\"580\" cy=\"%d\" r=\"4.5\" fill=\"%s\"/>" % [y, str(rp[2])])
+		lines.append("  <rect x=\"620\" y=\"%d\" width=\"316\" height=\"26\" rx=\"4\" fill=\"#111827\" stroke=\"%s\" stroke-width=\"1.2\"/>" % [y - 13, str(rp[2])])
+		lines.append("  <text x=\"630\" y=\"%d\" font-family=\"monospace\" font-size=\"11\" font-weight=\"bold\" fill=\"%s\">%s</text>" % [y + 4, str(rp[2]), str(rp[0])])
+		lines.append("  <text x=\"674\" y=\"%d\" font-family=\"monospace\" font-size=\"10.5\" fill=\"#e2e8f0\">%s</text>" % [y + 4, str(rp[1])])
+	lines.append("  <text x=\"480\" y=\"518\" text-anchor=\"middle\" font-family=\"monospace\" font-size=\"11\" fill=\"#94a3b8\">AI-assisted hobby/learning template — does not overwrite firmware/pico2/config.py; verify continuity with wheels elevated (E02).</text>")
+	lines.append("</svg>")
+	return "\n".join(lines) + "\n"

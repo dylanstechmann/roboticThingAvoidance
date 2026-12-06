@@ -221,6 +221,9 @@ var _events: Dictionary = {}
 var _band_crossings: Array[Dictionary] = []
 var _replanned_vehicle_count: int = 0
 var _replan_count: int = 0
+var _sensed_precision_mode: bool = false
+var _last_sensed_replan_t: float = -10.0
+var _last_sensed_centers: Dictionary = {}
 
 var _stall_anchor_pos: Vector2 = Vector2.ZERO
 var _stall_anchor_heading: float = 0.0
@@ -335,9 +338,14 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	var v_len := float(_world.shape.get("length_in", 8.55)) if (contact_aware_lanes and _world != null and not _world.shape.is_empty()) else 8.55
 	var v_wid := float(_world.shape.get("width_in", 8.2)) if (contact_aware_lanes and _world != null and not _world.shape.is_empty()) else 8.2
 	var v_cluster := minf(6.0, maxf(4.2, 0.85 * maxf(v_len, v_wid))) if contact_aware_lanes else 6.0
-	_vmap = SensorSuite.VehicleMap.new(3, v_cluster, v_len, v_wid)
+	var rw_vmap := _cfg.chassis_width_in if _cfg != null else 10.0
+	_sensed_precision_mode = contact_aware_lanes and rw_vmap < 9.5 and v_len <= 6.5
+	var v_min_hits := 2 if _sensed_precision_mode else 3
+	_vmap = SensorSuite.VehicleMap.new(v_min_hits, v_cluster, v_len, v_wid, SensorSuite.CENTRE_Y_IN, _sensed_precision_mode)
 	_replanned_vehicle_count = 0
 	_replan_count = 0
+	_last_sensed_replan_t = -10.0
+	_last_sensed_centers.clear()
 
 	_phase = "WAIT_START"
 	_t = 0.0
@@ -1833,8 +1841,9 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 						best_iv_r = iv_r
 				var band_mid := 0.5 * (band.x + band.y)
 				var iv_span := best_iv_r.y - best_iv_r.x
-				if iv_span > 2.0:
-					lane_y = clampf(band_mid, best_iv_r.x + 1.0, best_iv_r.y - 1.0)
+				if iv_span > 1.0:
+					var pad_r := minf(1.65, 0.5 * iv_span)
+					lane_y = clampf(band_mid, best_iv_r.x + pad_r, best_iv_r.y - pad_r)
 				else:
 					lane_y = _wall_safe_interval_center(band, best_iv_r, robot_w, true)
 			else:
@@ -2103,8 +2112,8 @@ static func _profile_straight(
 					# Center S-curve symmetrically between opposing obstacles so a circular 8.5 in deck
 					# clears both inner corners equally instead of overshooting into the second obstacle.
 					var mid_d := 0.5 * (prev_d + near)
-					bl_s = clampf(mid_d - 3.0, last_start + 1.0, prev_d)
-					bl_e = clampf(mid_d + 3.0, bl_s + 2.0, maxf(bl_s + 2.0, far - 1.0))
+					bl_s = clampf(mid_d - 2.6, last_start + 1.0, prev_d)
+					bl_e = clampf(mid_d + 2.6, bl_s + 2.0, maxf(bl_s + 2.0, far - 1.0))
 				if bl_e <= far and bl_s >= last_start:
 					last_pc[1] = bl_s
 					pieces.append([bl_s, bl_e, prev_y, target_y])
@@ -2357,23 +2366,40 @@ func _advance_route_for_pose(pose_in: Vector3) -> void:
 
 func _maybe_replan_sensed(pose_in: Vector3) -> void:
 	var vehs := _vmap.vehicles()
-	if vehs.size() <= _replanned_vehicle_count:
-		return
+	var count_increased := vehs.size() > _replanned_vehicle_count
 	var side := "low" if pose_in.y < 24.0 else "high"
 	var direction := _world.direction if _world != null else "ccw"
 	var eastbound := (side == "low" and direction == "ccw") or (side == "high" and direction == "cw")
+	var lookahead := 38.0 if _sensed_precision_mode else REPLAN_LOOKAHEAD_IN
 	var ahead := false
+	var shifted_ahead := false
 	for v in vehs:
 		if str(v.get("side", "")) != side:
 			continue
-		var dx := (float(v["cx_in"]) - pose_in.x) if eastbound else (pose_in.x - float(v["cx_in"]))
-		if dx > 0.0 and dx <= REPLAN_LOOKAHEAD_IN:
+		var vx := float(v["cx_in"])
+		var vy := float(v["cy_in"])
+		var dx := (vx - pose_in.x) if eastbound else (pose_in.x - vx)
+		if dx > 0.0 and dx <= lookahead:
 			ahead = true
-			break
+			if _sensed_precision_mode:
+				var vid := str(v.get("id", ""))
+				if not _last_sensed_centers.has(vid):
+					shifted_ahead = true
+				else:
+					var prev_p: Vector2 = _last_sensed_centers[vid]
+					if prev_p.distance_to(Vector2(vx, vy)) >= 0.75:
+						shifted_ahead = true
+	if not count_increased:
+		if not _sensed_precision_mode or not shifted_ahead or (_t - _last_sensed_replan_t) < 0.25:
+			return
 	if not ahead:
 		return
 
 	_replanned_vehicle_count = vehs.size()
+	_last_sensed_replan_t = _t
+	_last_sensed_centers.clear()
+	for v in vehs:
+		_last_sensed_centers[str(v.get("id", ""))] = Vector2(float(v["cx_in"]), float(v["cy_in"]))
 	var old_s := 0.0
 	if _routes.has("LAP"):
 		var old_r: RoutePath = _routes["LAP"]

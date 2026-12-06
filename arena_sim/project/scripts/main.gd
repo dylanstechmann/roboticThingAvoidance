@@ -157,16 +157,20 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     duplicateSelectedBuildItem: function(dxIn, dyIn) { return this._call("duplicateSelectedBuildItem", [dxIn, dyIn]); },
     cycleBuildSelection: function(step) { return this._call("cycleBuildSelection", [step === undefined ? 1 : step]); },
     setPipFpvEnabled: function(enabled) { return this._call("setPipFpvEnabled", [Boolean(enabled)]); },
+    setMinimapEnabled: function(enabled) { return this._call("setMinimapEnabled", [Boolean(enabled)]); },
     setReplayActive: function(enabled) { return this._call("setReplayActive", [Boolean(enabled)]); },
     scrubReplayIndex: function(idx) { return this._call("scrubReplayIndex", [idx]); },
     jumpReplayContact: function(dir) { return this._call("jumpReplayContact", [dir === undefined ? 1 : dir]); },
     setReplayPlaying: function(playing) { return this._call("setReplayPlaying", [Boolean(playing)]); },
     setReplaySpeed: function(speed) { return this._call("setReplaySpeed", [speed]); },
+    exportReplayJson: function() { return this._call("exportReplayJson", []); },
+    importReplayJson: function(text) { return this._call("importReplayJson", [String(text || "")]); },
     setHardwareNoiseProfile: function(profileId) { return this._call("setHardwareNoiseProfile", [profileId]); },
     importCaliperBenchJson: function(text) { return this._call("importCaliperBenchJson", [text]); },
     exportPico2ConfigPy: function() { return this._call("exportPico2ConfigPy", []); },
     exportFirmwareParamsJson: function() { return this._call("exportFirmwareParamsJson", []); },
     exportDeckDrillSvg: function() { return this._call("exportDeckDrillSvg", []); },
+    exportPico2WiringSvg: function() { return this._call("exportPico2WiringSvg", []); },
     startBatchSweep: function(seeds, noiseProfile, label) { return this._call("startBatchSweep", [seeds === undefined ? null : seeds, noiseProfile === undefined ? "" : String(noiseProfile), label === undefined ? "" : String(label)]); },
     cancelBatchSweep: function() { return this._call("cancelBatchSweep", []); },
     getBatchSweepState: function() { return this._call("getBatchSweepState", []); },
@@ -206,6 +210,7 @@ var _exploded_factor: float = 0.0
 var _sizing_box_visible: bool = false
 var _ekf_ghost_visible: bool = true
 var _pip_fpv_enabled: bool = false
+var _minimap_enabled: bool = false
 var _replay_active: bool = false
 var _replay_playing: bool = false
 var _replay_index: int = 0
@@ -562,6 +567,8 @@ func get_diagnostics() -> Dictionary:
 		"driven_trail_points": sensor_overlay.get_trail_point_count() if sensor_overlay != null else 0,
 		"contact_pin_count": sensor_overlay.get_contact_pin_count() if sensor_overlay != null else 0,
 		"pip_fpv_enabled": _pip_fpv_enabled,
+		"minimap_enabled": _minimap_enabled,
+		"minimap_data": _build_minimap_data() if _minimap_enabled else {},
 		"replay_active": _replay_active,
 		"replay_playing": _replay_playing,
 		"replay_index": _replay_index,
@@ -1381,6 +1388,125 @@ func set_pip_fpv_enabled(enabled: bool) -> Dictionary:
 	return {"ok": true, "pip_fpv_enabled": _pip_fpv_enabled}
 
 
+func set_minimap_enabled(enabled: bool) -> Dictionary:
+	_minimap_enabled = enabled
+	_refresh_overlays_and_hud(true)
+	return {"ok": true, "minimap_enabled": _minimap_enabled}
+
+
+func _build_minimap_data() -> Dictionary:
+	var pose_v: Vector3 = robot_rig.get_pose_in() if (robot_rig != null and is_instance_valid(robot_rig)) else Vector3.ZERO
+	var ekf_v: Variant = _last_mission_out.get("ekf_pose_in", pose_v)
+	var ekf_p: Vector3 = (ekf_v as Vector3) if (ekf_v is Vector3) else pose_v
+	var obs_arr: Array[Dictionary] = []
+	if arena_builder != null:
+		for po in arena_builder.get_live_plush_obstacles():
+			if po is Dictionary:
+				var d: Dictionary = po as Dictionary
+				obs_arr.append({
+					"x": snappedf(float(d.get("cx_in", 0.0)), 0.1),
+					"y": snappedf(float(d.get("cy_in", 0.0)), 0.1),
+					"l": snappedf(float(d.get("length_in", 5.0)), 0.1),
+					"w": snappedf(float(d.get("width_in", 4.2)), 0.1),
+				})
+	var hum_arr: Array[Dictionary] = []
+	if _layout != null:
+		for hd in _layout.get_human_discs():
+			if hd is Dictionary:
+				var hdict: Dictionary = hd as Dictionary
+				hum_arr.append({
+					"x": snappedf(float(hdict.get("cx_in", 0.0)), 0.1),
+					"y": snappedf(float(hdict.get("cy_in", 0.0)), 0.1),
+					"r": snappedf(float(hdict.get("radius_in", 5.0)), 0.1),
+				})
+	var sv_arr: Array[Dictionary] = []
+	var raw_sv: Variant = _last_mission_out.get("sensed_vehicles", [])
+	if raw_sv is Array and _controller_mode == "sensed_recovery":
+		for sv in (raw_sv as Array):
+			if sv is Dictionary:
+				var sd: Dictionary = sv as Dictionary
+				sv_arr.append({
+					"x": snappedf(float(sd.get("cx_in", 0.0)), 0.1),
+					"y": snappedf(float(sd.get("cy_in", 0.0)), 0.1),
+					"l": snappedf(float(sd.get("length_in", 5.0)), 0.1),
+					"w": snappedf(float(sd.get("width_in", 4.2)), 0.1),
+				})
+	var plan_arr: Array = []
+	var raw_plan: Variant = _last_mission_out.get("planned_path", PackedVector2Array())
+	if raw_plan is PackedVector2Array:
+		var pp: PackedVector2Array = raw_plan as PackedVector2Array
+		var p_step := maxi(1, int(ceilf(float(pp.size()) / 48.0)))
+		for i in range(0, pp.size(), p_step):
+			plan_arr.append([snappedf(pp[i].x, 0.1), snappedf(pp[i].y, 0.1)])
+	var trail_arr: Array = []
+	var pins_arr: Array[Dictionary] = []
+	if sensor_overlay != null:
+		var tp := sensor_overlay.get_trail_points()
+		var t_step := maxi(1, int(ceilf(float(tp.size()) / 64.0)))
+		for i in range(0, tp.size(), t_step):
+			trail_arr.append([snappedf(tp[i].x, 0.1), snappedf(tp[i].y, 0.1)])
+		var raw_pins := sensor_overlay.get_contact_pins()
+		var start_p := maxi(0, raw_pins.size() - 40)
+		for i in range(start_p, raw_pins.size()):
+			var pin: Dictionary = raw_pins[i]
+			var pv: Vector2 = pin.get("pos", Vector2.ZERO) as Vector2
+			pins_arr.append({"x": snappedf(pv.x, 0.1), "y": snappedf(pv.y, 0.1), "kind": str(pin.get("kind", "vehicle"))})
+	var sc_d: Dictionary = _last_mission_out.get("score_breakdown", {}) as Dictionary
+	return {
+		"robot_pose": [snappedf(pose_v.x, 0.1), snappedf(pose_v.y, 0.1), snappedf(pose_v.z, 0.01)],
+		"ekf_pose": [snappedf(ekf_p.x, 0.1), snappedf(ekf_p.y, 0.1), snappedf(ekf_p.z, 0.01)],
+		"chassis_shape": _robot_cfg.chassis_shape if _robot_cfg != null else "square",
+		"chassis_w_in": snappedf(_robot_cfg.chassis_width_in, 0.05) if _robot_cfg != null else 10.0,
+		"chassis_l_in": snappedf(_robot_cfg.chassis_length_in, 0.05) if _robot_cfg != null else 10.0,
+		"assigned_box": int(_last_mission_out.get("resolved_box", _world.assigned_box if _world != null else 1)),
+		"parked": bool(sc_d.get("parked", false)),
+		"direction": _world.direction if _world != null else "ccw",
+		"obstacles": obs_arr,
+		"human_discs": hum_arr,
+		"sensed_vehicles": sv_arr,
+		"planned_path": plan_arr,
+		"driven_trail": trail_arr,
+		"contact_pins": pins_arr,
+	}
+
+
+func export_replay_json() -> String:
+	if _replay == null:
+		return "{}"
+	var meta := {
+		"world_id": _world.world_id if _world != null else "world-ccw-line-sq-adv-align",
+		"seed": _world.seed if _world != null else 100,
+		"obstacle_preset": _obstacle_preset,
+		"controller_mode": _controller_mode,
+		"chassis_id": _robot_cfg.chassis_id if _robot_cfg != null else "square_10in",
+		"track_mm": snappedf(_robot_cfg.track_mm, 0.1) if _robot_cfg != null else 190.0,
+		"hardware_noise_profile": _hardware_noise_profile,
+	}
+	return JSON.stringify(_to_json_safe(_replay.export_replay_dict(meta)), "\t")
+
+
+func import_replay_json(json_text: String) -> Dictionary:
+	if _replay == null:
+		return {"ok": false, "error": "Replay recorder unavailable"}
+	var cleaned := json_text.strip_edges()
+	if cleaned.is_empty():
+		return {"ok": false, "error": "Replay JSON text cannot be empty"}
+	var jp := JSON.new()
+	if jp.parse(cleaned) != OK or not (jp.data is Dictionary):
+		return {"ok": false, "error": "Invalid replay JSON at line %d: %s" % [jp.get_error_line(), jp.get_error_message()]}
+	var res := _replay.import_replay_dict(jp.data as Dictionary)
+	if not bool(res.get("ok", false)):
+		return res
+	var act_res := set_replay_active(true)
+	if bool(act_res.get("ok", false)):
+		scrub_replay_index(0)
+	_refresh_overlays_and_hud(true)
+	if hud != null:
+		var sm: Dictionary = res.get("summary", {}) as Dictionary
+		hud.show_toast("Loaded replay (%d frames, %.1fs)." % [int(sm.get("frame_count", 0)), float(sm.get("duration_s", 0.0))], false)
+	return res
+
+
 func set_replay_active(enabled: bool) -> Dictionary:
 	if _replay == null or _replay.get_frame_count() <= 0:
 		if enabled:
@@ -1537,6 +1663,10 @@ func export_firmware_params_json() -> String:
 
 func export_deck_drill_svg() -> String:
 	return HardwareBridge.format_deck_drill_svg(_robot_cfg)
+
+
+func export_pico2_wiring_svg() -> String:
+	return HardwareBridge.format_pico2_wiring_svg(_robot_cfg)
 
 
 func _capture_replay_live_snapshot() -> void:
@@ -2349,6 +2479,11 @@ func _handle_hotkey(ke: InputEventKey) -> bool:
 		if hud != null:
 			hud.show_toast("Onboard PiP FPV: %s (press I to toggle)." % ("ON" if _pip_fpv_enabled else "OFF"), false)
 		return true
+	if ke.keycode == KEY_M and not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed:
+		set_minimap_enabled(not _minimap_enabled)
+		if hud != null:
+			hud.show_toast("2D Tactical Minimap: %s (press M to toggle)." % ("ON" if _minimap_enabled else "OFF"), false)
+		return true
 	if (
 		(ke.keycode == KEY_H or ke.keycode == KEY_QUESTION or (ke.keycode == KEY_SLASH and ke.shift_pressed))
 		and not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed
@@ -3040,6 +3175,7 @@ func _build_js_bridge_state() -> Dictionary:
 		"drivenTrailPoints": int(d.get("driven_trail_points", 0)),
 		"contactPinCount": int(d.get("contact_pin_count", 0)),
 		"pipFpvEnabled": bool(d.get("pip_fpv_enabled", false)),
+		"minimapEnabled": bool(d.get("minimap_enabled", false)),
 		"replayActive": bool(d.get("replay_active", false)),
 		"replayPlaying": bool(d.get("replay_playing", false)),
 		"replayIndex": int(d.get("replay_index", 0)),
@@ -3226,6 +3362,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = cycle_build_selection(_arg_int(args, 0, 1))
 		"setPipFpvEnabled":
 			result = set_pip_fpv_enabled(_arg_bool(args, 0, false))
+		"setMinimapEnabled":
+			result = set_minimap_enabled(_arg_bool(args, 0, false))
 		"setReplayActive":
 			result = set_replay_active(_arg_bool(args, 0, false))
 		"scrubReplayIndex":
@@ -3236,6 +3374,10 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = set_replay_playing(_arg_bool(args, 0, false))
 		"setReplaySpeed":
 			result = set_replay_speed(_arg_float(args, 0, 1.0))
+		"exportReplayJson":
+			result = export_replay_json()
+		"importReplayJson":
+			result = import_replay_json(_arg_str(args, 0, ""))
 		"setHardwareNoiseProfile":
 			result = set_hardware_noise_profile(_arg_str(args, 0, "nominal"))
 		"importCaliperBenchJson":
@@ -3246,6 +3388,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_firmware_params_json()
 		"exportDeckDrillSvg":
 			result = export_deck_drill_svg()
+		"exportPico2WiringSvg":
+			result = export_pico2_wiring_svg()
 		"startBatchSweep":
 			result = start_batch_sweep(
 				args[0] if args.size() > 0 else null,

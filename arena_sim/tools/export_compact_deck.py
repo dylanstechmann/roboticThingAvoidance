@@ -8,13 +8,19 @@ Jolt benchmark configuration) and emits a complete DIY fabrication bundle:
   1. ``compact_deck_8_5in.stl``         — Watertight closed 2-manifold binary STL
                                           (5.0 mm deck, wheel slots, recessed intake bay,
                                           Pololu #1995 bracket / caster / Pico 2 / E-stop holes)
-  2. ``compact_deck_drill_template.svg`` — True-scale 1:1 mm SVG drill template with an
+  2. ``rear_caster_riser.stl``          — Watertight closed 2-manifold binary STL of the exact
+                                          parametric shaft-down rear ball-caster spacer (6.91 mm)
+  3. ``scoop_mount_bracket.stl``        — Watertight closed 2-manifold binary STL of the front
+                                          recessed-intake mounting saddle (5.0 mm, M3 holes)
+  4. ``compact_deck_drill_template.svg`` — True-scale 1:1 mm SVG drill template with an
                                           exact 100.0 mm printer calibration check bar
-  3. ``compact_deck_2d.dxf``            — ASCII R12 2D contour (OUTLINE + HOLES layers)
-  4. ``compact_deck_fit_report.json``   — Shaft-down vertical stack-up, sizing-box,
-                                          motor-gap, and ligament checks
-  5. ``pico2_bench_checklist.md``       — Honest E02/E03 bench bring-up & fit_motor.py guide
-  6. Optional ``--step``                — CadQuery STEP export when ``cadquery`` is installed
+  5. ``compact_deck_2d.dxf``            — ASCII R12 2D contour (OUTLINE + HOLES layers)
+  6. ``pico2_wiring_pinout.svg``        — Provisional Raspberry Pi Pico 2 (RP2350) wiring
+                                          schematic matching firmware/pico2/config.py verbatim
+  7. ``compact_deck_fit_report.json``   — Shaft-down vertical stack-up, sizing-box,
+                                          motor-gap, ligament, and 3-STL manifold checks
+  8. ``pico2_bench_checklist.md``       — Honest E02/E03 bench bring-up & fit_motor.py guide
+  9. Optional ``--step``                — CadQuery STEP export when ``cadquery`` is installed
 
 All geometry derives from published Pololu specifications and synthetic simulation
 parameters — physical caliper verification on actual parts is required before machining.
@@ -902,13 +908,147 @@ def format_deck_dxf_r12(spec: dict[str, Any]) -> str:
     return "\n".join(out) + "\n"
 
 
-def format_bench_checklist_md(spec: dict[str, Any], mesh_stats: dict[str, Any]) -> str:
+def _stadium_outline_ccw(half_x: float, half_y: float, corner_r: float) -> list[tuple[float, float]]:
+    """Rounded rectangle CCW contour centered at origin with subdivided straight edges for clean Eberly bridging."""
+    r = min(corner_r, half_x - 0.5, half_y - 0.5)
+    ix = half_x - r
+    iy = half_y - r
+    raw: list[tuple[float, float]] = []
+    for cx, cy, a0, a1 in (
+        (ix, iy, 0.0, 0.5 * math.pi),
+        (-ix, iy, 0.5 * math.pi, math.pi),
+        (-ix, -iy, math.pi, 1.5 * math.pi),
+        (ix, -iy, 1.5 * math.pi, 2.0 * math.pi),
+    ):
+        for px, py in _arc_points(r, a0, a1, step_rad=math.radians(15.0)):
+            raw.append((cx + px, cy + py))
+    ring = _dedup_ring(raw)
+    # Subdivide any straight edge longer than 8.0 mm so multiple aligned holes bridge cleanly without crossings
+    sub: list[tuple[float, float]] = []
+    n = len(ring)
+    for i in range(n):
+        p0 = ring[i]
+        p1 = ring[(i + 1) % n]
+        seg_len = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+        steps = max(1, int(math.ceil(seg_len / 8.0)))
+        for k in range(steps):
+            t = k / steps
+            sub.append((p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1])))
+    return _dedup_ring(sub)
+
+
+def build_caster_riser_spec(deck_spec: dict[str, Any]) -> dict[str, Any]:
+    """Parametric shaft-down Pololu 3/4 in ball-caster riser spacer (exact caster_riser_mm height)."""
+    riser_h = max(1.5, float(deck_spec["fit_report"]["stack"]["caster_riser_mm"]))
+    # 22 x 30 mm rounded spacer with 2 x M2.5 (2.5 mm) mounting holes at +/- 7.35 mm Y spacing
+    outer_pts = _stadium_outline_ccw(half_x=11.0, half_y=15.0, corner_r=6.0)
+    holes = [
+        {"x": 0.0, "y": -0.5 * CASTER_HOLE_SPACING_MM, "diameter_mm": CASTER_HOLE_DIA_MM, "group": "caster_riser"},
+        {"x": 0.0, "y": 0.5 * CASTER_HOLE_SPACING_MM, "diameter_mm": CASTER_HOLE_DIA_MM, "group": "caster_riser"},
+    ]
+    return {"outer_pts": outer_pts, "holes": holes, "thickness_mm": round(riser_h, 3)}
+
+
+def build_scoop_bracket_spec(deck_spec: dict[str, Any]) -> dict[str, Any]:
+    """Parametric front recessed-intake mounting saddle (5.0 mm thick, 4 x M3 holes)."""
+    pocket_w = float(deck_spec["fit_report"]["deck"]["intake_pocket_width_mm"])
+    half_y = max(46.0, 0.5 * pocket_w + 14.0)
+    half_x = 12.0
+    outer_pts = _stadium_outline_ccw(half_x=half_x, half_y=half_y, corner_r=4.0)
+    hole_y_out = half_y - 7.0
+    hole_y_in = 0.5 * pocket_w - 14.0
+    holes = [
+        {"x": 0.0, "y": -hole_y_out, "diameter_mm": 3.4, "group": "scoop_bracket"},
+        {"x": 0.0, "y": hole_y_out, "diameter_mm": 3.4, "group": "scoop_bracket"},
+        {"x": 0.0, "y": -hole_y_in, "diameter_mm": 3.4, "group": "scoop_bracket"},
+        {"x": 0.0, "y": hole_y_in, "diameter_mm": 3.4, "group": "scoop_bracket"},
+    ]
+    return {"outer_pts": outer_pts, "holes": holes, "thickness_mm": DECK_THICKNESS_MM}
+
+
+def format_pico2_wiring_svg(deck_spec: dict[str, Any]) -> str:
+    """Emit clean open-source Raspberry Pi Pico 2 (RP2350) provisional wiring schematic SVG."""
+    rep: dict[str, Any] = deck_spec["fit_report"]
+    left_pins = [
+        ("GP4", "I2C0 SDA — ToF bus / IMU (3.3V)", "#0ea5e9"),
+        ("GP5", "I2C0 SCL — ToF bus / IMU (3.3V)", "#0ea5e9"),
+        ("GP6", "Left Encoder A (5V -> 3.3V level-shift!)", "#f59e0b"),
+        ("GP7", "Left Encoder B (5V -> 3.3V level-shift!)", "#f59e0b"),
+        ("GP8", "Right Encoder A (5V -> 3.3V level-shift!)", "#f59e0b"),
+        ("GP9", "Right Encoder B (5V -> 3.3V level-shift!)", "#f59e0b"),
+        ("GP10", "Left Motor PWM (20 kHz)", "#10b981"),
+        ("GP11", "Left Motor DIR (+1 fwd)", "#10b981"),
+        ("GP12", "Right Motor PWM (20 kHz)", "#10b981"),
+        ("GP13", "Right Motor DIR (-1 fwd)", "#10b981"),
+    ]
+    right_pins = [
+        ("GP14", "Motor Driver ENABLE (active safety gate)", "#10b981"),
+        ("GP15", "Motor Driver FAULT (input pull-up)", "#ef4444"),
+        ("GP16", "E-STOP SENSE (hardware kill monitor)", "#ef4444"),
+        ("GP17", "START SWITCH (5 s static arming)", "#8b5cf6"),
+        ("GP26", "ADC0 — Left Motor Current Sense", "#a855f7"),
+        ("GP27", "ADC1 — Right Motor Current Sense", "#a855f7"),
+        ("GP28", "ADC2 — 12V Battery Divider (<= 3.3V max!)", "#a855f7"),
+        ("VSYS", "5V Regulated Buck Input (from E-Stop bus)", "#dc2626"),
+        ("3V3", "3.3V Sensor Rail (ToF / Level-Shifter LV)", "#0284c7"),
+        ("GND", "Common Logic & Power Ground Star", "#475569"),
+    ]
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540">',
+        f'  <title>Provisional Pico 2 (RP2350) Wiring Schematic — {rep["chassis_id"]}</title>',
+        '  <rect x="0" y="0" width="960" height="540" fill="#0b1120"/>',
+        '  <rect x="16" y="14" width="928" height="62" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>',
+        f'  <text x="32" y="39" font-family="monospace" font-size="16" font-weight="bold" fill="#f8fafc">RASPBERRY PI PICO 2 (RP2350) — PROVISIONAL PIN MAP ({rep["chassis_id"]}, track={rep["lateral"]["track_mm"]} mm)</text>',
+        '  <text x="32" y="61" font-family="monospace" font-size="12" fill="#fca5a5">PROVISIONAL / UNVALIDATED (matches firmware/pico2/config.py) — level-shift 5V -> 3.3V on 37D encoders &amp; verify driver datasheet before energizing.</text>',
+        '  <rect x="380" y="96" width="200" height="390" rx="10" fill="#064e3b" stroke="#10b981" stroke-width="2.5"/>',
+        '  <rect x="444" y="88" width="72" height="18" rx="3" fill="#94a3b8"/>',
+        '  <text x="480" y="138" text-anchor="middle" font-family="monospace" font-size="15" font-weight="bold" fill="#ecfdf5">PICO 2</text>',
+        '  <text x="480" y="158" text-anchor="middle" font-family="monospace" font-size="11" fill="#a7f3d0">RP2350 · 3.3V Logic</text>',
+        '  <text x="480" y="176" text-anchor="middle" font-family="monospace" font-size="10" fill="#6ee7b7">200 Hz Ctrl / 20 kHz PWM</text>',
+    ]
+    for i, (pin, desc, col) in enumerate(left_pins):
+        y = 118 + i * 36
+        lines.append(f'  <line x1="340" y1="{y}" x2="380" y2="{y}" stroke="{col}" stroke-width="2.5"/>')
+        lines.append(f'  <circle cx="380" cy="{y}" r="4.5" fill="{col}"/>')
+        lines.append(f'  <rect x="24" y="{y - 13}" width="316" height="26" rx="4" fill="#111827" stroke="{col}" stroke-width="1.2"/>')
+        lines.append(f'  <text x="34" y="{y + 4}" font-family="monospace" font-size="11" font-weight="bold" fill="{col}">{pin}</text>')
+        lines.append(f'  <text x="74" y="{y + 4}" font-family="monospace" font-size="10.5" fill="#e2e8f0">{desc}</text>')
+    for i, (pin, desc, col) in enumerate(right_pins):
+        y = 118 + i * 36
+        lines.append(f'  <line x1="580" y1="{y}" x2="620" y2="{y}" stroke="{col}" stroke-width="2.5"/>')
+        lines.append(f'  <circle cx="580" cy="{y}" r="4.5" fill="{col}"/>')
+        lines.append(f'  <rect x="620" y="{y - 13}" width="316" height="26" rx="4" fill="#111827" stroke="{col}" stroke-width="1.2"/>')
+        lines.append(f'  <text x="630" y="{y + 4}" font-family="monospace" font-size="11" font-weight="bold" fill="{col}">{pin}</text>')
+        lines.append(f'  <text x="674" y="{y + 4}" font-family="monospace" font-size="10.5" fill="#e2e8f0">{desc}</text>')
+    lines.extend([
+        '  <text x="480" y="518" text-anchor="middle" font-family="monospace" font-size="11" fill="#94a3b8">AI-assisted hobby/learning template — does not overwrite firmware/pico2/config.py; verify continuity &amp; polarity with wheels elevated (E02).</text>',
+        "</svg>\n",
+    ])
+    return "\n".join(lines)
+
+
+def format_bench_checklist_md(
+    spec: dict[str, Any],
+    mesh_stats: dict[str, Any],
+    riser_stats: dict[str, Any] | None = None,
+    bracket_stats: dict[str, Any] | None = None,
+) -> str:
     """Emit concise, honest E02/E03 physical bring-up & calibration checklist."""
     rep: dict[str, Any] = spec["fit_report"]
     checks_md = "\n".join(
         f"- {'[PASS]' if c['pass'] else '[FAIL]'} `{c['id']}`: `{c.get('value_mm', c.get('value_in'))}` (limit `{c['limit']}`)"
         for c in rep["checks"]
     )
+    extra_stl_lines = []
+    if riser_stats is not None:
+        extra_stl_lines.append(
+            f"- **Rear Caster Riser (`rear_caster_riser.stl`):** `{riser_stats['triangle_count']}` tris, height `{riser_stats['bbox_mm']['z_max_mm']} mm`, watertight = `{riser_stats['watertight_manifold']}`"
+        )
+    if bracket_stats is not None:
+        extra_stl_lines.append(
+            f"- **Scoop Mount Bracket (`scoop_mount_bracket.stl`):** `{bracket_stats['triangle_count']}` tris, height `{bracket_stats['bbox_mm']['z_max_mm']} mm`, watertight = `{bracket_stats['watertight_manifold']}`"
+        )
     return "\n".join([
         f"# Compact Printable Deck & Pico 2 Bench Checklist (`{rep['chassis_id']}`)",
         "",
@@ -918,17 +1058,20 @@ def format_bench_checklist_md(spec: dict[str, Any], mesh_stats: dict[str, Any]) 
         f"- **Deck:** `{rep['deck']['width_mm']} x {rep['deck']['length_mm']} x {rep['deck']['thickness_mm']} mm` (`{rep['chassis_shape']}`, top `{rep['deck']['top_above_floor_mm']} mm`, bottom `{rep['deck']['bottom_above_floor_mm']} mm` above floor)",
         f"- **Track / Overall Width:** `track = {rep['lateral']['track_mm']} mm`, `overall_width = {rep['lateral']['overall_width_mm']} mm` (`{rep['lateral']['overall_width_in']} in`), `motor_gap = {rep['lateral']['motor_gap_mm']} mm`",
         f"- **Caster Riser (shaft-down):** `{rep['stack']['caster_riser_mm']} mm` spacer beneath rear Pololu 3/4\" ball caster",
-        f"- **STL Mesh:** `{mesh_stats['triangle_count']}` triangles, watertight closed 2-manifold = `{mesh_stats['watertight_manifold']}`, volume = `{mesh_stats['volume_mm3']} mm^3`",
+        f"- **Deck STL (`compact_deck_8_5in.stl`):** `{mesh_stats['triangle_count']}` triangles, watertight closed 2-manifold = `{mesh_stats['watertight_manifold']}`, volume = `{mesh_stats['volume_mm3']} mm^3`",
+        *extra_stl_lines,
+        "- **Provisional Wiring Schematic:** `pico2_wiring_pinout.svg` (matches `firmware/pico2/config.py`; 5V -> 3.3V encoder level-shifting required)",
         "",
         "### Automated Checks",
         checks_md,
         "",
         "## 2. Print & Caliper Pre-Drill Checks (Before Cutting Hardware)",
         "- [ ] Print `compact_deck_drill_template.svg` at **100% / Actual Size** and confirm the `100.0 mm` check bar measures `99.5–100.5 mm` with calipers.",
-        "- [ ] Verify actual Pololu 37D motor length, `#1995` bracket hole pitch (`14.8 mm` nominal), wheel OD (`80.0 mm` nominal), and rear ball caster height.",
-        "- [ ] Test-fit motors, wheels, and E-stop inside a physical `10.0 x 10.0 x 10.0 in` sizing box.",
+        "- [ ] Verify actual Pololu 37D motor length, `#1995` bracket hole pitch (`14.8 mm` nominal), wheel OD (`80.0 mm` nominal), and rear ball caster height (`rear_caster_riser.stl`).",
+        "- [ ] Test-fit motors, wheels, scoop saddle (`scoop_mount_bracket.stl`), and E-stop inside a physical `10.0 x 10.0 x 10.0 in` sizing box.",
         "",
         "## 3. E02 / E03 Pico 2 Bring-Up & Simulator Feedback Loop",
+        "- [ ] Review `pico2_wiring_pinout.svg` against your motor driver datasheet and verify 5V -> 3.3V level shifting on encoder lines (`GP6–GP9`) before energizing.",
         "- [ ] Export simulation starting constants from Arena Sim (`Assembly & BOM -> Export Pico 2 (.py)`) as a non-destructive reference alongside `firmware/pico2/config.py`.",
         "- [ ] Run **E02 wheels-up bench motor ID** and fit actual motor gain/deadband via `tools/bench/fit_motor.py` (`motor-calibration/v1` JSON).",
         "- [ ] Run **E03 floor straight-line & turn trials** to measure actual `surface_mu`, bus voltage sag, and encoder scale.",
@@ -948,31 +1091,56 @@ def export_bundle(
     tris = build_deck_triangles(spec)
     mesh_stats = verify_manifold_stl_mesh(tris)
     if not mesh_stats["watertight_manifold"]:
-        raise RuntimeError(f"Generated STL mesh failed manifold verification: {mesh_stats}")
+        raise RuntimeError(f"Generated deck STL mesh failed manifold verification: {mesh_stats}")
+
+    riser_spec = build_caster_riser_spec(spec)
+    riser_tris = build_deck_triangles(riser_spec)
+    riser_stats = verify_manifold_stl_mesh(riser_tris)
+    if not riser_stats["watertight_manifold"]:
+        raise RuntimeError(f"Generated caster riser STL failed manifold verification: {riser_stats}")
+
+    bracket_spec = build_scoop_bracket_spec(spec)
+    bracket_tris = build_deck_triangles(bracket_spec)
+    bracket_stats = verify_manifold_stl_mesh(bracket_tris)
+    if not bracket_stats["watertight_manifold"]:
+        raise RuntimeError(f"Generated scoop bracket STL failed manifold verification: {bracket_stats}")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     stl_path = out_dir / "compact_deck_8_5in.stl"
+    riser_stl_path = out_dir / "rear_caster_riser.stl"
+    bracket_stl_path = out_dir / "scoop_mount_bracket.stl"
     svg_path = out_dir / "compact_deck_drill_template.svg"
+    wiring_svg_path = out_dir / "pico2_wiring_pinout.svg"
     dxf_path = out_dir / "compact_deck_2d.dxf"
     fit_path = out_dir / "compact_deck_fit_report.json"
     chk_path = out_dir / "pico2_bench_checklist.md"
 
     write_binary_stl(stl_path, tris)
+    write_binary_stl(riser_stl_path, riser_tris, header_text="arena-sim shaft-down rear caster riser (synthetic/unmeasured, units: mm)")
+    write_binary_stl(bracket_stl_path, bracket_tris, header_text="arena-sim recessed scoop mount bracket (synthetic/unmeasured, units: mm)")
     svg_path.write_text(format_drill_template_svg(spec), encoding="utf-8")
+    wiring_svg_path.write_text(format_pico2_wiring_svg(spec), encoding="utf-8")
     dxf_path.write_text(format_deck_dxf_r12(spec), encoding="utf-8")
 
     fit_payload = dict(spec["fit_report"])
     fit_payload["mesh_verification"] = mesh_stats
+    fit_payload["riser_mesh_verification"] = riser_stats
+    fit_payload["bracket_mesh_verification"] = bracket_stats
     fit_path.write_text(json.dumps(fit_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    chk_path.write_text(format_bench_checklist_md(spec, mesh_stats), encoding="utf-8")
+    chk_path.write_text(format_bench_checklist_md(spec, mesh_stats, riser_stats, bracket_stats), encoding="utf-8")
 
     result: dict[str, Any] = {
         "stl": str(stl_path),
+        "riser_stl": str(riser_stl_path),
+        "bracket_stl": str(bracket_stl_path),
         "svg": str(svg_path),
+        "wiring_svg": str(wiring_svg_path),
         "dxf": str(dxf_path),
         "fit_report": str(fit_path),
         "checklist": str(chk_path),
         "mesh_verification": mesh_stats,
+        "riser_mesh_verification": riser_stats,
+        "bracket_mesh_verification": bracket_stats,
         "all_checks_pass": bool(spec["fit_report"]["all_checks_pass"]),
     }
 
