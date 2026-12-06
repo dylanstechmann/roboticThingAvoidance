@@ -65,9 +65,22 @@ const OVERLAY_DEFS: Array[Dictionary] = [
 	{"id": "planned_path", "label": "Planned Path"},
 	{"id": "driven_trail", "label": "Driven Trail"},
 	{"id": "sensed_map", "label": "Sensed Map"},
+	{"id": "contact_heatmap", "label": "Contact Heatmap"},
 	{"id": "clearance_gaps", "label": "Clearance Gaps"},
 	{"id": "sizing_box", "label": "10 in Sizing Box"},
 	{"id": "colliders", "label": "Jolt Colliders"},
+]
+
+const ORBIT_VIEWPOINT_DEFS: Array[Dictionary] = [
+	{"id": "overview", "label": "Overview"},
+	{"id": "pit_exchange", "label": "Pit Box"},
+	{"id": "east_hairpin", "label": "Hairpin"},
+	{"id": "start_box", "label": "Start"},
+]
+
+const LIGHTING_MOOD_DEFS: Array[Dictionary] = [
+	{"id": "studio_bright", "label": "Studio Bright"},
+	{"id": "pit_contrast", "label": "Pit Contrast"},
 ]
 
 const BUILD_PALETTE: Array[Dictionary] = [
@@ -223,9 +236,13 @@ var _btn_start_flag: Button = null
 var _speed_buttons: Dictionary = {}
 var _btn_pause_world: Button = null
 var _cam_buttons: Dictionary = {}
+var _viewpoint_buttons: Dictionary = {}
+var _lighting_buttons: Dictionary = {}
 var _btn_walk_persp: Button = null
 var _btn_pip_fpv: Button = null
 var _btn_replay_toggle: Button = null
+var _pip_reticle_overlay: FpvReticleOverlay = null
+var _onboard_reticle_overlay: FpvReticleOverlay = null
 var _overlay_checks: Dictionary = {}
 var _tier_buttons: Dictionary = {}
 var _quality_buttons: Dictionary = {}
@@ -861,6 +878,12 @@ func _ensure_ui_built() -> void:
 	_root.theme = _build_hud_theme()
 	add_child(_root)
 
+	_onboard_reticle_overlay = FpvReticleOverlay.new()
+	_onboard_reticle_overlay.name = "OnboardFpvReticleOverlay"
+	_onboard_reticle_overlay.compact = false
+	_onboard_reticle_overlay.visible = false
+	_root.add_child(_onboard_reticle_overlay)
+
 	_build_top_bar()
 	_build_side_drawer()
 	_build_bottom_strip()
@@ -1314,6 +1337,19 @@ func _build_world_tab(parent: Control) -> void:
 	)
 	cam_row.add_child(_btn_replay_toggle)
 
+	# Wave 49: Smooth Workshop Camera Tour Viewpoints
+	var vp_row := HFlowContainer.new()
+	vp_row.add_theme_constant_override("h_separation", 4)
+	vp_row.add_theme_constant_override("v_separation", 4)
+	vis_card.add_child(vp_row)
+	for vpdef in ORBIT_VIEWPOINT_DEFS:
+		var vpid := str(vpdef["id"])
+		var vpbtn := _make_chip_button(str(vpdef["label"]), "ViewpointBtn_%s" % vpid, COL_BORDER, false)
+		vpbtn.tooltip_text = "Smoothly glide orbit camera to %s viewpoint" % str(vpdef["label"])
+		vpbtn.pressed.connect(func() -> void: _call_main("set_orbit_viewpoint", [vpid]))
+		vp_row.add_child(vpbtn)
+		_viewpoint_buttons[vpid] = vpbtn
+
 	var ov_grid := GridContainer.new()
 	ov_grid.columns = 2
 	ov_grid.add_theme_constant_override("h_separation", 8)
@@ -1346,6 +1382,13 @@ func _build_world_tab(parent: Control) -> void:
 		qbtn.pressed.connect(func() -> void: _call_main("set_quality_preset", [qid]))
 		tq_row.add_child(qbtn)
 		_quality_buttons[qid] = qbtn
+	for lmdef in LIGHTING_MOOD_DEFS:
+		var lmid := str(lmdef["id"])
+		var lmbtn := _make_chip_button(str(lmdef["label"]), "LightingBtn_%s" % lmid, COL_BORDER, false)
+		lmbtn.tooltip_text = "Switch workshop lighting mood (%s)" % str(lmdef["label"])
+		lmbtn.pressed.connect(func() -> void: _call_main("set_lighting_mood", [lmid]))
+		tq_row.add_child(lmbtn)
+		_lighting_buttons[lmid] = lmbtn
 
 	# Live GM2 V3 Score & EKF Errors
 	var score_card := _make_section_card(page, "Live GM2 V3 Score & 4-State EKF")
@@ -2348,12 +2391,17 @@ func _build_pip_fpv_panel() -> void:
 	btn_cls.pressed.connect(func() -> void: _call_main("set_pip_fpv_enabled", [false]))
 	hdr.add_child(btn_cls)
 
+	var pip_frame := Control.new()
+	pip_frame.name = "PipFpvFrame"
+	pip_frame.custom_minimum_size = Vector2(252.0, 142.0)
+	pip_frame.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pip_frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vb.add_child(pip_frame)
+
 	var svc := SubViewportContainer.new()
 	svc.name = "PipFpvContainer"
 	svc.stretch = true
-	svc.custom_minimum_size = Vector2(252.0, 142.0)
-	svc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	svc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	svc.set_anchors_preset(Control.PRESET_FULL_RECT)
 	svc.tooltip_text = "Click to switch to full-screen Onboard FPV (key 3)"
 	svc.gui_input.connect(func(ev: InputEvent) -> void:
 		if ev is InputEventMouseButton:
@@ -2361,7 +2409,12 @@ func _build_pip_fpv_panel() -> void:
 			if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 				_call_main("set_camera_mode", ["onboard"])
 	)
-	vb.add_child(svc)
+	pip_frame.add_child(svc)
+
+	_pip_reticle_overlay = FpvReticleOverlay.new()
+	_pip_reticle_overlay.name = "PipFpvReticleOverlay"
+	_pip_reticle_overlay.compact = true
+	pip_frame.add_child(_pip_reticle_overlay)
 
 	_pip_fpv_viewport = SubViewport.new()
 	_pip_fpv_viewport.name = "PipFpvViewport"
@@ -2948,6 +3001,25 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 	var qpre := str(diag.get("quality_preset", "medium"))
 	for qid in _quality_buttons.keys():
 		_style_chip_button(_quality_buttons[qid], COL_CYAN if str(qid) == qpre else COL_BORDER, str(qid) == qpre)
+	var ovp := str(diag.get("orbit_viewpoint", "overview"))
+	var in_orbit := str(diag.get("camera_mode", "orbit")) == "orbit"
+	for vpid in _viewpoint_buttons.keys():
+		var active_vp := in_orbit and str(vpid) == ovp
+		_style_chip_button(_viewpoint_buttons[vpid], COL_CYAN if active_vp else COL_BORDER, active_vp)
+	var lmood := str(diag.get("lighting_mood", "studio_bright"))
+	for lmid in _lighting_buttons.keys():
+		_style_chip_button(_lighting_buttons[lmid], COL_AMBER if str(lmid) == lmood else COL_BORDER, str(lmid) == lmood)
+
+	var cr_ret: Dictionary = diag.get("camera_read", {}) if (diag.get("camera_read", {}) is Dictionary) else {}
+	var spd_ret := float((diag.get("robot_state", {}) as Dictionary).get("v_in_s", 0.0))
+	var sim_t_ret := float(diag.get("sim_time_s", 0.0))
+	if _pip_reticle_overlay != null:
+		_pip_reticle_overlay.update_reticle(cr_ret, sim_t_ret, spd_ret)
+	if _onboard_reticle_overlay != null:
+		var show_onboard_ret := str(diag.get("camera_mode", "orbit")) == "onboard"
+		_onboard_reticle_overlay.visible = show_onboard_ret
+		if show_onboard_ret:
+			_onboard_reticle_overlay.update_reticle(cr_ret, sim_t_ret, spd_ret)
 
 	if _lbl_score_breakdown != null:
 		var sc: Dictionary = diag.get("score_breakdown", {})

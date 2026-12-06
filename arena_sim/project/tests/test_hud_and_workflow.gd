@@ -863,6 +863,30 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	var bs_can: Dictionary = main.invoke_bridge_method("cancelBatchSweep", [])
 	t.assert_true(bool(bs_can.get("ok", false)) and not bool((bs_can.get("state", {}) as Dictionary).get("active", true)), "Wave 48: cancelBatchSweep stops active sweep cleanly")
 
+	# Wave 49: FPV Reticle Overlay (PiP + Onboard), Camera Viewpoints, Lighting Mood & Contact Heatmap checkbox
+	var pip_ret := hud.find_child("PipFpvReticleOverlay", true, false) as FpvReticleOverlay
+	var onb_ret := hud.find_child("OnboardFpvReticleOverlay", true, false) as FpvReticleOverlay
+	t.assert_not_null(pip_ret, "Wave 49: PipFpvReticleOverlay mounted over PiP FPV")
+	t.assert_not_null(onb_ret, "Wave 49: OnboardFpvReticleOverlay mounted for full-screen Onboard FPV")
+	if onb_ret != null:
+		main.set_camera_mode("orbit")
+		hud.refresh_from_diagnostics(main.get_diagnostics())
+		t.assert_false(onb_ret.visible, "Wave 49: OnboardFpvReticleOverlay hidden in orbit mode")
+		main.set_camera_mode("onboard")
+		hud.refresh_from_diagnostics(main.get_diagnostics())
+		t.assert_true(onb_ret.visible, "Wave 49: OnboardFpvReticleOverlay visible in onboard FPV mode")
+		onb_ret.update_reticle({"tag_visible": true, "tag_id": 2, "tag_range_in": 18.5, "tag_bearing_rad": 0.15, "flag_visible": true, "flag_up": true}, 1.0, 12.0)
+		var rst: Dictionary = onb_ret.get_reticle_state()
+		t.assert_true(bool(rst.get("tag_visible", false)) and int(rst.get("tag_id", 0)) == 2, "Wave 49: FpvReticleOverlay tracks live AprilTag lock-on")
+	var vp_res: Dictionary = main.invoke_bridge_method("setOrbitViewpoint", ["pit_exchange"])
+	t.assert_true(bool(vp_res.get("ok", false)) and str(vp_res.get("orbit_viewpoint", "")) == "pit_exchange", "Wave 49: setOrbitViewpoint('pit_exchange') works via bridge")
+	var lm_res: Dictionary = main.invoke_bridge_method("setLightingMood", ["pit_contrast"])
+	t.assert_true(bool(lm_res.get("ok", false)) and str(lm_res.get("lighting_mood", "")) == "pit_contrast", "Wave 49: setLightingMood('pit_contrast') works via bridge")
+	main.invoke_bridge_method("setLightingMood", ["studio_bright"])
+	main.invoke_bridge_method("setOrbitViewpoint", ["overview"])
+	var chk_hm := hud.find_child("OverlayChk_contact_heatmap", true, false) as CheckBox
+	t.assert_not_null(chk_hm, "Wave 49: OverlayChk_contact_heatmap checkbox present in World & Run")
+
 	main.reset_build_layout()
 	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})

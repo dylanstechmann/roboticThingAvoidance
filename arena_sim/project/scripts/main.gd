@@ -170,7 +170,9 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     cancelBatchSweep: function() { return this._call("cancelBatchSweep", []); },
     getBatchSweepState: function() { return this._call("getBatchSweepState", []); },
     exportBatchSweepCsv: function() { return this._call("exportBatchSweepCsv", []); },
-    exportBatchSweepMarkdown: function() { return this._call("exportBatchSweepMarkdown", []); }
+    exportBatchSweepMarkdown: function() { return this._call("exportBatchSweepMarkdown", []); },
+    setOrbitViewpoint: function(presetId) { return this._call("setOrbitViewpoint", [String(presetId || "overview")]); },
+    setLightingMood: function(moodId) { return this._call("setLightingMood", [String(moodId || "studio_bright")]); }
   };
 })();
 """
@@ -380,6 +382,8 @@ func _process(delta: float) -> void:
 		var cam_input := _collect_camera_input(real_dt)
 		camera_rig.step_camera(real_dt, robot_rig, cam_input)
 
+	if sensor_overlay != null:
+		sensor_overlay.advance_pulses(real_dt)
 	_update_overlays()
 
 	if _batch_active:
@@ -529,6 +533,8 @@ func get_diagnostics() -> Dictionary:
 		"gates": gates,
 		"mujoco_params": mujoco_p,
 		"camera_mode": camera_rig.get_mode() if camera_rig != null else "orbit",
+		"orbit_viewpoint": camera_rig.get_orbit_viewpoint() if camera_rig != null else "overview",
+		"lighting_mood": arena_builder.get_lighting_mood() if arena_builder != null else "studio_bright",
 		"walk_perspective": camera_rig.get_walk_perspective() if camera_rig != null else "first_person",
 		"overlay_flags": get_overlay_flags(),
 		"exploded_factor": robot_rig.get_exploded_factor() if robot_rig != null else _exploded_factor,
@@ -576,6 +582,7 @@ func _summarize_camera_read() -> Dictionary:
 		"tag_visible": bool(cr.get("tag_visible", false)),
 		"tag_id": int(cr.get("tag_id", 0)),
 		"tag_range_in": snappedf(float(cr.get("tag_range_in", -1.0)), 0.01),
+		"tag_bearing_rad": snappedf(float(cr.get("tag_bearing_rad", 0.0)), 0.001),
 		"flag_visible": bool(cr.get("flag_visible", false)),
 		"flag_up": bool(cr.get("flag_up", false)),
 	}
@@ -2790,11 +2797,33 @@ func step_batch_sweep_budget(max_ticks: int = BATCH_SWEEP_TICKS_PER_FRAME) -> Di
 			_prepare_next_batch_seed()
 
 	if finished_any:
+		if sensor_overlay != null:
+			sensor_overlay.set_batch_heatmap_points(_batch_contact_points)
 		_hud_dirty = true
 		if hud != null:
 			hud.refresh_from_diagnostics(get_diagnostics())
 		_push_js_bridge_state()
 	return get_batch_sweep_state()
+
+
+func set_orbit_viewpoint(preset_id: String) -> Dictionary:
+	if camera_rig == null:
+		return {"ok": false, "error": "CameraRig unavailable"}
+	if not camera_rig.set_orbit_viewpoint(preset_id, false):
+		return {"ok": false, "error": "Unknown orbit viewpoint: %s" % preset_id}
+	_refresh_overlays_and_hud(true)
+	_push_js_bridge_state()
+	return {"ok": true, "orbit_viewpoint": camera_rig.get_orbit_viewpoint(), "camera_mode": camera_rig.get_mode()}
+
+
+func set_lighting_mood(mood_id: String) -> Dictionary:
+	if arena_builder == null:
+		return {"ok": false, "error": "ArenaBuilder unavailable"}
+	if not arena_builder.set_lighting_mood(mood_id):
+		return {"ok": false, "error": "Unknown lighting mood: %s" % mood_id}
+	_refresh_overlays_and_hud(true)
+	_push_js_bridge_state()
+	return {"ok": true, "lighting_mood": arena_builder.get_lighting_mood()}
 
 
 func get_batch_sweep_contacts() -> Array[Dictionary]:
@@ -2984,6 +3013,8 @@ func _build_js_bridge_state() -> Dictionary:
 		"customPolicyLoaded": bool(d.get("custom_policy_loaded", false)),
 		"customPolicyMeta": d.get("custom_policy_meta", {}),
 		"cameraMode": str(d.get("camera_mode", "orbit")),
+		"orbitViewpoint": str(d.get("orbit_viewpoint", "overview")),
+		"lightingMood": str(d.get("lighting_mood", "studio_bright")),
 		"visualTier": str(d.get("visual_tier", "tier1")),
 		"tier1LoadedCount": int(d.get("tier1_loaded_count", 0)),
 		"qualityPreset": str(d.get("quality_preset", "medium")),
@@ -3222,6 +3253,10 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_batch_sweep_csv()
 		"exportBatchSweepMarkdown":
 			result = export_batch_sweep_markdown()
+		"setOrbitViewpoint":
+			result = set_orbit_viewpoint(_arg_str(args, 0, "overview"))
+		"setLightingMood":
+			result = set_lighting_mood(_arg_str(args, 0, "studio_bright"))
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}
 
