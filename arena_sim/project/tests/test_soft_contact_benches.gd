@@ -445,15 +445,19 @@ func _test_main_and_hud_soft_contact_integration(t: TestHarness) -> void:
 		var overload_btn := hud.find_child("SoftBenchOverloadBtn", true, false) as Button
 		var reset_btn := hud.find_child("SoftBenchResetBtn", true, false) as Button
 		var hazard_banner := hud.find_child("SoftBenchHazardBanner", true, false) as PanelContainer
+		var soft_viz := hud.get_soft_contact_visualizer()
 		t.assert_not_null(bench_opt, "SoftBenchSelectOption present in HUD")
 		t.assert_not_null(backend_opt, "SoftBenchBackendOption present in HUD")
 		t.assert_not_null(step_btn, "SoftBenchStepBtn present in HUD")
 		t.assert_not_null(overload_btn, "SoftBenchOverloadBtn present in HUD")
 		t.assert_not_null(reset_btn, "SoftBenchResetBtn present in HUD")
 		t.assert_not_null(hazard_banner, "SoftBenchHazardBanner present in HUD")
+		t.assert_not_null(soft_viz, "Wave 58: SoftContactVisualizerPanel present in Soft Bench tab")
 		if overload_btn != null and hazard_banner != null and reset_btn != null:
 			overload_btn.pressed.emit()
 			t.assert_true(hazard_banner.visible, "SoftBenchOverloadBtn triggers visible red hazard banner")
+			if soft_viz != null:
+				t.assert_true(soft_viz.is_hazard_highlighted(), "Wave 58: SoftContactVisualizerPanel highlights active hazard on overload")
 			var scroll := hud.find_child("DrawerScroll", true, false) as ScrollContainer
 			if scroll != null:
 				await t.tree.process_frame
@@ -462,8 +466,22 @@ func _test_main_and_hud_soft_contact_integration(t: TestHarness) -> void:
 					var abtn := abtn_v as Button
 					var abr := abtn.get_global_rect()
 					t.assert_true(abr.position.y >= sr.position.y - 1.0 and abr.end.y <= sr.end.y + 1.0, "Soft Bench action button '%s' stays visible above fold even with hazard banner (btn_end=%.1f <= scroll_end=%.1f)" % [abtn.name, abr.end.y, sr.end.y])
+				if soft_viz != null:
+					t.assert_true(soft_viz.size.x >= 200.0 and soft_viz.size.y >= 140.0, "Wave 58: SoftContactVisualizerPanel has non-zero layout dimensions (%.0fx%.0f)" % [soft_viz.size.x, soft_viz.size.y])
 			reset_btn.pressed.emit()
 			t.assert_false(hazard_banner.visible, "SoftBenchResetBtn clears hazard banner")
+			if soft_viz != null:
+				t.assert_false(soft_viz.is_hazard_highlighted(), "Wave 58: SoftContactVisualizerPanel clears hazard highlight on reset")
+
+		# Wave 58: Verify visualizer tracks all 3 focus benches cleanly
+		if soft_viz != null:
+			for bid in SoftContactSolverAdapter.BENCH_ORDER:
+				main.open_soft_contact_bench(bid)
+				main.step_soft_contact_bench({}, 50, false)
+				hud.refresh_from_diagnostics(main.get_diagnostics())
+				await t.tree.process_frame
+				t.assert_eq(soft_viz.get_active_bench_id(), bid, "Wave 58: SoftContactVisualizerPanel tracks active bench '%s'" % bid)
+				t.assert_gt(int(soft_viz.get_soft_state().get("step_count", 0)), 0, "Wave 58: SoftContactVisualizerPanel receives live stepped state for '%s'" % bid)
 
 		# Item 2: surface_mu slider & spinbox sync cleanly after Main.apply_robot_patch() wheel swap
 		main.apply_robot_patch({"wheel_id": "80mm_rubber"})

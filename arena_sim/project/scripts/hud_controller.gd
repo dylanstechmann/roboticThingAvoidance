@@ -322,6 +322,7 @@ var _soft_overload_btn: Button = null
 var _soft_reset_btn: Button = null
 var _soft_hazard_banner: PanelContainer = null
 var _soft_hazard_lbl: Label = null
+var _soft_contact_viz: SoftContactVisualizerPanel = null
 var _soft_readout_lbl: RichTextLabel = null
 var _last_synced_soft_bench_id: String = ""
 var _last_synced_soft_mu_sig: String = ""
@@ -548,6 +549,7 @@ func set_soft_contact_slot_content(custom_panel: Control) -> void:
 	_soft_reset_btn = null
 	_soft_hazard_banner = null
 	_soft_hazard_lbl = null
+	_soft_contact_viz = null
 	_soft_readout_lbl = null
 	_last_synced_soft_bench_id = ""
 	_last_synced_soft_mu_sig = ""
@@ -2071,6 +2073,10 @@ func _build_soft_contact_tab(parent: Control) -> void:
 	_soft_hazard_lbl.custom_minimum_size = Vector2(40.0, 0.0)
 	_soft_hazard_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_soft_hazard_banner.add_child(_soft_hazard_lbl)
+
+	var viz_card := _make_section_card(_soft_contact_slot, "Live Soft-Contact Physics Cross-Section")
+	_soft_contact_viz = SoftContactVisualizerPanel.new()
+	viz_card.add_child(_soft_contact_viz)
 
 	var cmd_card := _make_section_card(_soft_contact_slot, "Unclamped Commands & Sweep Controls")
 	cmd_card.add_theme_constant_override("separation", 4)
@@ -3603,6 +3609,9 @@ func _refresh_soft_contact_slot(diag: Dictionary) -> void:
 				float(sc.get("displacement_mm", 0.0)),
 			]
 
+	if _soft_contact_viz != null:
+		_soft_contact_viz.update_soft_state(sc)
+
 	if _soft_readout_lbl != null:
 		var delta_line := ""
 		var delta_nom: Dictionary = sc.get("delta_vs_nominal", {}) as Dictionary
@@ -4154,6 +4163,10 @@ func _on_copy_batch_md_pressed() -> void:
 	else:
 		DisplayServer.clipboard_set(md_str)
 	show_toast("Copied Browser Batch Sweep Markdown summary.", false)
+
+
+func get_soft_contact_visualizer() -> SoftContactVisualizerPanel:
+	return _soft_contact_viz
 
 
 func _on_export_soft_contact_json_pressed() -> void:
