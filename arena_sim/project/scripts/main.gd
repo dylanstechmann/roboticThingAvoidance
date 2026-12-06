@@ -172,6 +172,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     exportDeckDrillSvg: function() { return this._call("exportDeckDrillSvg", []); },
     exportPico2WiringSvg: function() { return this._call("exportPico2WiringSvg", []); },
     exportDeckStlBase64: function() { return this._call("exportDeckStlBase64", []); },
+    exportCasterRiserStlBase64: function() { return this._call("exportCasterRiserStlBase64", []); },
+    exportScoopBracketStlBase64: function() { return this._call("exportScoopBracketStlBase64", []); },
     exportMissionLogJsonl: function() { return this._call("exportMissionLogJsonl", []); },
     importMissionLogJsonl: function(jsonlText) { return this._call("importMissionLogJsonl", [jsonlText === undefined ? "" : String(jsonlText)]); },
     jumpReplayEvent: function(dir) { return this._call("jumpReplayEvent", [dir === undefined ? 1 : Number(dir)]); },
@@ -1703,6 +1705,22 @@ func export_deck_stl_bytes() -> PackedByteArray:
 
 func export_deck_stl_base64() -> String:
 	return HardwareBridge.build_deck_stl_base64(_robot_cfg)
+
+
+func export_caster_riser_stl_bytes() -> PackedByteArray:
+	return HardwareBridge.build_caster_riser_stl_bytes(_robot_cfg)
+
+
+func export_caster_riser_stl_base64() -> String:
+	return HardwareBridge.build_caster_riser_stl_base64(_robot_cfg)
+
+
+func export_scoop_bracket_stl_bytes() -> PackedByteArray:
+	return HardwareBridge.build_scoop_bracket_stl_bytes(_robot_cfg)
+
+
+func export_scoop_bracket_stl_base64() -> String:
+	return HardwareBridge.build_scoop_bracket_stl_base64(_robot_cfg)
 
 
 func export_mission_log_jsonl() -> String:
@@ -3696,6 +3714,10 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_pico2_wiring_svg()
 		"exportDeckStlBase64":
 			result = export_deck_stl_base64()
+		"exportCasterRiserStlBase64":
+			result = export_caster_riser_stl_base64()
+		"exportScoopBracketStlBase64":
+			result = export_scoop_bracket_stl_base64()
 		"exportMissionLogJsonl":
 			result = export_mission_log_jsonl()
 		"importMissionLogJsonl":

@@ -1911,6 +1911,16 @@ func _build_assembly_tab(parent: Control) -> void:
 	exp_stl_btn.pressed.connect(_on_export_deck_stl_pressed)
 	asm_exp_row.add_child(exp_stl_btn)
 
+	var exp_riser_stl_btn := _make_chip_button("Export Caster Riser (.stl)", "ExportCasterRiserStlBtn", COL_EMERALD, false)
+	exp_riser_stl_btn.tooltip_text = "Download watertight shaft-down rear ball-caster riser binary STL (exact caster_riser_mm spacer — synthetic/unmeasured)"
+	exp_riser_stl_btn.pressed.connect(_on_export_caster_riser_stl_pressed)
+	asm_exp_row.add_child(exp_riser_stl_btn)
+
+	var exp_scoop_stl_btn := _make_chip_button("Export Scoop Bracket (.stl)", "ExportScoopBracketStlBtn", COL_EMERALD, false)
+	exp_scoop_stl_btn.tooltip_text = "Download watertight 5.0 mm front recessed-intake scoop mount bracket binary STL (synthetic/unmeasured)"
+	exp_scoop_stl_btn.pressed.connect(_on_export_scoop_bracket_stl_pressed)
+	asm_exp_row.add_child(exp_scoop_stl_btn)
+
 	var imp_cal_open_btn := _make_chip_button("Import Caliper / Bench JSON", "OpenBenchImportBtn", COL_AMBER, false)
 	imp_cal_open_btn.tooltip_text = "Open Save & RL tab with a caliper-bench/1 template (also accepts tools/bench/fit_motor.py motor-calibration/v1)"
 	imp_cal_open_btn.pressed.connect(func() -> void:
@@ -4333,6 +4343,30 @@ func _on_export_deck_stl_pressed() -> void:
 	_trigger_binary_download(fname, stl_bytes, "model/stl")
 	var tri_n := (stl_bytes.size() - 84) / 50
 	show_toast("Exported watertight %s (%d tris, %d B) — synthetic/unmeasured template." % [fname, tri_n, stl_bytes.size()], false)
+
+
+func _on_export_caster_riser_stl_pressed() -> void:
+	if _main == null or not _main.has_method("export_caster_riser_stl_bytes"):
+		return
+	var stl_bytes: PackedByteArray = _main.call("export_caster_riser_stl_bytes")
+	if stl_bytes.size() < 84:
+		show_toast("Failed to build rear caster riser binary STL.", true)
+		return
+	_trigger_binary_download("rear_caster_riser.stl", stl_bytes, "model/stl")
+	var tri_n := (stl_bytes.size() - 84) / 50
+	show_toast("Exported watertight rear_caster_riser.stl (%d tris, %d B) — synthetic/unmeasured." % [tri_n, stl_bytes.size()], false)
+
+
+func _on_export_scoop_bracket_stl_pressed() -> void:
+	if _main == null or not _main.has_method("export_scoop_bracket_stl_bytes"):
+		return
+	var stl_bytes: PackedByteArray = _main.call("export_scoop_bracket_stl_bytes")
+	if stl_bytes.size() < 84:
+		show_toast("Failed to build scoop mount bracket binary STL.", true)
+		return
+	_trigger_binary_download("scoop_mount_bracket.stl", stl_bytes, "model/stl")
+	var tri_n := (stl_bytes.size() - 84) / 50
+	show_toast("Exported watertight scoop_mount_bracket.stl (%d tris, %d B) — synthetic/unmeasured." % [tri_n, stl_bytes.size()], false)
 
 
 func get_replay_timeline_bar() -> ReplayTimelineBar:

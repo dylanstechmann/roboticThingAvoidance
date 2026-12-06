@@ -875,12 +875,36 @@ static func _append_stl_tri(buf: StreamPeerBuffer, v0: Vector3, v1: Vector3, v2:
 	buf.put_u16(0)
 
 
-static func build_deck_stl_bytes(cfg: RobotConfig, hole_segments: int = 16) -> PackedByteArray:
-	var geom := build_deck_geometry(cfg)
-	var c: RobotConfig = geom["config"] as RobotConfig
-	var outer_pts: Array[Vector2] = _subdivide_ring_edges(geom["outer_pts"], 8.0)
-	var holes: Array[Dictionary] = geom["holes"]
-	var thickness := float(geom["thickness_mm"])
+static func _stadium_outline_ccw(half_x: float, half_y: float, corner_r: float) -> Array[Vector2]:
+	var r := minf(corner_r, minf(half_x, half_y) - 0.5)
+	var ix := half_x - r
+	var iy := half_y - r
+	var raw: Array[Vector2] = []
+	var corners := [
+		[ix, iy, 0.0, 0.5 * PI],
+		[-ix, iy, 0.5 * PI, PI],
+		[-ix, -iy, PI, 1.5 * PI],
+		[ix, -iy, 1.5 * PI, TAU],
+	]
+	for cn in corners:
+		var cx := float(cn[0])
+		var cy := float(cn[1])
+		var a0 := float(cn[2])
+		var a1 := float(cn[3])
+		for pt in _svg_arc_points(r, a0, a1, deg_to_rad(15.0)):
+			raw.append(Vector2(cx + pt.x, cy + pt.y))
+	return _subdivide_ring_edges(_dedup_ring_2d(raw), 8.0)
+
+
+static func _build_extruded_plate_stl_bytes(
+	outer_pts_raw: Array[Vector2],
+	holes: Array[Dictionary],
+	thickness_mm: float,
+	hdr_str: String,
+	hole_segments: int = 16
+) -> PackedByteArray:
+	var outer_pts: Array[Vector2] = _subdivide_ring_edges(outer_pts_raw, 8.0)
+	var thickness := maxf(0.5, thickness_mm)
 
 	var hole_rings: Array = []
 	for h in holes:
@@ -907,7 +931,6 @@ static func build_deck_stl_bytes(cfg: RobotConfig, hole_segments: int = 16) -> P
 	var buf := StreamPeerBuffer.new()
 	buf.big_endian = false
 	buf.resize(84 + 50 * tri_count)
-	var hdr_str := "SYNTHETIC/UNMEASURED Arena Sim deck (%s track=%.1fmm)" % [c.chassis_id, c.track_mm]
 	var hdr_bytes := hdr_str.to_ascii_buffer()
 	var padded := PackedByteArray()
 	padded.resize(80)
@@ -934,8 +957,65 @@ static func build_deck_stl_bytes(cfg: RobotConfig, hole_segments: int = 16) -> P
 	return buf.data_array
 
 
+static func build_deck_stl_bytes(cfg: RobotConfig, hole_segments: int = 16) -> PackedByteArray:
+	var geom := build_deck_geometry(cfg)
+	var c: RobotConfig = geom["config"] as RobotConfig
+	var hdr_str := "SYNTHETIC/UNMEASURED Arena Sim deck (%s track=%.1fmm)" % [c.chassis_id, c.track_mm]
+	return _build_extruded_plate_stl_bytes(
+		geom["outer_pts"],
+		geom["holes"],
+		float(geom["thickness_mm"]),
+		hdr_str,
+		hole_segments
+	)
+
+
 static func build_deck_stl_base64(cfg: RobotConfig, hole_segments: int = 16) -> String:
 	return Marshalls.raw_to_base64(build_deck_stl_bytes(cfg, hole_segments))
+
+
+static func build_caster_riser_stl_bytes(cfg: RobotConfig, hole_segments: int = 16) -> PackedByteArray:
+	# Parametric shaft-down Pololu 3/4 in ball-caster riser spacer (exact caster_riser_mm = 6.905 mm on 80 mm wheels).
+	var c := cfg if cfg != null else RobotConfig.default_config(null)
+	var wheel_r := 0.5 * c.wheel_diameter_mm
+	var shaft_above_mount := 11.4
+	var deck_bottom_mm := wheel_r - shaft_above_mount - 5.0
+	var riser_h := maxf(1.5, snappedf(deck_bottom_mm - 16.695, 0.001))
+	var outer_pts := _stadium_outline_ccw(11.0, 15.0, 6.0)
+	var holes: Array[Dictionary] = [
+		{"x": 0.0, "y": -7.35, "d": 2.5},
+		{"x": 0.0, "y": 7.35, "d": 2.5},
+	]
+	var hdr_str := "SYNTHETIC/UNMEASURED Arena Sim rear caster riser (h=%.2fmm %s)" % [riser_h, c.chassis_id]
+	return _build_extruded_plate_stl_bytes(outer_pts, holes, riser_h, hdr_str, hole_segments)
+
+
+static func build_caster_riser_stl_base64(cfg: RobotConfig, hole_segments: int = 16) -> String:
+	return Marshalls.raw_to_base64(build_caster_riser_stl_bytes(cfg, hole_segments))
+
+
+static func build_scoop_bracket_stl_bytes(cfg: RobotConfig, hole_segments: int = 16) -> PackedByteArray:
+	# Parametric front recessed-intake mounting saddle (5.0 mm thick, 4 x M3 holes).
+	var c := cfg if cfg != null else RobotConfig.default_config(null)
+	var width_mm := c.chassis_width_in * 25.4
+	var is_round: bool = (c.chassis_shape == "round")
+	var pocket_half_w := 52.0 if (is_round and width_mm < 240.0) else 56.0
+	var half_y := maxf(46.0, pocket_half_w + 14.0)
+	var outer_pts := _stadium_outline_ccw(12.0, half_y, 4.0)
+	var hole_y_out := half_y - 7.0
+	var hole_y_in := pocket_half_w - 14.0
+	var holes: Array[Dictionary] = [
+		{"x": 0.0, "y": -hole_y_out, "d": 3.4},
+		{"x": 0.0, "y": hole_y_out, "d": 3.4},
+		{"x": 0.0, "y": -hole_y_in, "d": 3.4},
+		{"x": 0.0, "y": hole_y_in, "d": 3.4},
+	]
+	var hdr_str := "SYNTHETIC/UNMEASURED Arena Sim scoop mount bracket (%s w=%.1fmm)" % [c.chassis_id, 2.0 * half_y]
+	return _build_extruded_plate_stl_bytes(outer_pts, holes, 5.0, hdr_str, hole_segments)
+
+
+static func build_scoop_bracket_stl_base64(cfg: RobotConfig, hole_segments: int = 16) -> String:
+	return Marshalls.raw_to_base64(build_scoop_bracket_stl_bytes(cfg, hole_segments))
 
 
 static func verify_stl_watertight(stl_bytes: PackedByteArray) -> Dictionary:

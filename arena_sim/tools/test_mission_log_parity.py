@@ -64,6 +64,8 @@ class MissionLogAndBrowserStlParityTest(unittest.TestCase):
         cls.log_path = cls.tmp_dir / "mission_log_v1.jsonl"
         cls.stl_round_path = cls.tmp_dir / "round_8_5in_deck.stl"
         cls.stl_square_path = cls.tmp_dir / "square_10in_deck.stl"
+        cls.stl_riser_path = cls.tmp_dir / "rear_caster_riser.stl"
+        cls.stl_bracket_path = cls.tmp_dir / "scoop_mount_bracket.stl"
 
         dump_script = cls.tmp_dir / "dump_w60.gd"
         dump_script.write_text(
@@ -97,6 +99,16 @@ func _init() -> void:
 \tvar f_s := FileAccess.open("{cls.stl_square_path.as_posix()}", FileAccess.WRITE)
 \tf_s.store_buffer(stl_s)
 \tf_s.close()
+
+\tvar stl_riser := HardwareBridge.build_caster_riser_stl_bytes(cfg)
+\tvar f_ri := FileAccess.open("{cls.stl_riser_path.as_posix()}", FileAccess.WRITE)
+\tf_ri.store_buffer(stl_riser)
+\tf_ri.close()
+
+\tvar stl_br := HardwareBridge.build_scoop_bracket_stl_bytes(cfg)
+\tvar f_br := FileAccess.open("{cls.stl_bracket_path.as_posix()}", FileAccess.WRITE)
+\tf_br.store_buffer(stl_br)
+\tf_br.close()
 \tquit(0)
 """,
             encoding="utf-8",
@@ -159,6 +171,23 @@ func _init() -> void:
             # Round-trip base64 sanity check
             b64 = base64.b64encode(raw).decode("ascii")
             self.assertEqual(base64.b64decode(b64), raw)
+
+    def test_browser_native_caster_riser_and_scoop_bracket_stls_are_watertight(self) -> None:
+        for label, path, min_tris, exp_h in (
+            ("rear_caster_riser", self.stl_riser_path, 150, 6.905),
+            ("scoop_mount_bracket", self.stl_bracket_path, 200, 5.0),
+        ):
+            raw = path.read_bytes()
+            hdr = raw[:80].decode("ascii", errors="ignore")
+            self.assertIn("SYNTHETIC/UNMEASURED", hdr, f"{label} STL header must state synthetic/unmeasured provenance")
+            tris = _parse_binary_stl_triangles(raw)
+            self.assertGreaterEqual(len(tris), min_tris, f"{label} STL too few triangles: {len(tris)}")
+            check = export_compact_deck.verify_manifold_stl_mesh(tris)
+            self.assertTrue(check["watertight_manifold"], f"{label} browser STL failed manifold check: {check}")
+            self.assertEqual(check["unpaired_half_edges"], 0, f"{label} STL has boundary edges: {check}")
+            self.assertEqual(check["non_manifold_half_edges"], 0, f"{label} STL has non-manifold edges: {check}")
+            self.assertGreater(check["volume_mm3"], 1500.0, f"{label} STL volume too small: {check}")
+            self.assertAlmostEqual(check["bbox_mm"]["z_max_mm"], exp_h, delta=0.8, msg=f"{label} z height mismatch: {check}")
 
 
 if __name__ == "__main__":

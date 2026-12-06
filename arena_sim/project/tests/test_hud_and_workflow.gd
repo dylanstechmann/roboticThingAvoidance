@@ -1050,6 +1050,20 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_true(bool(jmp_res.get("ok", false)) and int(jmp_res.get("replay_index", 0)) > 0, "Wave 63: jumpReplayEvent advances to first timeline milestone marker")
 	main.set_replay_active(false)
 
+	# Wave 64: Complete browser-native 3-part printable STL fabrication pack (Deck + Caster Riser + Scoop Bracket)
+	var exp_riser_btn := hud.find_child("ExportCasterRiserStlBtn", true, false) as Button
+	var exp_scoop_btn := hud.find_child("ExportScoopBracketStlBtn", true, false) as Button
+	t.assert_not_null(exp_riser_btn, "Wave 64: ExportCasterRiserStlBtn present in Assembly & BOM drawer")
+	t.assert_not_null(exp_scoop_btn, "Wave 64: ExportScoopBracketStlBtn present in Assembly & BOM drawer")
+	var riser_b64 := str(main.invoke_bridge_method("exportCasterRiserStlBase64", []))
+	var scoop_b64 := str(main.invoke_bridge_method("exportScoopBracketStlBase64", []))
+	t.assert_gt(riser_b64.length(), 400, "Wave 64: exportCasterRiserStlBase64 returns non-empty binary STL")
+	t.assert_gt(scoop_b64.length(), 400, "Wave 64: exportScoopBracketStlBase64 returns non-empty binary STL")
+	var riser_chk := HardwareBridge.verify_stl_watertight(Marshalls.base64_to_raw(riser_b64))
+	var scoop_chk := HardwareBridge.verify_stl_watertight(Marshalls.base64_to_raw(scoop_b64))
+	t.assert_true(bool(riser_chk.get("watertight", false)), "Wave 64: browser rear_caster_riser.stl is watertight closed 2-manifold")
+	t.assert_true(bool(scoop_chk.get("watertight", false)), "Wave 64: browser scoop_mount_bracket.stl is watertight closed 2-manifold")
+
 	main.reset_build_layout()
 	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})
