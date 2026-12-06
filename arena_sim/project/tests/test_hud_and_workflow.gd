@@ -901,6 +901,34 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_contains(svg_r85, "track=202.0 mm", "Wave 50: drill SVG reflects 202.0 mm compact track")
 	main.apply_robot_patch({"chassis_id": "square_10in", "mechanism_id": "fork_and_54mm_gate", "track_mm": 190.0})
 
+	# Wave 54: 2D Tactical Minimap HUD & MatchReplay JSON export/import round-trip + atomic reject
+	var mm_panel := hud.find_child("MinimapPanel", true, false) as PanelContainer
+	var mm_canvas := hud.find_child("TacticalMinimapPanel", true, false) as TacticalMinimapPanel
+	t.assert_not_null(mm_panel, "Wave 54: MinimapPanel mounted in HUD")
+	t.assert_not_null(mm_canvas, "Wave 54: TacticalMinimapPanel pure-draw control mounted")
+	if mm_panel != null and mm_canvas != null:
+		t.assert_false(mm_panel.visible, "Wave 54: MinimapPanel starts hidden by default")
+		var mm_on: Dictionary = main.invoke_bridge_method("setMinimapEnabled", [true])
+		t.assert_true(bool(mm_on.get("ok", false)) and bool(mm_on.get("minimap_enabled", false)), "Wave 54: setMinimapEnabled(true) works via bridge")
+		hud.refresh_from_diagnostics(main.get_diagnostics())
+		t.assert_true(mm_panel.visible, "Wave 54: MinimapPanel becomes visible when enabled on desktop")
+		var mstate := mm_canvas.get_minimap_state()
+		t.assert_true(mstate.has("robot_pose") and mstate.has("obstacles"), "Wave 54: TacticalMinimapPanel receives live robot_pose & obstacles")
+		main.invoke_bridge_method("setMinimapEnabled", [false])
+		hud.refresh_from_diagnostics(main.get_diagnostics())
+		t.assert_false(mm_panel.visible, "Wave 54: MinimapPanel hides cleanly on setMinimapEnabled(false)")
+
+	main.invoke_bridge_method("stepTicks", [30])
+	var rep_json := str(main.invoke_bridge_method("exportReplayJson", []))
+	t.assert_contains(rep_json, "arena-sim/replay/1", "Wave 54: exportReplayJson returns arena-sim/replay/1 schema")
+	t.assert_contains(rep_json, "Synthetic 20 Hz Arena Sim replay", "Wave 54: replay export carries honest synthetic provenance")
+	var bad_rep: Dictionary = main.invoke_bridge_method("importReplayJson", ["{\"schema\":\"arena-sim/replay/99\",\"frames\":[]}"])
+	t.assert_false(bool(bad_rep.get("ok", true)), "Wave 54: corrupt replay schema rejected atomically")
+	var good_rep: Dictionary = main.invoke_bridge_method("importReplayJson", [rep_json])
+	t.assert_true(bool(good_rep.get("ok", false)), "Wave 54: valid arena-sim/replay/1 JSON imports cleanly")
+	t.assert_gt(int((good_rep.get("summary", {}) as Dictionary).get("frame_count", 0)), 0, "Wave 54: imported replay preserves recorded frames")
+	main.set_replay_active(false)
+
 	main.reset_build_layout()
 	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})

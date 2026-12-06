@@ -224,6 +224,14 @@ func get_contact_pin_count() -> int:
 	return _contact_pins.size()
 
 
+func get_trail_points() -> PackedVector2Array:
+	return _trail_points
+
+
+func get_contact_pins() -> Array[Dictionary]:
+	return _contact_pins
+
+
 func update_overlays(
 	robot_state: Dictionary,
 	mission_out: Dictionary,
