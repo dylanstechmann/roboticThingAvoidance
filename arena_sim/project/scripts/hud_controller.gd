@@ -36,6 +36,7 @@ const CONTROLLER_DEFS: Array[Dictionary] = [
 	{"id": "classical", "label": "Classical Planner"},
 	{"id": "sensed_recovery", "label": "Sensed Recovery (ToF + Cam)"},
 	{"id": "rl_single_plush_policy", "label": "RL CEM (Single Plush 3D-Safe, Synthetic)"},
+	{"id": "rl_compact_8_5_policy", "label": "RL CEM (Compact 8.5\" Bidir, Synthetic)"},
 	{"id": "rl_v2_policy", "label": "RL v2 (Trained on v10 CCW gate)"},
 	{"id": "rl_v3_primary_policy", "label": "RL v3 (Trained on world-ccw-line-sq-adv-align)"},
 	{"id": "custom_rl_policy", "label": "Custom rl-policy/1"},
@@ -2045,7 +2046,7 @@ func _build_save_rl_tab(parent: Control) -> void:
 	act_card.add_child(_lbl_custom_policy_meta)
 
 	var rl_hint := _make_label(
-		"Built-in rl_single_plush_cem.json: 20/20 DONE (mean 320.8/390) in agent-run synthetic 120 Hz Jolt eval (seeds 100-119, disjoint from train seeds 0-5). Train via train_modular_rl.py or sweep via benchmark_suite.py.",
+		"Built-in synthetic CEM policies (disjoint train seeds 0-5, agent-run 120 Hz Jolt eval 100-119): rl_single_plush_cem.json (10\" sq: 20/20 DONE, mean 320.8/390) & rl_compact_8_5_cem.json (8.5\" round bidir: 20/20 DONE, 18/20 390/390, mean 382.5/390, 62.7s). Train via train_modular_rl.py or sweep via benchmark_suite.py.",
 		COL_MUTED,
 		11
 	)
@@ -2967,7 +2968,7 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 					continue
 				var r: Dictionary = item as Dictionary
 				var swid := str(r.get("world_id", "")).trim_prefix("world-").replace("-adv-align", "").replace("-adv-", "-").replace("-align", "")
-				var cm := str(r.get("controller_mode", "classical")).replace("_policy", "").replace("rl_single_plush", "rl_cem")
+				var cm := str(r.get("controller_mode", "classical")).replace("_policy", "").replace("rl_single_plush", "rl_cem").replace("rl_compact_8_5", "rl_8.5")
 				var ch := str(r.get("chassis_id", "square_10in")).replace("_10in", "")
 				var ph := str(r.get("phase", "DONE"))
 				var sr := str(r.get("stop_reason", ""))
@@ -3453,7 +3454,7 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 		return
 	var loaded := bool(diag.get("custom_policy_loaded", false))
 	if not loaded:
-		_lbl_custom_policy_meta.text = "Custom RL: none loaded (rl_single_plush 3D-safe CEM, rl_v2 & rl_v3_primary built in)"
+		_lbl_custom_policy_meta.text = "Custom RL: none loaded (rl_single_plush, rl_compact_8_5, rl_v2 & rl_v3_primary built in)"
 		_lbl_custom_policy_meta.add_theme_color_override("font_color", COL_MUTED)
 	else:
 		var meta: Dictionary = diag.get("custom_policy_meta", {})

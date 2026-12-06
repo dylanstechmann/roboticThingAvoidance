@@ -2,9 +2,9 @@ name: Arena Sim CI & GitHub Pages
 
 on:
   push:
-    branches: [arena-sim-godot, main]
+    branches: [arena-sim-godot, arena-sim-v2, main]
   pull_request:
-    branches: [arena-sim-godot, main]
+    branches: [arena-sim-godot, arena-sim-v2, main]
   workflow_dispatch:
 
 permissions:
@@ -141,18 +141,18 @@ jobs:
           retention-days: 7
 
       - name: Configure GitHub Pages
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/arena-sim-godot' || github.ref == 'refs/heads/main')
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (startsWith(github.ref, 'refs/heads/arena-sim-') || github.ref == 'refs/heads/main')
         uses: actions/configure-pages@v6
 
       - name: Upload static WebAssembly bundle for GitHub Pages
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/arena-sim-godot' || github.ref == 'refs/heads/main')
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (startsWith(github.ref, 'refs/heads/arena-sim-') || github.ref == 'refs/heads/main')
         uses: actions/upload-pages-artifact@v5
         with:
           path: arena_sim/dist/web
 
   deploy-pages:
     name: Deploy Arena Sim WebAssembly Bundle to GitHub Pages
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/arena-sim-godot' || github.ref == 'refs/heads/main')
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (startsWith(github.ref, 'refs/heads/arena-sim-') || github.ref == 'refs/heads/main')
     needs: test-and-export
     runs-on: ubuntu-latest
     environment:

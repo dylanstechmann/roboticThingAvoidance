@@ -93,7 +93,7 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_false(bool(bad_preset.get("ok", true)), "unknown preset returns ok == false")
 
 	# 2. Review Focus #3: Step 60 ticks in each autonomous mode, then swap parts mid-run
-	for auto_mode in ["classical", "sensed_recovery", "rl_single_plush_policy", "rl_v2_policy", "rl_v3_primary_policy"]:
+	for auto_mode in ["classical", "sensed_recovery", "rl_single_plush_policy", "rl_compact_8_5_policy", "rl_v2_policy", "rl_v3_primary_policy"]:
 		main.set_world("world-ccw-line-sq-adv-align", 100)
 		var ctrl_res: Dictionary = main.set_controller(auto_mode)
 		t.assert_true(bool(ctrl_res.get("ok", false)), "set_controller('%s') succeeds" % auto_mode)
@@ -724,9 +724,12 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_not_null(demo_85_btn, "Wave 43: DemoBtn_compact_8_5_round present in World & Run")
 	var d85_res: Dictionary = main.apply_demo_scenario("compact_8_5_round")
 	t.assert_true(bool(d85_res.get("ok", false)), "Wave 43: compact_8_5_round demo scenario loads cleanly")
-	var d85_rc: Dictionary = main.get_diagnostics().get("robot_config", {})
+	var d85_diag: Dictionary = main.get_diagnostics()
+	var d85_rc: Dictionary = d85_diag.get("robot_config", {})
 	t.assert_eq(str(d85_rc.get("chassis_id", "")), "round_8_5in", "Wave 43: compact_8_5_round sets round_8_5in chassis")
+	t.assert_eq(str(d85_diag.get("controller_mode", "")), "rl_compact_8_5_policy", "Wave 47: compact_8_5_round activates dedicated rl_compact_8_5_policy")
 	t.assert_contains(main.build_share_query(), "profile=compact_round_8_5", "Wave 43: share query encodes profile=compact_round_8_5")
+	t.assert_contains(main.build_share_query(), "ctrl=rl_compact_8_5_policy", "Wave 47: share query encodes ctrl=rl_compact_8_5_policy")
 
 	# Wave 44: PiP Onboard FPV SubViewport hygiene, 20 Hz MatchReplay recording/scrubbing/contact-jumping & live restore
 	var pip_vp := hud.get_pip_fpv_viewport()

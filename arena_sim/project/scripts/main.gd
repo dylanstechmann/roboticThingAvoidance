@@ -680,8 +680,8 @@ const DEMO_SCENARIOS: Dictionary = {
 	},
 	"compact_8_5_round": {
 		"label": "Compact 8.5\" 390",
-		"toast": "Demo: Rulebook-legal 8.5 in round chassis (202 mm track, 20/20 clean-390 geometry) on seed 104.",
-		"params": {"world": "world-ccw-line-sq-adv-align", "seed": "104", "obs": "single_plush", "ctrl": "rl_single_plush_policy", "profile": "compact_round_8_5", "cam": "orbit", "speed": "2", "paused": "0"},
+		"toast": "Demo: Rulebook-legal 8.5 in round chassis (202 mm track) + dedicated bidirectional compact RL CEM policy on seed 104.",
+		"params": {"world": "world-ccw-line-sq-adv-align", "seed": "104", "obs": "single_plush", "ctrl": "rl_compact_8_5_policy", "profile": "compact_round_8_5", "cam": "orbit", "speed": "2", "paused": "0"},
 	},
 }
 
@@ -794,7 +794,7 @@ func apply_url_params(params: Dictionary) -> Dictionary:
 	var ctrl_key := "ctrl" if params.has("ctrl") else ("controller" if params.has("controller") else "")
 	if not ctrl_key.is_empty():
 		var req_ctrl := str(params.get(ctrl_key, "")).strip_edges().to_lower()
-		if req_ctrl in ["classical", "sensed_recovery", "rl_single_plush_policy", "rl_v2_policy", "rl_v3_primary_policy", "manual_teleop"]:
+		if req_ctrl in ["classical", "sensed_recovery", "rl_single_plush_policy", "rl_compact_8_5_policy", "rl_v2_policy", "rl_v3_primary_policy", "manual_teleop"]:
 			set_controller(req_ctrl)
 			applied.append("ctrl=%s" % req_ctrl)
 		else:

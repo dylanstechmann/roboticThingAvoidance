@@ -95,6 +95,7 @@ class SuiteSpec:
     track_mm: float = -1.0
     divider_variant: str = ""
     wall_thickness_in: float = -1.0
+    noise_profile: str = ""
     trace_contacts: bool = False
 
 
@@ -392,7 +393,15 @@ def build_preset_suites(preset_name: str, trace_contacts: bool = False) -> list[
             ),
             SuiteSpec("demo_4pack", "world-ccw-line-sq-adv-align", "guide_4pack", s5, "classical", trace_contacts=trace_contacts),
         ]
-    raise ValueError(f"Unknown preset {preset_name!r}; expected one of: quick, core, all8, showcase")
+    if clean == "noise_audit":
+        s10 = tuple(range(100, 110))
+        return [
+            SuiteSpec("r85_cls_nom", "world-ccw-line-sq-adv-align", "single_plush", s10, "classical", chassis_id="round_8_5in", mechanism_id="compliant_roller_scoop", track_mm=202.0, noise_profile="nominal", trace_contacts=trace_contacts),
+            SuiteSpec("r85_cls_bench", "world-ccw-line-sq-adv-align", "single_plush", s10, "classical", chassis_id="round_8_5in", mechanism_id="compliant_roller_scoop", track_mm=202.0, noise_profile="bench_conservative", trace_contacts=trace_contacts),
+            SuiteSpec("r85_cls_harsh", "world-ccw-line-sq-adv-align", "single_plush", s10, "classical", chassis_id="round_8_5in", mechanism_id="compliant_roller_scoop", track_mm=202.0, noise_profile="harsh_floor", trace_contacts=trace_contacts),
+            SuiteSpec("sensed_bench", "world-ccw-line-sq-adv-align", "single_plush", s10, "sensed_recovery", chassis_id="round_8_5in", mechanism_id="compliant_roller_scoop", track_mm=202.0, noise_profile="bench_conservative", trace_contacts=trace_contacts),
+        ]
+    raise ValueError(f"Unknown preset {preset_name!r}; expected one of: quick, core, all8, showcase, noise_audit")
 
 
 def resolve_godot_bin(explicit: str = "") -> str:
@@ -450,6 +459,8 @@ def build_sweep_cmd(godot_bin: str, spec: SuiteSpec, seed: int) -> list[str]:
         cmd.append(f"--divider={spec.divider_variant}")
     if spec.wall_thickness_in > 0.0:
         cmd.append(f"--wall-in={spec.wall_thickness_in:.3f}")
+    if spec.noise_profile:
+        cmd.append(f"--noise-profile={spec.noise_profile}")
     if spec.trace_contacts:
         cmd.append("--trace-contacts")
     return cmd
@@ -679,7 +690,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Parallel headless 120 Hz Jolt benchmark runner & CRN comparator for arena_sim."
     )
-    p.add_argument("--preset", choices=["quick", "core", "all8", "showcase"], default="", help="Named multi-suite preset")
+    p.add_argument("--preset", choices=["quick", "core", "all8", "showcase", "noise_audit"], default="", help="Named multi-suite preset")
     p.add_argument("--label", default="", help="Custom suite label (when not using --preset)")
     p.add_argument("--world", default="world-ccw-line-sq-adv-align", help="Ruleset world ID")
     p.add_argument("--obstacle-preset", default="single_plush", choices=["single_plush", "guide_4pack", "world_default"])
@@ -693,6 +704,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--track-mm", type=float, default=-1.0, help="Optional track width override in mm (e.g. 202.0)")
     p.add_argument("--divider", default="", help="Optional center divider variant override")
     p.add_argument("--wall-in", type=float, default=-1.0, help="Optional outer wall thickness override in inches")
+    p.add_argument("--noise-profile", default="", choices=["", "nominal", "bench_conservative", "harsh_floor"], help="Optional sim-to-real hardware noise profile")
     p.add_argument("--trace-contacts", action="store_true", help="Record rising-edge wall & vehicle contact hotspots")
     p.add_argument("--workers", type=int, default=4, help="Parallel headless Godot workers (default: 4)")
     p.add_argument("--timeout-s", type=float, default=240.0, help="Per-seed timeout in seconds")
@@ -726,6 +738,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 track_mm=args.track_mm,
                 divider_variant=args.divider,
                 wall_thickness_in=args.wall_in,
+                noise_profile=args.noise_profile,
                 trace_contacts=args.trace_contacts,
             )
         ]
