@@ -48,6 +48,7 @@ All 8 ruleset worlds are synced read-only from `software/stockcar/worlds.json` a
 | `world-ccw-line-sq-adv-small` | Smaller `8.0 × 4.0 × 4.0 in` toy obstacle (QA03) | **Experimental Placeholder** (not an organizer ruling) |
 
 Additional live toggles in **World & Run**:
+- **Quick Showcase Demos (1-Click):** Launch curated scenarios (`RL CEM (20/20)`, `Sensed Map`, `CW Race`, `Round+Scoop FPV`, `4-Pack Stress`) in one tap — also loadable directly via URL query parameter `?demo=round_scoop_fpv` (etc.).
 - **Obstacle Scale:** `Single Plush Car (~5.0 × 4.2 in, GM2 photo est.)`, `Build Guide p.11 Literal (8.55 × 8.2 in, 4-pack box)`, or `World Catalog Default`.
 - **Center Divider & Outer Walls:** `cad_1x1` (`1.00 × 1.00 in`), `v3_1x2_on_edge_actual` (`0.75 × 1.50 in`), `v3_1x2_flat_actual` (`1.50 × 0.75 in`); `1.00 in` CAD nominal vs `0.75 in` actual `1×4` lumber outer walls.
 - **Controllers:** `Classical Planner`, `Sensed Recovery (ToF + Cam)` (4-state EKF + online `VehicleMap` with ToF ray-clearing & occlusion filtering), `RL CEM (Single Plush 3D-Safe, Synthetic)` (`res://data/rl_single_plush_cem.json`), legacy catalog policies (`rl_v2_policy`, `rl_v3_primary_policy`), `Custom rl-policy/1`, and `Manual Teleop`.
@@ -67,7 +68,7 @@ Additional live toggles in **World & Run**:
 
 ## MuJoCo 4.1.0 Soft-Contact Focus Benches
 
-Open **Soft Bench** to inspect elastomer and drivetrain contact phenomena in real MuJoCo `4.1.0` WASM (or local sidecar / analytical fallback) with one-tap **Nominal Test** vs **Overload Test** toggles. Operator commands are intentionally unclamped so unsafe inputs trigger honest overload alarms:
+Open **Soft Bench** to inspect elastomer and drivetrain contact phenomena in real MuJoCo `4.1.0` WASM (or local sidecar / analytical fallback) with one-tap **Nominal Test** vs **Overload Test** toggles and **Export Bench JSON** snapshot downloads (`arena-sim/soft-contact-snapshot/1`). Operator commands are intentionally unclamped so unsafe inputs trigger honest overload alarms:
 
 | Bench ID | Focus | Nominal | Overload Alarms |
 | --- | --- | --- | --- |

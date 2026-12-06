@@ -502,6 +502,27 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_true(bool((b_sp as Dictionary).get("ok", false)), "Wave 33: bridge stepPausedTicks succeeds")
 	main.set_paused(false)
 
+	# Wave 34 UX: Quick Showcase Demos (?demo= + DemoBtn_* + bridge) & Soft Bench JSON snapshot export
+	var demo_fpv_btn := hud.find_child("DemoBtn_round_scoop_fpv", true, false) as Button
+	t.assert_not_null(demo_fpv_btn, "Wave 34: DemoBtn_round_scoop_fpv present in World & Run")
+	if demo_fpv_btn != null:
+		demo_fpv_btn.pressed.emit()
+		var d_demo: Dictionary = main.get_diagnostics()
+		t.assert_eq(str(d_demo.get("camera_mode", "")), "onboard", "Wave 34: Round+Scoop FPV demo activates onboard camera")
+		t.assert_eq(str(d_demo.get("controller_mode", "")), "rl_single_plush_policy", "Wave 34: Round+Scoop FPV demo activates rl_single_plush_policy")
+		t.assert_eq(str((d_demo.get("robot_config", {}) as Dictionary).get("chassis_id", "")), "round_10in", "Wave 34: Round+Scoop FPV demo applies round_10in chassis")
+	var demo_url: Dictionary = main.apply_url_params({"demo": "cw_tangential"})
+	t.assert_true(bool(demo_url.get("ok", false)), "Wave 34: ?demo=cw_tangential applies via apply_url_params")
+	t.assert_eq(str(main.get_diagnostics().get("world_id", "")), "world-cw-line-sq-adv-align", "Wave 34: ?demo=cw_tangential switches to CW world")
+	var bad_demo: Dictionary = main.apply_demo_scenario("no_such_demo")
+	t.assert_false(bool(bad_demo.get("ok", true)), "Wave 34: unknown demo scenario rejected cleanly")
+	var sb_exp_btn := hud.find_child("SoftBenchExportJsonBtn", true, false) as Button
+	t.assert_not_null(sb_exp_btn, "Wave 34: SoftBenchExportJsonBtn present in Soft Bench tab")
+	var sb_json_str: String = str(main.invoke_bridge_method("exportSoftContactJson", []))
+	t.assert_contains(sb_json_str, "arena-sim/soft-contact-snapshot/1", "Wave 34: exportSoftContactJson returns schema v1")
+	t.assert_contains(sb_json_str.to_lower(), "not a physically measured", "Wave 34: exportSoftContactJson includes honest provenance notice")
+	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})
+
 	# Wave 24 UX: LiveModePill cockpit telemetry auto-shows in Manual Drive & Walk Camera, hides in Autonomous Orbit and Mobile Touch
 	var mode_pill := hud.find_child("LiveModePill", true, false) as PanelContainer
 	var mode_pill_lbl := hud.find_child("LiveModePillLabel", true, false) as Label

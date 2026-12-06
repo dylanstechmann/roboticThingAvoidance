@@ -1478,6 +1478,38 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       spRes && spRes.ok === true && spRes.paused === true && Number(spRes.queued_ticks) === 6,
       `Pass 3: Wave 33 stepPausedTicks failed: ${JSON.stringify(spRes)}`
     );
+    const wave34Res = await page.evaluate(() => {
+      const demoOk = window.__ARENA_SIM__.applyDemoScenario('round_scoop_fpv');
+      const dAfter = window.__ARENA_SIM__.getDiagnostics();
+      const sbJson = window.__ARENA_SIM__.exportSoftContactJson();
+      window.__ARENA_SIM__.applyUrlParams({
+        world: 'world-ccw-line-sq-adv-align',
+        seed: 100,
+        obs: 'single_plush',
+        ctrl: 'classical',
+        profile: 'baseline_190',
+        cam: 'orbit',
+        speed: 1,
+        paused: 1,
+      });
+      return { demoOk, dAfter, sbJson };
+    });
+    const parsedSb = JSON.parse(wave34Res.sbJson);
+    assert(
+      wave34Res.demoOk &&
+        wave34Res.demoOk.ok === true &&
+        wave34Res.dAfter.camera_mode === 'onboard' &&
+        wave34Res.dAfter.robot_config.chassis_id === 'round_10in' &&
+        parsedSb &&
+        parsedSb.schema === 'arena-sim/soft-contact-snapshot/1' &&
+        parsedSb.soft_contact_state &&
+        typeof parsedSb.soft_contact_state === 'object',
+      `Pass 3: Wave 34 applyDemoScenario/exportSoftContactJson failed: ${JSON.stringify({
+        demoOk: wave34Res.demoOk,
+        cam: wave34Res.dAfter && wave34Res.dAfter.camera_mode,
+        schema: parsedSb && parsedSb.schema,
+      })}`
+    );
     assert(
       parsedTelem &&
         parsedTelem.schema === 'arena-sim/telemetry/1' &&

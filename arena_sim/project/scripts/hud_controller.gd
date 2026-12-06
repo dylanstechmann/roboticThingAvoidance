@@ -997,6 +997,24 @@ func _build_world_tab(parent: Control) -> void:
 	_placeholder_label.add_theme_font_size_override("font_size", 12)
 	_placeholder_banner.add_child(_placeholder_label)
 
+	var demo_card := _make_section_card(page, "Quick Showcase Demos (1-Click)")
+	var demo_row := HFlowContainer.new()
+	demo_row.add_theme_constant_override("h_separation", 4)
+	demo_row.add_theme_constant_override("v_separation", 4)
+	demo_card.add_child(demo_row)
+	var demo_specs: Array[Dictionary] = [
+		{"id": "rl_cem_single", "label": "RL CEM (20/20)", "accent": COL_CYAN},
+		{"id": "sensed_map_live", "label": "Sensed Map", "accent": Color.html("#d946ef")},
+		{"id": "cw_tangential", "label": "CW Race", "accent": COL_EMERALD},
+		{"id": "round_scoop_fpv", "label": "Round+Scoop FPV", "accent": COL_CYAN},
+		{"id": "guide_4pack_stress", "label": "4-Pack Stress", "accent": COL_AMBER},
+	]
+	for dspec in demo_specs:
+		var did := str(dspec["id"])
+		var dbtn := _make_chip_button(str(dspec["label"]), "DemoBtn_%s" % did, dspec["accent"] as Color, false)
+		dbtn.pressed.connect(func() -> void: _call_main("apply_demo_scenario", [did]))
+		demo_row.add_child(dbtn)
+
 	var w_card := _make_section_card(page, "Ruleset World & Arena Geometry")
 	_world_opt = _add_labeled_option(w_card, "World", "WorldOption")
 	_world_opt.item_selected.connect(func(idx: int) -> void:
@@ -1751,6 +1769,11 @@ func _build_soft_contact_tab(parent: Control) -> void:
 	var out_card := _make_section_card(_soft_contact_slot, "Live Soft-Contact Readouts & RobotConfig Projection")
 	_soft_readout_lbl = _make_rich_label("SoftBenchReadoutLabel", 98.0)
 	out_card.add_child(_soft_readout_lbl)
+
+	var sb_exp_btn := _make_chip_button("Export Bench JSON", "SoftBenchExportJsonBtn", COL_CYAN, false)
+	sb_exp_btn.tooltip_text = "Download the active MuJoCo 4.1.0 soft-contact bench snapshot as JSON"
+	sb_exp_btn.pressed.connect(_on_export_soft_contact_json_pressed)
+	out_card.add_child(sb_exp_btn)
 
 	_soft_contact_placeholder_lbl = _make_rich_label("SoftContactSlotStatusLabel", 140.0)
 	out_card.add_child(_soft_contact_placeholder_lbl)
@@ -3120,6 +3143,14 @@ func _on_export_ledger_csv_pressed() -> void:
 		show_toast("Exported Session Run Ledger CSV (%d run%s)." % [run_cnt, "" if run_cnt == 1 else "s"], false)
 	else:
 		show_toast("Exported empty Run Ledger CSV header (complete a match to log rows).", false)
+
+
+func _on_export_soft_contact_json_pressed() -> void:
+	if _main == null or not _main.has_method("export_soft_contact_json"):
+		return
+	var json_str := str(_main.call("export_soft_contact_json"))
+	_trigger_download_or_clipboard("arena-sim-soft-contact.json", json_str)
+	show_toast("Exported MuJoCo soft-contact bench JSON (%d bytes)." % json_str.length(), false)
 
 
 func _trigger_download_or_clipboard(filename: String, content: String) -> void:

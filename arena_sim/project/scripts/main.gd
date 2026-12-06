@@ -136,7 +136,9 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     setSoftContactBackend: function(mode) { return this._call("setSoftContactBackend", [mode]); },
     setSoftContactSidecarUrl: function(url) { return this._call("setSoftContactSidecarUrl", [url]); },
     applyUrlParams: function(paramsObj) { return this._call("applyUrlParams", [paramsObj || {}]); },
+    applyDemoScenario: function(demoId) { return this._call("applyDemoScenario", [demoId || ""]); },
     getShareQuery: function() { return this._call("getShareQuery", []); },
+    exportSoftContactJson: function() { return this._call("exportSoftContactJson", []); },
     resetCamera: function() { return this._call("resetCamera", []); },
     resetBuildLayout: function() { return this._call("resetBuildLayout", []); }
   };
@@ -537,11 +539,81 @@ static func parse_query_string(query: String) -> Dictionary:
 	return out
 
 
+const DEMO_SCENARIOS: Dictionary = {
+	"rl_cem_single": {
+		"label": "RL CEM (Single Plush)",
+		"toast": "Demo: 3D-safe RL CEM policy on Single Plush (seed 108, 202 mm mule).",
+		"params": {"world": "world-ccw-line-sq-adv-align", "seed": "108", "obs": "single_plush", "ctrl": "rl_single_plush_policy", "profile": "mule_202", "cam": "orbit", "speed": "2", "paused": "0"},
+	},
+	"sensed_map_live": {
+		"label": "Sensed Map (ToF+EKF)",
+		"toast": "Demo: Online ToF VehicleMap + 3D magenta Sensed Map wireframes (seed 102).",
+		"params": {"world": "world-ccw-line-sq-adv-align", "seed": "102", "obs": "single_plush", "ctrl": "sensed_recovery", "profile": "mule_202", "cam": "orbit", "speed": "2", "paused": "0"},
+		"overlays": {"sensed_map": true, "tof_rays": true},
+	},
+	"cw_tangential": {
+		"label": "CW Tangential Race",
+		"toast": "Demo: Clockwise arena with tangential pit routing & CW floor chevrons (seed 102).",
+		"params": {"world": "world-cw-line-sq-adv-align", "seed": "102", "obs": "single_plush", "ctrl": "classical", "profile": "mule_202", "cam": "orbit", "speed": "2", "paused": "0"},
+	},
+	"round_scoop_fpv": {
+		"label": "Round+Scoop FPV",
+		"toast": "Demo: Round 10 in + Roller Scoop 202 mm in Onboard FPV (live AprilTag lock).",
+		"params": {"world": "world-ccw-line-sq-adv-align", "seed": "102", "obs": "single_plush", "ctrl": "rl_single_plush_policy", "profile": "round_scoop_202", "cam": "onboard", "speed": "1", "paused": "0"},
+	},
+	"guide_4pack_stress": {
+		"label": "4-Pack Stress Box",
+		"toast": "Demo: Build Guide p.11 oversized 8.55 x 8.2 in 4-pack obstacle stress test.",
+		"params": {"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "guide_4pack", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "2", "paused": "0"},
+	},
+}
+
+
+func apply_demo_scenario(demo_id: String) -> Dictionary:
+	var key := demo_id.strip_edges().to_lower()
+	if not DEMO_SCENARIOS.has(key):
+		return {"ok": false, "error": "Unknown demo scenario: %s" % demo_id}
+	var spec: Dictionary = DEMO_SCENARIOS[key] as Dictionary
+	var params: Dictionary = spec.get("params", {}) as Dictionary
+	set_build_mode(false)
+	set_exploded_factor(0.0)
+	var res := apply_url_params(params)
+	if spec.has("overlays") and spec["overlays"] is Dictionary:
+		set_overlay_flags(spec["overlays"] as Dictionary)
+	if hud != null:
+		hud.show_toast(str(spec.get("toast", "Loaded demo scenario.")), false)
+	return {"ok": true, "demo_id": key, "applied": res.get("applied", [])}
+
+
+func export_soft_contact_json() -> String:
+	var payload := {
+		"schema": "arena-sim/soft-contact-snapshot/1",
+		"catalog_sha256": _catalog.get_catalog_sha256() if _catalog != null else "",
+		"robot_config_sha256": get_robot_config_sha256(),
+		"robot_config": _robot_cfg.to_dict() if _robot_cfg != null else {},
+		"soft_contact_state": get_soft_contact_state(),
+		"provenance_notice": PROVENANCE_NOTICE,
+	}
+	return JSON.stringify(payload, "  ")
+
+
 func apply_url_params(params: Dictionary) -> Dictionary:
 	var applied: Array[String] = []
 	var ignored: Array[String] = []
 	if params.is_empty():
 		return {"ok": true, "applied": applied, "ignored": ignored}
+
+	# 0. Optional curated demo scenario base (explicit params below can still override it)
+	if params.has("demo"):
+		var req_demo := str(params.get("demo", "")).strip_edges().to_lower()
+		if DEMO_SCENARIOS.has(req_demo):
+			var dspec: Dictionary = DEMO_SCENARIOS[req_demo] as Dictionary
+			apply_url_params(dspec.get("params", {}) as Dictionary)
+			if dspec.has("overlays") and dspec["overlays"] is Dictionary:
+				set_overlay_flags(dspec["overlays"] as Dictionary)
+			applied.append("demo=%s" % req_demo)
+		else:
+			ignored.append("demo")
 
 	# 1. World and/or eval seed
 	var has_world := params.has("world")
@@ -2100,8 +2172,12 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 				result = {"ok": false, "error": "URL params must be a JSON object or Dictionary"}
 			else:
 				result = apply_url_params(u_dict as Dictionary)
+		"applyDemoScenario":
+			result = apply_demo_scenario(_arg_str(args, 0, ""))
 		"getShareQuery":
 			result = build_share_query()
+		"exportSoftContactJson":
+			result = export_soft_contact_json()
 		"resetCamera":
 			result = reset_camera()
 		"resetBuildLayout":
