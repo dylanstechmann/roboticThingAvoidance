@@ -165,7 +165,12 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     setHardwareNoiseProfile: function(profileId) { return this._call("setHardwareNoiseProfile", [profileId]); },
     importCaliperBenchJson: function(text) { return this._call("importCaliperBenchJson", [text]); },
     exportPico2ConfigPy: function() { return this._call("exportPico2ConfigPy", []); },
-    exportFirmwareParamsJson: function() { return this._call("exportFirmwareParamsJson", []); }
+    exportFirmwareParamsJson: function() { return this._call("exportFirmwareParamsJson", []); },
+    startBatchSweep: function(seeds, noiseProfile, label) { return this._call("startBatchSweep", [seeds === undefined ? null : seeds, noiseProfile === undefined ? "" : String(noiseProfile), label === undefined ? "" : String(label)]); },
+    cancelBatchSweep: function() { return this._call("cancelBatchSweep", []); },
+    getBatchSweepState: function() { return this._call("getBatchSweepState", []); },
+    exportBatchSweepCsv: function() { return this._call("exportBatchSweepCsv", []); },
+    exportBatchSweepMarkdown: function() { return this._call("exportBatchSweepMarkdown", []); }
   };
 })();
 """
@@ -239,6 +244,33 @@ var _js_callbacks: Array = []
 var _js_bridge_registered: bool = false
 var _last_synced_url_query: String = ""
 var _url_sync_enabled: bool = false
+
+# Wave 48: Non-blocking frame-budgeted Browser Batch Sweep Lab (20 Hz isolated kinematics)
+const BATCH_SWEEP_MAX_SEEDS: int = 25
+const BATCH_SWEEP_DT_S: float = 0.05
+const BATCH_SWEEP_TICKS_PER_FRAME: int = 120
+const BATCH_SWEEP_MAX_TICKS_PER_SEED: int = 3700
+
+var _batch_active: bool = false
+var _batch_seeds: Array[int] = []
+var _batch_index: int = 0
+var _batch_label: String = ""
+var _batch_noise_profile: String = "nominal"
+var _batch_world_id: String = ""
+var _batch_divider_variant: String = "cad_1x1"
+var _batch_wall_thickness_in: float = 1.0
+var _batch_obstacle_preset: String = "single_plush"
+var _batch_controller_mode: String = "classical"
+var _batch_chassis_id: String = "square_10in"
+var _batch_track_mm: float = 190.0
+var _batch_cfg_snapshot: RobotConfig = null
+var _batch_worker_mc: MissionController = null
+var _batch_worker_t: float = 0.0
+var _batch_worker_ticks: int = 0
+var _batch_prev_wc_sum: int = 0
+var _batch_prev_vc_sum: int = 0
+var _batch_results: Array[Dictionary] = []
+var _batch_contact_points: Array[Dictionary] = []
 
 
 func _ready() -> void:
@@ -350,6 +382,9 @@ func _process(delta: float) -> void:
 
 	_update_overlays()
 
+	if _batch_active:
+		step_batch_sweep_budget(BATCH_SWEEP_TICKS_PER_FRAME)
+
 	_hud_refresh_accum += real_dt
 	if _hud_refresh_accum >= HUD_REFRESH_INTERVAL_S:
 		_hud_refresh_accum = 0.0
@@ -434,6 +469,12 @@ func get_diagnostics() -> Dictionary:
 	var mujoco_p: Dictionary = _robot_cfg.to_mujoco_params() if _robot_cfg != null else {}
 	var warnings := build_mode.get_clearance_warnings() if build_mode != null else []
 
+	var ldf_raw: Variant = snap.get("last_drive_forces", {})
+	var ldf: Dictionary = (ldf_raw as Dictionary) if (ldf_raw is Dictionary) else {}
+	var raw_bus_v := float(ldf.get("bus_v", 0.0))
+	var nom_bus_v := _robot_cfg.source_voltage_v if _robot_cfg != null else 12.0
+	var bus_v_out := raw_bus_v if raw_bus_v > 0.1 else nom_bus_v
+
 	return {
 		"ready": is_ready,
 		"provenance_notice": PROVENANCE_NOTICE,
@@ -475,6 +516,9 @@ func get_diagnostics() -> Dictionary:
 			"tilt_deg": float(snap.get("tilt_deg", 0.0)),
 			"lift_height_m": float(snap.get("lift_height_m", 0.0)),
 			"gate_open": float(snap.get("gate_open", 0.0)),
+			"bus_v": snappedf(bus_v_out, 0.01),
+			"current_a": snappedf(float(ldf.get("current_a", 0.0)), 0.01),
+			"slip_ratio": snappedf(float(ldf.get("slip_ratio", 0.0)), 0.001),
 			"red_tire_carried": bool(snap.get("red_tire_carried", false)),
 			"blue_tire_carried": bool(snap.get("blue_tire_carried", false)),
 			"wall_contact": bool(snap.get("wall_contact", false)),
@@ -521,6 +565,7 @@ func get_diagnostics() -> Dictionary:
 		"hardware_noise_realized": _hardware_noise_realized.duplicate(true),
 		"sensed_vehicle_count": (_last_mission_out.get("sensed_vehicles", []) as Array).size() if (_last_mission_out.get("sensed_vehicles", []) is Array) else 0,
 		"camera_read": _summarize_camera_read(),
+		"batch_sweep": get_batch_sweep_state(),
 	}
 
 
@@ -2580,6 +2625,328 @@ func _mark_input_handled() -> void:
 
 
 # ==============================================================================
+# Wave 48: Non-Blocking Browser Batch Sweep Lab (20 Hz Isolated Kinematics)
+# ==============================================================================
+
+func start_batch_sweep(
+	seeds_raw: Variant = null,
+	noise_profile_id: String = "",
+	label: String = ""
+) -> Dictionary:
+	if _catalog == null or _world == null or _robot_cfg == null:
+		return {"ok": false, "error": "Simulator not initialized yet"}
+
+	var parsed_seeds: Array[int] = []
+	if seeds_raw is Array:
+		for sv in (seeds_raw as Array):
+			if _is_finite_num(sv):
+				var si := clampi(int(roundf(float(sv))), 0, 999999)
+				if not (si in parsed_seeds):
+					parsed_seeds.append(si)
+					if parsed_seeds.size() >= BATCH_SWEEP_MAX_SEEDS:
+						break
+	elif seeds_raw is String and not str(seeds_raw).strip_edges().is_empty():
+		for tok in str(seeds_raw).split(",", false):
+			var clean := tok.strip_edges()
+			if clean.is_valid_int():
+				var si := clampi(int(clean), 0, 999999)
+				if not (si in parsed_seeds):
+					parsed_seeds.append(si)
+					if parsed_seeds.size() >= BATCH_SWEEP_MAX_SEEDS:
+						break
+	if parsed_seeds.is_empty():
+		parsed_seeds = [100, 101, 102, 103, 104]
+
+	var prof := _hardware_noise_profile
+	if not noise_profile_id.strip_edges().is_empty():
+		prof = HardwareNoiseProfile.normalize_profile_id(noise_profile_id)
+
+	_batch_seeds = parsed_seeds
+	_batch_index = 0
+	_batch_noise_profile = prof
+	_batch_label = label.strip_edges() if not label.strip_edges().is_empty() else ("%d-Seed %s" % [parsed_seeds.size(), prof])
+	_batch_world_id = _world.world_id
+	_batch_divider_variant = _world.divider_variant
+	_batch_wall_thickness_in = _world.wall_thickness_in
+	_batch_obstacle_preset = _world.obstacle_preset
+	_batch_controller_mode = "classical" if _controller_mode == "manual_teleop" else _controller_mode
+	_batch_chassis_id = _robot_cfg.chassis_id
+	_batch_track_mm = _robot_cfg.track_mm
+	_batch_cfg_snapshot = _robot_cfg.clone()
+	_batch_results.clear()
+	_batch_contact_points.clear()
+	_batch_worker_mc = null
+	_batch_active = true
+	_prepare_next_batch_seed()
+	_hud_dirty = true
+	if hud != null:
+		hud.refresh_from_diagnostics(get_diagnostics())
+	_push_js_bridge_state()
+	return {"ok": true, "state": get_batch_sweep_state()}
+
+
+func cancel_batch_sweep() -> Dictionary:
+	_batch_active = false
+	_batch_worker_mc = null
+	_hud_dirty = true
+	if hud != null:
+		hud.refresh_from_diagnostics(get_diagnostics())
+	_push_js_bridge_state()
+	return {"ok": true, "state": get_batch_sweep_state()}
+
+
+func _prepare_next_batch_seed() -> void:
+	if _batch_index >= _batch_seeds.size():
+		_batch_active = false
+		_batch_worker_mc = null
+		return
+	var cur_seed := _batch_seeds[_batch_index]
+	var w := RulesetWorld.build(
+		_catalog,
+		_batch_world_id,
+		_batch_divider_variant,
+		_batch_wall_thickness_in,
+		cur_seed,
+		_batch_obstacle_preset
+	)
+	var lay := ArenaLayoutModel.from_world(w)
+	var hw_realized := HardwareNoiseProfile.sample_realization(_batch_noise_profile, cur_seed)
+	var mc := MissionController.new()
+	if _batch_controller_mode == "custom_rl_policy" and _mission != null and _mission.has_custom_policy():
+		mc._custom_policy_weights = _mission._custom_policy_weights.duplicate()
+		mc._custom_policy_arch = _mission._custom_policy_arch
+		mc._custom_policy_hidden_dim = _mission._custom_policy_hidden_dim
+		mc._custom_policy_meta = _mission._custom_policy_meta.duplicate(true)
+	mc.reset(w, _batch_cfg_snapshot, lay, {
+		"controller_mode": _batch_controller_mode,
+		"physical_exchange": _physical_exchange,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"sensor_noise": _batch_noise_profile != "nominal",
+		"hardware_noise": hw_realized,
+		"sensor_seed": cur_seed,
+		"catalog": _catalog,
+	})
+	_batch_worker_mc = mc
+	_batch_worker_t = 0.0
+	_batch_worker_ticks = 0
+	_batch_prev_wc_sum = 0
+	_batch_prev_vc_sum = 0
+
+
+func step_batch_sweep_budget(max_ticks: int = BATCH_SWEEP_TICKS_PER_FRAME) -> Dictionary:
+	if not _batch_active:
+		return get_batch_sweep_state()
+	var budget := maxi(1, max_ticks)
+	var finished_any := false
+	while _batch_active and budget > 0:
+		if _batch_worker_mc == null:
+			_prepare_next_batch_seed()
+			if not _batch_active or _batch_worker_mc == null:
+				break
+		_batch_worker_t += BATCH_SWEEP_DT_S
+		_batch_worker_ticks += 1
+		budget -= 1
+		var step_out := _batch_worker_mc.step({
+			"sim_time_s": _batch_worker_t,
+			"flag_up": _batch_worker_t >= 0.60,
+		}, BATCH_SWEEP_DT_S)
+		var sc_live: Dictionary = step_out.get("score_breakdown", {})
+		var wc_arr: Array = sc_live.get("wall_contacts", [0, 0, 0])
+		var vc_arr: Array = sc_live.get("vehicle_contacts", [0, 0, 0])
+		var wc_sum := int(wc_arr[0]) + int(wc_arr[1]) + int(wc_arr[2])
+		var vc_sum := int(vc_arr[0]) + int(vc_arr[1]) + int(vc_arr[2])
+		var pose_v: Vector3 = step_out.get("pose_in", Vector3.ZERO)
+		if wc_sum > _batch_prev_wc_sum and _batch_contact_points.size() < 400:
+			_batch_contact_points.append({"x_in": snappedf(pose_v.x, 0.1), "y_in": snappedf(pose_v.y, 0.1), "kind": "wall", "seed": _batch_seeds[_batch_index]})
+		if vc_sum > _batch_prev_vc_sum and _batch_contact_points.size() < 400:
+			_batch_contact_points.append({"x_in": snappedf(pose_v.x, 0.1), "y_in": snappedf(pose_v.y, 0.1), "kind": "vehicle", "seed": _batch_seeds[_batch_index]})
+		_batch_prev_wc_sum = wc_sum
+		_batch_prev_vc_sum = vc_sum
+
+		var ph := str(step_out.get("phase", ""))
+		if ph in ["DONE", "STOPPED"] or _batch_worker_ticks >= BATCH_SWEEP_MAX_TICKS_PER_SEED:
+			var final_sc := _batch_worker_mc.compute_score()
+			var fwc: Array = final_sc.get("wall_contacts", [0, 0, 0])
+			var fvc: Array = final_sc.get("vehicle_contacts", [0, 0, 0])
+			var wc_laps := (1 if int(fwc[0]) > 0 else 0) + (1 if int(fwc[1]) > 0 else 0) + (1 if int(fwc[2]) > 0 else 0)
+			var vc_laps := (1 if int(fvc[0]) > 0 else 0) + (1 if int(fvc[1]) > 0 else 0) + (1 if int(fvc[2]) > 0 else 0)
+			_batch_results.append({
+				"seed": _batch_seeds[_batch_index],
+				"phase": ph if not ph.is_empty() else "TIMEOUT",
+				"stop_reason": str(step_out.get("stop_reason", "")),
+				"laps": int(step_out.get("laps", 0)),
+				"total_pts": int(final_sc.get("total_pts", 0)),
+				"sim_time_s": snappedf(_batch_worker_t, 0.1),
+				"wc_laps": wc_laps,
+				"vc_laps": vc_laps,
+				"line_violations": int(final_sc.get("line_violations", 0)),
+				"exchange_result": str(_batch_worker_mc._exchange_result),
+				"parked": bool(_batch_worker_mc._parked),
+			})
+			_batch_index += 1
+			_batch_worker_mc = null
+			finished_any = true
+			_prepare_next_batch_seed()
+
+	if finished_any:
+		_hud_dirty = true
+		if hud != null:
+			hud.refresh_from_diagnostics(get_diagnostics())
+		_push_js_bridge_state()
+	return get_batch_sweep_state()
+
+
+func get_batch_sweep_contacts() -> Array[Dictionary]:
+	return _batch_contact_points.duplicate(true)
+
+
+func get_batch_sweep_state() -> Dictionary:
+	var total := _batch_seeds.size()
+	var completed := _batch_results.size()
+	var done_cnt := 0
+	var wc0_cnt := 0
+	var perf_cnt := 0
+	var lv_sum := 0
+	var pts_arr: Array[int] = []
+	var pts_sum := 0.0
+	var time_sum := 0.0
+	var min_pts := 390
+	var max_pts := 0
+	for r in _batch_results:
+		var p := int(r.get("total_pts", 0))
+		pts_arr.append(p)
+		pts_sum += float(p)
+		min_pts = mini(min_pts, p)
+		max_pts = maxi(max_pts, p)
+		if str(r.get("phase", "")) == "DONE":
+			done_cnt += 1
+			time_sum += float(r.get("sim_time_s", 0.0))
+		if int(r.get("wc_laps", 0)) == 0:
+			wc0_cnt += 1
+		if p >= 390:
+			perf_cnt += 1
+		lv_sum += int(r.get("line_violations", 0))
+	pts_arr.sort()
+	var med_pts := 0.0
+	if not pts_arr.is_empty():
+		var mid := pts_arr.size() / 2
+		med_pts = float(pts_arr[mid]) if (pts_arr.size() % 2 == 1) else (0.5 * float(pts_arr[mid - 1] + pts_arr[mid]))
+	var mean_pts := snappedf(pts_sum / float(completed), 0.1) if completed > 0 else 0.0
+	var avg_t := snappedf(time_sum / float(done_cnt), 0.1) if done_cnt > 0 else 0.0
+	return {
+		"active": _batch_active,
+		"label": _batch_label,
+		"completed": completed,
+		"total": total,
+		"progress_frac": (float(completed) / float(total)) if total > 0 else 0.0,
+		"world_id": _batch_world_id,
+		"obstacle_preset": _batch_obstacle_preset,
+		"controller_mode": _batch_controller_mode,
+		"chassis_id": _batch_chassis_id,
+		"track_mm": snappedf(_batch_track_mm, 0.1),
+		"noise_profile": _batch_noise_profile,
+		"summary": {
+			"done": done_cnt,
+			"wc0": wc0_cnt,
+			"perfect_390": perf_cnt,
+			"mean_pts": mean_pts,
+			"median_pts": snappedf(med_pts, 0.1),
+			"min_pts": min_pts if completed > 0 else 0,
+			"max_pts": max_pts if completed > 0 else 0,
+			"avg_time_s": avg_t,
+			"line_violations": lv_sum,
+		},
+		"results": _batch_results.duplicate(true),
+		"contact_count": _batch_contact_points.size(),
+		"provenance": "Browser 20 Hz fast-kinematics synthetic sweep — not physically measured hardware; use arena_sim/tools/benchmark_suite.py for 120 Hz 3D Jolt.",
+	}
+
+
+func export_batch_sweep_csv() -> String:
+	var st := get_batch_sweep_state()
+	var lines: Array[String] = [
+		"seed,world_id,obstacle_preset,controller_mode,chassis_id,track_mm,noise_profile,phase,laps,total_pts,sim_time_s,wc_laps,vc_laps,line_violations,exchange_result,parked,provenance"
+	]
+	for r in (st.get("results", []) as Array):
+		var rd: Dictionary = r as Dictionary
+		lines.append(
+			"%d,%s,%s,%s,%s,%.1f,%s,%s,%d,%d,%.1f,%d,%d,%d,%s,%s,browser_20hz_fast_kinematics_synthetic_not_hardware" % [
+				int(rd.get("seed", 0)),
+				str(st.get("world_id", "")),
+				str(st.get("obstacle_preset", "")),
+				str(st.get("controller_mode", "")),
+				str(st.get("chassis_id", "")),
+				float(st.get("track_mm", 0.0)),
+				str(st.get("noise_profile", "nominal")),
+				str(rd.get("phase", "")),
+				int(rd.get("laps", 0)),
+				int(rd.get("total_pts", 0)),
+				float(rd.get("sim_time_s", 0.0)),
+				int(rd.get("wc_laps", 0)),
+				int(rd.get("vc_laps", 0)),
+				int(rd.get("line_violations", 0)),
+				str(rd.get("exchange_result", "")),
+				"true" if bool(rd.get("parked", false)) else "false",
+			]
+		)
+	return "\n".join(lines) + "\n"
+
+
+func export_batch_sweep_markdown() -> String:
+	var st := get_batch_sweep_state()
+	var sm: Dictionary = st.get("summary", {})
+	var n := int(st.get("completed", 0))
+	var lines: Array[String] = [
+		"### Browser 20 Hz Fast-Kinematics Multi-Seed Sweep (Synthetic — Not Physical Hardware)",
+		"",
+		"- **Config:** `%s` · `%s` · `%s` · `%s` (`%.1f mm`) · noise=`%s`" % [
+			str(st.get("world_id", "")),
+			str(st.get("obstacle_preset", "")),
+			str(st.get("controller_mode", "")),
+			str(st.get("chassis_id", "")),
+			float(st.get("track_mm", 0.0)),
+			str(st.get("noise_profile", "nominal")),
+		],
+		"- **Summary (%d/%d seeds):** DONE `%d/%d` · `wc=0`: `%d/%d` · `390/390`: `%d/%d` · Mean **`%.1f/390`** · Median `%.1f` · Avg `%.1fs` · LV `%d`" % [
+			n,
+			int(st.get("total", 0)),
+			int(sm.get("done", 0)),
+			n,
+			int(sm.get("wc0", 0)),
+			n,
+			int(sm.get("perfect_390", 0)),
+			n,
+			float(sm.get("mean_pts", 0.0)),
+			float(sm.get("median_pts", 0.0)),
+			float(sm.get("avg_time_s", 0.0)),
+			int(sm.get("line_violations", 0)),
+		],
+		"",
+		"| Seed | Phase | Laps | Score | Time | W-Laps | V-Laps | Exch | Parked |",
+		"| ---: | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |",
+	]
+	for r in (st.get("results", []) as Array):
+		var rd: Dictionary = r as Dictionary
+		lines.append(
+			"| %d | %s | %d | %d/390 | %.1fs | %d | %d | %s | %s |" % [
+				int(rd.get("seed", 0)),
+				str(rd.get("phase", "")),
+				int(rd.get("laps", 0)),
+				int(rd.get("total_pts", 0)),
+				float(rd.get("sim_time_s", 0.0)),
+				int(rd.get("wc_laps", 0)),
+				int(rd.get("vc_laps", 0)),
+				str(rd.get("exchange_result", "")),
+				"yes" if bool(rd.get("parked", false)) else "no",
+			]
+		)
+	lines.append("")
+	lines.append("> _Note: Fast browser 20 Hz kinematics surrogate (not physically measured hardware); run `arena_sim/tools/benchmark_suite.py` for full 120 Hz 3D Jolt benchmarks._")
+	return "\n".join(lines) + "\n"
+
+
+# ==============================================================================
 # Web JS Bridge (window.__ARENA_SIM__)
 # ==============================================================================
 
@@ -2644,6 +3011,8 @@ func _build_js_bridge_state() -> Dictionary:
 		"replaySummary": d.get("replay_summary", {}),
 		"hardwareNoiseProfile": str(d.get("hardware_noise_profile", "nominal")),
 		"hardwareNoiseRealized": d.get("hardware_noise_realized", {}),
+		"robotState": d.get("robot_state", {}),
+		"batchSweep": d.get("batch_sweep", {}),
 		"softContactSlotReady": bool(d.get("soft_contact_slot_ready", false)),
 		"softContactState": _soft_contact_state_to_js(d.get("soft_contact_state", {})),
 	}
@@ -2839,6 +3208,20 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_pico2_config_py()
 		"exportFirmwareParamsJson":
 			result = export_firmware_params_json()
+		"startBatchSweep":
+			result = start_batch_sweep(
+				args[0] if args.size() > 0 else null,
+				_arg_str(args, 1, ""),
+				_arg_str(args, 2, "")
+			)
+		"cancelBatchSweep":
+			result = cancel_batch_sweep()
+		"getBatchSweepState":
+			result = get_batch_sweep_state()
+		"exportBatchSweepCsv":
+			result = export_batch_sweep_csv()
+		"exportBatchSweepMarkdown":
+			result = export_batch_sweep_markdown()
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}
 

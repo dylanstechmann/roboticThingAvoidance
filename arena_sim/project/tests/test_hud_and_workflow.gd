@@ -827,6 +827,42 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	var fw_json_s: String = str(main.invoke_bridge_method("exportFirmwareParamsJson", []))
 	t.assert_contains(fw_json_s, "\"arena-sim/firmware-params/1\"", "Wave 45: firmware params export uses arena-sim/firmware-params/1 schema")
 
+	# Wave 48: Pit-Wall 4-channel Telemetry Sparklines & Non-Blocking Browser Batch Sweep Lab
+	var chart: TelemetryChartPanel = hud.get_telemetry_chart()
+	t.assert_not_null(chart, "Wave 48: HudController mounts TelemetryChartPanel in World & Run")
+	if chart != null:
+		chart.clear_samples()
+		for si in range(160):
+			chart.push_sample(float(si) * 0.1, 10.0 + sin(float(si) * 0.2) * 4.0, 11.8 - float(si) * 0.005, 0.12, 0.25)
+		t.assert_eq(chart.get_sample_count(), TelemetryChartPanel.MAX_SAMPLES, "Wave 48: TelemetryChartPanel caps rolling window at 150 samples (15 s @ 10 Hz)")
+		var latest_c: Dictionary = chart.get_latest_values()
+		t.assert_gt(float(latest_c.get("bus_v", 0.0)), 10.0, "Wave 48: TelemetryChartPanel tracks finite bus voltage")
+		chart.push_sample(0.1, 0.0, 12.0, 0.0, 0.0)
+		t.assert_eq(chart.get_sample_count(), 1, "Wave 48: TelemetryChartPanel auto-clears on match time rewind")
+	var rs_w48: Dictionary = main.get_diagnostics().get("robot_state", {})
+	t.assert_true(rs_w48.has("bus_v") and rs_w48.has("current_a") and rs_w48.has("slip_ratio"), "Wave 48: robot_state exposes bus_v, current_a, and slip_ratio")
+	t.assert_gt(float(rs_w48.get("bus_v", 0.0)), 8.0, "Wave 48: robot_state bus_v starts near nominal battery voltage")
+
+	var bs_start: Dictionary = main.invoke_bridge_method("startBatchSweep", [[100, 101], "nominal", "Test 2-Seed"])
+	t.assert_true(bool(bs_start.get("ok", false)), "Wave 48: startBatchSweep starts cleanly via bridge")
+	t.assert_true(bool((bs_start.get("state", {}) as Dictionary).get("active", false)), "Wave 48: batch sweep is active after start")
+	for _bk in range(60):
+		var bst: Dictionary = main.step_batch_sweep_budget(200)
+		if not bool(bst.get("active", false)):
+			break
+	var bs_done: Dictionary = main.invoke_bridge_method("getBatchSweepState", [])
+	t.assert_false(bool(bs_done.get("active", true)), "Wave 48: 2-seed batch sweep completes within frame budget")
+	t.assert_eq(int(bs_done.get("completed", 0)), 2, "Wave 48: batch sweep completed both requested seeds (100, 101)")
+	t.assert_eq(int((bs_done.get("summary", {}) as Dictionary).get("done", 0)), 2, "Wave 48: both batch sweep seeds reached DONE")
+	t.assert_gt(float((bs_done.get("summary", {}) as Dictionary).get("mean_pts", 0.0)), 250.0, "Wave 48: batch sweep computes valid mean GM2 score")
+	var bs_csv: String = str(main.invoke_bridge_method("exportBatchSweepCsv", []))
+	t.assert_contains(bs_csv, "browser_20hz_fast_kinematics_synthetic_not_hardware", "Wave 48: batch sweep CSV includes honest 20 Hz synthetic provenance")
+	var bs_md: String = str(main.invoke_bridge_method("exportBatchSweepMarkdown", []))
+	t.assert_contains(bs_md, "Browser 20 Hz Fast-Kinematics Multi-Seed Sweep", "Wave 48: batch sweep Markdown includes honest header")
+	main.invoke_bridge_method("startBatchSweep", [[100, 101, 102], "harsh_floor", "Cancel Test"])
+	var bs_can: Dictionary = main.invoke_bridge_method("cancelBatchSweep", [])
+	t.assert_true(bool(bs_can.get("ok", false)) and not bool((bs_can.get("state", {}) as Dictionary).get("active", true)), "Wave 48: cancelBatchSweep stops active sweep cleanly")
+
 	main.reset_build_layout()
 	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})

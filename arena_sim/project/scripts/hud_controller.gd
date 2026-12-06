@@ -231,7 +231,12 @@ var _tier_buttons: Dictionary = {}
 var _quality_buttons: Dictionary = {}
 var _lbl_score_breakdown: RichTextLabel = null
 var _lbl_ekf_errors: RichTextLabel = null
+var _telemetry_chart: TelemetryChartPanel = null
 var _lbl_run_history: RichTextLabel = null
+var _batch_status_lbl: Label = null
+var _batch_progress: ProgressBar = null
+var _batch_summary_lbl: RichTextLabel = null
+var _batch_cancel_btn: Button = null
 
 # Swap Parts Configurator controls
 var _chassis_opt: OptionButton = null
@@ -1349,6 +1354,25 @@ func _build_world_tab(parent: Control) -> void:
 	_lbl_ekf_errors = _make_rich_label("EkfErrorsLabel", 72.0)
 	score_card.add_child(_lbl_ekf_errors)
 
+	# Wave 48: Pit-Wall 4-Channel Telemetry Sparklines (10 Hz rolling 15 s)
+	var chart_card := _make_section_card(page, "Pit-Wall Telemetry Sparklines (10 Hz)")
+	_telemetry_chart = TelemetryChartPanel.new()
+	chart_card.add_child(_telemetry_chart)
+	var chart_row := HBoxContainer.new()
+	chart_row.add_theme_constant_override("separation", 6)
+	chart_card.add_child(chart_row)
+	var chart_hint := _make_label("15 s rolling: Speed, Bus V (10.5V ref), Slip, EKF Err", COL_MUTED, 11)
+	chart_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	chart_hint.custom_minimum_size = Vector2(40.0, 0.0)
+	chart_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chart_row.add_child(chart_hint)
+	var clr_chart_btn := _make_chip_button("Clear", "ClearSparklinesBtn", COL_BORDER, false)
+	clr_chart_btn.pressed.connect(func() -> void:
+		if _telemetry_chart != null:
+			_telemetry_chart.clear_samples()
+	)
+	chart_row.add_child(clr_chart_btn)
+
 	var hist_card := _make_section_card(page, "Session Run Ledger (A/B Compare)")
 	_lbl_run_history = _make_rich_label("RunHistoryLabel", 84.0)
 	hist_card.add_child(_lbl_run_history)
@@ -1367,6 +1391,76 @@ func _build_world_tab(parent: Control) -> void:
 	var clr_hist_btn := _make_chip_button("Clear Ledger", "ClearLedgerBtn", COL_BORDER, false)
 	clr_hist_btn.pressed.connect(func() -> void: _call_main("clear_run_history", []))
 	hist_row.add_child(clr_hist_btn)
+
+	# Wave 48: Non-Blocking Browser Batch Sweep Lab (20 Hz Fast-Kinematics Surrogate)
+	var batch_card := _make_section_card(page, "Browser Batch Sweep Lab (20 Hz)")
+	var batch_presets := HFlowContainer.new()
+	batch_presets.add_theme_constant_override("h_separation", 6)
+	batch_presets.add_theme_constant_override("v_separation", 4)
+	batch_card.add_child(batch_presets)
+	var b5_btn := _make_chip_button("5-Seed Quick", "BatchSweep5Btn", COL_CYAN, false)
+	b5_btn.tooltip_text = "Run non-blocking 5-seed (100-104) fast-kinematics sweep on current robot & controller"
+	b5_btn.pressed.connect(func() -> void:
+		_call_main("start_batch_sweep", [[100, 101, 102, 103, 104], "", "5-Seed Quick"])
+		show_toast("Started 5-seed browser fast-kinematics sweep (100-104).", false)
+	)
+	batch_presets.add_child(b5_btn)
+	var b20_btn := _make_chip_button("20-Seed Eval", "BatchSweep20Btn", COL_EMERALD, false)
+	b20_btn.tooltip_text = "Run full 20-seed held-out eval (100-119) fast-kinematics sweep without blocking 3D view"
+	b20_btn.pressed.connect(func() -> void:
+		var seeds20: Array[int] = []
+		for si in range(100, 120):
+			seeds20.append(si)
+		_call_main("start_batch_sweep", [seeds20, "", "20-Seed Eval"])
+		show_toast("Started 20-seed browser eval sweep (100-119).", false)
+	)
+	batch_presets.add_child(b20_btn)
+	var bnoise_btn := _make_chip_button("Harsh Noise (5)", "BatchSweepHarshBtn", COL_AMBER, false)
+	bnoise_btn.tooltip_text = "Run 5-seed (100-104) sweep under harsh_floor hardware uncertainty profile"
+	bnoise_btn.pressed.connect(func() -> void:
+		_call_main("start_batch_sweep", [[100, 101, 102, 103, 104], "harsh_floor", "Harsh Noise (5)"])
+		show_toast("Started 5-seed harsh_floor stress sweep (100-104).", false)
+	)
+	batch_presets.add_child(bnoise_btn)
+	_batch_cancel_btn = _make_chip_button("Cancel", "BatchSweepCancelBtn", COL_RED, false)
+	_batch_cancel_btn.visible = false
+	_batch_cancel_btn.pressed.connect(func() -> void:
+		_call_main("cancel_batch_sweep", [])
+		show_toast("Cancelled browser batch sweep.", false)
+	)
+	batch_presets.add_child(_batch_cancel_btn)
+
+	_batch_progress = ProgressBar.new()
+	_batch_progress.name = "BatchSweepProgress"
+	_batch_progress.min_value = 0.0
+	_batch_progress.max_value = 100.0
+	_batch_progress.value = 0.0
+	_batch_progress.show_percentage = false
+	_batch_progress.custom_minimum_size = Vector2(0.0, 8.0)
+	_batch_progress.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	batch_card.add_child(_batch_progress)
+
+	_batch_status_lbl = _make_label("Idle — pick a preset to sweep current robot & controller across eval seeds.", COL_MUTED, 11)
+	_batch_status_lbl.name = "BatchSweepStatusLabel"
+	_batch_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_batch_status_lbl.custom_minimum_size = Vector2(40.0, 0.0)
+	_batch_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	batch_card.add_child(_batch_status_lbl)
+
+	_batch_summary_lbl = _make_rich_label("BatchSweepSummaryLabel", 68.0)
+	_batch_summary_lbl.text = "No sweep results yet. Fast 20 Hz browser surrogate (use benchmark_suite.py for 120 Hz 3D Jolt)."
+	batch_card.add_child(_batch_summary_lbl)
+
+	var batch_exp_row := HFlowContainer.new()
+	batch_exp_row.add_theme_constant_override("h_separation", 6)
+	batch_exp_row.add_theme_constant_override("v_separation", 4)
+	batch_card.add_child(batch_exp_row)
+	var b_csv_btn := _make_chip_button("Export Sweep CSV", "ExportBatchCsvBtn", COL_CYAN, false)
+	b_csv_btn.pressed.connect(_on_export_batch_csv_pressed)
+	batch_exp_row.add_child(b_csv_btn)
+	var b_md_btn := _make_chip_button("Copy Sweep MD", "CopyBatchMdBtn", COL_EMERALD, false)
+	b_md_btn.pressed.connect(_on_copy_batch_md_pressed)
+	batch_exp_row.add_child(b_md_btn)
 
 
 func _build_parts_tab(parent: Control) -> void:
@@ -2999,6 +3093,80 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 				)
 			_lbl_run_history.text = "\n".join(rows)
 
+	if _telemetry_chart != null:
+		var rstate: Dictionary = diag.get("robot_state", {})
+		var ekf_e: Dictionary = diag.get("ekf_errors", {})
+		var sim_t_v := float(diag.get("sim_time_s", 0.0))
+		if bool(diag.get("replay_active", false)):
+			var rf_d: Dictionary = diag.get("replay_frame", {})
+			if not rf_d.is_empty():
+				sim_t_v = float(rf_d.get("t_s", sim_t_v))
+		_telemetry_chart.push_sample(
+			sim_t_v,
+			float(rstate.get("v_in_s", 0.0)),
+			float(rstate.get("bus_v", 12.0)),
+			float(rstate.get("slip_ratio", 0.0)),
+			float(ekf_e.get("pos_err_in", 0.0))
+		)
+
+	if _batch_status_lbl != null and _batch_progress != null and _batch_summary_lbl != null:
+		var bs_raw: Variant = diag.get("batch_sweep", {})
+		var bs: Dictionary = (bs_raw as Dictionary) if (bs_raw is Dictionary) else {}
+		var b_active := bool(bs.get("active", false))
+		var b_comp := int(bs.get("completed", 0))
+		var b_tot := int(bs.get("total", 0))
+		_batch_progress.value = float(bs.get("progress_frac", 0.0)) * 100.0
+		if _batch_cancel_btn != null:
+			_batch_cancel_btn.visible = b_active
+		if b_active:
+			_batch_status_lbl.text = "Running %s: %d/%d seeds (%s · %s)..." % [
+				str(bs.get("label", "Sweep")),
+				b_comp,
+				b_tot,
+				str(bs.get("controller_mode", "")),
+				str(bs.get("noise_profile", "nominal")),
+			]
+			_batch_status_lbl.add_theme_color_override("font_color", COL_CYAN)
+		elif b_comp > 0:
+			var sm: Dictionary = bs.get("summary", {})
+			_batch_status_lbl.text = "Done %s (%d/%d): Mean %.1f/390 · Med %.1f · wc=0 %d/%d · 390 %d/%d" % [
+				str(bs.get("label", "Sweep")),
+				b_comp,
+				b_tot,
+				float(sm.get("mean_pts", 0.0)),
+				float(sm.get("median_pts", 0.0)),
+				int(sm.get("wc0", 0)),
+				b_comp,
+				int(sm.get("perfect_390", 0)),
+				b_comp,
+			]
+			_batch_status_lbl.add_theme_color_override("font_color", COL_EMERALD)
+		else:
+			_batch_status_lbl.text = "Idle — pick a preset to sweep current robot & controller across eval seeds."
+			_batch_status_lbl.add_theme_color_override("font_color", COL_MUTED)
+
+		var b_res: Array = bs.get("results", [])
+		if b_res.is_empty():
+			_batch_summary_lbl.text = "No sweep results yet. Fast 20 Hz browser surrogate (use benchmark_suite.py for 120 Hz 3D Jolt)."
+		else:
+			var chips: Array[String] = []
+			for item in b_res:
+				if item is Dictionary:
+					var rd := item as Dictionary
+					chips.append("#%d:%d" % [int(rd.get("seed", 0)), int(rd.get("total_pts", 0))])
+			var sm2: Dictionary = bs.get("summary", {})
+			_batch_summary_lbl.text = (
+				"DONE %d/%d | Avg %.1fs | Min %d / Max %d | Contacts %d (20 Hz synthetic)\n%s" % [
+					int(sm2.get("done", 0)),
+					b_comp,
+					float(sm2.get("avg_time_s", 0.0)),
+					int(sm2.get("min_pts", 0)),
+					int(sm2.get("max_pts", 0)),
+					int(bs.get("contact_count", 0)),
+					"  ".join(chips),
+				]
+			)
+
 
 func _refresh_parts_tab(diag: Dictionary) -> void:
 	var rc: Dictionary = diag.get("robot_config", {})
@@ -3733,6 +3901,10 @@ func _on_export_ledger_csv_pressed() -> void:
 		show_toast("Exported empty Run Ledger CSV header (complete a match to log rows).", false)
 
 
+func get_telemetry_chart() -> TelemetryChartPanel:
+	return _telemetry_chart
+
+
 func _on_copy_ledger_md_pressed() -> void:
 	if _main == null or not _main.has_method("export_run_ledger_markdown"):
 		return
@@ -3742,6 +3914,26 @@ func _on_copy_ledger_md_pressed() -> void:
 	else:
 		DisplayServer.clipboard_set(md_str)
 	show_toast("Copied Session Run Ledger Markdown table.", false)
+
+
+func _on_export_batch_csv_pressed() -> void:
+	if _main == null or not _main.has_method("export_batch_sweep_csv"):
+		return
+	var csv_str := str(_main.call("export_batch_sweep_csv"))
+	_trigger_download_or_clipboard("arena-sim-batch-sweep.csv", csv_str)
+	var rows := maxi(0, csv_str.strip_edges().split("\n", false).size() - 1)
+	show_toast("Exported Browser Batch Sweep CSV (%d seed%s)." % [rows, "" if rows == 1 else "s"], false)
+
+
+func _on_copy_batch_md_pressed() -> void:
+	if _main == null or not _main.has_method("export_batch_sweep_markdown"):
+		return
+	var md_str := str(_main.call("export_batch_sweep_markdown"))
+	if OS.has_feature("web"):
+		JavaScriptBridge.eval("try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(%s); } catch (_) {}" % JSON.stringify(md_str), true)
+	else:
+		DisplayServer.clipboard_set(md_str)
+	show_toast("Copied Browser Batch Sweep Markdown summary.", false)
 
 
 func _on_export_soft_contact_json_pressed() -> void:
