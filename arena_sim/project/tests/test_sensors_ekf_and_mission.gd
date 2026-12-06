@@ -2059,3 +2059,41 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 			y_snd_mid = p.y
 			break
 	t.assert_lt(y_snd_mid, y_cls_mid - 0.15, "Wave 62: sensed S-curve lead=0.14 shifts dive slightly earlier (snd=%.2f < cls=%.2f)" % [y_snd_mid, y_cls_mid])
+
+	# 18. Wave 67: Compact-round hairpin divider-tip clearance (min_ry_base = 5.38 in closes adv-yaw RL 10/10 wc=0)
+	var w_yaw101 := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-yaw", "cad_1x1", 1.0, 101, "single_plush")
+	var l_yaw101 := ArenaLayoutModel.from_world(w_yaw101)
+	var mc_yaw_rl := MissionController.new()
+	mc_yaw_rl.reset(w_yaw101, cfg_r85, l_yaw101, {"controller_mode": "rl_compact_8_5_policy", "contact_aware_lanes": true, "pit_align_entry": true, "catalog": catalog})
+	var yaw_lap: MissionController.RoutePath = mc_yaw_rl._routes.get("LAP", null)
+	t.assert_not_null(yaw_lap, "Wave 67: adv-yaw LAP route built for compact 8.5 in")
+	if yaw_lap != null:
+		var tip_pts_checked := 0
+		var min_tip_dy := INF
+		for i_pt in range(1, yaw_lap.pts.size()):
+			var pt := yaw_lap.pts[i_pt]
+			var prev_pt := yaw_lap.pts[i_pt - 1]
+			var is_west_arc_tip := absf(pt.x - 44.0) < 0.05 and prev_pt.x < 43.95
+			var is_east_arc_tip := absf(pt.x - 80.0) < 0.05 and prev_pt.x > 80.05
+			if is_west_arc_tip or is_east_arc_tip:
+				tip_pts_checked += 1
+				min_tip_dy = minf(min_tip_dy, absf(pt.y - 24.0))
+		t.assert_gt(tip_pts_checked, 0, "Wave 67: adv-yaw LAP route contains hairpin divider-tip arc endpoints at x=44/80")
+		t.assert_gt(min_tip_dy, 5.35, "Wave 67: compact-round LAP hairpin tips keep > 5.35 in vertical clearance at x=44/80 (got %.2f)" % min_tip_dy)
+	var mc_cw_tip := MissionController.new()
+	mc_cw_tip.reset(w_cw104, cfg_r85, l_cw104, {"controller_mode": "rl_compact_8_5_policy", "contact_aware_lanes": true, "pit_align_entry": true, "catalog": catalog})
+	var cw_lap: MissionController.RoutePath = mc_cw_tip._routes.get("LAP", null)
+	t.assert_not_null(cw_lap, "Wave 67: CW LAP route built for compact 8.5 in")
+	if cw_lap != null:
+		var cw_tip_checked := 0
+		var min_cw_tip_dy := INF
+		for i_pt in range(1, cw_lap.pts.size()):
+			var pt := cw_lap.pts[i_pt]
+			var prev_pt := cw_lap.pts[i_pt - 1]
+			var is_west_arc_tip := absf(pt.x - 44.0) < 0.05 and prev_pt.x < 43.95
+			var is_east_arc_tip := absf(pt.x - 80.0) < 0.05 and prev_pt.x > 80.05
+			if is_west_arc_tip or is_east_arc_tip:
+				cw_tip_checked += 1
+				min_cw_tip_dy = minf(min_cw_tip_dy, absf(pt.y - 24.0))
+		t.assert_gt(cw_tip_checked, 0, "Wave 67: CW LAP route contains hairpin divider-tip arc endpoints at x=44/80")
+		t.assert_gt(min_cw_tip_dy, 5.35, "Wave 67: compact-round CW LAP hairpin tips keep > 5.35 in vertical clearance at x=44/80 (got %.2f)" % min_cw_tip_dy)

@@ -1459,7 +1459,7 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_east_eff)
 		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_east_eff)
 		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_west)
-		var min_ry_base_cw := 5.15 if is_compact_round_cw else 5.75
+		var min_ry_base_cw := 5.38 if is_compact_round_cw else 5.75
 		var min_ry_west := 6.75 if r_west < 6.5 else min_ry_base_cw
 		var min_ry_east := 6.75 if r_east_eff < 6.5 else min_ry_base_cw
 		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), PI, 0.5 * PI, r_west, maxf(min_ry_west, high_y0 - 24.0)))
@@ -1496,7 +1496,7 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_east_eff)
 		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_east_eff)
 		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_west)
-		var min_ry_base_ccw := 5.15 if is_compact_round_ccw else 5.75
+		var min_ry_base_ccw := 5.38 if is_compact_round_ccw else 5.75
 		var min_ry_west := 6.75 if r_west < 6.5 else min_ry_base_ccw
 		var min_ry_east := 6.75 if r_east_eff < 6.5 else min_ry_base_ccw
 		loop_pts.append_array(_quarter_ellipse_pts(Vector2(44.0, 24.0), PI, 1.5 * PI, r_west, maxf(min_ry_west, 24.0 - low_y0)))
