@@ -32,6 +32,9 @@ DEFAULT_CATALOG_PATH = ARENA_SIM_ROOT / "project" / "data" / "arena-catalog.json
 
 ROBOT_CONFIG_SCHEMA = "robot-config/1"
 RL_POLICY_SCHEMA = "rl-policy/1"
+RL_POLICY_V2_SCHEMA = "rl-policy/2"
+MLP_HIDDEN_MIN = 2
+MLP_HIDDEN_MAX = 64
 
 IN_TO_M = 0.0254
 M_TO_IN = 1.0 / 0.0254
@@ -117,6 +120,20 @@ CHASSIS_PRESETS: dict[str, dict[str, Any]] = {
         "chassis_length_in": 10.0,
         "deck_height_mm": 28.6,
         "chassis_mass_kg": 0.29,
+    },
+    "round_8_5in": {
+        "chassis_shape": "round",
+        "chassis_width_in": 8.5,
+        "chassis_length_in": 8.5,
+        "deck_height_mm": 28.6,
+        "chassis_mass_kg": 0.25,
+    },
+    "square_8_5in": {
+        "chassis_shape": "square",
+        "chassis_width_in": 8.5,
+        "chassis_length_in": 8.5,
+        "deck_height_mm": 28.6,
+        "chassis_mass_kg": 0.27,
     },
     "custom": {},
 }
@@ -1440,6 +1457,28 @@ def eval_linear_policy(weights: list[float], obs: list[float]) -> tuple[float, f
     return math.tanh(z_v), math.tanh(z_w)
 
 
+def eval_mlp_policy(weights: list[float], obs: list[float], hidden_dim: int) -> tuple[float, float]:
+    w1_len = hidden_dim * OBS_LEN
+    b1_off = w1_len
+    w2_off = b1_off + hidden_dim
+    b2_off = w2_off + 2 * hidden_dim
+    z_v = weights[b2_off]
+    z_w = weights[b2_off + 1]
+    for h in range(hidden_dim):
+        acc = weights[b1_off + h]
+        row = h * OBS_LEN
+        for i in range(OBS_LEN):
+            acc += weights[row + i] * obs[i]
+        act_h = math.tanh(acc)
+        z_v += weights[w2_off + h] * act_h
+        z_w += weights[w2_off + hidden_dim + h] * act_h
+    return math.tanh(z_v), math.tanh(z_w)
+
+
+def mlp_weight_count(hidden_dim: int) -> int:
+    return hidden_dim * (OBS_LEN + 3) + 2
+
+
 def _robot_poly(
     x: float,
     y: float,
@@ -1572,6 +1611,8 @@ def run_episode(
     max_steps: int = MAX_EPISODE_STEPS,
     noise_seed_offset: int = 0,
     rigid_walls: bool = True,
+    arch: str = "linear",
+    hidden_dim: int = 0,
 ) -> dict[str, float]:
     """Run one domain-randomized episode returning reward, score, progress, and stats."""
     rng = random.Random((noise_seed_offset * 1315423911 + int(world_inst.mu_scale * 1e6) + world_inst.assigned_box) & 0xFFFFFFFF)
@@ -1689,6 +1730,8 @@ def run_episode(
 
         if phase == "EXCHANGE":
             v_cmd, w_cmd = 0.0, 0.0
+        elif arch == "mlp" and hidden_dim >= MLP_HIDDEN_MIN:
+            v_cmd, w_cmd = eval_mlp_policy(weights, obs, hidden_dim)
         else:
             v_cmd, w_cmd = eval_linear_policy(weights, obs)
 
@@ -1949,13 +1992,23 @@ def _eval_candidate_worker(weights: list[float]) -> float:
     master_seed = _WORKER_EVAL_CTX["master_seed"]
     rigid_walls = _WORKER_EVAL_CTX["rigid_walls"]
     nuisance_weight_idxs = _WORKER_EVAL_CTX["nuisance_weight_idxs"]
+    arch = _WORKER_EVAL_CTX.get("arch", "linear")
+    hidden_dim = int(_WORKER_EVAL_CTX.get("hidden_dim", 0))
     ep_sum = sum(
         run_episode(
-            weights, wi, robot_cfg, max_steps=max_steps, noise_seed_offset=master_seed + idx, rigid_walls=rigid_walls
+            weights,
+            wi,
+            robot_cfg,
+            max_steps=max_steps,
+            noise_seed_offset=master_seed + idx,
+            rigid_walls=rigid_walls,
+            arch=arch,
+            hidden_dim=hidden_dim,
         )["reward"]
         for idx, wi in enumerate(train_worlds)
     )
-    reg = 0.25 * len(train_worlds) * sum(weights[j] * weights[j] for j in nuisance_weight_idxs)
+    reg_coeff = 0.015 if arch == "mlp" else 0.25
+    reg = reg_coeff * len(train_worlds) * sum(weights[j] * weights[j] for j in nuisance_weight_idxs)
     return ep_sum - reg
 
 
@@ -1974,6 +2027,8 @@ def train_cem(
     extra_world_ids: tuple[str, ...] = (),
     ego_symmetric: bool = False,
     workers: int = 1,
+    arch: str = "linear",
+    hidden_dim: int = 16,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, float]]:
     """Run deterministic domain-randomized CEM over train_seeds, then evaluate on EVAL_SEEDS."""
     gates = evaluate_robot_gates(robot_cfg)
@@ -1989,31 +2044,61 @@ def train_cem(
         for s in EVAL_SEEDS
     ]
 
-    # Zero-mean unbiased prior respecting differential-drive left/right symmetry:
-    # forward throttle explores even ego-frame features (v, lx, [remaining], nearest_obs, cooldown, bias);
-    # yaw rate explores odd ego-frame tracking features (w, ly, heading_err).
-    v_primary_idxs = {4, 6, 15, 17, OBS_LEN}
-    w_primary_idxs = {5, 7, 8}
-    primary_weight_idxs = set(v_primary_idxs) | {OBS_LEN + 1 + k for k in w_primary_idxs}
-    nuisance_weight_idxs = [j for j in range(POLICY_WEIGHT_COUNT) if j not in primary_weight_idxs]
+    is_mlp = (arch == "mlp")
+    eff_hidden = int(hidden_dim) if is_mlp else 0
+    if is_mlp:
+        n = mlp_weight_count(eff_hidden)
+        primary_weight_idxs: set[int] = set(range(n))
+        # Light L2 regularization on all MLP weights keeps outputs smooth and prevents saturation.
+        nuisance_weight_idxs = list(range(n))
+    else:
+        # Zero-mean unbiased prior respecting differential-drive left/right symmetry:
+        # forward throttle explores even ego-frame features (v, lx, [remaining], nearest_obs, cooldown, bias);
+        # yaw rate explores odd ego-frame tracking features (w, ly, heading_err).
+        n = POLICY_WEIGHT_COUNT
+        v_primary_idxs = {4, 6, 15, 17, OBS_LEN}
+        w_primary_idxs = {5, 7, 8}
+        primary_weight_idxs = set(v_primary_idxs) | {OBS_LEN + 1 + k for k in w_primary_idxs}
+        nuisance_weight_idxs = [j for j in range(POLICY_WEIGHT_COUNT) if j not in primary_weight_idxs]
 
     def _fitness(w: list[float]) -> float:
         ep_sum = sum(
             run_episode(
-                w, wi, robot_cfg, max_steps=max_steps, noise_seed_offset=master_seed + idx, rigid_walls=rigid_walls
+                w,
+                wi,
+                robot_cfg,
+                max_steps=max_steps,
+                noise_seed_offset=master_seed + idx,
+                rigid_walls=rigid_walls,
+                arch=arch,
+                hidden_dim=eff_hidden,
             )["reward"]
             for idx, wi in enumerate(train_worlds)
         )
-        reg = 0.25 * len(train_worlds) * sum(w[j] * w[j] for j in nuisance_weight_idxs)
+        reg_coeff = 0.015 if is_mlp else 0.25
+        reg = reg_coeff * len(train_worlds) * sum(w[j] * w[j] for j in nuisance_weight_idxs)
         return ep_sum - reg
 
     rng = random.Random(master_seed)
-    n = POLICY_WEIGHT_COUNT
     mean = [0.0] * n
-    std = [
-        0.90 if j in primary_weight_idxs else (0.0 if ego_symmetric else 0.03)
-        for j in range(n)
-    ]
+    if is_mlp:
+        w1_end = eff_hidden * OBS_LEN
+        b1_end = w1_end + eff_hidden
+        ego_feat_idxs = {4, 5, 6, 7, 8, 9, 15, 17}
+        std = []
+        for j in range(n):
+            if j < w1_end:
+                feat = j % OBS_LEN
+                std.append(0.45 if feat in ego_feat_idxs else 0.08)
+            elif j < b1_end:
+                std.append(0.25)
+            else:
+                std.append(0.45)
+    else:
+        std = [
+            0.90 if j in primary_weight_idxs else (0.0 if ego_symmetric else 0.03)
+            for j in range(n)
+        ]
     best_weights = list(mean)
     best_fitness = _fitness(mean)
     curve: list[dict[str, float]] = []
@@ -2034,6 +2119,8 @@ def train_cem(
                 "master_seed": master_seed,
                 "rigid_walls": rigid_walls,
                 "nuisance_weight_idxs": nuisance_weight_idxs,
+                "arch": arch,
+                "hidden_dim": eff_hidden,
             },),
         )
     try:
@@ -2073,7 +2160,14 @@ def train_cem(
     final_weights = [round(w, 6) for w in best_weights]
     eval_runs = [
         run_episode(
-            final_weights, wi, robot_cfg, max_steps=max_steps, noise_seed_offset=master_seed + 1000 + idx, rigid_walls=rigid_walls
+            final_weights,
+            wi,
+            robot_cfg,
+            max_steps=max_steps,
+            noise_seed_offset=master_seed + 1000 + idx,
+            rigid_walls=rigid_walls,
+            arch=arch,
+            hidden_dim=eff_hidden,
         )
         for idx, wi in enumerate(eval_worlds)
     ]
@@ -2430,6 +2524,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=1,
         help="Deterministic parallel worker processes for candidate evaluation (default: 1).",
     )
+    parser.add_argument(
+        "--arch",
+        default="linear",
+        choices=["linear", "mlp"],
+        help="Policy architecture: 'linear' (rl-policy/1, 38 weights) or 'mlp' (rl-policy/2, 18->H->2 tanh).",
+    )
+    parser.add_argument(
+        "--hidden-dim",
+        type=int,
+        default=16,
+        help="Hidden layer width H for --arch mlp (default: 16; ignored for --arch linear).",
+    )
     parser.add_argument("--seed", type=int, default=DEFAULT_MASTER_SEED, help="Deterministic master training seed.")
     parser.add_argument("--emit-mjcf", default=None, help="Optional output path for parametric MuJoCo 4.1.0 XML.")
     parser.add_argument("--catalog", default=str(DEFAULT_CATALOG_PATH), help="Optional path to arena-catalog.json.")
@@ -2493,6 +2599,10 @@ def main(argv: list[str] | None = None) -> int:
         config_path = pathlib.Path(args.config)
         robot_cfg, robot_config_sha256 = load_and_validate_robot_config(config_path, catalog, catalog_sha256)
 
+        arch = str(args.arch).strip().lower()
+        hidden_dim = int(args.hidden_dim) if arch == "mlp" else 0
+        if arch == "mlp" and not (MLP_HIDDEN_MIN <= hidden_dim <= MLP_HIDDEN_MAX):
+            raise ValidationError(f"--hidden-dim must be in [{MLP_HIDDEN_MIN}, {MLP_HIDDEN_MAX}] (got {hidden_dim})")
         weights, curve, eval_summary = train_cem(
             catalog,
             world_id,
@@ -2507,6 +2617,8 @@ def main(argv: list[str] | None = None) -> int:
             extra_world_ids=tuple(extra_world_ids),
             ego_symmetric=bool(args.ego_symmetric),
             workers=int(args.workers),
+            arch=arch,
+            hidden_dim=hidden_dim if arch == "mlp" else 16,
         )
 
         mjcf_xml = build_parametric_mjcf(robot_cfg) if args.emit_mjcf else None
@@ -2514,14 +2626,16 @@ def main(argv: list[str] | None = None) -> int:
         preset_tag = f"_{obstacle_preset}" if obstacle_preset != "world_default" else ""
         dir_tag = "_bidir" if extra_world_ids else ""
         sym_tag = "_sym" if args.ego_symmetric else ""
-        policy_id = f"custom_cem_{robot_cfg['chassis_id']}_{robot_cfg['motor_id']}{preset_tag}{dir_tag}{sym_tag}_{robot_config_sha256[:8]}"
+        arch_tag = f"_mlp{hidden_dim}" if arch == "mlp" else ""
+        policy_id = f"custom_cem_{robot_cfg['chassis_id']}_{robot_cfg['motor_id']}{preset_tag}{dir_tag}{sym_tag}{arch_tag}_{robot_config_sha256[:8]}"
         policy_payload: dict[str, Any] = {
-            "schema": RL_POLICY_SCHEMA,
+            "schema": RL_POLICY_V2_SCHEMA if arch == "mlp" else RL_POLICY_SCHEMA,
             "policy_id": policy_id,
             "label": (
                 f"Modular CEM ({robot_cfg['chassis_id']}, {robot_cfg['motor_id']}, {robot_cfg['wheel_id']}, {obstacle_preset}"
                 + (", CCW+CW" if extra_world_ids else "")
                 + (", ego-sym" if args.ego_symmetric else "")
+                + (f", MLP-{hidden_dim}" if arch == "mlp" else "")
                 + ")"
             ),
             "world_id": world_id,
@@ -2532,8 +2646,13 @@ def main(argv: list[str] | None = None) -> int:
             "rigid_walls": rigid_walls,
             "max_steps": args.max_steps,
             "obs_len": OBS_LEN,
-            "weight_count": POLICY_WEIGHT_COUNT,
+            "weight_count": len(weights),
             "weights": weights,
+        }
+        if arch == "mlp":
+            policy_payload["arch"] = "mlp"
+            policy_payload["hidden_dim"] = hidden_dim
+        policy_payload.update({
             "robot_config_sha256": robot_config_sha256,
             "catalog_sha256": catalog_sha256,
             "master_seed": args.seed,
@@ -2580,7 +2699,7 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 ),
             },
-        }
+        })
         policy_text = json.dumps(policy_payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
         _assert_no_forbidden_tokens(policy_text, "policy JSON")
 

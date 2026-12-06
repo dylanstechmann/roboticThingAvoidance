@@ -50,6 +50,20 @@ def _make_full_robot_config(
             "deck_height_mm": 28.6,
             "chassis_mass_kg": 0.29,
         },
+        "round_8_5in": {
+            "chassis_shape": "round",
+            "chassis_width_in": 8.5,
+            "chassis_length_in": 8.5,
+            "deck_height_mm": 28.6,
+            "chassis_mass_kg": 0.25,
+        },
+        "square_8_5in": {
+            "chassis_shape": "square",
+            "chassis_width_in": 8.5,
+            "chassis_length_in": 8.5,
+            "deck_height_mm": 28.6,
+            "chassis_mass_kg": 0.27,
+        },
     }
     motor_presets = {
         "pololu_4754_70to1": {
@@ -129,6 +143,17 @@ def _make_full_robot_config(
             "intake_width_mm": 126.0,
             "mechanism_com_x_m": 0.032,
             "mechanism_com_y_m": 0.075,
+        },
+        "compliant_roller_scoop": {
+            "mechanism_mass_kg": 0.32,
+            "mechanism_length_extra_in": 0.0,
+            "mechanism_height_in": 6.5,
+            "has_pickup": True,
+            "gate_travel_mm": 0.0,
+            "lift_max_force_n": 20.0,
+            "intake_width_mm": 152.0,
+            "mechanism_com_x_m": 0.038,
+            "mechanism_com_y_m": 0.060,
         },
         "none_race_only": {
             "mechanism_mass_kg": 0.0,
@@ -689,6 +714,60 @@ class TrainModularRlTests(unittest.TestCase):
         self.assertAlmostEqual(ccw_w.routes["ENTER"].pts[-1][0], 36.5, places=2)
         self.assertAlmostEqual(ccw_w.routes["ENTER"].pts[-1][1], 24.0, places=2)
         self.assertLess(ccw_w.routes["TO_PIT"].at(8.0)[1], 19.0)
+
+    def test_mlp_rl_policy_v2_and_compact_round_8_5in_mjcf(self) -> None:
+        from arena_sim.tools import train_modular_rl as tmr
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg = _make_full_robot_config(
+                self.catalog_sha256,
+                chassis_id="round_8_5in",
+                motor_id="pololu_4754_70to1",
+                wheel_id="80mm_rubber",
+                mechanism_id="compliant_roller_scoop",
+                track_mm=202.0,
+            )
+            cfg_path = tmp / "compact85.json"
+            out1 = tmp / "mlp_1.json"
+            out2 = tmp / "mlp_2.json"
+            xml_path = tmp / "compact85.xml"
+            cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+            common = [
+                "--config", str(cfg_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--obstacle-preset", "single_plush",
+                "--arch", "mlp",
+                "--hidden-dim", "6",
+                "--train-seeds", "0,1",
+                "--generations", "2",
+                "--population", "6",
+                "--max-steps", "240",
+                "--seed", "20261206",
+            ]
+            r1 = _run_cli([*common, "--out", str(out1), "--emit-mjcf", str(xml_path)])
+            self.assertEqual(r1.returncode, 0, f"MLP-6 compact85 run failed: {r1.stderr}")
+            r2 = _run_cli([*common, "--out", str(out2)])
+            self.assertEqual(r2.returncode, 0, f"MLP-6 repeat run failed: {r2.stderr}")
+            self.assertEqual(out1.read_bytes(), out2.read_bytes(), "MLP-6 training must be deterministic")
+
+            pol = json.loads(out1.read_text(encoding="utf-8"))
+            self.assertEqual(pol.get("schema"), "rl-policy/2")
+            self.assertEqual(pol.get("arch"), "mlp")
+            self.assertEqual(int(pol.get("hidden_dim", 0)), 6)
+            self.assertEqual(len(pol.get("weights", [])), 6 * (18 + 3) + 2)
+            v_out, w_out = tmr.eval_mlp_policy(pol["weights"], [0.1] * 18, 6)
+            self.assertTrue(-1.0 <= v_out <= 1.0 and -1.0 <= w_out <= 1.0)
+
+            model = mujoco.MjModel.from_xml_path(str(xml_path))
+            data = mujoco.MjData(model)
+            mujoco.mj_forward(model, data)
+            self.assertEqual(int(data.ncon), 0, "round_8_5in MJCF spawns cleanly with ncon == 0")
+            gates = tmr.evaluate_robot_gates(cfg)
+            self.assertTrue(gates["sizing_box_pass"])
+            self.assertTrue(gates["motor_gap_pass"])
+            self.assertAlmostEqual(gates["overall_width_in"], 8.5, places=3)
 
 
 if __name__ == "__main__":

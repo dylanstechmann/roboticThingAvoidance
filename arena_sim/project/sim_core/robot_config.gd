@@ -26,6 +26,20 @@ const CHASSIS_PRESETS := {
 		"deck_height_mm": 28.6,
 		"chassis_mass_kg": 0.29,
 	},
+	"round_8_5in": {
+		"chassis_shape": "round",
+		"chassis_width_in": 8.5,
+		"chassis_length_in": 8.5,
+		"deck_height_mm": 28.6,
+		"chassis_mass_kg": 0.25,
+	},
+	"square_8_5in": {
+		"chassis_shape": "square",
+		"chassis_width_in": 8.5,
+		"chassis_length_in": 8.5,
+		"deck_height_mm": 28.6,
+		"chassis_mass_kg": 0.27,
+	},
 	"custom": {},
 }
 
@@ -354,7 +368,7 @@ static func default_config(catalog: ArenaCatalog) -> RobotConfig:
 
 
 static func list_chassis_presets() -> Array[String]:
-	return ["square_10in", "round_10in", "custom"]
+	return ["square_10in", "round_10in", "round_8_5in", "square_8_5in", "custom"]
 
 
 static func list_motor_presets() -> Array[String]:

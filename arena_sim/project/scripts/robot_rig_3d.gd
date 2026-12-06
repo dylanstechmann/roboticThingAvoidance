@@ -135,6 +135,12 @@ func get_pose_in() -> Vector3:
 	return Vector3(arena_pos.x, arena_pos.y, heading)
 
 
+func _pocket_x_m() -> float:
+	if _cfg == null:
+		return FORK_POCKET_X_M
+	return minf(FORK_POCKET_X_M, maxf(0.050, 0.5 * _cfg.chassis_length_in * IN_TO_M - 0.044))
+
+
 func get_tire_pocket_transform() -> Transform3D:
 	var local_y := (
 		_current_lift_m
@@ -143,7 +149,7 @@ func get_tire_pocket_transform() -> Transform3D:
 		+ 0.5 * ArenaBuilder.TIRE_THICKNESS_M
 		+ 0.0003
 	)
-	var local_xf := Transform3D(Basis.IDENTITY, Vector3(FORK_POCKET_X_M, local_y, 0.0))
+	var local_xf := Transform3D(Basis.IDENTITY, Vector3(_pocket_x_m(), local_y, 0.0))
 	if is_inside_tree():
 		return global_transform * local_xf
 	return transform * local_xf
@@ -470,9 +476,10 @@ func get_state_snapshot() -> Dictionary:
 		blue_carried = blue_contact and blue_height_m >= 0.025 and b_dist < 0.25
 		if is_inside_tree() and blue_tire.is_inside_tree() and has_pickup():
 			var local_bp := global_transform.affine_inverse() * bp
+			var px := _pocket_x_m()
 			blue_in_intake = (
-				local_bp.x >= 0.055
-				and local_bp.x <= 0.095
+				local_bp.x >= px - 0.027
+				and local_bp.x <= px + 0.013
 				and absf(local_bp.z) <= 0.045
 				and absf(local_bp.y - _current_lift_m) <= 0.065
 			)
@@ -571,13 +578,19 @@ func _build_chassis_colliders() -> void:
 	# Front support skids/caster (clear of central intake & pit rails when pickup equipped)
 	if _cfg.has_pickup:
 		var skid_z := clampf(maxf(0.068, half_intake + 0.008), 0.065, 0.45 * width_m)
+		var skid_x := 0.38 * length_m
+		if _cfg.chassis_shape == "round" and width_m < 0.240:
+			# Keep front support skids strictly inside compact (<9.5 in) circular decks while staying clear of 52 mm rails
+			var max_r := maxf(0.055, 0.5 * width_m - 0.012)
+			skid_z = minf(skid_z, minf(0.072, max_r - 0.015))
+			skid_x = minf(skid_x, sqrt(maxf(0.0, max_r * max_r - skid_z * skid_z)))
 		for side in [-1.0, 1.0]:
 			var scs := CollisionShape3D.new()
 			scs.name = "Col_FrontSkid_%s" % ("L" if side < 0.0 else "R")
 			var ssp := SphereShape3D.new()
 			ssp.radius = 0.010
 			scs.shape = ssp
-			scs.position = Vector3(0.38 * length_m, 0.010, side * skid_z)
+			scs.position = Vector3(skid_x, 0.010, side * skid_z)
 			add_child(scs)
 			_chassis_colliders.append(scs)
 	else:
@@ -619,7 +632,10 @@ func _build_chassis_colliders() -> void:
 			_chassis_colliders.append(ucs)
 		return
 
-	var pocket_rear_x := minf(0.035, half_len - 0.020)
+	var pocket_x := _pocket_x_m()
+	var backstop_x := pocket_x - 0.044
+	var gate_x := pocket_x + 0.042
+	var pocket_rear_x := minf(0.035, minf(backstop_x - 0.003, half_len - 0.020))
 	var wing_inner_z := side_z + 0.006
 
 	if _cfg.chassis_shape == "round":
@@ -637,16 +653,21 @@ func _build_chassis_colliders() -> void:
 
 		var side_half_x := 0.42 * half_len
 		var chord_z := sqrt(maxf(0.0, half_wid * half_wid - side_half_x * side_half_x))
-		if chord_z > rear_cyl_r + 0.004:
-			var pod_w := chord_z - rear_cyl_r
-			var pod_cz := rear_cyl_r + 0.5 * pod_w
+		var pod_inner_z := maxf(rear_cyl_r, wing_inner_z)
+		var pod_front_x := minf(side_half_x, pocket_rear_x) if width_m < 0.240 else side_half_x
+		var pod_rear_x := -side_half_x
+		if chord_z > pod_inner_z + 0.004 and pod_front_x > pod_rear_x + 0.006:
+			var pod_w := chord_z - pod_inner_z
+			var pod_cz := pod_inner_z + 0.5 * pod_w
+			var pod_len := pod_front_x - pod_rear_x
+			var pod_cx := 0.5 * (pod_rear_x + pod_front_x)
 			for side in [-1.0, 1.0]:
 				var pcs := CollisionShape3D.new()
 				pcs.name = "Col_ChassisRoundSide_%s" % ("L" if side < 0.0 else "R")
 				var pbox := BoxShape3D.new()
-				pbox.size = Vector3(2.0 * side_half_x, skirt_h, pod_w)
+				pbox.size = Vector3(pod_len, skirt_h, pod_w)
 				pcs.shape = pbox
-				pcs.position = Vector3(0.0, skirt_y, side * pod_cz)
+				pcs.position = Vector3(pod_cx, skirt_y, side * pod_cz)
 				add_child(pcs)
 				_chassis_colliders.append(pcs)
 
@@ -695,7 +716,7 @@ func _build_chassis_colliders() -> void:
 				_chassis_colliders.append(wcs)
 
 	# Front gate nose blocker: clears 14 mm pit rails (y >= 18 mm) and blocks 1.0 in (25.4 mm) dividers at front face
-	var nose_x := minf(0.124, half_len - 0.003)
+	var nose_x := minf(gate_x, half_len - 0.002)
 	_front_nose_gate_col = CollisionShape3D.new()
 	_front_nose_gate_col.name = "Col_FrontNoseGate"
 	var ng_box := BoxShape3D.new()
@@ -825,6 +846,7 @@ func _build_visual_parts() -> void:
 	_register_part(self, "caster_rear", caster_vis, Vector3(-0.40 * length_m, 0.0, 0.0), Vector3(-0.06, -0.025, 0.0))
 
 	# 5. Sensor suite (ToF bar, camera mast, flag servo)
+	var half_len_vis := 0.5 * length_m
 	var sensor_h_m := _cfg.sensor_height_in * IN_TO_M
 	if _cfg.tof_ray_count > 0 or _cfg.has_reflectance:
 		var sbar_vis := _asset_library.instantiate_visual(
@@ -836,7 +858,7 @@ func _build_visual_parts() -> void:
 			0.45,
 			0.15
 		)
-		_register_part(self, "sensor_bar", sbar_vis, Vector3(0.105, sensor_h_m, 0.0), Vector3(0.10, 0.09, 0.0))
+		_register_part(self, "sensor_bar", sbar_vis, Vector3(minf(0.105, half_len_vis - 0.020), sensor_h_m, 0.0), Vector3(0.10, 0.09, 0.0))
 
 	if _cfg.has_camera:
 		var cam_vis := _asset_library.instantiate_visual(
@@ -848,7 +870,7 @@ func _build_visual_parts() -> void:
 			0.35,
 			0.25
 		)
-		_register_part(self, "camera_mast", cam_vis, Vector3(4.5 * IN_TO_M, sensor_h_m + 0.016, 0.0), Vector3(0.08, 0.15, 0.0))
+		_register_part(self, "camera_mast", cam_vis, Vector3(minf(4.5 * IN_TO_M, half_len_vis - 0.012), sensor_h_m + 0.016, 0.0), Vector3(0.08, 0.15, 0.0))
 
 	var flag_servo_vis := _asset_library.instantiate_visual(
 		"flag_servo",
@@ -917,6 +939,9 @@ func _build_mechanism() -> void:
 
 	var deck_h := _cfg.deck_height_mm * 0.001
 	var mast_h := maxf(0.12, _cfg.mechanism_height_in * IN_TO_M - deck_h)
+	var pocket_x := _pocket_x_m()
+	var backstop_x := pocket_x - 0.044
+	var gate_x := pocket_x + 0.042
 
 	# Mast mounted on chassis
 	var mast_vis := _asset_library.instantiate_visual(
@@ -928,7 +953,7 @@ func _build_mechanism() -> void:
 		0.45,
 		0.55
 	)
-	_register_part(self, "mast", mast_vis, Vector3(0.028, deck_h + 0.008, 0.0), Vector3(0.06, 0.11, 0.0))
+	_register_part(self, "mast", mast_vis, Vector3(minf(0.028, backstop_x - 0.010), deck_h + 0.008, 0.0), Vector3(0.06, 0.11, 0.0))
 
 	# Articulated Lift Carriage (AnimatableBody3D — zero pickup weld!)
 	_carriage = AnimatableBody3D.new()
@@ -952,7 +977,7 @@ func _build_mechanism() -> void:
 		var fbox := BoxShape3D.new()
 		fbox.size = Vector3(0.078, FORK_TINE_THICKNESS_M, 0.008)
 		fcs.shape = fbox
-		fcs.position = Vector3(FORK_POCKET_X_M, 0.5 * FORK_TINE_THICKNESS_M, z_tine)
+		fcs.position = Vector3(pocket_x, 0.5 * FORK_TINE_THICKNESS_M, z_tine)
 		_carriage.add_child(fcs)
 		_mech_colliders.append(fcs)
 
@@ -961,7 +986,7 @@ func _build_mechanism() -> void:
 	var bbox := BoxShape3D.new()
 	bbox.size = Vector3(0.006, 0.036, side_z * 2.0 + 0.006)
 	bcs.shape = bbox
-	bcs.position = Vector3(0.038, 0.020, 0.0)
+	bcs.position = Vector3(backstop_x, 0.020, 0.0)
 	_carriage.add_child(bcs)
 	_mech_colliders.append(bcs)
 
@@ -971,7 +996,7 @@ func _build_mechanism() -> void:
 		var sbox := BoxShape3D.new()
 		sbox.size = Vector3(0.084, 0.036, 0.006)
 		scs.shape = sbox
-		scs.position = Vector3(FORK_POCKET_X_M, 0.020, side * side_z)
+		scs.position = Vector3(pocket_x, 0.020, side * side_z)
 		_carriage.add_child(scs)
 		_mech_colliders.append(scs)
 
@@ -985,7 +1010,7 @@ func _build_mechanism() -> void:
 		0.42,
 		0.45
 	)
-	_register_part(_carriage, "forks", fork_vis, Vector3(FORK_POCKET_X_M, 0.002, 0.0), Vector3(0.13, 0.04, 0.0))
+	_register_part(_carriage, "forks", fork_vis, Vector3(pocket_x, 0.002, 0.0), Vector3(0.13, 0.04, 0.0))
 	add_child(_carriage)
 
 	# Articulated Front Retention Mechanism (54 mm prismatic gate OR compliant roller bar)
@@ -1000,7 +1025,7 @@ func _build_mechanism() -> void:
 	var gbox := BoxShape3D.new()
 	gbox.size = Vector3(0.006, 0.036, side_z * 2.0 + 0.006)
 	gcs.shape = gbox
-	gcs.position = Vector3(0.124, 0.024, 0.0)
+	gcs.position = Vector3(gate_x, 0.024, 0.0)
 	_gate.add_child(gcs)
 	_mech_colliders.append(gcs)
 
@@ -1014,7 +1039,7 @@ func _build_mechanism() -> void:
 			0.38,
 			0.5
 		)
-		_register_part(_gate, "gate", gate_vis, Vector3(0.124, 0.006, 0.0), Vector3(0.20, 0.06, 0.0))
+		_register_part(_gate, "gate", gate_vis, Vector3(gate_x, 0.006, 0.0), Vector3(0.20, 0.06, 0.0))
 	else:
 		var scoop_vis := _asset_library.instantiate_visual(
 			"roller_scoop_intake",
@@ -1025,17 +1050,18 @@ func _build_mechanism() -> void:
 			0.65,
 			0.1
 		)
-		_register_part(_gate, "roller_scoop", scoop_vis, Vector3(0.124, 0.010, 0.0), Vector3(0.18, 0.06, 0.0))
+		_register_part(_gate, "roller_scoop", scoop_vis, Vector3(gate_x, 0.010, 0.0), Vector3(0.18, 0.06, 0.0))
 
 	add_child(_gate)
 
 
 func _build_helpers() -> void:
-	# 1. Onboard Camera Anchor (+4.5 in forward, sensor_height_in up, looking along +X)
+	# 1. Onboard Camera Anchor (+4.5 in forward on 10 in chassis, recessed to stay inside compact decks)
+	var cam_fwd_m := minf(SensorSuite.CAMERA_FORWARD_IN * IN_TO_M, 0.5 * _cfg.chassis_length_in * IN_TO_M - 0.012)
 	_onboard_cam_anchor = Node3D.new()
 	_onboard_cam_anchor.name = "OnboardCameraAnchor"
 	_onboard_cam_anchor.position = Vector3(
-		SensorSuite.CAMERA_FORWARD_IN * IN_TO_M,
+		cam_fwd_m,
 		_cfg.sensor_height_in * IN_TO_M,
 		0.0
 	)

@@ -366,6 +366,19 @@ func _test_ruleset_worlds_all_8_and_variants(t: TestHarness) -> void:
 		t.assert_near(float(w_4pack.obstacles[0]["width_in"]), 8.2, 1e-6, "guide_4pack width_in == 8.2")
 		t.assert_near(float(w_4pack.obstacles[0]["height_in"]), 4.5, 1e-6, "guide_4pack height_in == 4.5")
 
+	# Wave 43: Rulebook-legal compact 8.5 in chassis presets (202 mm mule track passes both sizing box & motor gap)
+	var cfg_r85 := RobotConfig.default_config(catalog)
+	var r85_patch := cfg_r85.apply_patch({"chassis_id": "round_8_5in", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0})
+	t.assert_true(bool(r85_patch.get("ok", false)), "Wave 43: round_8_5in patch succeeds")
+	var r85_g := cfg_r85.evaluate_gates()
+	t.assert_eq(cfg_r85.chassis_shape, "round", "Wave 43: round_8_5in has round shape")
+	t.assert_near(float(r85_g.get("overall_width_in", 0.0)), 8.5, 1e-4, "Wave 43: round_8_5in overall_width_in == 8.5")
+	t.assert_true(bool(r85_g.get("sizing_box_pass", false)), "Wave 43: round_8_5in passes 10 in sizing box")
+	t.assert_true(bool(r85_g.get("motor_gap_pass", false)), "Wave 43: round_8_5in with 202 mm track passes >= 8 mm motor gap")
+	var cfg_s85 := RobotConfig.default_config(catalog)
+	t.assert_true(bool(cfg_s85.apply_patch({"chassis_id": "square_8_5in", "track_mm": 202.0}).get("ok", false)), "Wave 43: square_8_5in patch succeeds")
+	t.assert_near(float(cfg_s85.evaluate_gates().get("overall_width_in", 0.0)), 8.5, 1e-4, "Wave 43: square_8_5in overall_width_in == 8.5")
+
 
 func _test_robot_dynamics(t: TestHarness) -> void:
 	var catalog := ArenaCatalog.load_default()

@@ -1052,6 +1052,7 @@ func _build_world_tab(parent: Control) -> void:
 		{"id": "sensed_map_live", "label": "Sensed Map", "accent": Color.html("#d946ef")},
 		{"id": "cw_tangential", "label": "CW Race", "accent": COL_EMERALD},
 		{"id": "round_scoop_fpv", "label": "Round+Scoop FPV", "accent": COL_CYAN},
+		{"id": "compact_8_5_round", "label": "Compact 8.5\" 390", "accent": COL_EMERALD},
 		{"id": "guide_4pack_stress", "label": "4-Pack Stress", "accent": COL_AMBER},
 	]
 	_demo_buttons.clear()
@@ -1365,6 +1366,18 @@ func _build_parts_tab(parent: Control) -> void:
 			"label": "Round + Scoop 202mm",
 			"patch": {
 				"chassis_id": "round_10in",
+				"motor_id": "pololu_4754_70to1",
+				"wheel_id": "80mm_rubber",
+				"track_mm": 202.0,
+				"mechanism_id": "compliant_roller_scoop",
+				"sensor_suite_id": "tof_5ray_plus_cam",
+			},
+		},
+		{
+			"id": "compact_round_8_5",
+			"label": "Compact Round 8.5\" (202mm)",
+			"patch": {
+				"chassis_id": "round_8_5in",
 				"motor_id": "pololu_4754_70to1",
 				"wheel_id": "80mm_rubber",
 				"track_mm": 202.0,
@@ -2619,6 +2632,8 @@ func _refresh_parts_tab(diag: Dictionary) -> void:
 			active_prof = "mule_202"
 		elif cur_ch == "round_10in" and cur_mech == "compliant_roller_scoop" and absf(cur_trk - 202.0) < 0.2:
 			active_prof = "round_scoop_202"
+		elif cur_ch == "round_8_5in" and cur_mech == "compliant_roller_scoop" and absf(cur_trk - 202.0) < 0.2:
+			active_prof = "compact_round_8_5"
 	for pid in _quick_profile_buttons.keys():
 		var pbtn := _quick_profile_buttons[pid] as Button
 		if pbtn != null:

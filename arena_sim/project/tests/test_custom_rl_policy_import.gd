@@ -258,6 +258,39 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 	t.assert_near(float(post_pose[1]), float(pose_arr[1]), 1e-5, "post-rejection y matches active policy identically")
 	t.assert_near(float(post_pose[2]), float(pose_arr[2]), 1e-5, "post-rejection yaw matches active policy identically")
 
+	# 6. Wave 43: rl-policy/2 compact MLP import, evaluation & atomic rejection
+	var mc_mlp := MissionController.new()
+	var mlp_h := 6
+	var mlp_w: Array = []
+	for i in range(mlp_h * (MissionController.OBS_LEN + 3) + 2):
+		mlp_w.append(0.15 if (i % 5 == 0) else -0.05)
+	var mlp_json := JSON.stringify({
+		"schema": "rl-policy/2",
+		"arch": "mlp",
+		"hidden_dim": mlp_h,
+		"policy_id": "wave43_mlp6_test",
+		"world_id": "world-ccw-line-sq-adv-align",
+		"weights": mlp_w,
+	})
+	var mlp_ok := mc_mlp.load_custom_policy_json(mlp_json)
+	t.assert_true(bool(mlp_ok.get("ok", false)), "Wave 43: valid rl-policy/2 MLP-6 loads cleanly")
+	t.assert_true(mc_mlp.has_custom_policy(), "Wave 43: has_custom_policy() true for loaded MLP-6")
+	t.assert_eq(str(mc_mlp.get_custom_policy_meta().get("arch", "")), "mlp", "Wave 43: meta records mlp arch")
+	t.assert_eq(int(mc_mlp.get_custom_policy_meta().get("hidden_dim", 0)), mlp_h, "Wave 43: meta records hidden_dim=6")
+	var mlp_f: Array[float] = []
+	for v in mlp_w:
+		mlp_f.append(float(v))
+	var obs_zero: Array[float] = []
+	for _i in range(MissionController.OBS_LEN):
+		obs_zero.append(0.1)
+	var mlp_act := MissionController._eval_mlp_policy(mlp_f, obs_zero, mlp_h)
+	t.assert_true(absf(mlp_act.x) <= 1.0 and absf(mlp_act.y) <= 1.0 and is_finite(mlp_act.x) and is_finite(mlp_act.y), "Wave 43: _eval_mlp_policy returns finite bounded action")
+	var bad_mlp_len := mc_mlp.load_custom_policy_json(JSON.stringify({"schema": "rl-policy/2", "arch": "mlp", "hidden_dim": 6, "weights": mlp_w.slice(0, 10)}))
+	t.assert_false(bool(bad_mlp_len.get("ok", true)), "Wave 43: rejects truncated rl-policy/2 MLP weights")
+	t.assert_eq(str(mc_mlp.get_custom_policy_meta().get("policy_id", "")), "wave43_mlp6_test", "Wave 43: prior MLP preserved on rejected import")
+	var bad_mlp_h := mc_mlp.load_custom_policy_json(JSON.stringify({"schema": "rl-policy/2", "arch": "mlp", "hidden_dim": 1, "weights": [0.0]}))
+	t.assert_false(bool(bad_mlp_h.get("ok", true)), "Wave 43: rejects out-of-range hidden_dim=1")
+
 
 func _resolve_uv_command() -> String:
 	var out: Array = []

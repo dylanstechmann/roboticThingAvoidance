@@ -627,6 +627,11 @@ const DEMO_SCENARIOS: Dictionary = {
 		"toast": "Demo: Build Guide p.11 oversized 8.55 x 8.2 in 4-pack obstacle stress test.",
 		"params": {"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "guide_4pack", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "2", "paused": "0"},
 	},
+	"compact_8_5_round": {
+		"label": "Compact 8.5\" 390",
+		"toast": "Demo: Rulebook-legal 8.5 in round chassis (202 mm track, 20/20 clean-390 geometry) on seed 104.",
+		"params": {"world": "world-ccw-line-sq-adv-align", "seed": "104", "obs": "single_plush", "ctrl": "rl_single_plush_policy", "profile": "compact_round_8_5", "cam": "orbit", "speed": "2", "paused": "0"},
+	},
 }
 
 
@@ -728,6 +733,9 @@ func apply_url_params(params: Dictionary) -> Dictionary:
 			"round_scoop_202":
 				apply_robot_patch({"chassis_id": "round_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0})
 				applied.append("profile=round_scoop_202")
+			"compact_round_8_5":
+				apply_robot_patch({"chassis_id": "round_8_5in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0})
+				applied.append("profile=compact_round_8_5")
 			_:
 				ignored.append("profile")
 
@@ -799,7 +807,9 @@ func build_share_query() -> String:
 	parts.append("ctrl=%s" % _controller_mode.uri_encode())
 	parts.append("cam=%s" % cam_m.uri_encode())
 	if _robot_cfg != null:
-		if _robot_cfg.chassis_id == "round_10in" and _robot_cfg.mechanism_id == "compliant_roller_scoop" and absf(_robot_cfg.track_mm - 202.0) < 0.2:
+		if _robot_cfg.chassis_id == "round_8_5in" and _robot_cfg.mechanism_id == "compliant_roller_scoop" and absf(_robot_cfg.track_mm - 202.0) < 0.2:
+			parts.append("profile=compact_round_8_5")
+		elif _robot_cfg.chassis_id == "round_10in" and _robot_cfg.mechanism_id == "compliant_roller_scoop" and absf(_robot_cfg.track_mm - 202.0) < 0.2:
 			parts.append("profile=round_scoop_202")
 		elif _robot_cfg.chassis_id == "square_10in" and _robot_cfg.mechanism_id == "fork_and_54mm_gate" and absf(_robot_cfg.track_mm - 202.0) < 0.2:
 			parts.append("profile=mule_202")

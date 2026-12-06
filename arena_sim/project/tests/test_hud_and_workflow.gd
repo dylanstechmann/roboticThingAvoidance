@@ -717,6 +717,16 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	var demo_rl_btn := hud.find_child("DemoBtn_rl_cem_single", true, false) as Button
 	if demo_rl_btn != null:
 		t.assert_true(bool(demo_rl_btn.get_meta("chip_filled", false)), "Wave 41: active Quick Showcase Demo button highlights as filled")
+	# Wave 43: Compact Round 8.5" (202mm) Quick Profile & Showcase Demo + share-query round-trip
+	var prof_85_btn := hud.find_child("QuickProfileBtn_compact_round_8_5", true, false) as Button
+	var demo_85_btn := hud.find_child("DemoBtn_compact_8_5_round", true, false) as Button
+	t.assert_not_null(prof_85_btn, "Wave 43: QuickProfileBtn_compact_round_8_5 present in Swap Parts")
+	t.assert_not_null(demo_85_btn, "Wave 43: DemoBtn_compact_8_5_round present in World & Run")
+	var d85_res: Dictionary = main.apply_demo_scenario("compact_8_5_round")
+	t.assert_true(bool(d85_res.get("ok", false)), "Wave 43: compact_8_5_round demo scenario loads cleanly")
+	var d85_rc: Dictionary = main.get_diagnostics().get("robot_config", {})
+	t.assert_eq(str(d85_rc.get("chassis_id", "")), "round_8_5in", "Wave 43: compact_8_5_round sets round_8_5in chassis")
+	t.assert_contains(main.build_share_query(), "profile=compact_round_8_5", "Wave 43: share query encodes profile=compact_round_8_5")
 	main.reset_build_layout()
 	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})

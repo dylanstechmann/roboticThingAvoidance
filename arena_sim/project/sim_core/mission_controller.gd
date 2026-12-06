@@ -19,6 +19,9 @@ const REPLAN_LOOKAHEAD_IN := 30.0
 const OBS_LEN := 18
 const POLICY_WEIGHT_COUNT := 38
 const RL_POLICY_SCHEMA := "rl-policy/1"
+const RL_POLICY_V2_SCHEMA := "rl-policy/2"
+const MLP_HIDDEN_MIN := 2
+const MLP_HIDDEN_MAX := 64
 const SINGLE_PLUSH_RL_PATH := "res://data/rl_single_plush_cem.json"
 const MIN_DRIVE_CMD := 0.12
 const STALL_WINDOW_S := 1.5
@@ -137,6 +140,8 @@ var preset_id: String = "aggressive"
 var envelope_id: String = "nominal"
 
 var _custom_policy_weights: Array[float] = []
+var _custom_policy_arch: String = "linear"
+var _custom_policy_hidden_dim: int = 0
 var _custom_policy_meta: Dictionary = {}
 var _rl_single_plush_weights: Array[float] = []
 var _rl_single_plush_meta: Dictionary = {}
@@ -430,20 +435,44 @@ func load_custom_policy_json(json_text: String) -> Dictionary:
 
 	var root: Dictionary = json.data
 	var schema_val: Variant = root.get("schema", "")
-	if not (schema_val is String) or str(schema_val) != RL_POLICY_SCHEMA:
+	var schema_str := str(schema_val) if (schema_val is String) else ""
+	var parsed_arch := "linear"
+	var parsed_hidden := 0
+	var expected_len := POLICY_WEIGHT_COUNT
+	if schema_str == RL_POLICY_SCHEMA:
+		parsed_arch = "linear"
+		expected_len = POLICY_WEIGHT_COUNT
+	elif schema_str == RL_POLICY_V2_SCHEMA:
+		var arch_str := str(root.get("arch", "mlp")).strip_edges().to_lower()
+		if arch_str == "linear":
+			parsed_arch = "linear"
+			expected_len = POLICY_WEIGHT_COUNT
+		elif arch_str == "mlp":
+			parsed_arch = "mlp"
+			var h_v: Variant = root.get("hidden_dim", 0)
+			if not _is_finite_number(h_v):
+				return {"ok": false, "error": "Policy 'hidden_dim' must be an integer in [%d, %d]" % [MLP_HIDDEN_MIN, MLP_HIDDEN_MAX]}
+			parsed_hidden = int(h_v)
+			if parsed_hidden < MLP_HIDDEN_MIN or parsed_hidden > MLP_HIDDEN_MAX or float(h_v) != float(parsed_hidden):
+				return {"ok": false, "error": "Policy 'hidden_dim' must be an integer in [%d, %d] (got %s)" % [MLP_HIDDEN_MIN, MLP_HIDDEN_MAX, str(h_v)]}
+			# Flat layout: W1 (H * OBS_LEN) + b1 (H) + W2 (2 * H) + b2 (2) = H * (OBS_LEN + 3) + 2
+			expected_len = parsed_hidden * (OBS_LEN + 3) + 2
+		else:
+			return {"ok": false, "error": "Unsupported rl-policy/2 arch '%s' (expected 'linear' or 'mlp')" % arch_str}
+	else:
 		return {
 			"ok": false,
-			"error": "Unexpected policy schema '%s' (expected '%s')" % [str(schema_val), RL_POLICY_SCHEMA],
+			"error": "Unexpected policy schema '%s' (expected '%s' or '%s')" % [str(schema_val), RL_POLICY_SCHEMA, RL_POLICY_V2_SCHEMA],
 		}
 
 	var weights_val: Variant = root.get("weights", null)
 	if not (weights_val is Array):
 		return {"ok": false, "error": "Policy JSON missing 'weights' array"}
 	var raw_weights: Array = weights_val
-	if raw_weights.size() != POLICY_WEIGHT_COUNT:
+	if raw_weights.size() != expected_len:
 		return {
 			"ok": false,
-			"error": "Policy 'weights' must have %d entries (got %d)" % [POLICY_WEIGHT_COUNT, raw_weights.size()],
+			"error": "Policy 'weights' must have %d entries (got %d)" % [expected_len, raw_weights.size()],
 		}
 
 	var parsed_weights: Array[float] = []
@@ -463,8 +492,13 @@ func load_custom_policy_json(json_text: String) -> Dictionary:
 	var resolved_wid := raw_wid if not raw_wid.is_empty() else raw_twid
 
 	_custom_policy_weights = parsed_weights
+	_custom_policy_arch = parsed_arch
+	_custom_policy_hidden_dim = parsed_hidden
 	_custom_policy_meta = {
 		"policy_id": str(root.get("policy_id", "custom_rl")),
+		"schema": schema_str,
+		"arch": parsed_arch,
+		"hidden_dim": parsed_hidden,
 		"training_world_id": resolved_twid,
 		"world_id": resolved_wid,
 		"robot_config_sha256": str(root.get("robot_config_sha256", "")),
@@ -476,6 +510,8 @@ func load_custom_policy_json(json_text: String) -> Dictionary:
 		"policy_id": _custom_policy_meta["policy_id"],
 		"world_id": _custom_policy_meta["world_id"],
 		"robot_config_sha256": _custom_policy_meta["robot_config_sha256"],
+		"arch": parsed_arch,
+		"hidden_dim": parsed_hidden,
 	}
 
 
@@ -484,6 +520,8 @@ func get_custom_policy_meta() -> Dictionary:
 
 
 func has_custom_policy() -> bool:
+	if _custom_policy_arch == "mlp":
+		return _custom_policy_hidden_dim >= MLP_HIDDEN_MIN and _custom_policy_weights.size() == _custom_policy_hidden_dim * (OBS_LEN + 3) + 2
 	return _custom_policy_weights.size() == POLICY_WEIGHT_COUNT
 
 
@@ -1118,6 +1156,7 @@ func _rebuild_lap_route(obs_list: Array) -> void:
 	var robot_w := 10.0
 	if _cfg != null:
 		robot_w = float(_cfg.evaluate_gates().get("overall_width_in", 10.0))
+	var is_round_chassis := _cfg != null and _cfg.chassis_shape == "round"
 
 	var low_obs: Array = []
 	var high_obs: Array = []
@@ -1740,7 +1779,7 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 			elif used_tight_fallback:
 				lane_y = _widest_interval_center(free_ivs)
 			else:
-				lane_y = _wall_safe_widest_center(band, free_ivs, robot_w)
+				lane_y = _wall_safe_widest_center(band, free_ivs, robot_w, is_round_chassis)
 		entries.append({
 			"sort_key": xs_min if eastbound else -xs_min,
 			"x_near": x_near,
@@ -1829,14 +1868,15 @@ static func _widest_interval_center(ivs: Array[Vector2]) -> float:
 	return 0.5 * (best.x + best.y)
 
 
-static func _wall_safe_interval_center(band: Vector2, iv: Vector2, robot_w: float, _is_round: bool = false) -> float:
+static func _wall_safe_interval_center(band: Vector2, iv: Vector2, robot_w: float, is_round: bool = false) -> float:
 	# Caller guarantees iv comes from the full CORRIDOR_MARGIN_IN (0.25 in) obstacle clearance
 	# (tight 0.05 in fallback intervals stay dead-centered via _widest_interval_center).
-	# Preserve >= 0.75 in wall pad on wide spans to absorb yaw corner sweep against rigid gray walls (-15/lap).
+	# Compact cornerless round decks (< 9.5 in) need no square-corner sweep pad: dead-center maximizes
+	# both wall and plush clearance simultaneously. 10 in decks keep >= 0.75 in wall pad on wide spans.
 	var span := iv.y - iv.x
 	if span < 0.25:
 		return 0.5 * (iv.x + iv.y)
-	var wall_pad := 0.75 if span >= 1.4 else (0.50 if span >= 0.60 else 0.65)
+	var wall_pad := 0.35 if (is_round and robot_w < 9.5) else (0.75 if span >= 1.4 else (0.50 if span >= 0.60 else 0.65))
 	var pref_lo := band.x + 0.5 * robot_w + wall_pad
 	var pref_hi := band.y - 0.5 * robot_w - wall_pad
 	var lo := maxf(iv.x, pref_lo)
@@ -1848,12 +1888,12 @@ static func _wall_safe_interval_center(band: Vector2, iv: Vector2, robot_w: floa
 	return iv.x
 
 
-static func _wall_safe_widest_center(band: Vector2, ivs: Array[Vector2], robot_w: float, _is_round: bool = false) -> float:
+static func _wall_safe_widest_center(band: Vector2, ivs: Array[Vector2], robot_w: float, is_round: bool = false) -> float:
 	var best := ivs[0]
 	for iv in ivs:
 		if (iv.y - iv.x) > (best.y - best.x):
 			best = iv
-	return _wall_safe_interval_center(band, best, robot_w)
+	return _wall_safe_interval_center(band, best, robot_w, is_round)
 
 
 static func _widest_open_band_interval(band: Vector2, obs_list: Array, robot_w: float, margin: float) -> Vector2:
@@ -2365,10 +2405,10 @@ func _update_supervisor_and_exchange(
 				else:
 					_exchange_result = "skipped"
 			if _phase == "LAP":
-				# Replan next lap from live displaced plush positions in live classical runs, or
+				# Replan next lap from live displaced plush positions in live classical/modern-RL runs, or
 				# from ray-cleared VehicleMap clusters in live sensed_recovery, so cars bumped aside
 				# on Lap 1 are cleanly bypassed on Laps 2-3.
-				if contact_aware_lanes and controller_mode == "classical" and state.has("plush_obstacles_live"):
+				if contact_aware_lanes and (controller_mode in ["classical", "rl_single_plush_policy", "custom_rl_policy"]) and state.has("plush_obstacles_live"):
 					_rebuild_lap_route(state["plush_obstacles_live"] as Array)
 				elif contact_aware_lanes and controller_mode == "sensed_recovery":
 					var cur_sensed := _vmap.vehicles()
@@ -2399,7 +2439,7 @@ func _update_supervisor_and_exchange(
 			_lap_ref_odo_m = _odometry_m
 			if _laps == 2:
 				_flag_servo_up = true
-			if contact_aware_lanes and controller_mode == "classical" and state.has("plush_obstacles_live"):
+			if contact_aware_lanes and (controller_mode in ["classical", "rl_single_plush_policy", "custom_rl_policy"]) and state.has("plush_obstacles_live"):
 				_rebuild_lap_route(state["plush_obstacles_live"] as Array)
 			elif contact_aware_lanes and controller_mode == "sensed_recovery":
 				var cur_sensed_exit := _vmap.vehicles()
@@ -2415,7 +2455,8 @@ func _update_supervisor_and_exchange(
 		if pit_align_entry:
 			var cg_park := _pit_corner_and_goal()
 			var g_park: Vector2 = cg_park[1]
-			if overlap >= 0.75 and Vector2(pose_in.x, pose_in.y).distance_to(g_park) < 3.0:
+			var park_dist := Vector2(pose_in.x, pose_in.y).distance_to(g_park)
+			if (overlap >= 0.75 and park_dist < 3.0) or (overlap >= 0.80 and park_dist < 4.8):
 				_parked = true
 				_events["parked"] = _t
 				_phase = "DONE"
@@ -2491,7 +2532,8 @@ func _step_exchange_machine(state: Dictionary, pose_in: Vector3, lift_m: float, 
 		var in_intake := bool(state.get("blue_tire_in_intake", false))
 		if live_tire:
 			var local_blue := SensorSuite.to_local(pose_in, blue_target)
-			var pocket_seated := (not state.has("blue_tire_pos_in")) or (local_blue.x <= 3.35 and absf(local_blue.y) <= 1.35)
+			var pocket_off_in := FORK_POCKET_OFFSET_IN if _cfg == null else minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * _cfg.chassis_length_in - 1.732))
+			var pocket_seated := (not state.has("blue_tire_pos_in")) or (local_blue.x <= pocket_off_in + 0.122 and absf(local_blue.y) <= 1.35)
 			if in_intake and pocket_seated:
 				_exchange_subphase = "close_gate"
 				_subphase_t = 0.0
@@ -2650,6 +2692,15 @@ func _compute_command(
 
 	if controller_mode in ["rl_single_plush_policy", "rl_v2_policy", "rl_v3_primary_policy", "custom_rl_policy"]:
 		var weights := _active_policy_weights()
+		if controller_mode == "custom_rl_policy" and _custom_policy_arch == "mlp" and _custom_policy_hidden_dim >= MLP_HIDDEN_MIN and weights.size() == _custom_policy_hidden_dim * (OBS_LEN + 3) + 2:
+			var obs_m := build_observation(state)
+			var act_m := _eval_mlp_policy(weights, obs_m, _custom_policy_hidden_dim)
+			return {
+				"v_cmd": float(act_m.x),
+				"w_cmd": float(act_m.y),
+				"lift_target_m": lift_target_m,
+				"gate_target_open": gate_target_open,
+			}
 		if weights.size() == POLICY_WEIGHT_COUNT:
 			var obs := build_observation(state)
 			var act := _eval_linear_policy(weights, obs)
@@ -3088,7 +3139,8 @@ func _exchange_subphase_command(state: Dictionary, pose_in: Vector3) -> Dictiona
 		return {"v_cmd": v_stage, "w_cmd": w_stage, "lift_target_m": 0.004, "gate_target_open": 1.0}
 	if _exchange_subphase == "align_blue":
 		if state.has("blue_tire_in_intake"):
-			var goal_x := maxf(6.1, blue_target.x + FORK_POCKET_OFFSET_IN - 0.35)
+			var pocket_off_in := FORK_POCKET_OFFSET_IN if _cfg == null else minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * _cfg.chassis_length_in - 1.732))
+			var goal_x := maxf(5.4, blue_target.x + pocket_off_in - 0.35)
 			if pose_in.x <= goal_x - 0.2:
 				return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.004, "gate_target_open": 1.0}
 			var aim_x := maxf(goal_x - 0.8, pose_in.x - 2.8)
@@ -3126,6 +3178,25 @@ static func _eval_linear_policy(weights: Array[float], obs: Array[float]) -> Vec
 		var o := float(obs[i])
 		z_v += float(weights[i]) * o
 		z_w += float(weights[OBS_LEN + 1 + i]) * o
+	return Vector2(tanh(z_v), tanh(z_w))
+
+
+static func _eval_mlp_policy(weights: Array[float], obs: Array[float], hidden_dim: int) -> Vector2:
+	# Layout: W1 [H * OBS_LEN], b1 [H], W2 [2 * H], b2 [2]
+	var w1_len := hidden_dim * OBS_LEN
+	var b1_off := w1_len
+	var w2_off := b1_off + hidden_dim
+	var b2_off := w2_off + 2 * hidden_dim
+	var z_v := float(weights[b2_off])
+	var z_w := float(weights[b2_off + 1])
+	for h in range(hidden_dim):
+		var acc := float(weights[b1_off + h])
+		var row := h * OBS_LEN
+		for i in range(OBS_LEN):
+			acc += float(weights[row + i]) * float(obs[i])
+		var act_h := tanh(acc)
+		z_v += float(weights[w2_off + h]) * act_h
+		z_w += float(weights[w2_off + hidden_dim + h]) * act_h
 	return Vector2(tanh(z_v), tanh(z_w))
 
 
