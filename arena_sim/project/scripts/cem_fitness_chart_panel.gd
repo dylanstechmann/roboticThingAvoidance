@@ -129,8 +129,8 @@ func _draw() -> void:
 
 	var y_max := 520.0
 	for item in hist:
-		y_max = maxf(y_max, float(item.get("best_fitness", 0.0)) * 1.08)
-		y_max = maxf(y_max, float(item.get("mean_elite_fitness", 0.0)) * 1.08)
+		y_max = maxf(y_max, float(item.get("best_fitness", 0.0)) * 1.18)
+		y_max = maxf(y_max, float(item.get("mean_elite_fitness", 0.0)) * 1.18)
 	y_max = ceilf(y_max / 40.0) * 40.0
 
 	# Horizontal gridlines (0, 200, y_max)
@@ -160,6 +160,7 @@ func _draw() -> void:
 	else:
 		var best_pts := PackedVector2Array()
 		var elite_pts := PackedVector2Array()
+		var label_step := maxi(1, int(ceilf(float(x_slots) / 8.0)))
 		for i in range(n):
 			var hd: Dictionary = hist[i]
 			var xf := float(i) / float(maxi(1, x_slots - 1)) if x_slots > 1 else 0.5
@@ -171,7 +172,8 @@ func _draw() -> void:
 			best_pts.append(Vector2(px, py_b))
 			elite_pts.append(Vector2(px, py_e))
 			draw_line(Vector2(px, plot_t + 1.0), Vector2(px, plot_b - 1.0), Color(COL_GRID.r, COL_GRID.g, COL_GRID.b, 0.25), 1.0)
-			if font != null:
+			var draw_x_lbl := (i == 0) or (i == n - 1) or (i % label_step == 0)
+			if font != null and draw_x_lbl:
 				draw_string(font, Vector2(px - 10.0, plot_b + 10.0), "G%d" % (i + 1), HORIZONTAL_ALIGNMENT_CENTER, 20.0, 8, COL_MUTED)
 
 		if n >= 2:
@@ -196,7 +198,11 @@ func _draw() -> void:
 				float(last_h.get("best_fitness", 0.0)),
 				float(last_h.get("mean_elite_fitness", 0.0)),
 			]
-			draw_string(font, Vector2(plot_l + 4.0, plot_t + 10.0), readout, HORIZONTAL_ALIGNMENT_RIGHT, plot_w - 8.0, 8, COL_TEXT)
+			var pill_w := minf(plot_w - 8.0, 96.0)
+			var pill_rect := Rect2(Vector2(plot_r - pill_w - 3.0, plot_t + 2.0), Vector2(pill_w, 11.5))
+			draw_rect(pill_rect, Color(COL_BG.r, COL_BG.g, COL_BG.b, 0.88), true)
+			draw_rect(pill_rect, Color(COL_BORDER.r, COL_BORDER.g, COL_BORDER.b, 0.75), false, 0.8)
+			draw_string(font, Vector2(pill_rect.position.x + 2.0, pill_rect.position.y + 8.5), readout, HORIZONTAL_ALIGNMENT_CENTER, pill_w - 4.0, 8, COL_TEXT)
 
 	# Bottom honest synthetic 20 Hz caption
 	if font != null:

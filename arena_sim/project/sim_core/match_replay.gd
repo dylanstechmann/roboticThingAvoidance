@@ -366,9 +366,15 @@ func import_replay_dict(data: Dictionary) -> Dictionary:
 		var ep_raw: Variant = fd.get("ekf_pose_in", null)
 		if ep_raw is Array and (ep_raw as Array).size() >= 3:
 			var epa: Array = ep_raw as Array
-			var cand_e := Vector3(float(epa[0]), float(epa[1]), float(epa[2]))
-			if is_finite(cand_e.x) and is_finite(cand_e.y) and is_finite(cand_e.z):
-				ekf_pose = cand_e
+			var e_numeric := (
+				(typeof(epa[0]) == TYPE_INT or typeof(epa[0]) == TYPE_FLOAT)
+				and (typeof(epa[1]) == TYPE_INT or typeof(epa[1]) == TYPE_FLOAT)
+				and (typeof(epa[2]) == TYPE_INT or typeof(epa[2]) == TYPE_FLOAT)
+			)
+			if e_numeric:
+				var cand_e := Vector3(float(epa[0]), float(epa[1]), float(epa[2]))
+				if is_finite(cand_e.x) and is_finite(cand_e.y) and is_finite(cand_e.z):
+					ekf_pose = cand_e
 		var wa_raw: Variant = fd.get("wheel_angles", [0.0, 0.0])
 		var wa := Vector2(float(wa_raw[0]), float(wa_raw[1])) if (wa_raw is Array and (wa_raw as Array).size() >= 2) else Vector2.ZERO
 		var pxfs: Array[Transform3D] = []

@@ -55,6 +55,7 @@ var _hovered_hole_idx: int = -1
 var _selected_hole_idx: int = -1
 var _last_center_px: Vector2 = Vector2.ZERO
 var _last_scale_px_per_mm: float = 0.5
+var _last_canvas_rect: Rect2 = Rect2()
 
 
 func _init() -> void:
@@ -83,16 +84,21 @@ func _gui_input(event: InputEvent) -> void:
 			var hit := _hit_test_hole(mb.position)
 			if hit >= 0:
 				_selected_hole_idx = -1 if (_selected_hole_idx == hit) else hit
-			else:
+				queue_redraw()
+				accept_event()
+			elif _last_canvas_rect.size.x > 0.0 and _last_canvas_rect.has_point(mb.position):
 				_selected_hole_idx = -1
 				_show_grid = not _show_grid
-			queue_redraw()
-			accept_event()
+				queue_redraw()
+				accept_event()
+			elif _selected_hole_idx >= 0:
+				_selected_hole_idx = -1
+				queue_redraw()
 
 
 func update_from_config(cfg: RobotConfig) -> void:
 	var c := cfg if cfg != null else RobotConfig.default_config(null)
-	var sig := "%s|%s|%s|%.3f|%.3f|%.2f|%.2f|%.2f|%s|%.2f" % [
+	var sig := "%s|%s|%s|%.3f|%.3f|%.2f|%.2f|%.2f|%s|%.2f|%.2f|%.3f|%.3f|%.3f|%.2f|%.2f" % [
 		c.chassis_id,
 		c.chassis_shape,
 		c.mechanism_id,
@@ -103,17 +109,20 @@ func update_from_config(cfg: RobotConfig) -> void:
 		c.wheel_width_mm,
 		str(c.has_pickup),
 		c.motor_l_mm,
+		c.hub_offset_mm,
+		c.mechanism_length_extra_in,
+		c.mechanism_height_in,
+		c.sensor_height_in,
+		c.deck_height_mm,
+		c.intake_width_mm,
 	]
 	if sig == _config_sig and not _geom.is_empty():
 		return
 	_config_sig = sig
 	_geom = HardwareBridge.build_deck_geometry(c)
 	_fit = HardwareBridge.build_deck_fit_report_dict(c)
-	var h_cnt := (_geom.get("holes", []) as Array).size()
-	if _hovered_hole_idx >= h_cnt:
-		_hovered_hole_idx = -1
-	if _selected_hole_idx >= h_cnt:
-		_selected_hole_idx = -1
+	_hovered_hole_idx = -1
+	_selected_hole_idx = -1
 	queue_redraw()
 
 
@@ -142,10 +151,24 @@ func get_blueprint_summary() -> Dictionary:
 	var holes_arr: Array = _geom.get("holes", []) as Array
 	var outer_pts: Array = _geom.get("outer_pts", []) as Array
 	var kind_counts: Dictionary = {}
-	for h_v in holes_arr:
+	var estop_idx := -1
+	for i in range(holes_arr.size()):
+		var h_v: Variant = holes_arr[i]
 		if h_v is Dictionary:
 			var k := str((h_v as Dictionary).get("kind", "other"))
 			kind_counts[k] = int(kind_counts.get(k, 0)) + 1
+			if k == "estop" and estop_idx < 0:
+				estop_idx = i
+	var g_rect := get_global_rect() if is_inside_tree() else Rect2(Vector2.ZERO, size)
+	var vp_sz := get_viewport_rect().size if is_inside_tree() else Vector2(1280.0, 720.0)
+	var canvas_g := Rect2(g_rect.position + _last_canvas_rect.position, _last_canvas_rect.size)
+	var sample_idx := estop_idx if estop_idx >= 0 else (0 if not holes_arr.is_empty() else -1)
+	var sample_hole_global := []
+	if sample_idx >= 0 and _last_scale_px_per_mm > 1e-4 and _last_canvas_rect.size.x > 0.0:
+		var sh_d: Dictionary = holes_arr[sample_idx] as Dictionary
+		var sh_px := g_rect.position + _mm_to_px(Vector2(float(sh_d.get("x", 0.0)), float(sh_d.get("y", 0.0))))
+		sample_hole_global = [snappedf(sh_px.x, 0.1), snappedf(sh_px.y, 0.1)]
+	var riser_mm := float(stack_d.get("caster_riser_mm", 0.0))
 	return {
 		"chassis_id": str(_fit.get("chassis_id", c.chassis_id if c != null else "")),
 		"chassis_shape": str(_fit.get("chassis_shape", c.chassis_shape if c != null else "")),
@@ -158,7 +181,8 @@ func get_blueprint_summary() -> Dictionary:
 		"motor_gap_mm": float(lat_d.get("motor_gap_mm", 0.0)),
 		"motor_gap_pass": bool(gates.get("motor_gap_pass", false)),
 		"sizing_box_pass": bool(gates.get("sizing_box_pass", true)),
-		"caster_riser_mm": float(stack_d.get("caster_riser_mm", 0.0)),
+		"caster_riser_mm": riser_mm,
+		"caster_riser_pass": riser_mm > 0.0,
 		"min_ligament_mm": snappedf(float(_geom.get("min_ligament_mm", 0.0)), 0.01),
 		"all_checks_pass": bool(_fit.get("all_checks_pass", false)),
 		"hole_count": holes_arr.size(),
@@ -170,8 +194,25 @@ func get_blueprint_summary() -> Dictionary:
 		"hovered_hole_index": _hovered_hole_idx,
 		"selected_hole_index": _selected_hole_idx,
 		"show_grid": _show_grid,
+		"canvas_global_rect": [
+			snappedf(canvas_g.position.x, 0.1),
+			snappedf(canvas_g.position.y, 0.1),
+			snappedf(canvas_g.size.x, 0.1),
+			snappedf(canvas_g.size.y, 0.1),
+		],
+		"viewport_size": [snappedf(vp_sz.x, 0.1), snappedf(vp_sz.y, 0.1)],
+		"sample_hole_index": sample_idx,
+		"sample_hole_global_pos": sample_hole_global,
 		"synthetic_notice": SYNTHETIC_NOTICE,
 	}
+
+
+func get_hole_local_position(idx: int) -> Vector2:
+	var holes_arr: Array = _geom.get("holes", []) as Array
+	if idx < 0 or idx >= holes_arr.size():
+		return Vector2(-1.0, -1.0)
+	var hd: Dictionary = holes_arr[idx] as Dictionary
+	return _mm_to_px(Vector2(float(hd.get("x", 0.0)), float(hd.get("y", 0.0))))
 
 
 func _mm_to_px(pt_mm: Vector2) -> Vector2:
@@ -238,6 +279,7 @@ func _draw() -> void:
 		Vector2(5.0, hdr_h + 4.0),
 		Vector2(maxf(80.0, w - 10.0), maxf(80.0, h - hdr_h - footer_h - legend_h - 10.0))
 	)
+	_last_canvas_rect = canvas_rect
 	draw_rect(canvas_rect, Color(0.025, 0.045, 0.078, 0.98), true)
 	draw_rect(canvas_rect, COL_BORDER, false, 1.0)
 
@@ -295,8 +337,12 @@ func _draw() -> void:
 	# Front recessed-intake pocket cutout guide (when pickup mechanism enabled)
 	if bool(_geom.get("has_pickup", false)):
 		var pk_x0 := float(_geom.get("pocket_back_x", 16.0))
-		var pk_x1 := float(_geom.get("half_l", 127.0))
 		var pk_hw := float(_geom.get("pocket_half_w", 52.0))
+		var pk_x1 := float(_geom.get("half_l", 127.0))
+		if bool(_geom.get("is_round", false)):
+			var deck_r := minf(float(_geom.get("half_l", 107.95)), float(_geom.get("half_w", 107.95)))
+			var ang_p := asin(minf(0.85, pk_hw / maxf(1.0, deck_r)))
+			pk_x1 = maxf(pk_x0 + 1.0, deck_r * cos(ang_p))
 		var p_tl := _mm_to_px(Vector2(pk_x0, pk_hw))
 		var p_tr := _mm_to_px(Vector2(pk_x1, pk_hw))
 		var p_br := _mm_to_px(Vector2(pk_x1, -pk_hw))
@@ -352,16 +398,25 @@ func _draw() -> void:
 	if font != null:
 		draw_string(font, Vector2(canvas_rect.end.x - 42.0, _last_center_px.y - 4.0), "FWD +X", HORIZONTAL_ALIGNMENT_RIGHT, 38.0, 8, COL_MUTED)
 
-	# True-scale 100 mm calibration bar inside lower canvas
-	var bar_px := CALIBRATION_BAR_MM * _last_scale_px_per_mm
+	# True-scale 100 mm calibration bar inside lower canvas (steps to 50 mm only on tiny custom decks)
+	var bar_mm := CALIBRATION_BAR_MM
+	var bar_px := bar_mm * _last_scale_px_per_mm
+	var max_bar_px := maxf(24.0, canvas_rect.size.x - 20.0)
+	if bar_px > max_bar_px:
+		bar_mm = 50.0
+		bar_px = minf(max_bar_px, bar_mm * _last_scale_px_per_mm)
 	var bar_y := canvas_rect.end.y - 9.0
 	var bar_x0 := canvas_rect.position.x + 10.0
-	var bar_x1 := minf(canvas_rect.end.x - 10.0, bar_x0 + bar_px)
+	var bar_x1 := bar_x0 + bar_px
 	draw_line(Vector2(bar_x0, bar_y), Vector2(bar_x1, bar_y), COL_TEXT, 1.6)
 	draw_line(Vector2(bar_x0, bar_y - 3.5), Vector2(bar_x0, bar_y + 3.5), COL_TEXT, 1.3)
 	draw_line(Vector2(bar_x1, bar_y - 3.5), Vector2(bar_x1, bar_y + 3.5), COL_TEXT, 1.3)
 	if font != null:
-		draw_string(font, Vector2(bar_x1 + 5.0, bar_y + 3.0), "100 mm", HORIZONTAL_ALIGNMENT_LEFT, 48.0, 8, COL_TEXT)
+		var bar_lbl := "%d mm" % int(roundf(bar_mm))
+		if bar_x1 + 46.0 <= canvas_rect.end.x - 4.0:
+			draw_string(font, Vector2(bar_x1 + 5.0, bar_y + 3.0), bar_lbl, HORIZONTAL_ALIGNMENT_LEFT, 48.0, 8, COL_TEXT)
+		else:
+			draw_string(font, Vector2(bar_x0, bar_y - 5.5), bar_lbl, HORIZONTAL_ALIGNMENT_CENTER, maxf(36.0, bar_px), 8, COL_TEXT)
 
 	# Interactive hover / selection callout in top-left of canvas
 	if font != null:
@@ -401,18 +456,20 @@ func _draw() -> void:
 
 	if font != null:
 		var riser_mm := float(stack_d.get("caster_riser_mm", 0.0))
+		var riser_ok := riser_mm > 0.0
 		var gap_mm := float(lat_d.get("motor_gap_mm", 0.0))
 		var gap_ok := bool(gates.get("motor_gap_pass", false))
 		var box_ok := bool(gates.get("sizing_box_pass", true))
 		var min_lig := float(_geom.get("min_ligament_mm", 0.0))
 		var lig_ok := min_lig >= 4.0 - 1e-6
 
-		var line1 := "Deck %.1fx%.1fx%.1fmm · Track %.1fmm · Riser %.2fmm" % [
+		var line1 := "Deck %.1fx%.1fx%.1fmm · Track %.1fmm · Riser %.2fmm%s" % [
 			float(deck_d.get("width_mm", width_mm)),
 			float(deck_d.get("length_mm", length_mm)),
 			float(deck_d.get("thickness_mm", 5.0)),
 			track_mm,
 			riser_mm,
+			"" if riser_ok else " (LOW)",
 		]
 		var line2 := "Gap %.1fmm (%s) · Min Lig %.1fmm (%s) · 10in:%s · %d holes" % [
 			gap_mm,
@@ -423,6 +480,6 @@ func _draw() -> void:
 			holes_arr.size(),
 		]
 		var fw := frect.size.x - 10.0
-		draw_string(font, Vector2(frect.position.x + 5.0, frect.position.y + 12.0), line1, HORIZONTAL_ALIGNMENT_LEFT, fw, 9, COL_TEXT)
+		draw_string(font, Vector2(frect.position.x + 5.0, frect.position.y + 12.0), line1, HORIZONTAL_ALIGNMENT_LEFT, fw, 9, COL_TEXT if riser_ok else COL_WARN)
 		draw_string(font, Vector2(frect.position.x + 5.0, frect.position.y + 25.0), line2, HORIZONTAL_ALIGNMENT_LEFT, fw, 9, COL_PASS if all_pass else COL_WARN)
 		draw_string(font, Vector2(frect.position.x + 5.0, frect.position.y + 38.0), SYNTHETIC_NOTICE, HORIZONTAL_ALIGNMENT_LEFT, fw, 8, Color(COL_WARN.r, COL_WARN.g, COL_WARN.b, 0.86))

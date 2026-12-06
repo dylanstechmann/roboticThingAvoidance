@@ -2377,7 +2377,7 @@ func _build_save_rl_tab(parent: Control) -> void:
 	_cem_chart_panel = CemFitnessChartPanel.new()
 	cem_card.add_child(_cem_chart_panel)
 
-	_cem_duel_lbl = _make_label("Held-out A/B eval (seeds 100-104): train a policy first to duel vs Classical.", COL_MUTED, 11)
+	_cem_duel_lbl = _make_label("Held-out A/B eval (100-104): train first to duel vs Classical.", COL_MUTED, 11)
 	_cem_duel_lbl.name = "BrowserCemDuelStatusLabel"
 	_cem_duel_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_cem_duel_lbl.custom_minimum_size = Vector2(40.0, 0.0)
@@ -4162,6 +4162,8 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 		var bc_act := bool(bc.get("active", false))
 		var bc_fin := bool(bc.get("finished", false))
 		var bc_has := bool(bc.get("has_policy", false))
+		var bc_hist_raw: Variant = bc.get("history", [])
+		var bc_has_gen := (bc_hist_raw is Array) and not (bc_hist_raw as Array).is_empty()
 		var bd_act := bool(bd.get("active", false))
 		_cem_progress.value = float(bc.get("progress_frac", 0.0)) * 100.0
 		if _cem_cancel_btn != null:
@@ -4171,7 +4173,7 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 		if _cem_load_btn != null:
 			_cem_load_btn.disabled = not bc_has or bc_act
 		if _cem_duel_btn != null:
-			_cem_duel_btn.disabled = not bc_has or bc_act or bd_act or bs_active
+			_cem_duel_btn.disabled = not bc_has or not bc_has_gen or bc_act or bd_act or bs_active
 		if _cem_export_btn != null:
 			_cem_export_btn.disabled = not bc_has or bc_act
 		if bc_act:
@@ -4205,7 +4207,14 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 		if _cem_chart_panel != null:
 			_cem_chart_panel.update_trainer_state(bc)
 		if _cem_duel_lbl != null:
-			var is_cem_duel := bool(bd.get("is_duel", false)) and str(bd.get("controller_b", "")) == "custom_rl_policy"
+			var bc_pid := str(bc.get("policy_id", ""))
+			var bd_src_pid := str(bd.get("source_policy_id", ""))
+			var is_cem_duel := (
+				bool(bd.get("is_duel", false))
+				and str(bd.get("controller_b", "")) == "custom_rl_policy"
+				and not bd_src_pid.is_empty()
+				and bd_src_pid == bc_pid
+			)
 			if is_cem_duel and bd_act:
 				_cem_duel_lbl.text = "Held-Out Duel (Classical vs Browser CEM): %d/%d unseen pairs complete..." % [
 					int(bd.get("completed_pairs", 0)),
@@ -4224,11 +4233,11 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 					int(bd.get("losses_b", 0)),
 				]
 				_cem_duel_lbl.add_theme_color_override("font_color", COL_EMERALD if d_mean >= 0.0 else COL_AMBER)
-			elif bc_has:
+			elif bc_has and bc_has_gen:
 				_cem_duel_lbl.text = "Held-out eval seeds 100-104 ready — click Duel vs Classical (100-104)."
 				_cem_duel_lbl.add_theme_color_override("font_color", COL_MUTED)
 			else:
-				_cem_duel_lbl.text = "Held-out A/B eval (seeds 100-104): train a policy first to duel vs Classical."
+				_cem_duel_lbl.text = "Held-out A/B eval (100-104): train first to duel vs Classical."
 				_cem_duel_lbl.add_theme_color_override("font_color", COL_MUTED)
 	if _lbl_custom_policy_meta == null:
 		return

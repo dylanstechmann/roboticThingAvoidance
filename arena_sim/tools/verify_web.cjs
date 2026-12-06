@@ -516,6 +516,23 @@ async function runPass1_iOSSafariST(browser, plainPort, opts) {
     );
 
     const shot = await captureAndVerify(page, opts.shotsDir, '01-ios-portrait-st.png');
+
+    // Wave 75 mobile portrait check: Assembly & BOM 2D CAD Deck Blueprint fits inside portrait viewport without horizontal overflow
+    await page.evaluate(() => window.__ARENA_SIM__.setActiveDrawer('assembly'));
+    await waitFrames(page, 250);
+    const bpMobile = await page.evaluate(() => window.__ARENA_SIM__.getDeckBlueprintSummary());
+    assert(
+      bpMobile &&
+        Array.isArray(bpMobile.canvas_global_rect) &&
+        Array.isArray(bpMobile.viewport_size) &&
+        bpMobile.canvas_global_rect[0] >= 0 &&
+        bpMobile.canvas_global_rect[2] > 60 &&
+        bpMobile.canvas_global_rect[0] + bpMobile.canvas_global_rect[2] <= bpMobile.viewport_size[0] + 1.0,
+      `Pass 1: Wave 75 portrait 2D blueprint overflowed viewport: ${JSON.stringify(bpMobile)}`
+    );
+    await page.evaluate(() => window.__ARENA_SIM__.setActiveDrawer(''));
+    await waitFrames(page, 120);
+
     guards.assertClean('Pass 1 (iOS Safari ST)');
 
     return {
@@ -2061,6 +2078,93 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
     await waitFrames(page, 350);
     const blueprintShot = await captureAndVerify(page, opts.shotsDir, '11-deck-blueprint.png');
     assert(!blueprintShot.buf.equals(cemTrainerShot.buf), 'Pass 3: Wave 75 2D deck blueprint shot must differ from RL trainer shot');
+
+    // Wave 75 real browser pointer interaction: hover E-stop hole, click-select, toggle grid on empty canvas, and wheel scroll passthrough
+    const bpLayout = await page.evaluate(() => window.__ARENA_SIM__.getDeckBlueprintSummary());
+    assert(
+      bpLayout &&
+        Array.isArray(bpLayout.sample_hole_global_pos) &&
+        bpLayout.sample_hole_global_pos.length === 2 &&
+        Array.isArray(bpLayout.canvas_global_rect) &&
+        bpLayout.canvas_global_rect.length === 4 &&
+        Array.isArray(bpLayout.viewport_size) &&
+        bpLayout.viewport_size.length === 2,
+      `Pass 3: Wave 75 blueprint interaction geometry missing: ${JSON.stringify(bpLayout)}`
+    );
+    const cBoxBp = await page.locator('canvas').boundingBox();
+    assert(cBoxBp && cBoxBp.width > 100 && cBoxBp.height > 100, 'Pass 3: canvas bounding box missing for blueprint interaction');
+    const sxBp = cBoxBp.width / Math.max(1, Number(bpLayout.viewport_size[0]));
+    const syBp = cBoxBp.height / Math.max(1, Number(bpLayout.viewport_size[1]));
+    const holeCssX = cBoxBp.x + Number(bpLayout.sample_hole_global_pos[0]) * sxBp;
+    const holeCssY = cBoxBp.y + Number(bpLayout.sample_hole_global_pos[1]) * syBp;
+    await page.mouse.move(holeCssX, holeCssY);
+    await waitFrames(page, 180);
+    const bpHover = await page.evaluate(() => window.__ARENA_SIM__.getDeckBlueprintSummary());
+    assert(
+      bpHover && Number(bpHover.hovered_hole_index) === Number(bpLayout.sample_hole_index),
+      `Pass 3: Wave 75 real browser hover failed to hit hole ${bpLayout.sample_hole_index}: ${JSON.stringify(bpHover)}`
+    );
+    await page.mouse.click(holeCssX, holeCssY);
+    await waitFrames(page, 180);
+    const bpSelected = await page.evaluate(() => window.__ARENA_SIM__.getDeckBlueprintSummary());
+    assert(
+      bpSelected && Number(bpSelected.selected_hole_index) === Number(bpLayout.sample_hole_index),
+      `Pass 3: Wave 75 real browser click failed to select hole ${bpLayout.sample_hole_index}: ${JSON.stringify(bpSelected)}`
+    );
+    const emptyCvCssX = cBoxBp.x + (Number(bpLayout.canvas_global_rect[0]) + 14.0) * sxBp;
+    const emptyCvCssY = cBoxBp.y + (Number(bpLayout.canvas_global_rect[1]) + 22.0) * syBp;
+    await page.mouse.click(emptyCvCssX, emptyCvCssY);
+    await waitFrames(page, 150);
+    const bpGridOff = await page.evaluate(() => window.__ARENA_SIM__.getDeckBlueprintSummary());
+    assert(
+      bpGridOff && bpGridOff.show_grid === false && Number(bpGridOff.selected_hole_index) === -1,
+      `Pass 3: Wave 75 real browser empty-canvas click did not toggle grid off: ${JSON.stringify(bpGridOff)}`
+    );
+    await page.mouse.click(emptyCvCssX, emptyCvCssY);
+    await page.mouse.wheel(0, 180);
+    await waitFrames(page, 150);
+    const bpGridOn = await page.evaluate(() => window.__ARENA_SIM__.getDeckBlueprintSummary());
+    assert(
+      bpGridOn && bpGridOn.show_grid === true,
+      `Pass 3: Wave 75 real browser second click did not restore grid on: ${JSON.stringify(bpGridOn)}`
+    );
+
+    // Wave 73 legacy replay JSON (without ekf_pose_in) + ekf_ghost toggle during replay + Exit Live restoration
+    const legacyRepCheck = await page.evaluate(() => {
+      const liveBefore = Number((window.__ARENA_SIM__.getState() || {}).driven_trail_points || 0);
+      const legacyJson = JSON.stringify({
+        schema: 'arena-sim/replay/1',
+        frames: [
+          { time_s: 0.0, pose_in: [20.0, 39.0, 0.0], phase: 'ENTER', laps: 0, score_total: 10 },
+          { time_s: 0.5, pose_in: [32.0, 39.0, 0.0], phase: 'LAP', laps: 0, score_total: 35 },
+        ],
+      });
+      const imp = window.__ARENA_SIM__.importReplayJson(legacyJson);
+      window.__ARENA_SIM__.setOverlayFlags({ ekf_ghost: false });
+      window.__ARENA_SIM__.scrubReplayIndex(1);
+      const during = window.__ARENA_SIM__.getState() || {};
+      window.__ARENA_SIM__.setReplayActive(false);
+      window.__ARENA_SIM__.setOverlayFlags({ ekf_ghost: true });
+      const after = window.__ARENA_SIM__.getState() || {};
+      return {
+        imp,
+        liveBefore,
+        duringEkfTrail: Number(during.ekf_trail_points || 0),
+        duringEkfPoseX: Number((during.ekf_pose_in || [0])[0]),
+        afterDrivenTrail: Number(after.driven_trail_points || 0),
+        afterReplayActive: Boolean(after.replay_active),
+      };
+    });
+    assert(
+      legacyRepCheck &&
+        legacyRepCheck.imp &&
+        legacyRepCheck.imp.ok === true &&
+        legacyRepCheck.duringEkfTrail >= 2 &&
+        Math.abs(legacyRepCheck.duringEkfPoseX - 32.0) < 0.25 &&
+        legacyRepCheck.afterReplayActive === false &&
+        legacyRepCheck.afterDrivenTrail === legacyRepCheck.liveBefore,
+      `Pass 3: Wave 73 legacy replay JSON / EKF toggle / Exit Live restore failed: ${JSON.stringify(legacyRepCheck)}`
+    );
 
     // Verify blueprint refreshes dynamically when switching back to square_10in baseline @ 190 mm
     const bpSquare = await page.evaluate(() => {

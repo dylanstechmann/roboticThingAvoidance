@@ -461,6 +461,25 @@ func _test_sensor_overlay_3d_five_layers(t: TestHarness) -> void:
 	t.assert_eq(ekf73.size(), 2, "Wave 73: get_trails_up_to returns 2 EKF ghost points")
 	t.assert_near(ekf73[1].x, 25.6, 1e-2, "Wave 73: imported replay preserves distinct EKF trail X coordinate")
 
+	# Wave 73 robustness: NaN-safe curvature, sparse long EKF dash span, legacy & malformed replay ekf_pose_in fallback
+	var nan_curv := SensorOverlay3D.compute_path_segment_curvatures(PackedVector2Array([Vector2(0.0, 0.0), Vector2(NAN, 5.0), Vector2(20.0, 0.0)]))
+	t.assert_eq(nan_curv.size(), 2, "Wave 73: NaN path still returns N-1 curvature entries")
+	t.assert_true(is_finite(float(nan_curv[0])) and is_finite(float(nan_curv[1])), "Wave 73: NaN path curvature safely returns finite zeroes")
+	overlay.set_trail_points(PackedVector2Array([Vector2(10.0, 12.0), Vector2(90.0, 12.0)]), PackedVector2Array([Vector2(10.0, 12.0), Vector2(90.0, 12.0)]))
+	overlay.update_overlays(st_ekf_on, w73_mission, [], world, arena.get_arena_surface_y())
+	t.assert_gt(overlay.get_layer_vertex_count("driven_trail"), 110, "Wave 73: 80 in sparse EKF segment dashes across full span without 64-step truncation")
+	var legacy_dict := rep73_dict.duplicate(true)
+	var leg_frames: Array = legacy_dict["frames"] as Array
+	(leg_frames[0] as Dictionary).erase("ekf_pose_in")
+	(leg_frames[1] as Dictionary)["ekf_pose_in"] = [null, "bad", 0.0]
+	var rep73_leg := MatchReplay.new()
+	var imp73_leg := rep73_leg.import_replay_dict(legacy_dict)
+	t.assert_true(bool(imp73_leg.get("ok", false)), "Wave 73: legacy/malformed ekf_pose_in replay imports cleanly without error")
+	var leg_trails := rep73_leg.get_trails_up_to(1)
+	var leg_ekf: PackedVector2Array = leg_trails.get("ekf", PackedVector2Array()) as PackedVector2Array
+	t.assert_eq(leg_ekf.size(), 2, "Wave 73: legacy/malformed ekf_pose_in falls back to pose_in trail")
+	t.assert_near(leg_ekf[1].x, 25.0, 1e-2, "Wave 73: malformed ekf_pose_in falls back to pose_in X=25.0 (not 0.0)")
+
 	overlay.clear_driven_trail()
 	t.assert_eq(overlay.get_ekf_trail_point_count(), 0, "Wave 73: clear_driven_trail resets EKF ghost trail")
 

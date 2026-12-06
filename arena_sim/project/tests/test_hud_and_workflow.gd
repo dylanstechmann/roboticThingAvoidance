@@ -1140,7 +1140,84 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 		t.assert_false(bool(bp_race.get("has_pickup", true)), "Wave 75: blueprint removes intake cutout under none_race_only")
 		t.assert_eq(int((bp_race.get("hole_kind_counts", {}) as Dictionary).get("skid", 0)), 0, "Wave 75: blueprint removes front skid holes under none_race_only")
 
-		# Restore baseline after blueprint check
+		# Wave 75 edge cases: cache invalidation on hub_offset_mm & negative caster riser on 60mm_high_grip
+		main.apply_robot_patch({"chassis_id": "round_8_5in", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0, "wheel_id": "60mm_high_grip"})
+		await t.tree.process_frame
+		var bp_w60 := bp_panel.get_blueprint_summary()
+		t.assert_lt(float(bp_w60.get("caster_riser_mm", 1.0)), 0.0, "Wave 75: 60mm_high_grip yields negative caster riser height")
+		t.assert_false(bool(bp_w60.get("caster_riser_pass", true)), "Wave 75: negative caster riser marks caster_riser_pass=false")
+		t.assert_false(bool(bp_w60.get("all_checks_pass", true)), "Wave 75: negative caster riser marks all_checks_pass=false")
+		main.apply_robot_patch({"wheel_id": "80mm_rubber", "track_mm": 202.0, "hub_offset_mm": 30.0})
+		await t.tree.process_frame
+		var bp_hub := bp_panel.get_blueprint_summary()
+		t.assert_false(bool(bp_hub.get("motor_gap_pass", true)), "Wave 75: hub_offset_mm change invalidates blueprint cache and updates motor_gap_pass")
+
+		# Wave 75 interactive _gui_input: hover hole, click-select/deselect hole, canvas grid toggle, header non-toggle, mouse exit
+		main.apply_robot_patch({"wheel_id": "80mm_rubber", "track_mm": 202.0, "hub_offset_mm": 21.1})
+		await t.tree.process_frame
+		bp_panel.queue_redraw()
+		await t.tree.process_frame
+		var bp_int := bp_panel.get_blueprint_summary()
+		var s_idx := int(bp_int.get("sample_hole_index", -1))
+		t.assert_true(s_idx >= 0, "Wave 75: blueprint exposes valid sample_hole_index for interaction")
+		var s_local := bp_panel.get_hole_local_position(s_idx)
+		var ev_move := InputEventMouseMotion.new()
+		ev_move.position = s_local
+		bp_panel._gui_input(ev_move)
+		t.assert_eq(int(bp_panel.get_blueprint_summary().get("hovered_hole_index", -1)), s_idx, "Wave 75: mouse hover over hole highlights matching hole index")
+		var ev_click_h := InputEventMouseButton.new()
+		ev_click_h.button_index = MOUSE_BUTTON_LEFT
+		ev_click_h.pressed = true
+		ev_click_h.position = s_local
+		bp_panel._gui_input(ev_click_h)
+		t.assert_eq(int(bp_panel.get_blueprint_summary().get("selected_hole_index", -1)), s_idx, "Wave 75: left-click on hole selects matching hole index")
+		# Swapping mechanism clears stale hole selection
+		main.apply_robot_patch({"mechanism_id": "none_race_only"})
+		await t.tree.process_frame
+		t.assert_eq(int(bp_panel.get_blueprint_summary().get("selected_hole_index", -2)), -1, "Wave 75: swapping mechanism resets stale selected_hole_index")
+		# Clicking inside empty canvas toggles grid; clicking header does NOT toggle grid
+		var grid_before := bool(bp_panel.get_blueprint_summary().get("show_grid", true))
+		var ev_click_hdr := InputEventMouseButton.new()
+		ev_click_hdr.button_index = MOUSE_BUTTON_LEFT
+		ev_click_hdr.pressed = true
+		ev_click_hdr.position = Vector2(20.0, 8.0)
+		bp_panel._gui_input(ev_click_hdr)
+		t.assert_eq(bool(bp_panel.get_blueprint_summary().get("show_grid", true)), grid_before, "Wave 75: clicking header outside canvas does not toggle grid")
+		var ev_click_cv := InputEventMouseButton.new()
+		ev_click_cv.button_index = MOUSE_BUTTON_LEFT
+		ev_click_cv.pressed = true
+		ev_click_cv.position = Vector2(18.0, 42.0)
+		bp_panel._gui_input(ev_click_cv)
+		t.assert_eq(bool(bp_panel.get_blueprint_summary().get("show_grid", true)), not grid_before, "Wave 75: clicking empty canvas toggles blueprint grid")
+		bp_panel.set_show_grid(true)
+		bp_panel._notification(Control.NOTIFICATION_MOUSE_EXIT)
+		t.assert_eq(int(bp_panel.get_blueprint_summary().get("hovered_hole_index", -2)), -1, "Wave 75: NOTIFICATION_MOUSE_EXIT clears hovered hole")
+
+		# Wave 73 replay EKF consistency: minimap/diagnostics/set_overlay_flags stay synced to active replay frame and restore on exit
+		main.set_active_drawer("")
+		main.set_minimap_enabled(true)
+		var rep_payload := {
+			"schema": "arena-sim/replay/1",
+			"frames": [
+				{"time_s": 0.0, "pose_in": [20.0, 39.0, 0.0], "ekf_pose_in": [21.5, 38.2, 0.05], "phase": "ENTER", "laps": 0, "score_total": 10},
+				{"time_s": 0.5, "pose_in": [34.0, 39.0, 0.0], "ekf_pose_in": [35.4, 38.6, 0.02], "phase": "LAP", "laps": 0, "score_total": 35},
+			],
+		}
+		var imp_rep: Dictionary = main.import_replay_json(JSON.stringify(rep_payload))
+		t.assert_true(bool(imp_rep.get("ok", false)), "Wave 73: import_replay_json enters replay mode cleanly")
+		main.scrub_replay_index(0)
+		main.set_overlay_flags({"ekf_ghost": false})
+		var d_rep: Dictionary = main.get_diagnostics()
+		var rep_ekf_diag: Array = d_rep.get("ekf_pose_in", [0.0, 0.0, 0.0]) as Array
+		var mm_rep: Dictionary = d_rep.get("minimap_data", {}) as Dictionary
+		var mm_ekf: Array = mm_rep.get("ekf_pose", [0.0, 0.0, 0.0]) as Array
+		t.assert_near(float(rep_ekf_diag[0]), 21.5, 0.05, "Wave 73: replay diagnostics ekf_pose_in tracks scrubbed frame 0 (not stale live pose)")
+		t.assert_near(float(mm_ekf[0]), 21.5, 0.15, "Wave 73: replay minimap ekf_pose tracks scrubbed frame 0 (not stale live pose)")
+		main.set_replay_active(false)
+		main.set_overlay_flags({"ekf_ghost": true})
+		main.set_minimap_enabled(false)
+
+		# Restore baseline after blueprint & replay checks
 		main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})
 		main.set_active_drawer("")
 

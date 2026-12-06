@@ -336,9 +336,14 @@ static func compute_path_segment_curvatures(pts: PackedVector2Array) -> PackedFl
 	cum_s.resize(n)
 	cum_s[0] = 0.0
 	for i in range(1, n):
-		cum_s[i] = cum_s[i - 1] + pts[i - 1].distance_to(pts[i])
+		var seg_d := pts[i - 1].distance_to(pts[i])
+		if not is_finite(seg_d):
+			for j in range(n - 1):
+				out[j] = 0.0
+			return out
+		cum_s[i] = cum_s[i - 1] + seg_d
 	var total_s := cum_s[n - 1]
-	if total_s <= 1e-4:
+	if not is_finite(total_s) or total_s <= 1e-4:
 		for i in range(n - 1):
 			out[i] = 0.0
 		return out
@@ -540,11 +545,15 @@ func _update_planned_path(
 	var raw_pts: Variant = mission_out.get("planned_path_in", [])
 	var pts := PackedVector2Array()
 	if raw_pts is PackedVector2Array:
-		pts = raw_pts as PackedVector2Array
+		for item in (raw_pts as PackedVector2Array):
+			if is_finite(item.x) and is_finite(item.y):
+				pts.append(item)
 	elif raw_pts is Array:
 		for item in (raw_pts as Array):
 			if item is Vector2:
-				pts.append(item as Vector2)
+				var p2 := item as Vector2
+				if is_finite(p2.x) and is_finite(p2.y):
+					pts.append(p2)
 	if pts.size() < 2:
 		return
 
@@ -637,7 +646,8 @@ func _update_driven_trail(robot_state: Dictionary, surf_y: float, inv_self: Tran
 			var dir := (eb - ea) / slen
 			var cur := 0.0
 			var guard := 0
-			while cur < slen - 1e-4 and guard < 64:
+			var max_steps := mini(1024, maxi(64, int(ceilf(slen / 0.25)) + 4))
+			while cur < slen - 1e-4 and guard < max_steps:
 				guard += 1
 				var step_d := minf(rem_phase, slen - cur)
 				if in_dash and step_d > 1e-4:

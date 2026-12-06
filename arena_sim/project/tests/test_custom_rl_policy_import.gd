@@ -323,6 +323,14 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 	t.assert_true(bool(cem_start.get("ok", false)), "Wave 70: start_browser_cem_train(2 gen x 4 pop, seed [0]) succeeds")
 	var cem_st: Dictionary = main.get_browser_cem_state()
 	t.assert_true(bool(cem_st.get("active", false)), "Wave 70: browser CEM trainer active after start")
+	var mid_train_duel: Dictionary = main.invoke_bridge_method("duelBrowserCemVsClassical", [[100, 101], "nominal"]) as Dictionary
+	t.assert_false(bool(mid_train_duel.get("ok", true)), "Wave 74: duelBrowserCemVsClassical rejects while CEM training is still active")
+	main.cancel_browser_cem_train()
+	var zero_gen_duel: Dictionary = main.invoke_bridge_method("duelBrowserCemVsClassical", [[100, 101], "nominal"]) as Dictionary
+	t.assert_false(bool(zero_gen_duel.get("ok", true)), "Wave 74: duelBrowserCemVsClassical rejects after cancelling before Gen 1 completes")
+	cem_start = main.start_browser_cem_train(2, 4, [0], 42)
+	t.assert_true(bool(cem_start.get("ok", false)), "Wave 70: restarting start_browser_cem_train(2 gen x 4 pop, seed [0]) succeeds")
+	cem_st = main.get_browser_cem_state()
 	var guard_iters := 0
 	while bool(cem_st.get("active", false)) and guard_iters < 400:
 		cem_st = main.step_browser_cem_budget(250)
@@ -373,6 +381,10 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 
 	var overlap_duel: Dictionary = main.invoke_bridge_method("duelBrowserCemVsClassical", [[0, 100], "nominal"]) as Dictionary
 	t.assert_false(bool(overlap_duel.get("ok", true)), "Wave 74: duelBrowserCemVsClassical rejects eval seed overlapping train seed [0]")
+	var overlap_str_duel: Dictionary = main.invoke_bridge_method("duelBrowserCemVsClassical", ["0,100", "nominal"]) as Dictionary
+	t.assert_false(bool(overlap_str_duel.get("ok", true)), "Wave 74: duelBrowserCemVsClassical rejects string eval seed overlapping train seed [0]")
+	var bad_noise_duel: Dictionary = main.invoke_bridge_method("duelBrowserCemVsClassical", [[100, 101], "bogus_noise"]) as Dictionary
+	t.assert_false(bool(bad_noise_duel.get("ok", true)), "Wave 74: duelBrowserCemVsClassical rejects invalid hardware noise profile")
 	var eval_duel_start: Dictionary = main.invoke_bridge_method("duelBrowserCemVsClassical", [[100, 101], "nominal"]) as Dictionary
 	t.assert_true(bool(eval_duel_start.get("ok", false)), "Wave 74: duelBrowserCemVsClassical launches paired-CRN held-out eval duel cleanly")
 	t.assert_contains(str(eval_duel_start.get("policy_id", "")), "browser_cem_", "Wave 74: eval duel reports browser_cem policy_id")
@@ -384,6 +396,7 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 	t.assert_false(bool(eval_duel_done.get("active", true)), "Wave 74: held-out Browser CEM vs Classical duel completes within budget")
 	t.assert_eq(str(eval_duel_done.get("controller_a", "")), "classical", "Wave 74: held-out duel controller A is classical")
 	t.assert_eq(str(eval_duel_done.get("controller_b", "")), "custom_rl_policy", "Wave 74: held-out duel controller B is custom_rl_policy")
+	t.assert_contains(str(eval_duel_done.get("source_policy_id", "")), "browser_cem_", "Wave 74: held-out duel tags source_policy_id for CEM attribution")
 	t.assert_eq(int(eval_duel_done.get("completed_pairs", 0)), 2, "Wave 74: held-out duel evaluated both unseen eval seeds (100, 101)")
 	t.assert_eq(int(eval_duel_done.get("wins_b", 0)) + int(eval_duel_done.get("ties", 0)) + int(eval_duel_done.get("losses_b", 0)), 2, "Wave 74: held-out duel W+T+L matches completed_pairs")
 	if hud_node != null:
@@ -392,6 +405,12 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 		t.assert_not_null(duel_lbl, "Wave 74: BrowserCemDuelStatusLabel present in Save & RL trainer card")
 		if duel_lbl != null:
 			t.assert_contains(duel_lbl.text, "Held-Out Eval (2 seeds)", "Wave 74: trainer card renders held-out duel result inline")
+		# Starting a non-CEM batch duel must NOT be mislabeled as a Browser CEM duel
+		main.start_batch_duel("classical", "custom_rl_policy", [100], "nominal", "External Custom RL Duel")
+		main.cancel_batch_sweep()
+		hud_node.refresh_from_diagnostics(main.get_diagnostics())
+		if duel_lbl != null:
+			t.assert_contains(duel_lbl.text, "ready", "Wave 74: external custom_rl_policy duel does not hijack BrowserCemDuelStatusLabel")
 
 
 func _resolve_uv_command() -> String:

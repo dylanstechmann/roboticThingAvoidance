@@ -315,6 +315,7 @@ var _batch_results: Array[Dictionary] = []
 var _batch_contact_points: Array[Dictionary] = []
 var _batch_is_duel: bool = false
 var _batch_ctrl_b: String = ""
+var _batch_duel_source_policy_id: String = ""
 var _batch_side_b: bool = false
 var _batch_results_b: Array[Dictionary] = []
 
@@ -526,10 +527,20 @@ func get_overlay_flags() -> Dictionary:
 	return flags
 
 
+func _get_active_ekf_pose_in(fallback: Vector3) -> Vector3:
+	if _replay_active and _replay != null and _replay.get_frame_count() > 0:
+		var fr := _replay.get_frame(_replay_index)
+		var rp: Variant = fr.get("ekf_pose_in", fr.get("pose_in", fallback))
+		if rp is Vector3:
+			return rp as Vector3
+	var live_v: Variant = _last_mission_out.get("ekf_pose_in", fallback)
+	return (live_v as Vector3) if (live_v is Vector3) else fallback
+
+
 func get_diagnostics() -> Dictionary:
 	var snap: Dictionary = robot_rig.get_state_snapshot() if robot_rig != null else {}
 	var pose_v: Vector3 = snap.get("pose_in", _last_mission_out.get("pose_in", Vector3.ZERO))
-	var ekf_v: Vector3 = _last_mission_out.get("ekf_pose_in", pose_v)
+	var ekf_v: Vector3 = _get_active_ekf_pose_in(pose_v)
 	var score_bd: Dictionary = _last_mission_out.get("score_breakdown", _mission.compute_score() if _mission != null else {})
 	var ekf_errs: Dictionary = _last_mission_out.get("ekf_errors", {})
 	var gates: Dictionary = _robot_cfg.evaluate_gates() if _robot_cfg != null else {}
@@ -1233,8 +1244,8 @@ func set_overlay_flags(flags: Dictionary) -> Dictionary:
 	if flags.has("ekf_ghost"):
 		_ekf_ghost_visible = bool(flags["ekf_ghost"])
 		if robot_rig != null:
-			var ekf_v: Vector3 = _last_mission_out.get("ekf_pose_in", robot_rig.get_pose_in())
-			robot_rig.update_ekf_ghost(ekf_v, _ekf_ghost_visible)
+			var ekf_v: Vector3 = _get_active_ekf_pose_in(robot_rig.get_pose_in())
+			robot_rig.update_ekf_ghost(ekf_v, _ekf_ghost_visible or _replay_active)
 	if flags.has("sizing_box"):
 		_sizing_box_visible = bool(flags["sizing_box"])
 		if robot_rig != null:
@@ -1461,8 +1472,7 @@ func set_minimap_enabled(enabled: bool) -> Dictionary:
 
 func _build_minimap_data() -> Dictionary:
 	var pose_v: Vector3 = robot_rig.get_pose_in() if (robot_rig != null and is_instance_valid(robot_rig)) else Vector3.ZERO
-	var ekf_v: Variant = _last_mission_out.get("ekf_pose_in", pose_v)
-	var ekf_p: Vector3 = (ekf_v as Vector3) if (ekf_v is Vector3) else pose_v
+	var ekf_p: Vector3 = _get_active_ekf_pose_in(pose_v)
 	var obs_arr: Array[Dictionary] = []
 	if arena_builder != null:
 		for po in arena_builder.get_live_plush_obstacles():
@@ -1497,7 +1507,7 @@ func _build_minimap_data() -> Dictionary:
 					"w": snappedf(float(sd.get("width_in", 4.2)), 0.1),
 				})
 	var plan_arr: Array = []
-	var raw_plan: Variant = _last_mission_out.get("planned_path", PackedVector2Array())
+	var raw_plan: Variant = _last_mission_out.get("planned_path_in", _last_mission_out.get("planned_path", PackedVector2Array()))
 	if raw_plan is PackedVector2Array:
 		var pp: PackedVector2Array = raw_plan as PackedVector2Array
 		var p_step := maxi(1, int(ceilf(float(pp.size()) / 48.0)))
@@ -3028,6 +3038,7 @@ func start_batch_sweep(
 	_batch_contact_points.clear()
 	_batch_is_duel = false
 	_batch_ctrl_b = ""
+	_batch_duel_source_policy_id = ""
 	_batch_side_b = false
 	_batch_worker_mc = null
 	_batch_active = true
@@ -3095,6 +3106,7 @@ func start_batch_duel(
 	_batch_obstacle_preset = _world.obstacle_preset
 	_batch_controller_mode = eff_a
 	_batch_ctrl_b = eff_b
+	_batch_duel_source_policy_id = ""
 	_batch_is_duel = true
 	_batch_side_b = false
 	_batch_chassis_id = _robot_cfg.chassis_id
@@ -3479,6 +3491,7 @@ func get_batch_duel_state() -> Dictionary:
 		"noise_profile": _batch_noise_profile,
 		"controller_a": _batch_controller_mode if _batch_is_duel else "",
 		"controller_b": _batch_ctrl_b if _batch_is_duel else "",
+		"source_policy_id": _batch_duel_source_policy_id if _batch_is_duel else "",
 		"completed_pairs": comp_pairs,
 		"total_pairs": total_pairs,
 		"progress_frac": (float(done_runs) / float(total_runs)) if total_runs > 0 else 0.0,
@@ -3575,6 +3588,8 @@ func start_browser_cem_train(
 		"physical_exchange": _physical_exchange,
 		"robot_config_sha256": get_robot_config_sha256(),
 	})
+	if bool(res.get("ok", false)):
+		_batch_duel_source_policy_id = ""
 	_hud_dirty = true
 	if hud != null:
 		hud.refresh_from_diagnostics(get_diagnostics())
@@ -3641,12 +3656,32 @@ func duel_browser_cem_vs_classical(
 ) -> Dictionary:
 	if _cem_trainer == null or not _cem_trainer.has_policy():
 		return {"ok": false, "error": "No trained browser CEM policy available yet — train a policy first"}
-	var train_seeds_arr: Array = (_cem_trainer.get_state().get("train_seeds", []) as Array)
+	if _cem_trainer.is_active():
+		return {"ok": false, "error": "Browser CEM training is still running — wait for completion or cancel first"}
+	var cem_st := _cem_trainer.get_state()
+	var cem_hist: Array = cem_st.get("history", []) as Array
+	if cem_hist.is_empty():
+		return {"ok": false, "error": "No completed browser CEM generation yet — let at least 1 generation finish"}
+	var clean_noise := noise_profile_id.strip_edges()
+	if not clean_noise.is_empty() and not HardwareNoiseProfile.is_valid_profile(clean_noise):
+		return {"ok": false, "error": "Unknown hardware noise profile '%s'" % clean_noise}
+	var train_seeds_arr: Array = (cem_st.get("train_seeds", []) as Array)
 	var eval_seeds: Array[int] = []
 	if seeds_raw is Array:
 		for sv in (seeds_raw as Array):
 			if _is_finite_num(sv):
 				var si := clampi(int(roundf(float(sv))), 0, 999999)
+				if si in train_seeds_arr:
+					return {"ok": false, "error": "Held-out eval seed %d overlaps browser CEM train seeds; use unseen seeds (100-104)" % si}
+				if not (si in eval_seeds):
+					eval_seeds.append(si)
+					if eval_seeds.size() >= BATCH_SWEEP_MAX_SEEDS:
+						break
+	elif seeds_raw is String and not str(seeds_raw).strip_edges().is_empty():
+		for tok in str(seeds_raw).split(",", false):
+			var clean := tok.strip_edges()
+			if clean.is_valid_int():
+				var si := clampi(int(clean), 0, 999999)
 				if si in train_seeds_arr:
 					return {"ok": false, "error": "Held-out eval seed %d overlaps browser CEM train seeds; use unseen seeds (100-104)" % si}
 				if not (si in eval_seeds):
@@ -3663,14 +3698,21 @@ func duel_browser_cem_vs_classical(
 		"classical",
 		"custom_rl_policy",
 		eval_seeds,
-		noise_profile_id,
+		clean_noise,
 		"Browser CEM vs Classical (Held-Out Eval)"
 	)
 	if bool(duel_res.get("ok", false)):
-		duel_res["policy_id"] = str(load_res.get("policy_id", ""))
+		var pid := str(load_res.get("policy_id", ""))
+		_batch_duel_source_policy_id = pid
+		duel_res["policy_id"] = pid
 		duel_res["eval_seeds"] = eval_seeds.duplicate()
-		if hud != null and not _headless_stepping:
-			hud.show_toast("Started held-out paired-CRN A/B duel: Classical vs Browser CEM on unseen eval seeds %s." % str(eval_seeds), false)
+		duel_res["state"] = get_batch_duel_state()
+		_hud_dirty = true
+		if hud != null:
+			hud.refresh_from_diagnostics(get_diagnostics())
+			if not _headless_stepping:
+				hud.show_toast("Started held-out paired-CRN A/B duel: Classical vs Browser CEM on unseen eval seeds %s." % str(eval_seeds), false)
+		_push_js_bridge_state()
 	return duel_res
 
 
