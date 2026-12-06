@@ -314,6 +314,8 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 	t.assert_eq((insp_cls.get("obs", []) as Array).size(), 18, "Wave 59: non-RL preview still exposes all 18 live observations")
 
 	# 8. Wave 70: Live In-Browser CEM RL Policy Trainer (disjoint train seeds, non-blocking budget, rl-policy/1 export & live load)
+	var pre_duel_res: Dictionary = main.invoke_bridge_method("duelBrowserCemVsClassical", [[100, 101], "nominal"]) as Dictionary
+	t.assert_false(bool(pre_duel_res.get("ok", true)), "Wave 74: duelBrowserCemVsClassical rejects before any browser CEM policy is trained")
 	var bad_seed_res: Dictionary = main.start_browser_cem_train(2, 4, [100], 42)
 	t.assert_false(bool(bad_seed_res.get("ok", true)), "Wave 70: rejects train seed 100 overlapping held-out eval split (100-119)")
 
@@ -349,6 +351,47 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 	var insp_cem: Dictionary = d_cem_live.get("policy_inspection", {})
 	t.assert_true(bool(insp_cem.get("is_rl_active", false)), "Wave 70: RlInspectorPanel inspects live browser-trained CEM policy")
 	t.assert_contains(str(insp_cem.get("policy_id", "")), "browser_cem_", "Wave 70: inspector displays browser_cem policy_id")
+
+	# 9. Wave 74: Live CEM fitness curve widget & one-click held-out paired-CRN eval duel vs Classical
+	var hud_node := main.get_node_or_null("HudLayer") as HudController
+	t.assert_not_null(hud_node, "Wave 74: HudLayer present for CemFitnessChartPanel verification")
+	if hud_node != null:
+		hud_node.refresh_from_diagnostics(main.get_diagnostics())
+		var chart_panel := hud_node.get_cem_fitness_chart_panel()
+		t.assert_not_null(chart_panel, "Wave 74: CemFitnessChartPanel mounted inside Save & RL trainer card")
+		var duel_cem_btn := hud_node.find_child("BrowserCemDuelBtn", true, false) as Button
+		t.assert_not_null(duel_cem_btn, "Wave 74: BrowserCemDuelBtn mounted inside Save & RL trainer card")
+		if duel_cem_btn != null:
+			t.assert_false(duel_cem_btn.disabled, "Wave 74: BrowserCemDuelBtn unlocks once browser CEM policy exists")
+		if chart_panel != null:
+			var csum := chart_panel.get_chart_summary()
+			t.assert_eq(int(csum.get("point_count", 0)), 2, "Wave 74: CemFitnessChartPanel plots 2 completed generations")
+			t.assert_gt(float(csum.get("latest_best_fitness", 0.0)), 100.0, "Wave 74: chart tracks positive best_fitness")
+			t.assert_gt(float(csum.get("latest_elite_mean", 0.0)), 50.0, "Wave 74: chart tracks positive elite mean fitness")
+			t.assert_near(float(csum.get("ref_score_line", 0.0)), 390.0, 1e-4, "Wave 74: chart displays 390/390 score reference line")
+			t.assert_contains(str(csum.get("caption", "")), "20 Hz", "Wave 74: chart caption carries honest synthetic 20 Hz label")
+
+	var overlap_duel: Dictionary = main.invoke_bridge_method("duelBrowserCemVsClassical", [[0, 100], "nominal"]) as Dictionary
+	t.assert_false(bool(overlap_duel.get("ok", true)), "Wave 74: duelBrowserCemVsClassical rejects eval seed overlapping train seed [0]")
+	var eval_duel_start: Dictionary = main.invoke_bridge_method("duelBrowserCemVsClassical", [[100, 101], "nominal"]) as Dictionary
+	t.assert_true(bool(eval_duel_start.get("ok", false)), "Wave 74: duelBrowserCemVsClassical launches paired-CRN held-out eval duel cleanly")
+	t.assert_contains(str(eval_duel_start.get("policy_id", "")), "browser_cem_", "Wave 74: eval duel reports browser_cem policy_id")
+	for _edk in range(160):
+		var edst: Dictionary = main.invoke_bridge_method("stepBatchSweepBudget", [250]) as Dictionary
+		if not bool(edst.get("active", false)):
+			break
+	var eval_duel_done: Dictionary = main.invoke_bridge_method("getBatchDuelState", []) as Dictionary
+	t.assert_false(bool(eval_duel_done.get("active", true)), "Wave 74: held-out Browser CEM vs Classical duel completes within budget")
+	t.assert_eq(str(eval_duel_done.get("controller_a", "")), "classical", "Wave 74: held-out duel controller A is classical")
+	t.assert_eq(str(eval_duel_done.get("controller_b", "")), "custom_rl_policy", "Wave 74: held-out duel controller B is custom_rl_policy")
+	t.assert_eq(int(eval_duel_done.get("completed_pairs", 0)), 2, "Wave 74: held-out duel evaluated both unseen eval seeds (100, 101)")
+	t.assert_eq(int(eval_duel_done.get("wins_b", 0)) + int(eval_duel_done.get("ties", 0)) + int(eval_duel_done.get("losses_b", 0)), 2, "Wave 74: held-out duel W+T+L matches completed_pairs")
+	if hud_node != null:
+		hud_node.refresh_from_diagnostics(main.get_diagnostics())
+		var duel_lbl := hud_node.find_child("BrowserCemDuelStatusLabel", true, false) as Label
+		t.assert_not_null(duel_lbl, "Wave 74: BrowserCemDuelStatusLabel present in Save & RL trainer card")
+		if duel_lbl != null:
+			t.assert_contains(duel_lbl.text, "Held-Out Eval (2 seeds)", "Wave 74: trainer card renders held-out duel result inline")
 
 
 func _resolve_uv_command() -> String:

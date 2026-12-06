@@ -185,6 +185,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     jumpReplayEvent: function(dir) { return this._call("jumpReplayEvent", [dir === undefined ? 1 : Number(dir)]); },
     startBatchSweep: function(seeds, noiseProfile, label) { return this._call("startBatchSweep", [seeds === undefined ? null : seeds, noiseProfile === undefined ? "" : String(noiseProfile), label === undefined ? "" : String(label)]); },
     cancelBatchSweep: function() { return this._call("cancelBatchSweep", []); },
+    stepBatchSweepBudget: function(maxTicks) { return this._call("stepBatchSweepBudget", [maxTicks === undefined ? 120 : Number(maxTicks)]); },
     getBatchSweepState: function() { return this._call("getBatchSweepState", []); },
     exportBatchSweepCsv: function() { return this._call("exportBatchSweepCsv", []); },
     exportBatchSweepMarkdown: function() { return this._call("exportBatchSweepMarkdown", []); },
@@ -205,6 +206,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     stepBrowserCemBudget: function(maxTicks) { return this._call("stepBrowserCemBudget", [maxTicks === undefined ? 120 : Number(maxTicks)]); },
     getBrowserCemState: function() { return this._call("getBrowserCemState", []); },
     loadBrowserCemPolicy: function() { return this._call("loadBrowserCemPolicy", []); },
+    duelBrowserCemVsClassical: function(seeds, noiseProfile) { return this._call("duelBrowserCemVsClassical", [seeds === undefined ? null : seeds, noiseProfile === undefined ? "" : String(noiseProfile)]); },
     exportBrowserCemPolicyJson: function() { return this._call("exportBrowserCemPolicyJson", []); }
   };
 })();
@@ -3615,6 +3617,45 @@ func load_browser_cem_policy() -> Dictionary:
 	return res
 
 
+func duel_browser_cem_vs_classical(
+	seeds_raw: Variant = null,
+	noise_profile_id: String = ""
+) -> Dictionary:
+	if _cem_trainer == null or not _cem_trainer.has_policy():
+		return {"ok": false, "error": "No trained browser CEM policy available yet — train a policy first"}
+	var train_seeds_arr: Array = (_cem_trainer.get_state().get("train_seeds", []) as Array)
+	var eval_seeds: Array[int] = []
+	if seeds_raw is Array:
+		for sv in (seeds_raw as Array):
+			if _is_finite_num(sv):
+				var si := clampi(int(roundf(float(sv))), 0, 999999)
+				if si in train_seeds_arr:
+					return {"ok": false, "error": "Held-out eval seed %d overlaps browser CEM train seeds; use unseen seeds (100-104)" % si}
+				if not (si in eval_seeds):
+					eval_seeds.append(si)
+					if eval_seeds.size() >= BATCH_SWEEP_MAX_SEEDS:
+						break
+	if eval_seeds.is_empty():
+		eval_seeds = [100, 101, 102, 103, 104]
+
+	var load_res := load_browser_cem_policy()
+	if not bool(load_res.get("ok", false)):
+		return load_res
+	var duel_res := start_batch_duel(
+		"classical",
+		"custom_rl_policy",
+		eval_seeds,
+		noise_profile_id,
+		"Browser CEM vs Classical (Held-Out Eval)"
+	)
+	if bool(duel_res.get("ok", false)):
+		duel_res["policy_id"] = str(load_res.get("policy_id", ""))
+		duel_res["eval_seeds"] = eval_seeds.duplicate()
+		if hud != null and not _headless_stepping:
+			hud.show_toast("Started held-out paired-CRN A/B duel: Classical vs Browser CEM on unseen eval seeds %s." % str(eval_seeds), false)
+	return duel_res
+
+
 # ==============================================================================
 # Web JS Bridge (window.__ARENA_SIM__)
 # ==============================================================================
@@ -3925,6 +3966,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			)
 		"cancelBatchSweep":
 			result = cancel_batch_sweep()
+		"stepBatchSweepBudget":
+			result = step_batch_sweep_budget(_arg_int(args, 0, BATCH_SWEEP_TICKS_PER_FRAME))
 		"getBatchSweepState":
 			result = get_batch_sweep_state()
 		"exportBatchSweepCsv":
@@ -3962,6 +4005,11 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = get_browser_cem_state()
 		"loadBrowserCemPolicy":
 			result = load_browser_cem_policy()
+		"duelBrowserCemVsClassical":
+			result = duel_browser_cem_vs_classical(
+				args[0] if args.size() > 0 else null,
+				_arg_str(args, 1, "")
+			)
 		"exportBrowserCemPolicyJson":
 			result = export_browser_cem_policy_json()
 		_:
