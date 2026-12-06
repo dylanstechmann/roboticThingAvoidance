@@ -602,6 +602,33 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	main.undo_build_edit()
 	t.assert_eq(int(main.get_diagnostics().get("build_item_count", 0)), base_items_w37, "Wave 37: final undo returns to baseline")
 	t.assert_eq(int(main.get_diagnostics().get("build_undo_count", 0)), 0, "Wave 37: build_undo_count returns to 0")
+	# Wave 38 UX: Build Mode Redo (Ctrl+Y / Ctrl+Shift+Z / BuildRedoBtn / redoBuildEdit) & Esc closes SideDrawer
+	var redo_btn_w38 := hud.find_child("BuildRedoBtn", true, false) as Button
+	t.assert_not_null(redo_btn_w38, "Wave 38: BuildRedoBtn present in Edit Arena tab")
+	t.assert_eq(int(main.get_diagnostics().get("build_redo_count", 0)), 2, "Wave 38: build_redo_count == 2 after 2 undos")
+	if redo_btn_w38 != null:
+		t.assert_false(redo_btn_w38.disabled, "Wave 38: BuildRedoBtn enables after undo")
+		t.assert_contains(redo_btn_w38.text, "Redo (2)", "Wave 38: BuildRedoBtn displays Redo (2)")
+	var cy_ev := InputEventKey.new()
+	cy_ev.keycode = KEY_Y
+	cy_ev.ctrl_pressed = true
+	cy_ev.pressed = true
+	t.assert_true(bool(main._handle_hotkey(cy_ev)), "Wave 38: Ctrl+Y triggers redo_build_edit in Build Mode")
+	t.assert_eq(int(main.get_diagnostics().get("build_item_count", 0)), base_items_w37 + 1, "Wave 38: Ctrl+Y restores undone placement")
+	var r_rst: Variant = main.invoke_bridge_method("redoBuildEdit", [])
+	t.assert_true(bool((r_rst as Dictionary).get("ok", false)), "Wave 38: bridge redoBuildEdit re-applies Reset Layout")
+	t.assert_eq(int(main.get_diagnostics().get("build_item_count", 0)), base_items_w37, "Wave 38: redo Reset Layout returns to baseline")
+	t.assert_eq(int(main.get_diagnostics().get("build_redo_count", 0)), 0, "Wave 38: redo stack empty after redoing all edits")
+	hud.set_active_drawer("build")
+	hud.set_help_modal_visible(true)
+	var esc_w38 := InputEventKey.new()
+	esc_w38.keycode = KEY_ESCAPE
+	esc_w38.pressed = true
+	t.assert_true(bool(main._handle_hotkey(esc_w38)), "Wave 38: first Esc closes HelpModalOverlay")
+	t.assert_false(hud.is_help_modal_visible(), "Wave 38: HelpModalOverlay closed after first Esc")
+	t.assert_eq(hud.get_active_drawer(), "build", "Wave 38: SideDrawer stays open after closing HelpModalOverlay")
+	t.assert_true(bool(main._handle_hotkey(esc_w38)), "Wave 38: second Esc closes open SideDrawer")
+	t.assert_eq(hud.get_active_drawer(), "", "Wave 38: SideDrawer dismissed on Esc")
 	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})
 

@@ -967,11 +967,13 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
     const rstBuildRes = await page.evaluate(() => {
       const beforeCount = Number(window.__ARENA_SIM__.getDiagnostics().build_item_count);
       const rstLayout = window.__ARENA_SIM__.resetBuildLayout();
+      const baseCount = Number(window.__ARENA_SIM__.getDiagnostics().build_item_count);
       const undoRst = window.__ARENA_SIM__.undoBuildEdit();
       const afterUndoCount = Number(window.__ARENA_SIM__.getDiagnostics().build_item_count);
-      const rstLayout2 = window.__ARENA_SIM__.resetBuildLayout();
+      const redoRst = window.__ARENA_SIM__.redoBuildEdit();
+      const afterRedoCount = Number(window.__ARENA_SIM__.getDiagnostics().build_item_count);
       const rstCam = window.__ARENA_SIM__.resetCamera();
-      return { beforeCount, rstLayout, undoRst, afterUndoCount, rstLayout2, rstCam };
+      return { beforeCount, rstLayout, baseCount, undoRst, afterUndoCount, redoRst, afterRedoCount, rstCam };
     });
     assert(
       rstBuildRes &&
@@ -981,11 +983,12 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         rstBuildRes.undoRst &&
         rstBuildRes.undoRst.ok === true &&
         rstBuildRes.afterUndoCount === rstBuildRes.beforeCount &&
-        rstBuildRes.rstLayout2 &&
-        rstBuildRes.rstLayout2.ok === true &&
+        rstBuildRes.redoRst &&
+        rstBuildRes.redoRst.ok === true &&
+        rstBuildRes.afterRedoCount === rstBuildRes.baseCount &&
         rstBuildRes.rstCam &&
         rstBuildRes.rstCam.ok === true,
-      `Pass 3: Wave 31/37 resetBuildLayout/undoBuildEdit/resetCamera failed: ${JSON.stringify(rstBuildRes)}`
+      `Pass 3: Wave 31/37/38 resetBuildLayout/undoBuildEdit/redoBuildEdit/resetCamera failed: ${JSON.stringify(rstBuildRes)}`
     );
     await page.evaluate(() => {
       window.__ARENA_SIM__.setBuildMode(false);

@@ -141,7 +141,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     exportSoftContactJson: function() { return this._call("exportSoftContactJson", []); },
     resetCamera: function() { return this._call("resetCamera", []); },
     resetBuildLayout: function() { return this._call("resetBuildLayout", []); },
-    undoBuildEdit: function() { return this._call("undoBuildEdit", []); }
+    undoBuildEdit: function() { return this._call("undoBuildEdit", []); },
+    redoBuildEdit: function() { return this._call("redoBuildEdit", []); }
   };
 })();
 """
@@ -450,6 +451,7 @@ func get_diagnostics() -> Dictionary:
 		"build_selected_id": build_mode.get_selected_id() if build_mode != null else "",
 		"build_item_count": _layout.get_items().size() if _layout != null else 0,
 		"build_undo_count": build_mode.get_undo_count() if build_mode != null else 0,
+		"build_redo_count": build_mode.get_redo_count() if build_mode != null else 0,
 		"clearance_warnings": warnings,
 		"active_preset": _active_preset,
 		"active_drawer": _active_drawer,
@@ -1095,7 +1097,7 @@ func reset_build_layout() -> Dictionary:
 
 func undo_build_edit() -> Dictionary:
 	if build_mode == null:
-		return {"ok": false, "error": "Build mode unavailable", "undo_count": 0}
+		return {"ok": false, "error": "Build mode unavailable", "undo_count": 0, "redo_count": 0}
 	var res := build_mode.undo_last_edit()
 	if hud != null:
 		if bool(res.get("ok", false)):
@@ -1103,6 +1105,19 @@ func undo_build_edit() -> Dictionary:
 			hud.show_toast("Undid Build Mode edit (%d left)." % rem if rem > 0 else "Undid Build Mode edit.", false)
 		else:
 			hud.show_toast("Nothing to undo in Build Mode.", false)
+	return res
+
+
+func redo_build_edit() -> Dictionary:
+	if build_mode == null:
+		return {"ok": false, "error": "Build mode unavailable", "undo_count": 0, "redo_count": 0}
+	var res := build_mode.redo_last_edit()
+	if hud != null:
+		if bool(res.get("ok", false)):
+			var rem := int(res.get("redo_count", 0))
+			hud.show_toast("Redid Build Mode edit (%d left)." % rem if rem > 0 else "Redid Build Mode edit.", false)
+		else:
+			hud.show_toast("Nothing to redo in Build Mode.", false)
 	return res
 
 
@@ -1751,9 +1766,13 @@ func _collect_camera_input(real_dt: float) -> Dictionary:
 
 
 func _handle_hotkey(ke: InputEventKey) -> bool:
-	if ke.keycode == KEY_ESCAPE and hud != null and hud.is_help_modal_visible():
-		hud.set_help_modal_visible(false)
-		return true
+	if ke.keycode == KEY_ESCAPE and hud != null:
+		if hud.is_help_modal_visible():
+			hud.set_help_modal_visible(false)
+			return true
+		if not hud.get_active_drawer().is_empty():
+			hud.set_active_drawer("")
+			return true
 	if (
 		(ke.keycode == KEY_H or ke.keycode == KEY_QUESTION or (ke.keycode == KEY_SLASH and ke.shift_pressed))
 		and not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed
@@ -1792,6 +1811,9 @@ func _handle_hotkey(ke: InputEventKey) -> bool:
 		_manual_gate_open = 0.0 if _manual_gate_open >= 0.5 else 1.0
 		return true
 	if build_mode != null and build_mode.is_active():
+		if (ke.ctrl_pressed or ke.meta_pressed) and ((ke.keycode == KEY_Y and not ke.shift_pressed) or (ke.keycode == KEY_Z and ke.shift_pressed)):
+			redo_build_edit()
+			return true
 		if ke.keycode == KEY_Z and (ke.ctrl_pressed or ke.meta_pressed) and not ke.shift_pressed:
 			undo_build_edit()
 			return true
@@ -2052,6 +2074,7 @@ func _build_js_bridge_state() -> Dictionary:
 		"buildModeActive": bool(d.get("build_mode_active", false)),
 		"buildItemCount": int(d.get("build_item_count", 0)),
 		"buildUndoCount": int(d.get("build_undo_count", 0)),
+		"buildRedoCount": int(d.get("build_redo_count", 0)),
 		"clearanceWarnings": d.get("clearance_warnings", []),
 		"activePreset": str(d.get("active_preset", "")),
 		"activeDrawer": str(d.get("active_drawer", "")),
@@ -2224,6 +2247,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = reset_build_layout()
 		"undoBuildEdit":
 			result = undo_build_edit()
+		"redoBuildEdit":
+			result = redo_build_edit()
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}
 

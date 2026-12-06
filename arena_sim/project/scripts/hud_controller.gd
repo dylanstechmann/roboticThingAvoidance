@@ -259,6 +259,7 @@ var _chk_build_active: CheckButton = null
 var _build_kind_buttons: Dictionary = {}
 var _chk_build_snap: CheckBox = null
 var _btn_build_undo: Button = null
+var _btn_build_redo: Button = null
 var _lbl_build_selected: RichTextLabel = null
 var _build_pos_x_spin: SpinBox = null
 var _build_pos_y_spin: SpinBox = null
@@ -1577,11 +1578,12 @@ func _build_build_tab(parent: Control) -> void:
 		_build_kind_buttons[kind] = bbtn
 
 	var snap_row := HBoxContainer.new()
-	snap_row.add_theme_constant_override("separation", 8)
+	snap_row.add_theme_constant_override("separation", 6)
 	mode_card.add_child(snap_row)
 	_chk_build_snap = CheckBox.new()
 	_chk_build_snap.name = "BuildRotateSnapChk"
-	_chk_build_snap.text = "Snap Rotation to 15 deg"
+	_chk_build_snap.text = "Snap 15°"
+	_chk_build_snap.tooltip_text = "Snap obstacle rotation to 15 degree increments"
 	_chk_build_snap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_chk_build_snap.focus_mode = Control.FOCUS_NONE
 	_chk_build_snap.toggled.connect(func(on: bool) -> void:
@@ -1594,6 +1596,11 @@ func _build_build_tab(parent: Control) -> void:
 	_btn_build_undo.disabled = true
 	_btn_build_undo.pressed.connect(func() -> void: _call_main("undo_build_edit", []))
 	snap_row.add_child(_btn_build_undo)
+	_btn_build_redo = _make_chip_button("Redo", "BuildRedoBtn", COL_EMERALD, false)
+	_btn_build_redo.tooltip_text = "Redo undone Build Mode edit (Ctrl+Y / Ctrl+Shift+Z)"
+	_btn_build_redo.disabled = true
+	_btn_build_redo.pressed.connect(func() -> void: _call_main("redo_build_edit", []))
+	snap_row.add_child(_btn_build_redo)
 
 	var place_row := HBoxContainer.new()
 	place_row.add_theme_constant_override("separation", 6)
@@ -2071,7 +2078,7 @@ func _build_help_modal() -> void:
 		+ "• Shareable URLs auto-sync in the browser bar; try [b]?demo=round_scoop_fpv[/b] or [b]Copy Link[/b] in World & Run.\n\n"
 		+ "[color=#38bdf8][b]Manual Drive & Build Mode[/b][/color]\n"
 		+ "• Drive ([b]Drive[/b] preset): [b]WASD[/b] / Arrows steer, [b]Q / E[/b] fork lift, [b]F[/b] 54 mm retention gate, [b]Space[/b] brake.\n"
-		+ "• Build Mode ([b]B[/b]): Click to place/select, drag to move, [b][ / ][/b] or [b]R[/b] rotate 15 deg, [b]Del[/b] remove, [b]Ctrl+Z[/b] undo.\n\n"
+		+ "• Build Mode ([b]B[/b]): Click to place/select, drag to move, [b][ / ][/b] or [b]R[/b] rotate 15 deg, [b]Del[/b] remove, [b]Ctrl+Z / Y[/b] undo/redo, [b]Esc[/b] close panel.\n\n"
 		+ "[color=#38bdf8][b]GM2 V3.1 Scoring Model (390 Robot Points)[/b][/color]\n"
 		+ "• [b]3 x 100 pts[/b] per completed lap (-25/lap with wall contact, -30/lap with plush vehicle contact).\n"
 		+ "• [b]+25[/b] Red spare dropped in assigned Pit Box   [b]+40[/b] Blue tire acquired from assigned box\n"
@@ -2677,6 +2684,11 @@ func _refresh_build_tab(diag: Dictionary) -> void:
 		_btn_build_undo.disabled = (ucnt <= 0)
 		_btn_build_undo.text = ("Undo (%d)" % ucnt) if ucnt > 0 else "Undo"
 		_style_chip_button(_btn_build_undo, COL_CYAN if ucnt > 0 else COL_BORDER, false)
+	if _btn_build_redo != null:
+		var rcnt := _build_mode.get_redo_count() if _build_mode != null else int(diag.get("build_redo_count", 0))
+		_btn_build_redo.disabled = (rcnt <= 0)
+		_btn_build_redo.text = ("Redo (%d)" % rcnt) if rcnt > 0 else "Redo"
+		_style_chip_button(_btn_build_redo, COL_EMERALD if rcnt > 0 else COL_BORDER, false)
 
 	if _lbl_build_selected != null:
 		var sel: Dictionary = _build_mode.get_selected_item() if _build_mode != null else {}

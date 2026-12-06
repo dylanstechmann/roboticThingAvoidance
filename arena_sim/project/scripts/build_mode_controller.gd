@@ -17,6 +17,7 @@ var _snap_deg: float = DEFAULT_ROTATION_SNAP_DEG
 var _dragging: bool = false
 var _drag_undo_pushed: bool = false
 var _undo_stack: Array[Dictionary] = []
+var _redo_stack: Array[Dictionary] = []
 
 var _arena: ArenaBuilder = null
 var _layout: ArenaLayoutModel = null
@@ -311,9 +312,11 @@ func delete_selected() -> bool:
 	return true
 
 
-func push_undo_snapshot() -> void:
+func push_undo_snapshot(clear_redo: bool = true) -> void:
 	if _layout == null:
 		return
+	if clear_redo:
+		_redo_stack.clear()
 	_undo_stack.append({
 		"layout": _layout.snapshot_items(),
 		"selected_id": _selected_id,
@@ -329,6 +332,7 @@ func _pop_undo_snapshot() -> void:
 
 func clear_undo_history() -> void:
 	_undo_stack.clear()
+	_redo_stack.clear()
 	_drag_undo_pushed = false
 
 
@@ -336,9 +340,19 @@ func get_undo_count() -> int:
 	return _undo_stack.size()
 
 
+func get_redo_count() -> int:
+	return _redo_stack.size()
+
+
 func undo_last_edit() -> Dictionary:
 	if _layout == null or _undo_stack.is_empty():
-		return {"ok": false, "error": "Nothing to undo", "undo_count": 0}
+		return {"ok": false, "error": "Nothing to undo", "undo_count": 0, "redo_count": _redo_stack.size()}
+	_redo_stack.append({
+		"layout": _layout.snapshot_items(),
+		"selected_id": _selected_id,
+	})
+	while _redo_stack.size() > MAX_UNDO_STEPS:
+		_redo_stack.remove_at(0)
 	var snap: Dictionary = _undo_stack[_undo_stack.size() - 1]
 	_undo_stack.remove_at(_undo_stack.size() - 1)
 	_layout.restore_items_snapshot(snap.get("layout", {}) as Dictionary)
@@ -351,6 +365,29 @@ func undo_last_edit() -> Dictionary:
 	return {
 		"ok": true,
 		"undo_count": _undo_stack.size(),
+		"redo_count": _redo_stack.size(),
+		"item_count": _layout.get_items().size(),
+		"selected_id": _selected_id,
+	}
+
+
+func redo_last_edit() -> Dictionary:
+	if _layout == null or _redo_stack.is_empty():
+		return {"ok": false, "error": "Nothing to redo", "undo_count": _undo_stack.size(), "redo_count": 0}
+	push_undo_snapshot(false)
+	var snap: Dictionary = _redo_stack[_redo_stack.size() - 1]
+	_redo_stack.remove_at(_redo_stack.size() - 1)
+	_layout.restore_items_snapshot(snap.get("layout", {}) as Dictionary)
+	var next_sel := str(snap.get("selected_id", ""))
+	_selected_id = next_sel if (not next_sel.is_empty() and not _layout.get_item(next_sel).is_empty()) else ""
+	_dragging = false
+	_drag_undo_pushed = false
+	_apply_layout_change()
+	selection_changed.emit(_selected_id, get_selected_item())
+	return {
+		"ok": true,
+		"undo_count": _undo_stack.size(),
+		"redo_count": _redo_stack.size(),
 		"item_count": _layout.get_items().size(),
 		"selected_id": _selected_id,
 	}
