@@ -4214,7 +4214,7 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 				_cem_duel_lbl.add_theme_color_override("font_color", COL_CYAN)
 			elif is_cem_duel and int(bd.get("completed_pairs", 0)) > 0:
 				var d_mean := float(bd.get("delta_mean", 0.0))
-				_cem_duel_lbl.text = "Held-Out Eval (%d seeds): Classical %.1f vs Custom RL %.1f (Δ %+.1f | W/T/L %d/%d/%d)" % [
+				_cem_duel_lbl.text = "Held-Out Eval (%d seeds): Cls %.1f vs CEM %.1f (Δ %+.1f · W/T/L %d/%d/%d)" % [
 					int(bd.get("completed_pairs", 0)),
 					float(bd.get("mean_a", 0.0)),
 					float(bd.get("mean_b", 0.0)),

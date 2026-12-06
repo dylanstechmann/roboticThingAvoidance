@@ -24,7 +24,7 @@ var _state: Dictionary = {}
 
 func _init() -> void:
 	name = "CemFitnessChartPanel"
-	custom_minimum_size = Vector2(220.0, 126.0)
+	custom_minimum_size = Vector2(220.0, 114.0)
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 
@@ -148,7 +148,6 @@ func _draw() -> void:
 	draw_dashed_line(Vector2(plot_l + 2.0, ref_y), Vector2(plot_r - 2.0, ref_y), COL_REF, 1.2, 4.0)
 	if font != null:
 		draw_string(font, Vector2(3.0, ref_y + 3.0), "390", HORIZONTAL_ALIGNMENT_RIGHT, plot_l - 6.0, 8, COL_REF)
-		draw_string(font, Vector2(plot_l + 4.0, ref_y - 2.5), "390/390 ref", HORIZONTAL_ALIGNMENT_LEFT, 72.0, 8, Color(COL_REF.r, COL_REF.g, COL_REF.b, 0.80))
 
 	var x_slots := maxi(2, total_gens)
 	var x_pad := 10.0

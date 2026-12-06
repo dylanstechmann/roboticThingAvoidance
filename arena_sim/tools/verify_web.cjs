@@ -1970,9 +1970,17 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
     const cemLoaded = await page.evaluate(() => {
       const polJson = String(window.__ARENA_SIM__.exportBrowserCemPolicyJson() || '');
       const loadRes = window.__ARENA_SIM__.loadBrowserCemPolicy();
-      window.__ARENA_SIM__.stepTicks(24);
+      window.__ARENA_SIM__.setOverlayFlags({ ekf_ghost: true, planned_path: true, driven_trail: true });
+      window.__ARENA_SIM__.stepTicks(140);
       const st = window.__ARENA_SIM__.getState() || {};
-      return { polJson, loadRes, mode: st.controller_mode, insp: st.policy_inspection || {} };
+      return {
+        polJson,
+        loadRes,
+        mode: st.controller_mode,
+        insp: st.policy_inspection || {},
+        ekfTrailPts: Number(st.ekf_trail_points || 0),
+        pathChevrons: Number(st.planned_path_chevrons || 0),
+      };
     });
     const cemPolParsed = JSON.parse(cemLoaded.polJson);
     assert(
@@ -1989,18 +1997,73 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         inspActive: cemLoaded.insp && cemLoaded.insp.is_rl_active,
       })}`
     );
+    assert(
+      cemLoaded.pathChevrons > 0 && cemLoaded.ekfTrailPts >= 2,
+      `Pass 3: Wave 73 curvature chevrons / EKF ghost trail check failed: ${JSON.stringify({
+        pathChevrons: cemLoaded.pathChevrons,
+        ekfTrailPts: cemLoaded.ekfTrailPts,
+      })}`
+    );
+
+    // Wave 74: Held-out paired-CRN A/B eval duel (Browser CEM vs Classical on unseen seeds 100-101)
+    const cemDuelStart = await page.evaluate(() =>
+      window.__ARENA_SIM__.duelBrowserCemVsClassical([100, 101], 'nominal')
+    );
+    assert(
+      cemDuelStart &&
+        cemDuelStart.ok === true &&
+        String(cemDuelStart.policy_id || '').includes('browser_cem_'),
+      `Pass 3: Wave 74 duelBrowserCemVsClassical failed: ${JSON.stringify(cemDuelStart)}`
+    );
+    let cemDuelState = null;
+    const cemDuelDeadline = Date.now() + 90000;
+    while (Date.now() < cemDuelDeadline) {
+      await page.evaluate(() => window.__ARENA_SIM__.stepBatchSweepBudget(350));
+      cemDuelState = await page.evaluate(() => window.__ARENA_SIM__.getBatchDuelState());
+      if (cemDuelState && !cemDuelState.active && Number(cemDuelState.completed_pairs || 0) >= 2) {
+        break;
+      }
+      await page.waitForTimeout(80);
+    }
+    assert(
+      cemDuelState &&
+        cemDuelState.active === false &&
+        cemDuelState.controller_a === 'classical' &&
+        cemDuelState.controller_b === 'custom_rl_policy' &&
+        Number(cemDuelState.completed_pairs || 0) === 2 &&
+        Number(cemDuelState.wins_b || 0) + Number(cemDuelState.ties || 0) + Number(cemDuelState.losses_b || 0) === 2,
+      `Pass 3: Wave 74 held-out Browser CEM vs Classical duel did not complete cleanly: ${JSON.stringify(cemDuelState)}`
+    );
+    await page.evaluate(() => {
+      window.__ARENA_SIM__.setOverlayFlags({ ekf_ghost: true, planned_path: true, driven_trail: true });
+      window.__ARENA_SIM__.stepTicks(100);
+    });
     await waitFrames(page, 350);
     const cemTrainerShot = await captureAndVerify(page, opts.shotsDir, '10-browser-rl-trainer.png');
-    assert(!cemTrainerShot.buf.equals(rlInspectorShot.buf), 'Pass 3: Wave 70 browser RL trainer shot must differ from Wave 59 RL inspector shot');
+    assert(!cemTrainerShot.buf.equals(rlInspectorShot.buf), 'Pass 3: Wave 74 browser RL trainer + fitness curve shot must differ from Wave 59 RL inspector shot');
 
-    // Restore clean baseline defaults after Waves 47-70 checks
-    await page.evaluate(() => {
-      window.__ARENA_SIM__.setActiveDrawer('');
-      window.__ARENA_SIM__.setPipFpvEnabled(false);
-      window.__ARENA_SIM__.setMinimapEnabled(false);
-      window.__ARENA_SIM__.setOverlayFlags({ contact_heatmap: false });
-      window.__ARENA_SIM__.setLightingMood('studio_bright');
+    // Wave 75: Live 2D Parametric CAD Deck Blueprint preview in Assembly & BOM tab + dynamic refresh
+    const bpRound = await page.evaluate(() => {
+      window.__ARENA_SIM__.setActiveDrawer('assembly');
       window.__ARENA_SIM__.setOrbitViewpoint('overview');
+      return window.__ARENA_SIM__.getDeckBlueprintSummary();
+    });
+    assert(
+      bpRound &&
+        bpRound.chassis_id === 'round_8_5in' &&
+        bpRound.chassis_shape === 'round' &&
+        bpRound.all_checks_pass === true &&
+        Number(bpRound.calibration_bar_mm || 0) === 100 &&
+        Number(bpRound.hole_count || 0) >= 12 &&
+        String(bpRound.synthetic_notice || '').includes('SYNTHETIC'),
+      `Pass 3: Wave 75 round_8_5in blueprint summary invalid: ${JSON.stringify(bpRound)}`
+    );
+    await waitFrames(page, 350);
+    const blueprintShot = await captureAndVerify(page, opts.shotsDir, '11-deck-blueprint.png');
+    assert(!blueprintShot.buf.equals(cemTrainerShot.buf), 'Pass 3: Wave 75 2D deck blueprint shot must differ from RL trainer shot');
+
+    // Verify blueprint refreshes dynamically when switching back to square_10in baseline @ 190 mm
+    const bpSquare = await page.evaluate(() => {
       window.__ARENA_SIM__.applyUrlParams({
         world: 'world-ccw-line-sq-adv-align',
         seed: 100,
@@ -2011,6 +2074,24 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         speed: 1,
         paused: 1,
       });
+      return window.__ARENA_SIM__.getDeckBlueprintSummary();
+    });
+    assert(
+      bpSquare &&
+        bpSquare.chassis_id === 'square_10in' &&
+        Math.abs(Number(bpSquare.track_mm || 0) - 190.0) < 0.25 &&
+        bpSquare.all_checks_pass === false,
+      `Pass 3: Wave 75 dynamic square_10in blueprint refresh invalid: ${JSON.stringify(bpSquare)}`
+    );
+
+    // Restore clean baseline defaults after Waves 47-75 checks
+    await page.evaluate(() => {
+      window.__ARENA_SIM__.setActiveDrawer('');
+      window.__ARENA_SIM__.setPipFpvEnabled(false);
+      window.__ARENA_SIM__.setMinimapEnabled(false);
+      window.__ARENA_SIM__.setOverlayFlags({ contact_heatmap: false });
+      window.__ARENA_SIM__.setLightingMood('studio_bright');
+      window.__ARENA_SIM__.setOrbitViewpoint('overview');
     });
 
     assert(
