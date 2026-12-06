@@ -105,6 +105,11 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertEqual(len(bs.build_preset_suites("quick")), 2)
         self.assertEqual(len(bs.build_preset_suites("core")), 5)
         self.assertEqual(len(bs.build_preset_suites("all8")), 8)
+        showcase = bs.build_preset_suites("showcase")
+        self.assertEqual(len(showcase), 5)
+        self.assertEqual([s.label for s in showcase], ["demo_rl_cem", "demo_sensed", "demo_cw", "demo_round_scoop", "demo_4pack"])
+        self.assertEqual(showcase[3].chassis_id, "round_10in")
+        self.assertEqual(showcase[3].track_mm, 202.0)
         with self.assertRaises(ValueError):
             bs.build_preset_suites("nonexistent")
 

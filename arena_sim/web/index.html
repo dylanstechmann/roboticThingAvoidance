@@ -7,6 +7,11 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="theme-color" content="#0b111a">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Interactive 3D IEEE SoutheastCon 2027 robotics arena simulator in Godot 4.7.2 WebAssembly, 120 Hz Jolt Physics, and lazy MuJoCo 4.1.0 WASM soft-contact benches.">
+  <meta property="og:title" content="Arena Sim — IEEE SoutheastCon 2027 3D Simulator">
+  <meta property="og:description" content="Interactive 3D robotics arena, modular robot configurator, exploded assembly guide, 120 Hz Jolt Physics, and verified MuJoCo 4.1.0 soft-contact benches in WebAssembly.">
+  <meta property="og:type" content="website">
   <title>Arena Sim — IEEE SoutheastCon 2027</title>
   <link rel="icon" href="data:,">
   <style>
@@ -216,6 +221,24 @@
 
     .boot-retry-btn:hover {
       background: rgba(56, 189, 248, 0.18);
+    }
+
+    .boot-retry-btn:focus-visible {
+      outline: 2px solid var(--accent-cyan);
+      outline-offset: 2px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      #boot-overlay,
+      .progress-fill,
+      #runtime-mode-pill {
+        transition: none;
+      }
+
+      .progress-fill.indeterminate {
+        animation: none;
+        width: 100%;
+      }
     }
 
     @media (pointer: coarse) {

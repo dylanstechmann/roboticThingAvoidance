@@ -2078,7 +2078,7 @@ func _build_help_modal() -> void:
 		+ "• Shareable URLs auto-sync in the browser bar; try [b]?demo=round_scoop_fpv[/b] or [b]Copy Link[/b] in World & Run.\n\n"
 		+ "[color=#38bdf8][b]Manual Drive & Build Mode[/b][/color]\n"
 		+ "• Drive ([b]Drive[/b] preset): [b]WASD[/b] / Arrows steer, [b]Q / E[/b] fork lift, [b]F[/b] 54 mm retention gate, [b]Space[/b] brake.\n"
-		+ "• Build Mode ([b]B[/b]): Click to place/select, drag to move, [b][ / ][/b] or [b]R[/b] rotate 15 deg, [b]Del[/b] remove, [b]Ctrl+Z / Y[/b] undo/redo, [b]Esc[/b] close panel.\n\n"
+		+ "• Build Mode ([b]B[/b]): Click/drag, [b]Arrows[/b] nudge 0.5 in ([b]Shift[/b] 0.1 in), [b][ / ][/b] or [b]R[/b] rotate, [b]Ctrl+D[/b] dup, [b]Del[/b] remove, [b]Ctrl+Z/Y[/b] undo/redo, [b]Esc[/b] close.\n\n"
 		+ "[color=#38bdf8][b]GM2 V3.1 Scoring Model (390 Robot Points)[/b][/color]\n"
 		+ "• [b]3 x 100 pts[/b] per completed lap (-25/lap with wall contact, -30/lap with plush vehicle contact).\n"
 		+ "• [b]+25[/b] Red spare dropped in assigned Pit Box   [b]+40[/b] Blue tire acquired from assigned box\n"

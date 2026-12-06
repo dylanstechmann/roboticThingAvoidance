@@ -965,6 +965,9 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
     );
     const buildShot = await captureAndVerify(page, opts.shotsDir, '05-build-mode-swap.png');
     const rstBuildRes = await page.evaluate(() => {
+      const preDup = Number(window.__ARENA_SIM__.getDiagnostics().build_item_count);
+      const nudgeOk = window.__ARENA_SIM__.nudgeSelectedBuildItem(0.5, 0.0);
+      const dupOk = window.__ARENA_SIM__.duplicateSelectedBuildItem(2.0, 0.0);
       const beforeCount = Number(window.__ARENA_SIM__.getDiagnostics().build_item_count);
       const rstLayout = window.__ARENA_SIM__.resetBuildLayout();
       const baseCount = Number(window.__ARENA_SIM__.getDiagnostics().build_item_count);
@@ -973,10 +976,15 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       const redoRst = window.__ARENA_SIM__.redoBuildEdit();
       const afterRedoCount = Number(window.__ARENA_SIM__.getDiagnostics().build_item_count);
       const rstCam = window.__ARENA_SIM__.resetCamera();
-      return { beforeCount, rstLayout, baseCount, undoRst, afterUndoCount, redoRst, afterRedoCount, rstCam };
+      return { preDup, nudgeOk, dupOk, beforeCount, rstLayout, baseCount, undoRst, afterUndoCount, redoRst, afterRedoCount, rstCam };
     });
     assert(
       rstBuildRes &&
+        rstBuildRes.nudgeOk &&
+        rstBuildRes.nudgeOk.ok === true &&
+        rstBuildRes.dupOk &&
+        rstBuildRes.dupOk.ok === true &&
+        rstBuildRes.beforeCount === rstBuildRes.preDup + 1 &&
         rstBuildRes.rstLayout &&
         rstBuildRes.rstLayout.ok === true &&
         rstBuildRes.rstLayout.build_mode_active === true &&
@@ -988,7 +996,7 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         rstBuildRes.afterRedoCount === rstBuildRes.baseCount &&
         rstBuildRes.rstCam &&
         rstBuildRes.rstCam.ok === true,
-      `Pass 3: Wave 31/37/38 resetBuildLayout/undoBuildEdit/redoBuildEdit/resetCamera failed: ${JSON.stringify(rstBuildRes)}`
+      `Pass 3: Wave 31/37/38/39 Build Mode nudge/dup/reset/undo/redo/resetCamera failed: ${JSON.stringify(rstBuildRes)}`
     );
     await page.evaluate(() => {
       window.__ARENA_SIM__.setBuildMode(false);

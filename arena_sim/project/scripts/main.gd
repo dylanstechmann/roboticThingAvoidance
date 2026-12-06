@@ -142,7 +142,9 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     resetCamera: function() { return this._call("resetCamera", []); },
     resetBuildLayout: function() { return this._call("resetBuildLayout", []); },
     undoBuildEdit: function() { return this._call("undoBuildEdit", []); },
-    redoBuildEdit: function() { return this._call("redoBuildEdit", []); }
+    redoBuildEdit: function() { return this._call("redoBuildEdit", []); },
+    nudgeSelectedBuildItem: function(dxIn, dyIn) { return this._call("nudgeSelectedBuildItem", [dxIn, dyIn]); },
+    duplicateSelectedBuildItem: function(dxIn, dyIn) { return this._call("duplicateSelectedBuildItem", [dxIn, dyIn]); }
   };
 })();
 """
@@ -1121,6 +1123,21 @@ func redo_build_edit() -> Dictionary:
 	return res
 
 
+func nudge_selected_build_item(dx_in: float, dy_in: float) -> Dictionary:
+	if build_mode == null:
+		return {"ok": false, "error": "Build mode unavailable"}
+	return build_mode.nudge_selected(Vector2(dx_in, dy_in))
+
+
+func duplicate_selected_build_item(dx_in: float = 2.0, dy_in: float = 0.0) -> Dictionary:
+	if build_mode == null:
+		return {"ok": false, "error": "Build mode unavailable"}
+	var res := build_mode.duplicate_selected(Vector2(dx_in, dy_in))
+	if hud != null and bool(res.get("ok", false)):
+		hud.show_toast("Duplicated selected arena item (%s)." % str(res.get("id", "")), false)
+	return res
+
+
 func set_paused(paused_flag: bool) -> Dictionary:
 	_pause_step_ticks_remaining = 0
 	if _paused == paused_flag:
@@ -1817,6 +1834,24 @@ func _handle_hotkey(ke: InputEventKey) -> bool:
 		if ke.keycode == KEY_Z and (ke.ctrl_pressed or ke.meta_pressed) and not ke.shift_pressed:
 			undo_build_edit()
 			return true
+		if ke.keycode == KEY_D and (ke.ctrl_pressed or ke.meta_pressed) and not ke.shift_pressed:
+			if not build_mode.get_selected_id().is_empty():
+				duplicate_selected_build_item()
+				return true
+		if not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed and not build_mode.get_selected_id().is_empty():
+			var step_in := 0.1 if ke.shift_pressed else 0.5
+			if ke.keycode == KEY_LEFT:
+				nudge_selected_build_item(-step_in, 0.0)
+				return true
+			if ke.keycode == KEY_RIGHT:
+				nudge_selected_build_item(step_in, 0.0)
+				return true
+			if ke.keycode == KEY_UP:
+				nudge_selected_build_item(0.0, step_in)
+				return true
+			if ke.keycode == KEY_DOWN:
+				nudge_selected_build_item(0.0, -step_in)
+				return true
 		if ke.keycode == KEY_BRACKETLEFT:
 			rotate_selected_build_item(-15.0)
 			return true
@@ -2249,6 +2284,10 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = undo_build_edit()
 		"redoBuildEdit":
 			result = redo_build_edit()
+		"nudgeSelectedBuildItem":
+			result = nudge_selected_build_item(_arg_float(args, 0, 0.0), _arg_float(args, 1, 0.0))
+		"duplicateSelectedBuildItem":
+			result = duplicate_selected_build_item(_arg_float(args, 0, 2.0), _arg_float(args, 1, 0.0))
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}
 

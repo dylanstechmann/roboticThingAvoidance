@@ -373,7 +373,26 @@ def build_preset_suites(preset_name: str, trace_contacts: bool = False) -> list[
             SuiteSpec("ccw-enf", "world-ccw-line-sq-enf-align", "single_plush", s5, "classical", trace_contacts=trace_contacts),
             SuiteSpec("ccw-small", "world-ccw-line-sq-adv-small", "world_default", s5, "classical", trace_contacts=trace_contacts),
         ]
-    raise ValueError(f"Unknown preset {preset_name!r}; expected one of: quick, core, all8")
+    if clean == "showcase":
+        s5 = tuple(range(100, 105))
+        return [
+            SuiteSpec("demo_rl_cem", "world-ccw-line-sq-adv-align", "single_plush", s5, "rl_single_plush_policy", trace_contacts=trace_contacts),
+            SuiteSpec("demo_sensed", "world-ccw-line-sq-adv-align", "single_plush", s5, "sensed_recovery", trace_contacts=trace_contacts),
+            SuiteSpec("demo_cw", "world-cw-line-sq-adv-align", "single_plush", s5, "classical", trace_contacts=trace_contacts),
+            SuiteSpec(
+                "demo_round_scoop",
+                "world-ccw-line-sq-adv-align",
+                "single_plush",
+                s5,
+                "rl_single_plush_policy",
+                chassis_id="round_10in",
+                mechanism_id="compliant_roller_scoop",
+                track_mm=202.0,
+                trace_contacts=trace_contacts,
+            ),
+            SuiteSpec("demo_4pack", "world-ccw-line-sq-adv-align", "guide_4pack", s5, "classical", trace_contacts=trace_contacts),
+        ]
+    raise ValueError(f"Unknown preset {preset_name!r}; expected one of: quick, core, all8, showcase")
 
 
 def resolve_godot_bin(explicit: str = "") -> str:
@@ -660,7 +679,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Parallel headless 120 Hz Jolt benchmark runner & CRN comparator for arena_sim."
     )
-    p.add_argument("--preset", choices=["quick", "core", "all8"], default="", help="Named multi-suite preset")
+    p.add_argument("--preset", choices=["quick", "core", "all8", "showcase"], default="", help="Named multi-suite preset")
     p.add_argument("--label", default="", help="Custom suite label (when not using --preset)")
     p.add_argument("--world", default="world-ccw-line-sq-adv-align", help="Ruleset world ID")
     p.add_argument("--obstacle-preset", default="single_plush", choices=["single_plush", "guide_4pack", "world_default"])

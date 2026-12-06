@@ -296,6 +296,42 @@ func resize_selected(size_in: Vector2) -> Dictionary:
 	return res
 
 
+func nudge_selected(delta_in: Vector2) -> Dictionary:
+	if _layout == null or _selected_id.is_empty():
+		return {"ok": false, "error": "No item selected"}
+	if not _vec2_finite(delta_in):
+		return {"ok": false, "error": "Nudge delta must be finite"}
+	var cur := _layout.get_item(_selected_id)
+	if cur.is_empty():
+		return {"ok": false, "error": "Selected item not found"}
+	var next_pos := Vector2(float(cur.get("cx_in", 0.0)) + delta_in.x, float(cur.get("cy_in", 0.0)) + delta_in.y)
+	return move_selected(next_pos)
+
+
+func duplicate_selected(offset_in: Vector2 = Vector2(2.0, 0.0)) -> Dictionary:
+	if _layout == null or _selected_id.is_empty():
+		return {"ok": false, "id": "", "item": {}, "error": "No item selected"}
+	if not _vec2_finite(offset_in):
+		return {"ok": false, "id": "", "item": {}, "error": "Offset must be finite"}
+	var cur := _layout.get_item(_selected_id)
+	if cur.is_empty():
+		return {"ok": false, "id": "", "item": {}, "error": "Selected item not found"}
+	push_undo_snapshot()
+	var cloned := cur.duplicate(true)
+	cloned.erase("id")
+	var clamped := _clamp_to_board(Vector2(float(cur.get("cx_in", 0.0)) + offset_in.x, float(cur.get("cy_in", 0.0)) + offset_in.y))
+	cloned["cx_in"] = clamped.x
+	cloned["cy_in"] = clamped.y
+	var res := _layout.add_item(cloned)
+	if not bool(res.get("ok", false)):
+		_pop_undo_snapshot()
+		return res
+	_selected_id = str(res.get("id", ""))
+	_apply_layout_change()
+	selection_changed.emit(_selected_id, get_selected_item())
+	return res
+
+
 func delete_selected() -> bool:
 	if _layout == null or _selected_id.is_empty():
 		return false

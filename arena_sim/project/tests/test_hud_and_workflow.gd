@@ -629,6 +629,33 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_eq(hud.get_active_drawer(), "build", "Wave 38: SideDrawer stays open after closing HelpModalOverlay")
 	t.assert_true(bool(main._handle_hotkey(esc_w38)), "Wave 38: second Esc closes open SideDrawer")
 	t.assert_eq(hud.get_active_drawer(), "", "Wave 38: SideDrawer dismissed on Esc")
+	# Wave 39 UX: Build Mode Arrow-key precision nudge (0.5 in / Shift 0.1 in) & Ctrl+D Duplicate (Undo/Redo integrated)
+	var dup_place: Dictionary = main.place_build_item("plush_single", 58.0, 14.0, 15.0)
+	t.assert_true(bool(dup_place.get("ok", false)), "Wave 39: place item for nudge/duplicate test")
+	var ar_ev := InputEventKey.new()
+	ar_ev.keycode = KEY_RIGHT
+	ar_ev.pressed = true
+	t.assert_true(bool(main._handle_hotkey(ar_ev)), "Wave 39: Right Arrow nudges selected item +0.5 in X")
+	t.assert_near(float(main.build_mode.get_selected_item().get("cx_in", 0.0)), 58.5, 0.01, "Wave 39: Right Arrow moved cx_in to 58.5")
+	var ar_fine := InputEventKey.new()
+	ar_fine.keycode = KEY_UP
+	ar_fine.shift_pressed = true
+	ar_fine.pressed = true
+	t.assert_true(bool(main._handle_hotkey(ar_fine)), "Wave 39: Shift+Up Arrow fine-nudges selected item +0.1 in Y")
+	t.assert_near(float(main.build_mode.get_selected_item().get("cy_in", 0.0)), 14.1, 0.01, "Wave 39: Shift+Up moved cy_in to 14.1")
+	var cnt_pre_dup: int = int(main.get_diagnostics().get("build_item_count", 0))
+	var cd_ev := InputEventKey.new()
+	cd_ev.keycode = KEY_D
+	cd_ev.ctrl_pressed = true
+	cd_ev.pressed = true
+	t.assert_true(bool(main._handle_hotkey(cd_ev)), "Wave 39: Ctrl+D duplicates selected Build Mode item")
+	t.assert_eq(int(main.get_diagnostics().get("build_item_count", 0)), cnt_pre_dup + 1, "Wave 39: item count incremented after Ctrl+D duplicate")
+	t.assert_near(float(main.build_mode.get_selected_item().get("cx_in", 0.0)), 60.5, 0.01, "Wave 39: duplicated item offset +2.0 in X cleanly")
+	var b_nudge: Variant = main.invoke_bridge_method("nudgeSelectedBuildItem", [-0.5, 0.0])
+	t.assert_true(bool((b_nudge as Dictionary).get("ok", false)), "Wave 39: bridge nudgeSelectedBuildItem succeeds")
+	var b_dup: Variant = main.invoke_bridge_method("duplicateSelectedBuildItem", [1.0, 0.0])
+	t.assert_true(bool((b_dup as Dictionary).get("ok", false)), "Wave 39: bridge duplicateSelectedBuildItem succeeds")
+	main.reset_build_layout()
 	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})
 
