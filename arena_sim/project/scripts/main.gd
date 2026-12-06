@@ -112,6 +112,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     selectBuildKind: function(kind) { return this._call("selectBuildKind", [kind]); },
     rotateSelectedBuildItem: function(deltaDeg) { return this._call("rotateSelectedBuildItem", [deltaDeg]); },
     resizeSelectedBuildItem: function(lenIn, widIn) { return this._call("resizeSelectedBuildItem", [lenIn, widIn]); },
+    resizeAllObstacles: function(lenIn, widIn) { return this._call("resizeAllObstacles", [lenIn, widIn]); },
     deleteSelectedBuildItem: function() { return this._call("deleteSelectedBuildItem", []); },
     setPaused: function(paused) { return this._call("setPaused", [paused]); },
     setSimSpeed: function(speed) { return this._call("setSimSpeed", [speed]); },
@@ -1099,6 +1100,21 @@ func resize_selected_build_item(length_in: float, width_in: float) -> Dictionary
 	return res
 
 
+func resize_all_obstacles(length_in: float, width_in: float) -> Dictionary:
+	if build_mode == null:
+		return {"ok": false, "error": "BuildModeController unavailable"}
+	var res := build_mode.resize_all_plush(Vector2(length_in, width_in))
+	_refresh_overlays_and_hud(true)
+	if hud != null and bool(res.get("ok", false)):
+		hud.show_toast(
+			"Applied caliper size %.2f x %.2f in to %d obstacle(s) (Ctrl+Z to undo)." % [
+				length_in, width_in, int(res.get("updated_count", 0))
+			],
+			false
+		)
+	return res
+
+
 func delete_selected_build_item() -> Dictionary:
 	if build_mode == null:
 		return {"ok": false, "error": "BuildModeController unavailable"}
@@ -1595,6 +1611,7 @@ func _step_live_physics_tick(dt: float) -> void:
 		"lift_height_m": float(snap.get("lift_height_m", 0.0)),
 		"gate_open": float(snap.get("gate_open", 0.0)),
 		"wall_contact": bool(snap.get("wall_contact", false)),
+		"pit_wall_contact": bool(snap.get("pit_wall_contact", false)),
 		"vehicle_contact": bool(snap.get("vehicle_contact", false)),
 		"human_contact": bool(snap.get("human_contact", false)),
 		"red_tire_pos_in": snap.get("red_tire_pos_in", Vector2.ZERO),
@@ -2009,8 +2026,9 @@ func _maybe_record_run_history() -> void:
 		var t_s := float(rec["sim_time_s"])
 		if ph == "DONE":
 			var ov_pct := int(rec["park_overlap_pct"])
-			var bonus_txt := ", +10 speed bonus" if t_s < 165.0 else ""
-			hud.show_toast("Match DONE — %d/390 pts in %.1fs (Park %d%%%s)." % [pts_i, t_s, ov_pct, bonus_txt], false)
+			var bonus_txt := ", +30 speed bonus" if int(sc.get("speed_bonus_pts", 0)) > 0 else ""
+			var perf_txt := " (PERFECT 390!)" if pts_i >= 390 else ""
+			hud.show_toast("Match DONE — %d/390 pts%s in %.1fs (Park %d%%%s)." % [pts_i, perf_txt, t_s, ov_pct, bonus_txt], false)
 		else:
 			var sr := str(rec["stop_reason"])
 			var sr_txt := (" (%s)" % sr) if not sr.is_empty() else ""
@@ -2295,6 +2313,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = rotate_selected_build_item(_arg_float(args, 0, 15.0))
 		"resizeSelectedBuildItem":
 			result = resize_selected_build_item(_arg_float(args, 0, 8.55), _arg_float(args, 1, 8.2))
+		"resizeAllObstacles":
+			result = resize_all_obstacles(_arg_float(args, 0, 5.0), _arg_float(args, 1, 4.2))
 		"deleteSelectedBuildItem":
 			result = delete_selected_build_item()
 		"setPaused":

@@ -11,10 +11,10 @@ const LAYER_KEYS: Array[String] = [
 	"colliders",
 ]
 
-const COLOR_TOF_WALL := Color(0.18, 0.92, 0.42, 0.95)
-const COLOR_TOF_VEHICLE := Color(1.0, 0.36, 0.14, 1.0)
-const COLOR_TOF_DROPOUT := Color(0.58, 0.62, 0.68, 0.80)
-const COLOR_CAM_FRUSTUM := Color(0.22, 0.85, 1.0, 0.88)
+const COLOR_TOF_WALL := Color(0.18, 0.90, 0.44, 0.62)
+const COLOR_TOF_VEHICLE := Color(1.0, 0.38, 0.16, 0.92)
+const COLOR_TOF_DROPOUT := Color(0.58, 0.62, 0.68, 0.55)
+const COLOR_CAM_FRUSTUM := Color(0.24, 0.84, 1.0, 0.34)
 const COLOR_CAM_TAG_LOCK := Color(0.32, 1.0, 0.45, 0.98)
 const COLOR_CAM_FLAG_UP := Color(0.98, 0.88, 0.20, 0.98)
 const COLOR_CAM_FLAG_DOWN := Color(0.95, 0.58, 0.22, 0.85)

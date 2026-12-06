@@ -696,6 +696,23 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 			hud._process(0.1)
 		t.assert_false(toast_w41.visible, "Wave 41: StatusToast auto-dismisses cleanly after duration elapses")
 		t.assert_near(toast_w41.modulate.a, 1.0, 0.01, "Wave 41: StatusToast resets alpha to 1.0 after auto-dismiss")
+
+	# Wave 42: Exact GM2 V3.1 HelpModal scoring table, ScoreBreakdown loss line, and 1-click Caliper Apply-All resize + undo
+	var help_body_w42 := hud.find_child("HelpModalBody", true, false) as RichTextLabel
+	if help_body_w42 != null:
+		t.assert_contains(help_body_w42.text, "+30[/b] Speed bonus < 165 s", "Wave 42: HelpModalBody states exact GM2 V3.1 +30 speed bonus")
+		t.assert_contains(help_body_w42.text, "+15/lap (45 max)", "Wave 42: HelpModalBody states exact GM2 V3.1 +15/lap gray wall bonus")
+		t.assert_contains(help_body_w42.text, "+25/lap (75 max)", "Wave 42: HelpModalBody states exact GM2 V3.1 +25/lap vehicle bonus")
+	var resz_all_btn := hud.find_child("BuildResizeAllBtn", true, false) as Button
+	t.assert_not_null(resz_all_btn, "Wave 42: BuildResizeAllBtn present in Edit Arena drawer")
+	var cal_res: Variant = main.invoke_bridge_method("resizeAllObstacles", [4.8, 3.9])
+	t.assert_true(bool((cal_res as Dictionary).get("ok", false)), "Wave 42: bridge resizeAllObstacles succeeds")
+	t.assert_eq(int((cal_res as Dictionary).get("updated_count", 0)), main._layout.get_plush_obstacles().size(), "Wave 42: resizeAllObstacles updates all plush obstacles")
+	for obs_cal in main._layout.get_plush_obstacles():
+		t.assert_near(float(obs_cal.get("length_in", 0.0)), 4.8, 1e-4, "Wave 42: caliper length applied to every obstacle")
+		t.assert_near(float(obs_cal.get("width_in", 0.0)), 3.9, 1e-4, "Wave 42: caliper width applied to every obstacle")
+	var undo_cal: Variant = main.invoke_bridge_method("undoBuildEdit", [])
+	t.assert_true(bool((undo_cal as Dictionary).get("ok", false)), "Wave 42: Ctrl+Z undo restores all obstacles atomically after resizeAllObstacles")
 	main.apply_demo_scenario("rl_cem_single")
 	var demo_rl_btn := hud.find_child("DemoBtn_rl_cem_single", true, false) as Button
 	if demo_rl_btn != null:

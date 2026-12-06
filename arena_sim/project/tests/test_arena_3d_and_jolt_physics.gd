@@ -626,15 +626,35 @@ func _test_jolt_physics_drive_contacts_and_tire_exchange(t: TestHarness) -> void
 		await t.tree.physics_frame
 	t.assert_false(bool(robot.get_state_snapshot().get("wall_contact", true)), "0.5 in air gap from north wall does not trigger speculative wall_contact")
 
-	robot.rebuild_from_config(cfg, Vector3(19.0, 41.5, PI * 0.5), arena.get_arena_surface_y())
-	var saw_wall := false
+	# 5a. Gray racecourse north wall (x=50 > 28 in): triggers wall_contact, NOT pit_wall_contact
+	robot.rebuild_from_config(cfg, Vector3(50.0, 41.5, PI * 0.5), arena.get_arena_surface_y())
+	var saw_gray_wall := false
+	var saw_pit_on_gray := false
 	for _i in range(70):
 		robot.apply_drive_command(0.8, 0.0, 0.045, 0.0, dt)
 		await t.tree.physics_frame
-		if bool(robot.get_state_snapshot().get("wall_contact", false)):
-			saw_wall = true
+		var s_gw := robot.get_state_snapshot()
+		if bool(s_gw.get("wall_contact", false)):
+			saw_gray_wall = true
+			saw_pit_on_gray = bool(s_gw.get("pit_wall_contact", false))
 			break
-	t.assert_true(saw_wall, "contacting arena wall sets wall_contact == true")
+	t.assert_true(saw_gray_wall, "contacting gray racecourse wall (x>28 in) sets wall_contact == true")
+	t.assert_false(saw_pit_on_gray, "contacting gray racecourse wall keeps pit_wall_contact == false")
+
+	# 5b. Black pit-area north wall (x=19 <= 28 in): triggers pit_wall_contact, NOT gray wall_contact (GM2 V3.1 §3.6)
+	robot.rebuild_from_config(cfg, Vector3(19.0, 41.5, PI * 0.5), arena.get_arena_surface_y())
+	var saw_pit_wall := false
+	var saw_gray_on_pit := false
+	for _i in range(70):
+		robot.apply_drive_command(0.8, 0.0, 0.045, 0.0, dt)
+		await t.tree.physics_frame
+		var s_pw := robot.get_state_snapshot()
+		if bool(s_pw.get("pit_wall_contact", false)):
+			saw_pit_wall = true
+			saw_gray_on_pit = bool(s_pw.get("wall_contact", false))
+			break
+	t.assert_true(saw_pit_wall, "contacting black pit wall (x<=28 in) sets pit_wall_contact == true")
+	t.assert_false(saw_gray_on_pit, "contacting black pit wall does not penalize gray wall_contact")
 
 	# 6. Movable plush vs frozen plush physical interaction
 	var plush_list := arena.get_plush_bodies()

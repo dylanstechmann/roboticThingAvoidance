@@ -183,6 +183,7 @@ var _human_abort: bool = false
 var _stop_reason: String = ""
 
 var _wall_contacts: Array[int] = [0, 0, 0]
+var _pit_wall_contacts: Array[int] = [0, 0, 0]
 var _vehicle_contacts: Array[int] = [0, 0, 0]
 var _contact_cooldown_s: float = 0.0
 var _line_violations: int = 0
@@ -355,6 +356,7 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_stop_reason = ""
 
 	_wall_contacts = [0, 0, 0]
+	_pit_wall_contacts = [0, 0, 0]
 	_vehicle_contacts = [0, 0, 0]
 	_contact_cooldown_s = 0.0
 	_line_violations = 0
@@ -845,6 +847,7 @@ func compute_score() -> Dictionary:
 		"blue_revoked": _blue_revoked,
 		"exchange_result": _exchange_result,
 		"wall_contacts": _wall_contacts,
+		"pit_wall_contacts": _pit_wall_contacts,
 		"vehicle_contacts": _vehicle_contacts,
 		"flag_servo_up": _flag_servo_up,
 		"line_violations": _line_violations,
@@ -865,6 +868,7 @@ static func evaluate_gm2_v3_score(params: Dictionary) -> Dictionary:
 	var blue_revoked := bool(params.get("blue_revoked", false))
 	var exch_res := str(params.get("exchange_result", ""))
 	var wall_arr: Array = params.get("wall_contacts", [0, 0, 0])
+	var pit_wall_arr: Array = params.get("pit_wall_contacts", [0, 0, 0])
 	var veh_arr: Array = params.get("vehicle_contacts", [0, 0, 0])
 	var flag_up := bool(params.get("flag_servo_up", false))
 	var line_viol := int(params.get("line_violations", 0))
@@ -877,7 +881,7 @@ static func evaluate_gm2_v3_score(params: Dictionary) -> Dictionary:
 		green_pts = 10
 
 	var entry_pts := 25 if entered else 0
-	var finished_in_time := (laps >= 3) and (finish_s >= 0.0) and (finish_s <= AUTO_STOP_S)
+	var finished_in_time := (laps >= 3) and (finish_s >= 0.0) and (finish_s <= HARD_CAP_S)
 	var finish_pts := 100 if finished_in_time else 0
 	var speed_bonus_pts := 30 if (finished_in_time and finish_s < BONUS_S) else 0
 	var parking_pts := 15 if parked else 0
@@ -931,14 +935,22 @@ static func evaluate_gm2_v3_score(params: Dictionary) -> Dictionary:
 		int(wall_arr[1]) if wall_arr.size() > 1 else 0,
 		int(wall_arr[2]) if wall_arr.size() > 2 else 0,
 	]
+	var pwc_copy: Array[int] = [
+		int(pit_wall_arr[0]) if pit_wall_arr.size() > 0 else 0,
+		int(pit_wall_arr[1]) if pit_wall_arr.size() > 1 else 0,
+		int(pit_wall_arr[2]) if pit_wall_arr.size() > 2 else 0,
+	]
 	var vc_copy: Array[int] = [
 		int(veh_arr[0]) if veh_arr.size() > 0 else 0,
 		int(veh_arr[1]) if veh_arr.size() > 1 else 0,
 		int(veh_arr[2]) if veh_arr.size() > 2 else 0,
 	]
+	var pts_lost_wall := maxi(0, laps * 15 - wall_clean_pts)
+	var pts_lost_veh := maxi(0, laps * 25 - vehicle_clean_pts)
 
 	return {
-		"rule_set": "GM2-V3-2026-10-04",
+		"rule_set": "GM2-V3.1-2026-10-04",
+		"max_pts": 390,
 		"bonus_s": BONUS_S,
 		"auto_stop_s": AUTO_STOP_S,
 		"hard_cap_s": HARD_CAP_S,
@@ -957,7 +969,11 @@ static func evaluate_gm2_v3_score(params: Dictionary) -> Dictionary:
 		"vehicle_clean_pts": vehicle_clean_pts,
 		"final_lap_flag_pts": flag_pts,
 		"wall_contacts": wc_copy,
+		"pit_wall_contacts": pwc_copy,
 		"vehicle_contacts": vc_copy,
+		"points_lost_wall": pts_lost_wall,
+		"points_lost_vehicle": pts_lost_veh,
+		"points_lost_total": maxi(0, 390 - total),
 		"line_violations": line_viol,
 		"blue_revoked": blue_revoked,
 		"human_abort": h_abort,
@@ -1644,6 +1660,7 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 	# In live advisory contact_aware_lanes, collapse >= 2 obstacles to a shared straight lane whenever
 	# it stays clear of the outer wall, bounding the span to the obstacle X-extent.
 	var enforced_lanes := contact_aware_lanes and _world != null and _world.lane_rule == "enforced"
+	var is_round_chassis := _cfg != null and _cfg.chassis_shape == "round"
 	if controller_mode == "sensed_recovery" and not contact_aware_lanes:
 		var wide_y := _widest_open_band(band, active_obs, robot_w, CORRIDOR_MARGIN_IN)
 		if is_finite(wide_y):
@@ -1666,7 +1683,7 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 				var span_w := iv.y - iv.x
 				if span_w > best_enf_span:
 					best_enf_span = span_w
-					best_enf_y = _wall_safe_interval_center(band, iv, robot_w)
+					best_enf_y = _wall_safe_interval_center(band, iv, robot_w, is_round_chassis)
 		if is_finite(best_enf_y):
 			return [{"x_near": x0, "x_far": x1, "y": best_enf_y}]
 	elif contact_aware_lanes and active_obs.size() >= 2:
@@ -1676,7 +1693,7 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 			wide_iv = _widest_open_band_interval(band, active_obs, robot_w, 0.05)
 			wide_used_fallback = true
 		if wide_iv.x <= wide_iv.y:
-			var safe_y := (0.5 * (wide_iv.x + wide_iv.y)) if wide_used_fallback else _wall_safe_interval_center(band, wide_iv, robot_w)
+			var safe_y := (0.5 * (wide_iv.x + wide_iv.y)) if wide_used_fallback else _wall_safe_interval_center(band, wide_iv, robot_w, is_round_chassis)
 			var wall_lo := band.x + 0.5 * robot_w + (1.5 if side == "low" else 0.15)
 			var wall_hi := band.y - 0.5 * robot_w - (0.15 if side == "low" else 1.5)
 			if safe_y >= wall_lo and safe_y <= wall_hi:
@@ -1712,8 +1729,13 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 				used_tight_fallback = true
 			if free_ivs.is_empty():
 				var flip := bool(_lane_flip_ids.get(str(obs.get("id", "")), false))
-				var obs_w := float(obs.get("width_in", 8.2))
-				var lc_margin := 0.45 if (obs_w <= 6.0 and controller_mode != "sensed_recovery") else CORRIDOR_MARGIN_IN
+				var obs_w := maxf(float(obs.get("width_in", 8.2)), float(obs.get("length_in", 8.55)))
+				# When a single plush car sits dead-center (no geometric contact-free pass on Lap 1),
+				# keep 0.85 in clear of rigid gray walls for square CCW (0.45 in for CW to avoid east-hairpin
+				# head-on wedges and for round chassis which lack protruding corners) so we preserve
+				# gray-wall points and cleanly nudge the movable 200 g plush aside on Lap 1.
+				var is_cw_dir := _world != null and _world.direction == "cw"
+				var lc_margin := (0.45 if (is_cw_dir or is_round_chassis) else 0.85) if (obs_w <= 6.5 and controller_mode != "sensed_recovery") else CORRIDOR_MARGIN_IN
 				lane_y = _least_contact_lane_y(band, poly, robot_w, lc_margin, flip)
 			elif used_tight_fallback:
 				lane_y = _widest_interval_center(free_ivs)
@@ -1807,10 +1829,10 @@ static func _widest_interval_center(ivs: Array[Vector2]) -> float:
 	return 0.5 * (best.x + best.y)
 
 
-static func _wall_safe_interval_center(band: Vector2, iv: Vector2, robot_w: float) -> float:
+static func _wall_safe_interval_center(band: Vector2, iv: Vector2, robot_w: float, _is_round: bool = false) -> float:
 	# Caller guarantees iv comes from the full CORRIDOR_MARGIN_IN (0.25 in) obstacle clearance
 	# (tight 0.05 in fallback intervals stay dead-centered via _widest_interval_center).
-	# Bias off rigid walls/divider to absorb square-chassis yaw corner sweep without encroaching on the obstacle.
+	# Preserve >= 0.75 in wall pad on wide spans to absorb yaw corner sweep against rigid gray walls (-15/lap).
 	var span := iv.y - iv.x
 	if span < 0.25:
 		return 0.5 * (iv.x + iv.y)
@@ -1826,7 +1848,7 @@ static func _wall_safe_interval_center(band: Vector2, iv: Vector2, robot_w: floa
 	return iv.x
 
 
-static func _wall_safe_widest_center(band: Vector2, ivs: Array[Vector2], robot_w: float) -> float:
+static func _wall_safe_widest_center(band: Vector2, ivs: Array[Vector2], robot_w: float, _is_round: bool = false) -> float:
 	var best := ivs[0]
 	for iv in ivs:
 		if (iv.y - iv.x) > (best.y - best.x):
@@ -3169,13 +3191,26 @@ func _record_wall_and_vehicle_contacts(state: Dictionary, robot_poly: PackedVect
 		return
 	var lap_idx := clampi(_laps, 0, 2)
 	var wall_hit := bool(state.get("wall_contact", false))
+	var pit_wall_hit := bool(state.get("pit_wall_contact", false))
 	if not state.has("wall_contact") and _world != null:
+		var poly_max_x := -INF
+		for p in robot_poly:
+			poly_max_x = maxf(poly_max_x, p.x)
 		for b in _world.barriers_in:
 			if SensorSuite.polygon_separation(robot_poly, SensorSuite.barrier_to_polygon(b)) < 0.0:
-				wall_hit = true
-				break
+				var b_kind := str(b.get("kind", "wall"))
+				var bx0 := float(b.get("x0", 0.0))
+				var bx1 := float(b.get("x1", 96.0))
+				if b_kind == "wall" and bx1 <= 28.5:
+					pit_wall_hit = true
+				elif b_kind == "wall" and bx0 < 28.0 and bx1 > 28.0 and poly_max_x <= 28.0:
+					pit_wall_hit = true
+				else:
+					wall_hit = true
 	if wall_hit:
 		_wall_contacts[lap_idx] += 1
+	if pit_wall_hit:
+		_pit_wall_contacts[lap_idx] += 1
 
 	var veh_hit := bool(state.get("vehicle_contact", false))
 	if not state.has("vehicle_contact"):

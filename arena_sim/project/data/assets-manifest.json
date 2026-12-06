@@ -257,9 +257,9 @@
     },
     "plush_vehicle_guide": {
       "aabb_m": [
-        0.22048,
-        0.1402,
-        0.20995
+        0.21709,
+        0.14255,
+        0.21034
       ],
       "lod_distances_m": [
         0.0,
@@ -267,9 +267,9 @@
         22.0
       ],
       "lod_tris": {
-        "lod0": 1876,
-        "lod1": 724,
-        "lod2": 432
+        "lod0": 2712,
+        "lod1": 1460,
+        "lod2": 448
       },
       "provenance": "open_source_procedural_blender",
       "source_inputs": [
@@ -279,20 +279,20 @@
       "tier0_procedural": {
         "shape_hint": "box",
         "size_m": [
-          0.22048,
-          0.1402,
-          0.20995
+          0.21709,
+          0.14255,
+          0.21034
         ]
       },
-      "tier1_bytes": 130888,
+      "tier1_bytes": 182244,
       "tier1_glb": "res://assets/tier1/plush_vehicle_guide.glb",
-      "tier1_sha256": "db35865d7364942142ab81e251b68276e4ccf7ed0b242ca97795a4fbcda270d3"
+      "tier1_sha256": "3114c1cd2774d99ea1e6e6b2917f628201a466c125b7b5f4a9e30baeb410da1a"
     },
     "plush_vehicle_small": {
       "aabb_m": [
-        0.20707,
-        0.10223,
-        0.10446
+        0.20316,
+        0.10367,
+        0.10261
       ],
       "lod_distances_m": [
         0.0,
@@ -300,9 +300,9 @@
         22.0
       ],
       "lod_tris": {
-        "lod0": 1876,
-        "lod1": 724,
-        "lod2": 432
+        "lod0": 2712,
+        "lod1": 1460,
+        "lod2": 448
       },
       "provenance": "open_source_procedural_blender",
       "source_inputs": [
@@ -312,14 +312,14 @@
       "tier0_procedural": {
         "shape_hint": "box",
         "size_m": [
-          0.20707,
-          0.10223,
-          0.10446
+          0.20316,
+          0.10367,
+          0.10261
         ]
       },
-      "tier1_bytes": 130912,
+      "tier1_bytes": 180740,
       "tier1_glb": "res://assets/tier1/plush_vehicle_small.glb",
-      "tier1_sha256": "1a1aa28d7cbbc1efb34cff303fb58d10c78f34110e32fc96d4510d696d43dda3"
+      "tier1_sha256": "4728d7d89fd308b645fe589fd489508e43b1637b142d00dc03a05977b8785ecb"
     },
     "robot_chassis_round10": {
       "aabb_m": [
@@ -630,5 +630,5 @@
   ],
   "provenance": "open_source_procedural_blender",
   "schema": "arena-sim/assets-manifest/1",
-  "total_bytes": 1311432
+  "total_bytes": 1412616
 }

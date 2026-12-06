@@ -343,24 +343,20 @@ func update_ekf_ghost(ekf_pose_in: Vector3, vis: bool) -> void:
 		_sync_ekf_ghost_transform()
 
 
-func get_physical_colliding_bodies(sep_tol_m: float = PHYSICAL_CONTACT_SEP_TOL_M) -> Array[Node]:
-	var result: Array[Node] = []
+func get_physical_contacts(sep_tol_m: float = PHYSICAL_CONTACT_SEP_TOL_M) -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
 	if not is_inside_tree():
 		return result
 	var ds := PhysicsServer3D.body_get_direct_state(get_rid())
 	if ds == null:
 		for b in get_colliding_bodies():
 			if is_instance_valid(b):
-				result.append(b)
+				var wp := (b as Node3D).global_position if (b is Node3D) else global_position
+				result.append({"node": b, "world_pos": wp})
 		return result
-	var seen: Dictionary = {}
 	for k in range(ds.get_contact_count()):
 		var col_obj := ds.get_contact_collider_object(k)
 		if not (col_obj is Node) or not is_instance_valid(col_obj):
-			continue
-		var col_node := col_obj as Node
-		var oid := col_node.get_instance_id()
-		if seen.has(oid):
 			continue
 		# Filter out Jolt speculative contacts (up to 20 mm air gap); require actual physical touch (<= sep_tol_m).
 		var lp := ds.get_contact_local_position(k)
@@ -368,8 +364,22 @@ func get_physical_colliding_bodies(sep_tol_m: float = PHYSICAL_CONTACT_SEP_TOL_M
 		var nrm := ds.get_contact_local_normal(k)
 		var signed_sep := (lp - cp).dot(nrm)
 		if signed_sep <= sep_tol_m:
-			seen[oid] = true
-			result.append(col_node)
+			result.append({"node": col_obj as Node, "world_pos": cp})
+	return result
+
+
+func get_physical_colliding_bodies(sep_tol_m: float = PHYSICAL_CONTACT_SEP_TOL_M) -> Array[Node]:
+	var result: Array[Node] = []
+	var seen: Dictionary = {}
+	for entry in get_physical_contacts(sep_tol_m):
+		var col_node := entry["node"] as Node
+		if col_node == null or not is_instance_valid(col_node):
+			continue
+		var oid := col_node.get_instance_id()
+		if seen.has(oid):
+			continue
+		seen[oid] = true
+		result.append(col_node)
 	return result
 
 
@@ -382,16 +392,33 @@ func get_state_snapshot() -> Dictionary:
 	var tilt_deg := rad_to_deg(acos(clampf(b.y.dot(Vector3.UP), -1.0, 1.0)))
 
 	var wall_contact := false
+	var pit_wall_contact := false
 	var vehicle_contact := false
 	var human_contact := false
 	var red_contact := false
 	var blue_contact := false
 
 	if is_inside_tree():
-		for col_node in get_physical_colliding_bodies(PHYSICAL_CONTACT_SEP_TOL_M):
+		for entry in get_physical_contacts(PHYSICAL_CONTACT_SEP_TOL_M):
+			var col_node := entry["node"] as Node
+			if col_node == null or not is_instance_valid(col_node):
+				continue
 			var kind := str(col_node.get_meta("arena_kind", ""))
 			if kind == "wall" or kind == "divider":
-				wall_contact = true
+				# GM2 V3.1 §3.2 & §3.6: +15/lap is awarded for not contacting the GRAY course walls
+				# (racecourse walls x > 28 in + gray dividers); black pit perimeter walls (x <= 28 in)
+				# are tracked separately in pit_wall_contact telemetry.
+				var wall_color := str(col_node.get_meta("wall_color", "gray"))
+				if wall_color == "black":
+					pit_wall_contact = true
+				elif wall_color == "split":
+					var cp_arena := ArenaBuilder.world_to_arena_in(entry["world_pos"] as Vector3, _arena_y)
+					if cp_arena.x > ArenaBuilder.PIT_RACE_SPLIT_X_IN:
+						wall_contact = true
+					else:
+						pit_wall_contact = true
+				else:
+					wall_contact = true
 			elif kind == "plush" or col_node.is_in_group("plush_obstacle"):
 				vehicle_contact = true
 			elif kind == "human_disc" or col_node.is_in_group("human_obstacle"):
@@ -461,6 +488,7 @@ func get_state_snapshot() -> Dictionary:
 		"lift_height_m": _current_lift_m,
 		"gate_open": _current_gate_open,
 		"wall_contact": wall_contact,
+		"pit_wall_contact": pit_wall_contact,
 		"vehicle_contact": vehicle_contact,
 		"human_contact": human_contact,
 		"red_tire_contact": red_contact,

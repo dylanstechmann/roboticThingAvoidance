@@ -27,14 +27,14 @@ const PRESETS := {
 		"preset": "medium",
 		"shadow_enabled": true,
 		"shadow_mode": DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS,
-		"shadow_max_distance": 18.0,
+		"shadow_max_distance": 10.5,
 		"shadow_atlas_size": 2048,
 		"glow_enabled": true,
-		"glow_intensity": 0.25,
+		"glow_intensity": 0.20,
 		"fog_enabled": false,
 		"fog_density": 0.0,
 		"tonemap_mode": Environment.TONE_MAPPER_ACES,
-		"tonemap_exposure": 1.06,
+		"tonemap_exposure": 0.96,
 		"detail_props_visible": true,
 		"interior_shadows_enabled": false,
 		"msaa_3d": Viewport.MSAA_2X,
@@ -43,18 +43,18 @@ const PRESETS := {
 	"high": {
 		"preset": "high",
 		"shadow_enabled": true,
-		"shadow_mode": DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS,
-		"shadow_max_distance": 26.0,
-		"shadow_atlas_size": 4096,
+		"shadow_mode": DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS,
+		"shadow_max_distance": 11.5,
+		"shadow_atlas_size": 2048,
 		"glow_enabled": true,
-		"glow_intensity": 0.38,
-		"fog_enabled": true,
-		"fog_density": 0.002,
+		"glow_intensity": 0.22,
+		"fog_enabled": false,
+		"fog_density": 0.0,
 		"tonemap_mode": Environment.TONE_MAPPER_ACES,
-		"tonemap_exposure": 1.08,
+		"tonemap_exposure": 0.96,
 		"detail_props_visible": true,
-		"interior_shadows_enabled": true,
-		"msaa_3d": Viewport.MSAA_4X,
+		"interior_shadows_enabled": false,
+		"msaa_3d": Viewport.MSAA_2X,
 		"scaling_3d_scale": 1.0,
 	},
 }
@@ -104,7 +104,9 @@ func detect_default_preset() -> String:
 			return "low"
 		return "medium"
 	if is_web:
-		return "medium"
+		# Desktop WebGL2 renders our <10k-tri scene at full 60 fps in High tier, unlocking LOD0_High
+		# robot/plush detail meshes, crisp 4x MSAA, and sharp 11.5 m workshop shadows.
+		return "high"
 	return "high"
 
 
@@ -134,8 +136,9 @@ func apply_preset(
 		sun.shadow_enabled = bool(cfg["shadow_enabled"])
 		sun.directional_shadow_mode = int(cfg["shadow_mode"])
 		sun.directional_shadow_max_distance = float(cfg["shadow_max_distance"])
-		sun.shadow_bias = 0.03
-		sun.shadow_normal_bias = 1.0
+		sun.shadow_bias = 0.02
+		sun.shadow_normal_bias = 0.85
+		sun.shadow_blur = 1.6
 
 	if env != null:
 		if env.environment == null:

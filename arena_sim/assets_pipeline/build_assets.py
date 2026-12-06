@@ -1477,56 +1477,175 @@ def _build_plush_car(
     lx, hz, wy = size_m[0], size_m[1], size_m[2]  # Godot [X, Y, Z] -> Blender [X, Z, Y]
     lods: list[bpy.types.Object] = []
 
+    def _squircle(exp: float) -> Callable[[float, Vector], Vector]:
+        def _fn(theta: float, p: Vector) -> Vector:
+            ca = math.cos(theta)
+            sa = math.sin(theta)
+            rx = abs(p.x) / max(1e-5, abs(ca)) if abs(ca) > 1e-4 else abs(p.x)
+            ry = abs(p.y) / max(1e-5, abs(sa)) if abs(sa) > 1e-4 else abs(p.y)
+            sx = (1.0 if ca >= 0.0 else -1.0) * (abs(ca) ** exp)
+            sy = (1.0 if sa >= 0.0 else -1.0) * (abs(sa) ** exp)
+            return Vector((sx * rx, sy * ry, 0.0))
+        return _fn
+
     for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
         mb = MeshBuilder(f"{asset_id}_{lname}")
-        seg_body = (16, 12, 8)[detail]
-        bev = min(lx, wy, hz) * (0.06 if detail == 0 else 0.025)
+        n_loft = (18, 12, 8)[detail]
+        n_wheel = (18, 12, 8)[detail]
+        sq_body = _squircle(0.68)
+        sq_cab = _squircle(0.74)
 
-        # 1) Sculpted rounded lower stock-car chassis shell (lofted front-to-back along X!)
-        # Bottom bumper skirt reaches min_z = 0 (resting flush on track)
-        wheel_r = hz * 0.24
-        wheel_w = wy * 0.14
-        chassis_z0 = hz * 0.04
-        chassis_z1 = hz * 0.56
-        chassis_h = chassis_z1 - chassis_z0
+        # 1) Plump, pillowy soft-plush lower car hull (multi-station loft along +X nose to -X tail)
+        # Matches the rounded Melissa & Doug Pull-Back Plush Vehicles in GM2 Appendix E.
+        rot_x = (0.0, math.pi * 0.5, 0.0)
+        half_w = wy * 0.44
+        lower_z = hz * 0.34
+        lower_r = hz * 0.25
+        hull_stations = [
+            (-lx * 0.46, lower_z + hz * 0.01, lower_r * 0.62, half_w * 0.78),
+            (-lx * 0.38, lower_z + hz * 0.02, lower_r * 0.94, half_w * 0.97),
+            (-lx * 0.16, lower_z + hz * 0.03, lower_r * 1.02, half_w * 1.00),
+            (lx * 0.14, lower_z + hz * 0.02, lower_r * 1.00, half_w * 0.99),
+            (lx * 0.34, lower_z - hz * 0.01, lower_r * 0.88, half_w * 0.93),
+            (lx * 0.46, lower_z - hz * 0.03, lower_r * 0.56, half_w * 0.74),
+        ]
+        hull_rings = [
+            ((sx, 0.0, sz), rz, ry, rot_x, sq_body)
+            for (sx, sz, rz, ry) in hull_stations
+        ]
+        mb.add_loft(
+            hull_rings,
+            body_mat,
+            segs=n_loft,
+            cap_start=lx * 0.04,
+            cap_end=lx * 0.04,
+            smooth=True,
+        )
 
-        mb.add_box((0.0, 0.0, chassis_z0 + chassis_h * 0.5), (lx * 0.96, wy * 0.92, chassis_h), body_mat, bevel=bev, segments=2 if detail == 0 else 1, smooth=True)
-        # Front rounded nose cone (+X) and rear bumper (-X) reaching exact ±0.5*lx
-        mb.add_ellipsoid((lx * 0.34, 0.0, chassis_z0 + chassis_h * 0.45), (lx * 0.16, wy * 0.46, chassis_h * 0.52), body_mat, segs=seg_body, rings=6 if detail == 0 else 4)
-        mb.add_ellipsoid((-lx * 0.35, 0.0, chassis_z0 + chassis_h * 0.48), (lx * 0.15, wy * 0.46, chassis_h * 0.50), body_mat, segs=seg_body, rings=6 if detail == 0 else 4)
+        # 2) Rounded domed plush greenhouse / roof canopy reaching exact hz
+        cab_w = wy * 0.37
+        cab_z = hz * 0.64
+        cab_r = hz * 0.32
+        cab_stations = [
+            (-lx * 0.35, cab_z - hz * 0.06, cab_r * 0.52, cab_w * 0.76),
+            (-lx * 0.24, cab_z + hz * 0.04, cab_r * 0.96, cab_w * 0.98),
+            (-lx * 0.04, cab_z + hz * 0.05, cab_r * 1.02, cab_w * 1.00),
+            (lx * 0.14, cab_z + hz * 0.03, cab_r * 0.94, cab_w * 0.96),
+            (lx * 0.27, cab_z - hz * 0.07, cab_r * 0.50, cab_w * 0.74),
+        ]
+        cab_rings = [
+            ((sx, 0.0, sz), rz, ry, rot_x, sq_cab)
+            for (sx, sz, rz, ry) in cab_stations
+        ]
+        mb.add_loft(
+            cab_rings,
+            body_mat,
+            segs=n_loft,
+            cap_start=lx * 0.03,
+            cap_end=lx * 0.03,
+            smooth=True,
+        )
 
-        # 2) Fastback roof / greenhouse cab (z = 0.52*hz .. 1.0*hz)
-        cab_h = hz * 0.46
-        mb.add_box((-lx * 0.04, 0.0, hz - cab_h * 0.5), (lx * 0.50, wy * 0.74, cab_h), body_mat, bevel=bev * 1.1, segments=2 if detail == 0 else 1, smooth=True)
-        # Sloped windshield (+X) & rear fastback slope (-X)
-        mb.add_box((lx * 0.19, 0.0, hz * 0.70), (lx * 0.14, wy * 0.68, cab_h * 0.68), body_mat, bevel=bev * 0.6, rot_euler=(0.0, 0.42, 0.0), smooth=True)
-        mb.add_box((-lx * 0.27, 0.0, hz * 0.68), (lx * 0.16, wy * 0.68, cab_h * 0.64), body_mat, bevel=bev * 0.6, rot_euler=(0.0, -0.38, 0.0), smooth=True)
-
-        # 3) Dark charcoal windshield, side windows & rear glass
-        mb.add_box((lx * 0.20, 0.0, hz * 0.73), (lx * 0.025, wy * 0.60, cab_h * 0.48), "plush_window", rot_euler=(0.0, 0.44, 0.0))
-        mb.add_box((-lx * 0.27, 0.0, hz * 0.71), (lx * 0.025, wy * 0.58, cab_h * 0.46), "plush_window", rot_euler=(0.0, -0.38, 0.0))
+        # 3) Dark charcoal windshield, rear glass, and side windows nestled into the plush dome
+        bev_w = min(lx, wy, hz) * (0.018 if detail == 0 else 0.0)
+        mb.add_box((lx * 0.20, 0.0, hz * 0.70), (lx * 0.04, wy * 0.54, hz * 0.22), "plush_window", bevel=bev_w, rot_euler=(0.0, 0.44, 0.0), smooth=True)
+        mb.add_box((-lx * 0.27, 0.0, hz * 0.70), (lx * 0.04, wy * 0.52, hz * 0.20), "plush_window", bevel=bev_w, rot_euler=(0.0, -0.40, 0.0), smooth=True)
         for sy in (-1.0, 1.0):
-            mb.add_box((-lx * 0.04, sy * (wy * 0.375), hz * 0.75), (lx * 0.36, 0.012, cab_h * 0.46), "plush_window")
+            mb.add_box((-lx * 0.05, sy * (wy * 0.355), hz * 0.72), (lx * 0.33, wy * 0.035, hz * 0.21), "plush_window", bevel=bev_w, smooth=True)
 
-        # 4) Four soft plush wheels touching z = 0.0
-        for wx in (-lx * 0.28, lx * 0.28):
+        # 4) Four chunky soft cream-walled plush wheels touching z = 0.0 (signature Melissa & Doug look)
+        wheel_r = hz * 0.265
+        wheel_w = wy * 0.165
+        for wx in (-lx * 0.27, lx * 0.27):
             for sy in (-1.0, 1.0):
                 wy_pos = sy * (wy * 0.5 - wheel_w * 0.5)
-                mb.add_cylinder((wx, wy_pos, wheel_r), wheel_r, wheel_w, 16 if detail == 0 else (12 if detail == 1 else 8), "rubber_black", axis="Y", bevel_cap=wheel_w * 0.18 if detail == 0 else 0.0)
+                # Puffy cream plush wheel casing reaching exact ±0.5*wy
+                mb.add_cylinder(
+                    (wx, wy_pos, wheel_r),
+                    wheel_r,
+                    wheel_w,
+                    n_wheel,
+                    stripe_mat,
+                    axis="Y",
+                    bevel_cap=wheel_w * 0.24 if detail <= 1 else 0.0,
+                )
+                # Contrasting dark center tire tread ring + cute outer hubcap button
+                mb.add_cylinder(
+                    (wx, wy_pos, wheel_r),
+                    wheel_r * 1.015,
+                    wheel_w * 0.36,
+                    n_wheel,
+                    "rubber_black",
+                    axis="Y",
+                )
                 if detail <= 1:
-                    mb.add_cylinder((wx, wy_pos + sy * 0.002, wheel_r), wheel_r * 0.52, wheel_w * 0.92, 12 if detail == 0 else 8, stripe_mat, axis="Y")
+                    mb.add_cylinder(
+                        (wx, wy_pos + sy * (wheel_w * 0.36), wheel_r),
+                        wheel_r * 0.42,
+                        wheel_w * 0.34,
+                        max(8, n_wheel - 4),
+                        body_mat,
+                        axis="Y",
+                    )
 
-        # 5) Racing stripes, rear spoiler, headlights & taillights
+        # 5) Friendly plush bumper trim, roof bar / racing stripe, headlights & taillights
         if detail <= 1:
-            mb.add_box((lx * 0.24, 0.0, chassis_z1 + 0.002), (lx * 0.32, wy * 0.24, 0.006), stripe_mat)
-            mb.add_box((-lx * 0.04, 0.0, hz - 0.001), (lx * 0.38, wy * 0.24, 0.004), stripe_mat)
-            mb.add_box((-lx * 0.43, 0.0, chassis_z1 + hz * 0.08), (lx * 0.07, wy * 0.78, hz * 0.08), body_mat, bevel=bev * 0.3)
-        if detail == 0:
+            # Cream roof lightbar / top accent pod + hood stripe
+            mb.add_capsule(
+                (-lx * 0.04, -wy * 0.16, hz * 0.965),
+                (-lx * 0.04, wy * 0.16, hz * 0.965),
+                hz * 0.034,
+                hz * 0.034,
+                stripe_mat,
+                segs=10 if detail == 0 else 6,
+                cap_rings=2 if detail == 0 else 1,
+            )
+            mb.add_capsule(
+                (lx * 0.465, -wy * 0.22, hz * 0.22),
+                (lx * 0.465, wy * 0.22, hz * 0.22),
+                hz * 0.042,
+                hz * 0.042,
+                stripe_mat,
+                segs=10 if detail == 0 else 6,
+                cap_rings=2 if detail == 0 else 1,
+            )
+            mb.add_capsule(
+                (-lx * 0.465, -wy * 0.22, hz * 0.24),
+                (-lx * 0.465, wy * 0.22, hz * 0.24),
+                hz * 0.038,
+                hz * 0.038,
+                stripe_mat,
+                segs=10 if detail == 0 else 6,
+                cap_rings=2 if detail == 0 else 1,
+            )
             for sy in (-1.0, 1.0):
-                # Side number roundel + front headlights + rear taillights
-                mb.add_cylinder((-lx * 0.02, sy * (wy * 0.462), chassis_z0 + chassis_h * 0.52), hz * 0.14, 0.004, 12, stripe_mat, axis="Y")
-                mb.add_ellipsoid((lx * 0.475, sy * (wy * 0.28), chassis_z0 + chassis_h * 0.52), (0.008, wy * 0.08, hz * 0.07), "plush_headlight", segs=8, rings=4)
-                mb.add_box((-lx * 0.485, sy * (wy * 0.28), chassis_z0 + chassis_h * 0.54), (0.008, wy * 0.16, hz * 0.08), "plush_taillight")
+                mb.add_ellipsoid(
+                    (lx * 0.462, sy * (wy * 0.25), hz * 0.36),
+                    (lx * 0.035, wy * 0.075, hz * 0.075),
+                    "plush_headlight",
+                    segs=10 if detail == 0 else 6,
+                    rings=5 if detail == 0 else 3,
+                )
+                mb.add_ellipsoid(
+                    (-lx * 0.468, sy * (wy * 0.26), hz * 0.38),
+                    (lx * 0.030, wy * 0.070, hz * 0.065),
+                    "plush_taillight",
+                    segs=10 if detail == 0 else 6,
+                    rings=5 if detail == 0 else 3,
+                )
+        if detail == 0:
+            # Playful front smiley grille bar + side racing door badges + hood stripe
+            mb.add_box((lx * 0.28, 0.0, hz * 0.54), (lx * 0.24, wy * 0.16, hz * 0.022), stripe_mat, bevel=0.002, smooth=True)
+            mb.add_box((lx * 0.482, 0.0, hz * 0.29), (lx * 0.025, wy * 0.26, hz * 0.055), "plush_window", bevel=0.002, smooth=True)
+            for sy in (-1.0, 1.0):
+                mb.add_cylinder(
+                    (-lx * 0.02, sy * (wy * 0.435), hz * 0.36),
+                    hz * 0.115,
+                    wy * 0.018,
+                    14,
+                    stripe_mat,
+                    axis="Y",
+                )
 
         lods.append(mb.to_object(lname))
     return lods, "open_source_procedural_blender"

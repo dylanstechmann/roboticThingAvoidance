@@ -327,6 +327,30 @@ func resize_selected(size_in: Vector2) -> Dictionary:
 	return res
 
 
+func resize_all_plush(size_in: Vector2) -> Dictionary:
+	if _layout == null:
+		return {"ok": false, "error": "Layout model unavailable"}
+	if not _vec2_finite(size_in) or size_in.x < 1.0 or size_in.y < 1.0 or size_in.x > 36.0 or size_in.y > 36.0:
+		return {"ok": false, "error": "Caliper L/W must be finite and within [1.0, 36.0] in"}
+	var targets := _layout.get_plush_obstacles()
+	if targets.is_empty():
+		return {"ok": false, "error": "No plush obstacles on arena"}
+	push_undo_snapshot()
+	var updated := 0
+	for obs in targets:
+		var oid := str(obs.get("id", ""))
+		if oid.is_empty():
+			continue
+		var r := _layout.update_item(oid, {"length_in": size_in.x, "width_in": size_in.y})
+		if bool(r.get("ok", false)):
+			updated += 1
+	if updated > 0:
+		_apply_layout_change()
+		return {"ok": true, "updated_count": updated, "length_in": size_in.x, "width_in": size_in.y}
+	_pop_undo_snapshot()
+	return {"ok": false, "error": "Failed to resize plush obstacles"}
+
+
 func nudge_selected(delta_in: Vector2) -> Dictionary:
 	if _layout == null or _selected_id.is_empty():
 		return {"ok": false, "error": "No item selected"}

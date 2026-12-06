@@ -81,6 +81,7 @@ ROUTE_STEP = 0.5
 CORRIDOR_MARGIN_IN = 0.25
 LAP_TOLERANCE = 0.15
 AUTO_STOP_S = 178.0
+HARD_CAP_S = 180.0
 BONUS_S = 165.0
 EXCHANGE_S = 8.0
 PHASE_ORDER: tuple[str, ...] = (
@@ -1391,11 +1392,39 @@ class WorldInstance:
             poly = obs["poly"]
             xs_min = min(p[0] for p in poly)
             xs_max = max(p[0] for p in poly)
+            obs_w_eff = max(float(obs.get("width_in", 8.2)), float(obs.get("length_in", 8.55)))
+            free_ivs = _free_center_intervals(band, poly, robot_w, CORRIDOR_MARGIN_IN)
+            if free_ivs:
+                best_iv = max(free_ivs, key=lambda iv: iv[1] - iv[0])
+                span = best_iv[1] - best_iv[0]
+                if span < 0.25:
+                    lane_y = 0.5 * (best_iv[0] + best_iv[1])
+                else:
+                    wall_pad = 0.75 if span >= 1.4 else (0.50 if span >= 0.60 else 0.65)
+                    pref_lo = band[0] + 0.5 * robot_w + wall_pad
+                    pref_hi = band[1] - 0.5 * robot_w - wall_pad
+                    lo = max(best_iv[0], pref_lo)
+                    hi = min(best_iv[1], pref_hi)
+                    if lo <= hi:
+                        lane_y = 0.5 * (lo + hi)
+                    elif best_iv[1] < pref_lo:
+                        lane_y = best_iv[1]
+                    else:
+                        lane_y = best_iv[0]
+            elif obs_w_eff <= 6.5:
+                oy0 = min(p[1] for p in poly)
+                oy1 = max(p[1] for p in poly)
+                is_round = str(self.robot_cfg.get("chassis_shape", "square")) == "round"
+                lc_margin = 0.45 if (self.direction == "cw" or is_round) else 0.85
+                lc_h = 0.5 * robot_w + lc_margin
+                lane_y = (band[0] + lc_h) if (oy0 - band[0]) >= (band[1] - oy1) else (band[1] - lc_h)
+            else:
+                lane_y = _pick_lane_y(band, poly, default_y, robot_w, CORRIDOR_MARGIN_IN)
             entries.append({
                 "sort_key": xs_min if eastbound else -xs_min,
                 "x_near": (xs_min - half) if eastbound else (xs_max + half),
                 "x_far": (xs_max + half) if eastbound else (xs_min - half),
-                "y": _pick_lane_y(band, poly, default_y, robot_w, CORRIDOR_MARGIN_IN),
+                "y": lane_y,
             })
         entries.sort(key=lambda e: e["sort_key"])
         return entries
@@ -1439,7 +1468,7 @@ def _evaluate_gm2_v3_score(
 ) -> int:
     score = 10 if green_start else 0
     score += 25 if entered else 0
-    finished_in_time = laps >= 3 and 0.0 <= finish_s <= AUTO_STOP_S
+    finished_in_time = laps >= 3 and 0.0 <= finish_s <= HARD_CAP_S
     if finished_in_time:
         score += 100
         if finish_s < BONUS_S:
@@ -1690,8 +1719,12 @@ def run_episode(
 
         # Fast contact checks (O(1) circle/AABB or 2-axis rect SAT) with rigid-wall slide/block
         lap_idx = min(laps, 2)
-        new_contacts = 0
+        new_wall_lap = 0
+        new_veh_lap = 0
         wall_hit = _hits_barriers(x, y, th, is_round, half_l, half_w, r_sq, barriers)
+        # GM2 V3.1 §3.6: only gray course walls (x > 28 in or dividers) forfeit the 15-pt/lap bonus;
+        # physical barrier slide still applies everywhere so robot never tunnels out of the pit area.
+        gray_wall_hit = wall_hit and (x + half_l > 28.0 or (26.0 <= x + half_l and 15.5 <= y <= 32.5))
         if wall_hit and rigid_walls:
             if not _hits_barriers(x, prev_y, th, is_round, half_l, half_w, r_sq, barriers):
                 y = prev_y
@@ -1733,16 +1766,16 @@ def run_episode(
                     veh_hit = True
                     break
 
-        if wall_hit:
+        if gray_wall_hit and phase not in ("WAIT_START", "SWITCH_HOLD", "PARK", "DONE", "STOPPED") and laps < 3:
             if wall_contacts[lap_idx] == 0:
-                new_contacts += 1
+                new_wall_lap = 1
             wall_contacts[lap_idx] += 1
-            if not rigid_walls:
-                v_in_s *= 0.85
+        if wall_hit and not rigid_walls:
+            v_in_s *= 0.85
 
-        if veh_hit:
+        if veh_hit and phase not in ("WAIT_START", "SWITCH_HOLD", "PARK", "DONE", "STOPPED") and laps < 3:
             if vehicle_contacts[lap_idx] == 0:
-                new_contacts += 1
+                new_veh_lap = 1
             vehicle_contacts[lap_idx] += 1
             contact_cooldown_s = 1.5
 
@@ -1783,12 +1816,22 @@ def run_episode(
         elif phase == "LAP" and route_done:
             need_in = (1.0 - LAP_TOLERANCE) * world_inst.lap_length_in
             if odometry_in - lap_ref_odo_in >= need_in * 0.5:
+                done_lap = laps
                 laps += 1
                 lap_ref_odo_in = odometry_in
+                if done_lap < 3:
+                    if wall_contacts[done_lap] == 0:
+                        mission_pts += 15.0
+                    if vehicle_contacts[done_lap] == 0:
+                        mission_pts += 25.0
                 if laps >= 3:
                     finish_s = t - t0
                     phase = "PARK"
                     mission_pts += 100.0
+                    if finish_s < BONUS_S:
+                        mission_pts += 30.0
+                    if flag_servo_up:
+                        mission_pts += 25.0
                 elif laps == 2:
                     flag_servo_up = True
                     if has_pickup:
@@ -1836,27 +1879,34 @@ def run_episode(
             rev_pen = 0.04 * max(0.0, -v_cmd)
             fwd_align_bonus = 0.04 * max(0.0, v_cmd) * front_align
             heading_pen = 0.03 * abs(math.atan2(ly, lx)) / math.pi
+            crosstrack_pen = 0.006 * min(4.0, abs(ly))
             idle_pen = 0.025 if abs(v_in_s) < 1.0 else 0.0
         else:
             rev_pen = 0.0
             fwd_align_bonus = 0.0
             heading_pen = 0.0
+            crosstrack_pen = 0.0
             idle_pen = 0.0
 
+        # GM2 V3.1 §3.6 point-aligned shaping: reward completing laps cleanly (+15 gray wall,
+        # +25 vehicle) and keep vehicle overlap 1.67x steeper than wall overlap, while keeping
+        # forward progress dominant over sitting still so early CEM generations always drive forward.
         wall_pen = 0.06 if rigid_walls else 0.04
-        overlap_pen = (wall_pen if wall_hit else 0.0) + (0.03 if veh_hit else 0.0)
+        overlap_pen = (wall_pen if gray_wall_hit else (0.02 if wall_hit else 0.0)) + (0.10 if veh_hit else 0.0)
         line_pen = 0.25 if (world_inst.lane_rule == "enforced" and was_white) else 0.0
         step_reward = (
             progress / 4.0
             - 0.002
             - idle_pen
             - heading_pen
-            - 0.4 * new_contacts
+            - crosstrack_pen
+            - 0.35 * new_wall_lap
+            - 0.60 * new_veh_lap
             - overlap_pen
             + fwd_align_bonus
             - rev_pen
             - line_pen
-            + mission_pts / 50.0
+            + mission_pts / 15.0
         )
         total_reward += step_reward
 
@@ -1872,6 +1922,7 @@ def run_episode(
         vehicle_contacts=vehicle_contacts,
         flag_servo_up=flag_servo_up,
     )
+    total_reward += float(score) / 10.0 if laps >= 1 else 0.0
     return {
         "reward": total_reward,
         "score": float(score),

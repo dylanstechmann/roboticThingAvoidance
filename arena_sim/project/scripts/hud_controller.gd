@@ -1707,6 +1707,16 @@ func _build_build_tab(parent: Control) -> void:
 	)
 	sz_row.add_child(resz_btn)
 
+	var resz_all_btn := _make_chip_button("Apply All", "BuildResizeAllBtn", COL_EMERALD, false)
+	resz_all_btn.tooltip_text = "Apply custom caliper L x W (in) to all track plush obstacles at once (undoable via Ctrl+Z)"
+	resz_all_btn.pressed.connect(func() -> void:
+		_build_size_l_spin.apply()
+		_build_size_w_spin.apply()
+		_last_synced_build_item_sig = ""
+		_call_main("resize_all_obstacles", [_build_size_l_spin.value, _build_size_w_spin.value])
+	)
+	sz_row.add_child(resz_all_btn)
+
 	_lbl_build_warnings = _make_rich_label("BuildWarningsLabel", 96.0)
 	sel_card.add_child(_lbl_build_warnings)
 
@@ -2128,10 +2138,11 @@ func _build_help_modal() -> void:
 		+ "[color=#38bdf8][b]Manual Drive & Build Mode[/b][/color]\n"
 		+ "• Drive ([b]Drive[/b] preset): [b]WASD[/b] / Arrows steer, [b]Q / E[/b] fork lift, [b]F[/b] 54 mm retention gate, [b]Space[/b] brake.\n"
 		+ "• Build Mode ([b]B[/b]): Click/drag, [b]Tab[/b] select, [b]Arrows[/b] nudge 0.5/0.1 in, [b][ / ][/b] or [b]R[/b] rotate, [b]Ctrl+D[/b] dup, [b]Del[/b] del, [b]Ctrl+Z/Y[/b] undo/redo, [b]Esc[/b] close.\n\n"
-		+ "[color=#38bdf8][b]GM2 V3.1 Scoring Model (390 Robot Points)[/b][/color]\n"
-		+ "• [b]3 x 100 pts[/b] per completed lap (-25/lap with wall contact, -30/lap with plush vehicle contact).\n"
-		+ "• [b]+25[/b] Red spare dropped in assigned Pit Box   [b]+40[/b] Blue tire acquired from assigned box\n"
-		+ "• [b]+15[/b] Final pit-box park (>75% overlap)   [b]+10[/b] Finish under 165 s (178 s auto-stop; instant abort on 10 in human disc).\n\n"
+		+ "[color=#38bdf8][b]GM2 V3.1 Scoring Model (390 Robot Points + 10 Off-Field Publicity = 400)[/b][/color]\n"
+		+ "• [b]+25[/b] Enter course   [b]+10[/b] Green-flag start (-2 early)   [b]+100[/b] 3 laps <= 180 s   [b]+30[/b] Speed bonus < 165 s\n"
+		+ "• [b]+25[/b] Red spare dropped in assigned Pit Box (+12 other)   [b]+40[/b] Blue tire acquired from assigned box (+20 other)\n"
+		+ "• [b]+25[/b] School flag raised on final lap   [b]+15[/b] Final pit-box park (>75% overlap; 178 s auto-stop; instant abort on human disc)\n"
+		+ "• [b]+15/lap (45 max)[/b] No gray course-wall contact   [b]+25/lap (75 max)[/b] No vehicle obstacle contact (clean laps = 120 pts!).\n\n"
 		+ "[color=#93a6bc][i]Personal hobby & learning project (AI-assisted synthetic 120 Hz Jolt & MuJoCo 4.1.0 WASM simulation — not physically measured or competition-qualified hardware).[/i][/color]"
 	)
 	vb.add_child(body)
@@ -2316,16 +2327,7 @@ func _refresh_top_bar(diag: Dictionary) -> void:
 				wid, exp_tag, preset_short, t_s, phase_disp, laps, box_num, total_pts, w_laps, v_laps, rms, recov_tag, recov_active_tag, pause_tag
 			]
 	if phase != _last_hud_phase:
-		if phase == "DONE" and not _last_hud_phase.is_empty():
-			show_toast(
-				"MATCH COMPLETE — %d/390 pts | %d/3 Laps | Box #%d Parked | W:%d V:%d (%.1fs)" % [
-					total_pts, laps, box_num, w_laps, v_laps, t_s
-				],
-				false
-			)
-		elif phase == "STOPPED" and not _last_hud_phase.is_empty():
-			show_toast("RUN STOPPED (%s) — %d/390 pts | L%d/3" % [stop_reason if not stop_reason.is_empty() else "halted", total_pts, laps], true)
-		elif phase == "WAIT_START" and (_last_hud_phase in ["DONE", "STOPPED"]):
+		if phase == "WAIT_START" and (_last_hud_phase in ["DONE", "STOPPED"]):
 			show_toast("", false)
 		_last_hud_phase = phase
 	if _btn_top_pause != null:
@@ -2463,17 +2465,32 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 		)
 		var cm_disp := str(diag.get("controller_mode", "classical"))
 		var sensed_extra := (" | Sensed: %d" % int(diag.get("sensed_vehicle_count", 0))) if cm_disp == "sensed_recovery" else ""
+		var lost_w := int(sc.get("points_lost_wall", 0))
+		var lost_v := int(sc.get("points_lost_vehicle", 0))
+		var cur_laps := int(diag.get("laps", 0))
+		var total_cur := int(sc.get("total_pts", 0))
+		var lost_line := ""
+		if cur_laps >= 3 and lost_w == 0 and lost_v == 0 and total_cur >= 390:
+			lost_line = "Clean-Lap Loss: 0 pts (PERFECT 390/390!)"
+		else:
+			var pw_arr: Array = sc.get("pit_wall_contacts", [0, 0, 0])
+			var pw_sum := 0
+			for pwc in pw_arr:
+				pw_sum += int(pwc)
+			var pw_tag := (" | PitWall(black): %d" % pw_sum) if pw_sum > 0 else ""
+			lost_line = "Lost: -%d GrayWall | -%d Veh%s" % [lost_w, lost_v, pw_tag]
 		_lbl_score_breakdown.text = (
 			"Total: %d / 390 pts (Box #%d) | Laps: %d/3 | Phase: %s (%s)\n"
 			+ "Mode: %s | Obstacles: %s%s\n"
-			+ "Start: %+d | Entry: +%d | Finish: +%d | Speed(<165s): +%d | Park: %s\n"
-			+ "%s | Flag: +%d\n"
-			+ "Wall Clean: +%d %s | Veh Clean: +%d %s | Line Viol: %d\n"
+			+ "Start: %+d/10 | Entry: +%d/25 | Finish: +%d/100 | Speed(<165s): +%d/30 | Park: %s\n"
+			+ "%s | Flag: +%d/25\n"
+			+ "Gray Wall Clean: +%d/45 %s | Veh Clean: +%d/75 %s | LV: %d\n"
+			+ "%s\n"
 			+ "Splits: L1 %s | L2 %s | Exch %s | L3 %s | <165s: %s"
 		) % [
-			int(sc.get("total_pts", 0)),
+			total_cur,
 			int(diag.get("assigned_box", 1)),
-			int(diag.get("laps", 0)),
+			cur_laps,
 			str(diag.get("phase", "WAIT_START")),
 			str(diag.get("exchange_subphase", "none")),
 			cm_disp,
@@ -2491,6 +2508,7 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 			int(sc.get("vehicle_clean_pts", 0)),
 			str(sc.get("vehicle_contacts", [0, 0, 0])),
 			int(sc.get("line_violations", 0)),
+			lost_line,
 			s_l1,
 			s_l2,
 			s_ex,

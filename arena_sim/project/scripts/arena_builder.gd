@@ -31,7 +31,7 @@ const RAIL_WIDTH_M := 0.006
 
 const COL_GRAY_WALL := Color(0.706, 0.745, 0.788, 1.0) # Glidden Winter Chill gray
 const COL_BLACK_WALL := Color(0.133, 0.149, 0.176, 1.0) # Glidden Onyx black
-const COL_PAINTED_WHITE := Color(0.906, 0.922, 0.937, 1.0) # Matte white painted pit/start boxes
+const COL_PAINTED_WHITE := Color(0.835, 0.858, 0.886, 1.0) # Matte studio white painted pit/start boxes (zero highlight clipping)
 const PIT_RACE_SPLIT_X_IN := 28.0
 const PLUSH_PALETTE := [
 	Color(0.145, 0.388, 0.922, 1.0), # Police Blue (Melissa & Doug #9168)
@@ -71,6 +71,126 @@ var _active_pit_accent_mats: Array[StandardMaterial3D] = []
 var _active_pit_label: Label3D = null
 
 var _mat_cache: Dictionary = {}
+
+static var _proc_tex_ready: bool = false
+static var _tex_plywood_albedo: ImageTexture = null
+static var _tex_plywood_normal: ImageTexture = null
+static var _tex_lumber_albedo: ImageTexture = null
+static var _tex_lumber_normal: ImageTexture = null
+static var _tex_concrete_albedo: ImageTexture = null
+static var _tex_concrete_normal: ImageTexture = null
+static var _tex_contact_shadow: ImageTexture = null
+
+
+static func _hash2d(ix: int, iy: int, seed_v: int) -> float:
+	var n: int = (ix * 374761393 + iy * 668265263 + seed_v * 1442695041) & 0x7fffffff
+	n = ((n ^ (n >> 13)) * 1274126177) & 0x7fffffff
+	return float((n ^ (n >> 16)) & 0xffff) / 65535.0
+
+
+static func _value_noise_tiled(u: float, v: float, period_x: int, period_y: int, seed_v: int) -> float:
+	var fx := u * float(period_x)
+	var fy := v * float(period_y)
+	var x0 := int(floor(fx))
+	var y0 := int(floor(fy))
+	var tx := fx - float(x0)
+	var ty := fy - float(y0)
+	tx = tx * tx * (3.0 - 2.0 * tx)
+	ty = ty * ty * (3.0 - 2.0 * ty)
+	var ix0 := posmod(x0, period_x)
+	var ix1 := posmod(x0 + 1, period_x)
+	var iy0 := posmod(y0, period_y)
+	var iy1 := posmod(y0 + 1, period_y)
+	var a := _hash2d(ix0, iy0, seed_v)
+	var b := _hash2d(ix1, iy0, seed_v)
+	var c := _hash2d(ix0, iy1, seed_v)
+	var d := _hash2d(ix1, iy1, seed_v)
+	return lerpf(lerpf(a, b, tx), lerpf(c, d, tx), ty)
+
+
+static func _ensure_procedural_textures() -> void:
+	if _proc_tex_ready:
+		return
+	_proc_tex_ready = true
+
+	# 1) Matte painted plywood track surface (charcoal wood grain + paint-roller stipple, GM2 App. B/E)
+	var sz := 64
+	var ply_alb := Image.create_empty(sz, sz, false, Image.FORMAT_RGBA8)
+	var ply_hgt := Image.create_empty(sz, sz, false, Image.FORMAT_RGBA8)
+	for py in range(sz):
+		var v := float(py) / float(sz)
+		for px in range(sz):
+			var u := float(px) / float(sz)
+			var grain := _value_noise_tiled(u, v, 4, 28, 17)
+			var fine := _value_noise_tiled(u, v, 16, 48, 31)
+			var stipple := _value_noise_tiled(u, v, 48, 48, 53)
+			var h := clampf(0.50 + 0.24 * (grain - 0.5) + 0.14 * (fine - 0.5) + 0.10 * (stipple - 0.5), 0.0, 1.0)
+			var lum := clampf(0.145 + 0.036 * (h - 0.5), 0.09, 0.22)
+			ply_alb.set_pixel(px, py, Color(lum * 0.96, lum * 1.01, lum * 1.08, 1.0))
+			ply_hgt.set_pixel(px, py, Color(h, h, h, 1.0))
+	ply_alb.generate_mipmaps()
+	ply_hgt.bump_map_to_normal_map(1.35)
+	ply_hgt.generate_mipmaps()
+	_tex_plywood_albedo = ImageTexture.create_from_image(ply_alb)
+	_tex_plywood_normal = ImageTexture.create_from_image(ply_hgt)
+
+	# 2) Painted 1x4 lumber grain (neutral tintable albedo + normal map for gray & black walls/dividers)
+	var lum_alb := Image.create_empty(sz, sz, false, Image.FORMAT_RGBA8)
+	var lum_hgt := Image.create_empty(sz, sz, false, Image.FORMAT_RGBA8)
+	for py in range(sz):
+		var v := float(py) / float(sz)
+		for px in range(sz):
+			var u := float(px) / float(sz)
+			var g1 := _value_noise_tiled(u, v, 3, 24, 71)
+			var g2 := _value_noise_tiled(u, v, 12, 48, 89)
+			var h := clampf(0.50 + 0.30 * (g1 - 0.5) + 0.14 * (g2 - 0.5), 0.0, 1.0)
+			var shade := clampf(0.95 + 0.10 * (h - 0.5), 0.86, 1.0)
+			lum_alb.set_pixel(px, py, Color(shade, shade, shade, 1.0))
+			lum_hgt.set_pixel(px, py, Color(h, h, h, 1.0))
+	lum_alb.generate_mipmaps()
+	lum_hgt.bump_map_to_normal_map(0.95)
+	lum_hgt.generate_mipmaps()
+	_tex_lumber_albedo = ImageTexture.create_from_image(lum_alb)
+	_tex_lumber_normal = ImageTexture.create_from_image(lum_hgt)
+
+	# 3) Troweled robotics lab concrete floor with subtle architectural expansion seams
+	var con_alb := Image.create_empty(sz, sz, false, Image.FORMAT_RGBA8)
+	var con_hgt := Image.create_empty(sz, sz, false, Image.FORMAT_RGBA8)
+	for py in range(sz):
+		var v := float(py) / float(sz)
+		var seam_y := (py == 0 or py == sz - 1)
+		for px in range(sz):
+			var u := float(px) / float(sz)
+			var seam := seam_y or (px == 0 or px == sz - 1)
+			var m1 := _value_noise_tiled(u, v, 6, 6, 107)
+			var m2 := _value_noise_tiled(u, v, 24, 24, 131)
+			var m3 := _value_noise_tiled(u, v, 64, 64, 163)
+			var h := clampf(0.50 + 0.24 * (m1 - 0.5) + 0.18 * (m2 - 0.5) + 0.10 * (m3 - 0.5), 0.0, 1.0)
+			var base_v := 0.235 + 0.048 * (h - 0.5)
+			if seam:
+				base_v *= 0.78
+				h *= 0.60
+			con_alb.set_pixel(px, py, Color(base_v * 0.94, base_v * 0.99, base_v * 1.06, 1.0))
+			con_hgt.set_pixel(px, py, Color(h, h, h, 1.0))
+	con_alb.generate_mipmaps()
+	con_hgt.bump_map_to_normal_map(0.85)
+	con_hgt.generate_mipmaps()
+	_tex_concrete_albedo = ImageTexture.create_from_image(con_alb)
+	_tex_concrete_normal = ImageTexture.create_from_image(con_hgt)
+
+	# 4) Soft radial contact shadow decal for grounded table feet and plush vehicles
+	var sh_sz := 64
+	var sh_img := Image.create_empty(sh_sz, sh_sz, false, Image.FORMAT_RGBA8)
+	var half_s := 0.5 * float(sh_sz - 1)
+	for py in range(sh_sz):
+		var dy := (float(py) - half_s) / half_s
+		for px in range(sh_sz):
+			var dx := (float(px) - half_s) / half_s
+			var r2 := dx * dx + dy * dy
+			var alpha := clampf(exp(-3.4 * r2) * (1.0 - smoothstep(0.65, 1.0, sqrt(r2))), 0.0, 1.0)
+			sh_img.set_pixel(px, py, Color(0.03, 0.04, 0.06, alpha * 0.58))
+	sh_img.generate_mipmaps()
+	_tex_contact_shadow = ImageTexture.create_from_image(sh_img)
 
 
 func _ready() -> void:
@@ -377,18 +497,37 @@ func _clear_arena() -> void:
 
 
 func _build_environment_and_lighting() -> void:
+	_ensure_procedural_textures()
+
 	_world_env = WorldEnvironment.new()
 	_world_env.name = "WorldEnvironment"
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color.html("#1a2028")
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.62, 0.66, 0.72)
-	env.ambient_light_energy = 0.65
+
+	# Studio workshop ProceduralSky IBL gives real metallic highlights on aluminum/steel/brass robot parts.
+	var sky := Sky.new()
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color.html("#2c3c52")
+	sky_mat.sky_horizon_color = Color.html("#7c8ea6")
+	sky_mat.sky_curve = 0.22
+	sky_mat.ground_bottom_color = Color.html("#1b212b")
+	sky_mat.ground_horizon_color = Color.html("#465264")
+	sky_mat.ground_curve = 0.28
+	sky_mat.sun_angle_max = 22.0
+	sky_mat.sun_curve = 0.24
+	sky.sky_material = sky_mat
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.ambient_light_color = Color(0.68, 0.74, 0.82)
+	env.ambient_light_sky_contribution = 0.72
+	env.ambient_light_energy = 0.62
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.06
+	env.tonemap_exposure = 0.96
 	env.glow_enabled = true
-	env.glow_intensity = 0.25
+	env.glow_intensity = 0.22
+	env.glow_bloom = 0.04
 	env.ssao_enabled = false
 	env.sdfgi_enabled = false
 	_world_env.environment = env
@@ -396,25 +535,37 @@ func _build_environment_and_lighting() -> void:
 
 	_sun_light = DirectionalLight3D.new()
 	_sun_light.name = "WorkshopKeyLight"
-	_sun_light.light_color = Color(1.0, 0.97, 0.92)
-	_sun_light.light_energy = 1.35
-	_sun_light.rotation_degrees = Vector3(-56.0, 28.0, 0.0)
+	_sun_light.light_color = Color(1.0, 0.96, 0.90)
+	_sun_light.light_energy = 1.15
+	_sun_light.rotation_degrees = Vector3(-54.0, 32.0, 0.0)
 	_sun_light.shadow_enabled = true
 	_sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	_sun_light.directional_shadow_max_distance = 18.0
-	_sun_light.shadow_bias = 0.03
+	_sun_light.directional_shadow_max_distance = 11.5
+	_sun_light.shadow_bias = 0.02
+	_sun_light.shadow_normal_bias = 0.85
+	_sun_light.shadow_blur = 1.6
 	add_child(_sun_light)
 
-	for lx in [-0.9, 0.9]:
+	for lx in [-0.92, 0.92]:
 		var bay_light := OmniLight3D.new()
 		bay_light.name = "ShopBayLight_%s" % ("W" if lx < 0.0 else "E")
-		bay_light.position = Vector3(lx, 2.75, 0.0)
-		bay_light.light_color = Color(0.96, 0.98, 1.0)
-		bay_light.light_energy = 1.15
-		bay_light.omni_range = 7.5
+		bay_light.position = Vector3(lx, 2.68, 0.0)
+		bay_light.light_color = Color(0.94, 0.97, 1.0)
+		bay_light.light_energy = 0.72
+		bay_light.omni_range = 7.8
 		bay_light.shadow_enabled = false
 		bay_light.set_meta("high_tier_shadow", true)
 		add_child(bay_light)
+
+	# Cool fill rim light on the pit-wall camera side to sculpt dark chassis & pit details cleanly.
+	var fill_light := OmniLight3D.new()
+	fill_light.name = "ShopFillLight_S"
+	fill_light.position = Vector3(-1.35, 2.05, 2.35)
+	fill_light.light_color = Color(0.84, 0.91, 1.0)
+	fill_light.light_energy = 0.36
+	fill_light.omni_range = 6.5
+	fill_light.shadow_enabled = false
+	add_child(fill_light)
 
 
 func _build_workshop_room() -> void:
@@ -422,7 +573,7 @@ func _build_workshop_room() -> void:
 	room.name = "WorkshopRoom"
 	add_child(room)
 
-	# Lab concrete floor (top face at y = 0.0)
+	# Lab concrete floor with procedural troweled grain + expansion seams (top face at y = 0.0)
 	var floor_body := StaticBody3D.new()
 	floor_body.name = "WorkshopFloor"
 	floor_body.collision_layer = LAYER_WORLD
@@ -433,12 +584,24 @@ func _build_workshop_room() -> void:
 	f_cs.shape = f_box
 	f_cs.position = Vector3(0.0, -0.1, 0.0)
 	floor_body.add_child(f_cs)
-	var f_vis := _make_box_mesh(Vector3(10.0, 0.2, 8.0), Color.html("#3d444d"), 0.85, 0.04)
+	var f_vis := _make_box_mesh(Vector3(10.0, 0.2, 8.0), Color.WHITE, 0.84, 0.04)
+	var f_mat := StandardMaterial3D.new()
+	f_mat.albedo_color = Color.WHITE
+	f_mat.albedo_texture = _tex_concrete_albedo
+	f_mat.normal_enabled = true
+	f_mat.normal_texture = _tex_concrete_normal
+	f_mat.normal_scale = 0.55
+	f_mat.roughness = 0.84
+	f_mat.metallic = 0.04
+	f_mat.uv1_triplanar = true
+	f_mat.uv1_scale = Vector3(0.9, 0.9, 0.9)
+	f_mat.vertex_color_use_as_albedo = false
+	f_vis.material_override = f_mat
 	f_vis.position = Vector3(0.0, -0.1, 0.0)
 	floor_body.add_child(f_vis)
 	room.add_child(floor_body)
 
-	# 4 perimeter workshop walls
+	# 4 perimeter workshop walls (two-tone lab plaster upper + slate-blue wainscoting dado)
 	var wall_specs := [
 		["Wall_North", Vector3(0.0, 1.7, -3.7), Vector3(10.0, 3.4, 0.2)],
 		["Wall_South", Vector3(0.0, 1.7, 3.7), Vector3(10.0, 3.4, 0.2)],
@@ -456,18 +619,95 @@ func _build_workshop_room() -> void:
 		wbox.size = spec[2]
 		wcs.shape = wbox
 		wb.add_child(wcs)
-		var wvis := _make_box_mesh(spec[2], Color.html("#b6bec7"), 0.88, 0.02)
+		var wvis := _make_box_mesh(spec[2], Color.html("#a6b2c0"), 0.88, 0.02)
 		wb.add_child(wvis)
 		room.add_child(wb)
 
-	# Ceiling & overhead shop light bars
-	var ceil_vis := _make_box_mesh(Vector3(10.0, 0.12, 8.0), Color.html("#9aa3ad"), 0.9, 0.02)
+	# Industrial wainscoting dado, trim rail, and structural wall pilasters (eliminates bare gray FPV cube)
+	var arch_detail := Node3D.new()
+	arch_detail.name = "Detail_WorkshopArchitecture"
+	arch_detail.add_to_group("quality_detail_prop")
+	var dado_specs := [
+		[Vector3(0.0, 0.56, -3.59), Vector3(9.6, 1.12, 0.02)],
+		[Vector3(0.0, 0.56, 3.59), Vector3(9.6, 1.12, 0.02)],
+		[Vector3(-4.79, 0.56, 0.0), Vector3(0.02, 1.12, 7.2)],
+		[Vector3(4.79, 0.56, 0.0), Vector3(0.02, 1.12, 7.2)],
+	]
+	for ds in dado_specs:
+		var dado := _make_box_mesh(ds[1], Color.html("#334155"), 0.76, 0.06)
+		dado.position = ds[0]
+		arch_detail.add_child(dado)
+		var trim_sz: Vector3 = ds[1]
+		var trim := _make_box_mesh(Vector3(trim_sz.x + 0.01, 0.045, trim_sz.z + 0.01), Color.html("#475569"), 0.52, 0.18)
+		trim.position = Vector3((ds[0] as Vector3).x, 1.14, (ds[0] as Vector3).z)
+		arch_detail.add_child(trim)
+	# Subtle blue-slate safety accent pinstripe at chair-rail height
+	var stripe_specs := [
+		[Vector3(0.0, 1.175, -3.58), Vector3(9.6, 0.022, 0.015)],
+		[Vector3(4.78, 1.175, 0.0), Vector3(0.015, 0.022, 7.2)],
+		[Vector3(-4.78, 1.175, 0.0), Vector3(0.015, 0.022, 7.2)],
+	]
+	for ss in stripe_specs:
+		var stp := _make_box_mesh(ss[1], Color.html("#0ea5e9"), 0.42, 0.12)
+		stp.position = ss[0]
+		arch_detail.add_child(stp)
+	# Architectural concrete/steel wall pilasters along east, west, and north walls
+	for pz in [-2.2, 0.0, 2.2]:
+		for sx in [-4.74, 4.74]:
+			var pil := _make_box_mesh(Vector3(0.14, 3.4, 0.18), Color.html("#64748b"), 0.78, 0.10)
+			pil.position = Vector3(sx, 1.7, pz)
+			arch_detail.add_child(pil)
+	for px in [-3.2, -1.6, 1.6, 3.2]:
+		var npil := _make_box_mesh(Vector3(0.18, 3.4, 0.14), Color.html("#64748b"), 0.78, 0.10)
+		npil.position = Vector3(px, 1.7, -3.54)
+		arch_detail.add_child(npil)
+	# Pegboard + tool silhouettes above the north workbench
+	var pegboard := _make_box_mesh(Vector3(1.96, 0.76, 0.025), Color.html("#2a323e"), 0.72, 0.25)
+	pegboard.position = Vector3(0.0, 1.62, -3.56)
+	arch_detail.add_child(pegboard)
+	var peg_frame := _make_box_mesh(Vector3(2.02, 0.03, 0.035), Color.html("#94a3b8"), 0.42, 0.65)
+	peg_frame.position = Vector3(0.0, 2.01, -3.555)
+	arch_detail.add_child(peg_frame)
+	for ti in range(6):
+		var tx := -0.72 + float(ti) * 0.28
+		var tool_h := 0.22 + 0.06 * float(ti % 3)
+		var tool_bar := _make_box_mesh(Vector3(0.035, tool_h, 0.025), Color.html("#cbd5e1") if (ti % 2 == 0) else Color.html("#e11d48"), 0.42, 0.62)
+		tool_bar.position = Vector3(tx, 1.64, -3.535)
+		arch_detail.add_child(tool_bar)
+	# East wall robotics shelving rack + colorful parts storage bins (visible cleanly in Onboard FPV!)
+	var rack_x := 4.46
+	for rz in [-0.95, 0.95]:
+		for rx_off in [-0.24, 0.24]:
+			var post := _make_box_mesh(Vector3(0.04, 2.05, 0.04), Color.html("#262f3b"), 0.48, 0.58)
+			post.position = Vector3(rack_x + rx_off, 1.025, rz)
+			arch_detail.add_child(post)
+	for sy in [0.22, 0.80, 1.38, 1.96]:
+		var sh := _make_box_mesh(Vector3(0.52, 0.032, 1.94), Color.html("#475569"), 0.56, 0.42)
+		sh.position = Vector3(rack_x, sy, 0.0)
+		arch_detail.add_child(sh)
+	var bin_cols := [Color.html("#0284c7"), Color.html("#d97706"), Color.html("#dc2626"), Color.html("#059669")]
+	for bi in range(4):
+		var bz := -0.66 + float(bi) * 0.44
+		var b_low := _make_box_mesh(Vector3(0.38, 0.24, 0.32), bin_cols[bi], 0.52, 0.08)
+		b_low.position = Vector3(rack_x - 0.02, 0.94, bz)
+		arch_detail.add_child(b_low)
+		var b_mid := _make_box_mesh(Vector3(0.36, 0.22, 0.30), bin_cols[(bi + 2) % 4], 0.52, 0.08)
+		b_mid.position = Vector3(rack_x - 0.02, 1.51, bz)
+		arch_detail.add_child(b_mid)
+	room.add_child(arch_detail)
+
+	# Ceiling & overhead shop light bars with industrial dark-steel housings
+	var ceil_vis := _make_box_mesh(Vector3(10.0, 0.12, 8.0), Color.html("#8b95a3"), 0.9, 0.02)
 	ceil_vis.position = Vector3(0.0, 3.46, 0.0)
 	room.add_child(ceil_vis)
 
-	for lx in [-0.9, 0.9]:
-		var fixture := _make_box_mesh(Vector3(1.1, 0.04, 0.24), Color.html("#eef5ff"), 0.2, 0.1, Color(0.9, 0.95, 1.0), 1.4)
-		fixture.position = Vector3(lx, 3.36, 0.0)
+	for lx in [-0.92, 0.92]:
+		var housing := _make_box_mesh(Vector3(1.22, 0.06, 0.32), Color.html("#27303c"), 0.48, 0.55)
+		housing.position = Vector3(lx, 3.38, 0.0)
+		housing.add_to_group("quality_detail_prop")
+		room.add_child(housing)
+		var fixture := _make_box_mesh(Vector3(1.14, 0.03, 0.24), Color.html("#f0f7ff"), 0.18, 0.05, Color(0.92, 0.96, 1.0), 1.65)
+		fixture.position = Vector3(lx, 3.345, 0.0)
 		fixture.add_to_group("quality_detail_prop")
 		room.add_child(fixture)
 
@@ -484,8 +724,20 @@ func _build_workshop_room() -> void:
 	bcs.shape = bbox
 	workbench.add_child(bcs)
 
-	# Warm oak butcher-block tabletop
-	var bench_top := _make_box_mesh(Vector3(2.2, 0.055, 0.72), Color.html("#8c6a4a"), 0.62, 0.05)
+	# Warm oak butcher-block tabletop with subtle wood grain
+	var bench_top := _make_box_mesh(Vector3(2.2, 0.055, 0.72), Color.html("#9c744c"), 0.54, 0.05)
+	var bt_mat := StandardMaterial3D.new()
+	bt_mat.albedo_color = Color.html("#9c744c")
+	bt_mat.albedo_texture = _tex_lumber_albedo
+	bt_mat.normal_enabled = true
+	bt_mat.normal_texture = _tex_lumber_normal
+	bt_mat.normal_scale = 0.45
+	bt_mat.roughness = 0.54
+	bt_mat.metallic = 0.05
+	bt_mat.uv1_triplanar = true
+	bt_mat.uv1_scale = Vector3(1.5, 1.5, 1.5)
+	bt_mat.vertex_color_use_as_albedo = false
+	bench_top.material_override = bt_mat
 	bench_top.position = Vector3(0.0, 0.422, 0.0)
 	workbench.add_child(bench_top)
 	# Charcoal tubular steel legs + lower shelf
@@ -498,11 +750,11 @@ func _build_workshop_room() -> void:
 	lower_shelf.position = Vector3(0.0, -0.26, 0.0)
 	workbench.add_child(lower_shelf)
 	# Matte crimson rolling tool chest tucked under right half of bench + silver drawer pulls
-	var chest := _make_box_mesh(Vector3(0.76, 0.58, 0.58), Color.html("#8f242c"), 0.46, 0.28)
+	var chest := _make_box_mesh(Vector3(0.76, 0.58, 0.58), Color.html("#991b1b"), 0.42, 0.30)
 	chest.position = Vector3(0.58, 0.08, 0.02)
 	workbench.add_child(chest)
 	for dy in [-0.14, 0.0, 0.14, 0.26]:
-		var pull := _make_box_mesh(Vector3(0.56, 0.02, 0.02), Color.html("#cbd5e1"), 0.32, 0.75)
+		var pull := _make_box_mesh(Vector3(0.56, 0.02, 0.02), Color.html("#cbd5e1"), 0.28, 0.80)
 		pull.position = Vector3(0.58, dy, 0.315)
 		workbench.add_child(pull)
 	room.add_child(workbench)
@@ -544,7 +796,29 @@ func _build_table_and_surface(world: RulesetWorld) -> void:
 	board_vis.position = Vector3(0.0, ARENA_SURFACE_Y - BOARD_THICKNESS_M, 0.0)
 	_table_body.add_child(board_vis)
 
-	# 4 support legs + frame under the plywood board
+	# Matte painted-plywood track grain skin flush at ARENA_SURFACE_Y (matches GM2 Appendix B/E)
+	var ply_skin := MeshInstance3D.new()
+	ply_skin.name = "ArenaPlywoodGrainSkin"
+	var ply_quad := QuadMesh.new()
+	ply_quad.size = Vector2(board_len_m - 0.022, board_wid_m - 0.022)
+	ply_skin.mesh = ply_quad
+	ply_skin.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	ply_skin.position = Vector3(0.0, ARENA_SURFACE_Y + 0.00012, 0.0)
+	ply_skin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var ply_mat := StandardMaterial3D.new()
+	ply_mat.albedo_color = Color.WHITE
+	ply_mat.albedo_texture = _tex_plywood_albedo
+	ply_mat.normal_enabled = true
+	ply_mat.normal_texture = _tex_plywood_normal
+	ply_mat.normal_scale = 0.55
+	ply_mat.roughness = 0.80
+	ply_mat.metallic = 0.03
+	ply_mat.uv1_scale = Vector3(5.0, 2.5, 1.0)
+	ply_mat.vertex_color_use_as_albedo = false
+	ply_skin.material_override = ply_mat
+	_table_body.add_child(ply_skin)
+
+	# 4 support legs + steel perimeter apron + cross-stretchers + rubber feet + floor contact shadows
 	var leg_h := ARENA_SURFACE_Y - BOARD_THICKNESS_M
 	var leg_x := 0.5 * board_len_m - 0.12
 	var leg_z := 0.5 * board_wid_m - 0.10
@@ -557,9 +831,36 @@ func _build_table_and_surface(world: RulesetWorld) -> void:
 			lcs.position = Vector3(sx * leg_x, 0.5 * leg_h, sz * leg_z)
 			_table_body.add_child(lcs)
 
-			var lvis := _make_box_mesh(Vector3(0.08, leg_h, 0.08), Color.html("#4a515b"), 0.55, 0.35)
-			lvis.position = Vector3(sx * leg_x, 0.5 * leg_h, sz * leg_z)
+			var lvis := _make_box_mesh(Vector3(0.068, leg_h - 0.02, 0.068), Color.html("#2d3540"), 0.44, 0.56)
+			lvis.position = Vector3(sx * leg_x, 0.5 * leg_h + 0.01, sz * leg_z)
 			_table_body.add_child(lvis)
+
+			var foot := _make_box_mesh(Vector3(0.086, 0.022, 0.086), Color.html("#171b21"), 0.86, 0.08)
+			foot.position = Vector3(sx * leg_x, 0.011, sz * leg_z)
+			_table_body.add_child(foot)
+
+			var leg_sh := _make_contact_shadow_quad(0.28, 0.28)
+			leg_sh.position = Vector3(sx * leg_x, 0.0012, sz * leg_z)
+			_table_body.add_child(leg_sh)
+
+	# Tubular steel apron rails under table top + lower structural cross-stretchers
+	var apron_y := ARENA_SURFACE_Y - BOARD_THICKNESS_M - 0.032
+	for sz in [-1.0, 1.0]:
+		var rail_x := _make_box_mesh(Vector3(2.0 * leg_x, 0.056, 0.044), Color.html("#252c36"), 0.46, 0.58)
+		rail_x.position = Vector3(0.0, apron_y, sz * leg_z)
+		_table_body.add_child(rail_x)
+	for sx in [-1.0, 1.0]:
+		var rail_z := _make_box_mesh(Vector3(0.044, 0.056, 2.0 * leg_z), Color.html("#252c36"), 0.46, 0.58)
+		rail_z.position = Vector3(sx * leg_x, apron_y, 0.0)
+		_table_body.add_child(rail_z)
+		var brace_z := _make_box_mesh(Vector3(0.040, 0.040, 2.0 * leg_z - 0.06), Color.html("#333d4a"), 0.48, 0.52)
+		brace_z.position = Vector3(sx * leg_x, 0.24, 0.0)
+		brace_z.add_to_group("quality_detail_prop")
+		_table_body.add_child(brace_z)
+	var center_tie := _make_box_mesh(Vector3(2.0 * leg_x - 0.06, 0.040, 0.044), Color.html("#333d4a"), 0.48, 0.52)
+	center_tie.position = Vector3(0.0, 0.24, 0.0)
+	center_tie.add_to_group("quality_detail_prop")
+	_table_body.add_child(center_tie)
 
 	add_child(_table_body)
 
@@ -797,8 +1098,10 @@ func _build_zone_outline(
 		var lbl := Label3D.new()
 		lbl.name = "ZoneLabel"
 		lbl.text = label_text
-		lbl.font_size = 24
-		lbl.pixel_size = 0.0019 if (glow_energy > 0.0 and label_text.length() > 6) else 0.0022
+		lbl.font_size = 64
+		lbl.outline_size = 8
+		lbl.outline_modulate = Color(0.95, 0.97, 1.0, 0.90) if white_fill else Color(0.04, 0.06, 0.09, 0.88)
+		lbl.pixel_size = 0.00072 if (glow_energy > 0.0 and label_text.length() > 6) else 0.00084
 		lbl.modulate = (color if white_fill and color.b > color.r + 0.2 else Color.html("#1e293b")) if white_fill else color
 		lbl.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
 		var lbl_z := ((-0.27 * d_m) if glow_energy > 0.0 else (-0.32 * d_m)) if (white_fill and node_name.begins_with("PitBox_")) else 0.0
@@ -850,6 +1153,7 @@ func _build_barriers(world: RulesetWorld) -> void:
 		# GM2 Appendix B / field drawing: racecourse walls + dividers painted gray (Winter Chill),
 		# pit area perimeter walls (x <= 28 in) painted black (Onyx). Single collider preserved.
 		if kind == "wall" and x0 < PIT_RACE_SPLIT_X_IN and x1 > PIT_RACE_SPLIT_X_IN:
+			body.set_meta("wall_color", "split")
 			var pit_len_in := PIT_RACE_SPLIT_X_IN - x0
 			var race_len_in := x1 - PIT_RACE_SPLIT_X_IN
 			var pit_size_m := Vector3(pit_len_in * IN_TO_M, size_m.y, size_m.z)
@@ -858,17 +1162,21 @@ func _build_barriers(world: RulesetWorld) -> void:
 			var race_cx_off := ((PIT_RACE_SPLIT_X_IN + 0.5 * race_len_in) - cx_in) * IN_TO_M
 
 			var vis_pit := asset_library.instantiate_visual("barrier_wall", pit_size_m, COL_BLACK_WALL, "medium", "box", 0.82, 0.02)
+			_apply_lumber_texture_to_subtree(vis_pit, COL_BLACK_WALL, 0.82)
 			vis_pit.position = Vector3(pit_cx_off, -0.5 * size_m.y, 0.0)
 			body.add_child(vis_pit)
 
 			var vis_race := asset_library.instantiate_visual("barrier_wall", race_size_m, COL_GRAY_WALL, "medium", "box", 0.78, 0.02)
+			_apply_lumber_texture_to_subtree(vis_race, COL_GRAY_WALL, 0.78)
 			vis_race.position = Vector3(race_cx_off, -0.5 * size_m.y, 0.0)
 			body.add_child(vis_race)
 		else:
 			var is_pit_wall := (kind == "wall" and x1 <= PIT_RACE_SPLIT_X_IN + 0.5)
+			body.set_meta("wall_color", "black" if is_pit_wall else "gray")
 			var col := COL_BLACK_WALL if is_pit_wall else COL_GRAY_WALL
 			var rough := 0.82 if is_pit_wall else 0.78
 			var vis := asset_library.instantiate_visual("barrier_%s" % kind, size_m, col, "medium", "box", rough, 0.02)
+			_apply_lumber_texture_to_subtree(vis, col, rough)
 			vis.position = Vector3(0.0, -0.5 * size_m.y, 0.0)
 			body.add_child(vis)
 
@@ -1295,6 +1603,10 @@ func _build_plush_obstacles(layout: ArenaLayoutModel, movable: bool) -> void:
 		vis.position = Vector3(0.0, -0.5 * size_m.y, 0.0)
 		body.add_child(vis)
 
+		var plush_sh := _make_contact_shadow_quad(size_m.x * 1.18, size_m.z * 1.18)
+		plush_sh.position = Vector3(0.0, -0.5 * size_m.y + 0.0010, 0.0)
+		body.add_child(plush_sh)
+
 		plush_root.add_child(body)
 		_plush_bodies.append(body)
 
@@ -1446,5 +1758,54 @@ func _make_box_mesh(
 			mat.emission = emission
 			mat.emission_energy_multiplier = emission_energy
 		_mat_cache[key] = mat
+	mi.material_override = mat
+	return mi
+
+
+func _apply_lumber_texture_to_subtree(node: Node, col: Color, roughness: float) -> void:
+	if node == null or _tex_lumber_albedo == null:
+		return
+	var key := "lumber|%s|%.2f" % [col.to_html(true), roughness]
+	var mat: StandardMaterial3D = _mat_cache.get(key, null) as StandardMaterial3D
+	if mat == null:
+		mat = StandardMaterial3D.new()
+		mat.albedo_color = col
+		mat.albedo_texture = _tex_lumber_albedo
+		mat.normal_enabled = true
+		mat.normal_texture = _tex_lumber_normal
+		mat.normal_scale = 0.45
+		mat.roughness = clampf(roughness, 0.05, 1.0)
+		mat.metallic = 0.02
+		mat.uv1_triplanar = true
+		mat.uv1_scale = Vector3(2.4, 2.4, 2.4)
+		mat.vertex_color_use_as_albedo = false
+		_mat_cache[key] = mat
+	var stack: Array[Node] = [node]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur is MeshInstance3D:
+			(cur as MeshInstance3D).material_override = mat
+		for ch in cur.get_children():
+			stack.append(ch)
+
+
+func _make_contact_shadow_quad(w_m: float, d_m: float) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = "ContactShadowDecal"
+	var qm := QuadMesh.new()
+	qm.size = Vector2(w_m, d_m)
+	mi.mesh = qm
+	mi.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat: StandardMaterial3D = _mat_cache.get("contact_shadow", null) as StandardMaterial3D
+	if mat == null:
+		mat = StandardMaterial3D.new()
+		mat.albedo_color = Color.WHITE
+		mat.albedo_texture = _tex_contact_shadow
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		mat.vertex_color_use_as_albedo = false
+		_mat_cache["contact_shadow"] = mat
 	mi.material_override = mat
 	return mi

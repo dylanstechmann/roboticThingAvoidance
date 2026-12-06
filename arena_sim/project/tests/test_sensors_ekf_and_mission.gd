@@ -568,8 +568,33 @@ func _test_mission_controller_modes_observation_scoring_and_safety(t: TestHarnes
 		"flag_servo_up": true,
 	})
 	t.assert_eq(int(s_slow.get("speed_bonus_pts", -1)), 0, "166.0 s >= 165.0 s awards 0 speed bonus")
-	t.assert_eq(int(s_slow.get("finish_3_laps_pts", 0)), 100, "166.0 s <= 178.0 s still awards +100 finish")
+	t.assert_eq(int(s_slow.get("finish_3_laps_pts", 0)), 100, "166.0 s <= 180.0 s still awards +100 finish")
 	t.assert_eq(int(s_slow.get("total_pts", 0)), 360, "perfect 166.0 s run scores 360 pts")
+	var s_179 := MissionController.evaluate_gm2_v3_score({
+		"green_start": true,
+		"entered": true,
+		"laps": 3,
+		"finish_s": 179.5,
+		"parked": true,
+		"physical_exchange": true,
+		"red_drop_location": "assigned_box",
+		"blue_source_location": "assigned_box",
+		"wall_contacts": [0, 0, 0],
+		"vehicle_contacts": [0, 0, 0],
+		"flag_servo_up": true,
+	})
+	t.assert_eq(int(s_179.get("finish_3_laps_pts", 0)), 100, "179.5 s <= 180.0 s (GM2 §3.6 3:00 cap) awards +100 finish")
+	t.assert_eq(int(s_179.get("points_lost_wall", -1)), 0, "points_lost_wall == 0 on clean run")
+	t.assert_eq(int(s_179.get("points_lost_vehicle", -1)), 0, "points_lost_vehicle == 0 on clean run")
+	var s_over := MissionController.evaluate_gm2_v3_score({
+		"laps": 3,
+		"finish_s": 180.5,
+		"wall_contacts": [1, 0, 0],
+		"vehicle_contacts": [0, 2, 0],
+	})
+	t.assert_eq(int(s_over.get("finish_3_laps_pts", -1)), 0, "180.5 s > 180.0 s awards 0 finish")
+	t.assert_eq(int(s_over.get("points_lost_wall", -1)), 15, "1 wall-contact lap reports points_lost_wall == 15")
+	t.assert_eq(int(s_over.get("points_lost_vehicle", -1)), 25, "1 vehicle-contact lap reports points_lost_vehicle == 25")
 
 	var s_other_revoked := MissionController.evaluate_gm2_v3_score({
 		"green_start": true,
@@ -1809,7 +1834,7 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 
 	var forced_single := [{"id": "obs_fs", "kind": "plush_single", "cx_in": 69.5, "cy_in": 11.5, "yaw_rad": 0.0, "length_in": 5.0, "width_in": 4.2}]
 	var sp_fs_cls := mc_clean._build_spans("low", forced_single, 44.0, 80.0, 10.0)
-	t.assert_near(float(sp_fs_cls[0]["y"]), 18.05, 1e-4, "forced-contact single_plush in classical keeps 0.45 in wall buffer (18.05 in)")
+	t.assert_near(float(sp_fs_cls[0]["y"]), 17.65, 1e-4, "forced-contact single_plush in CCW classical keeps 0.85 in gray-wall buffer (17.65 in)")
 
 	var forced_guide := [{"id": "obs_fg", "kind": "plush_guide", "cx_in": 69.5, "cy_in": 12.1, "yaw_rad": 0.0, "length_in": 8.55, "width_in": 8.2}]
 	var sp_fg_cls := mc_clean._build_spans("low", forced_guide, 44.0, 80.0, 10.0)

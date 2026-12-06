@@ -6,10 +6,10 @@ signal walk_perspective_changed(perspective: String)
 
 const VALID_MODES: Array[String] = ["orbit", "chase", "onboard", "walk"]
 
-const ORBIT_DEFAULT_TARGET := Vector3(0.0, ArenaBuilder.ARENA_SURFACE_Y, 0.0)
-const ORBIT_DEFAULT_YAW := 0.20
-const ORBIT_DEFAULT_PITCH := -0.768 # ~ -44 deg
-const ORBIT_DEFAULT_DISTANCE := 2.75
+const ORBIT_DEFAULT_TARGET := Vector3(0.0, ArenaBuilder.ARENA_SURFACE_Y + 0.02, 0.0)
+const ORBIT_DEFAULT_YAW := 0.16
+const ORBIT_DEFAULT_PITCH := -0.795 # ~ -45.5 deg
+const ORBIT_DEFAULT_DISTANCE := 2.42
 const ORBIT_MIN_DISTANCE := 0.55
 const ORBIT_MAX_DISTANCE := 6.20
 const ORBIT_MIN_PITCH := -1.466 # ~ -84 deg
