@@ -1237,6 +1237,10 @@ func _build_world_tab(parent: Control) -> void:
 	exp_csv_btn.tooltip_text = "Download Session Run Ledger as RFC 4180 CSV for spreadsheets or pandas"
 	exp_csv_btn.pressed.connect(_on_export_ledger_csv_pressed)
 	hist_row.add_child(exp_csv_btn)
+	var copy_md_btn := _make_chip_button("Copy Markdown", "CopyLedgerMdBtn", COL_EMERALD, false)
+	copy_md_btn.tooltip_text = "Copy Session Run Ledger as a GitHub-ready Markdown table"
+	copy_md_btn.pressed.connect(_on_copy_ledger_md_pressed)
+	hist_row.add_child(copy_md_btn)
 	var clr_hist_btn := _make_chip_button("Clear Ledger", "ClearLedgerBtn", COL_BORDER, false)
 	clr_hist_btn.pressed.connect(func() -> void: _call_main("clear_run_history", []))
 	hist_row.add_child(clr_hist_btn)
@@ -2078,7 +2082,7 @@ func _build_help_modal() -> void:
 		+ "• Shareable URLs auto-sync in the browser bar; try [b]?demo=round_scoop_fpv[/b] or [b]Copy Link[/b] in World & Run.\n\n"
 		+ "[color=#38bdf8][b]Manual Drive & Build Mode[/b][/color]\n"
 		+ "• Drive ([b]Drive[/b] preset): [b]WASD[/b] / Arrows steer, [b]Q / E[/b] fork lift, [b]F[/b] 54 mm retention gate, [b]Space[/b] brake.\n"
-		+ "• Build Mode ([b]B[/b]): Click/drag, [b]Arrows[/b] nudge 0.5 in ([b]Shift[/b] 0.1 in), [b][ / ][/b] or [b]R[/b] rotate, [b]Ctrl+D[/b] dup, [b]Del[/b] remove, [b]Ctrl+Z/Y[/b] undo/redo, [b]Esc[/b] close.\n\n"
+		+ "• Build Mode ([b]B[/b]): Click/drag, [b]Tab[/b] select, [b]Arrows[/b] nudge 0.5/0.1 in, [b][ / ][/b] or [b]R[/b] rotate, [b]Ctrl+D[/b] dup, [b]Del[/b] del, [b]Ctrl+Z/Y[/b] undo/redo, [b]Esc[/b] close.\n\n"
 		+ "[color=#38bdf8][b]GM2 V3.1 Scoring Model (390 Robot Points)[/b][/color]\n"
 		+ "• [b]3 x 100 pts[/b] per completed lap (-25/lap with wall contact, -30/lap with plush vehicle contact).\n"
 		+ "• [b]+25[/b] Red spare dropped in assigned Pit Box   [b]+40[/b] Blue tire acquired from assigned box\n"
@@ -3208,6 +3212,17 @@ func _on_export_ledger_csv_pressed() -> void:
 		show_toast("Exported Session Run Ledger CSV (%d run%s)." % [run_cnt, "" if run_cnt == 1 else "s"], false)
 	else:
 		show_toast("Exported empty Run Ledger CSV header (complete a match to log rows).", false)
+
+
+func _on_copy_ledger_md_pressed() -> void:
+	if _main == null or not _main.has_method("export_run_ledger_markdown"):
+		return
+	var md_str := str(_main.call("export_run_ledger_markdown"))
+	if OS.has_feature("web"):
+		JavaScriptBridge.eval("try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(%s); } catch (_) {}" % JSON.stringify(md_str), true)
+	else:
+		DisplayServer.clipboard_set(md_str)
+	show_toast("Copied Session Run Ledger Markdown table.", false)
 
 
 func _on_export_soft_contact_json_pressed() -> void:

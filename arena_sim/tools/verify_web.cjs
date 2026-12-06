@@ -966,6 +966,7 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
     const buildShot = await captureAndVerify(page, opts.shotsDir, '05-build-mode-swap.png');
     const rstBuildRes = await page.evaluate(() => {
       const preDup = Number(window.__ARENA_SIM__.getDiagnostics().build_item_count);
+      const cycSel = window.__ARENA_SIM__.cycleBuildSelection(1);
       const nudgeOk = window.__ARENA_SIM__.nudgeSelectedBuildItem(0.5, 0.0);
       const dupOk = window.__ARENA_SIM__.duplicateSelectedBuildItem(2.0, 0.0);
       const beforeCount = Number(window.__ARENA_SIM__.getDiagnostics().build_item_count);
@@ -976,10 +977,12 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       const redoRst = window.__ARENA_SIM__.redoBuildEdit();
       const afterRedoCount = Number(window.__ARENA_SIM__.getDiagnostics().build_item_count);
       const rstCam = window.__ARENA_SIM__.resetCamera();
-      return { preDup, nudgeOk, dupOk, beforeCount, rstLayout, baseCount, undoRst, afterUndoCount, redoRst, afterRedoCount, rstCam };
+      return { preDup, cycSel, nudgeOk, dupOk, beforeCount, rstLayout, baseCount, undoRst, afterUndoCount, redoRst, afterRedoCount, rstCam };
     });
     assert(
       rstBuildRes &&
+        rstBuildRes.cycSel &&
+        rstBuildRes.cycSel.ok === true &&
         rstBuildRes.nudgeOk &&
         rstBuildRes.nudgeOk.ok === true &&
         rstBuildRes.dupOk &&
@@ -1502,12 +1505,16 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
 
     const telemJson = await page.evaluate(() => window.__ARENA_SIM__.exportRunTelemetryJson());
     const ledgerCsv = await page.evaluate(() => window.__ARENA_SIM__.exportRunLedgerCsv());
+    const ledgerMd = await page.evaluate(() => window.__ARENA_SIM__.exportRunLedgerMarkdown());
     const parsedTelem = JSON.parse(telemJson);
     assert(
       typeof ledgerCsv === 'string' &&
         ledgerCsv.startsWith('run_num,world_id,obstacle_preset,seed,controller_mode,') &&
-        ledgerCsv.includes(',provenance'),
-      `Pass 3: Wave 32 exportRunLedgerCsv invalid: ${String(ledgerCsv).slice(0, 120)}`
+        ledgerCsv.includes(',provenance') &&
+        typeof ledgerMd === 'string' &&
+        ledgerMd.includes('Arena Sim Session Run Ledger') &&
+        ledgerMd.includes('Not Physical Hardware'),
+      `Pass 3: Wave 32/40 exportRunLedgerCsv/Markdown invalid: ${String(ledgerCsv).slice(0, 120)}`
     );
     const spRes = await page.evaluate(() => window.__ARENA_SIM__.stepPausedTicks(6));
     assert(

@@ -125,6 +125,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     importSaveJson: function(text) { return this._call("importSaveJson", [text]); },
     exportRunTelemetryJson: function() { return this._call("exportRunTelemetryJson", []); },
     exportRunLedgerCsv: function() { return this._call("exportRunLedgerCsv", []); },
+    exportRunLedgerMarkdown: function() { return this._call("exportRunLedgerMarkdown", []); },
     stepTicks: function(n) { return this._call("stepTicks", [n]); },
     stepPausedTicks: function(n) { return this._call("stepPausedTicks", [n !== undefined ? n : 12]); },
     openSoftContactBench: function(benchId) { return this._call("openSoftContactBench", benchId !== undefined ? [benchId] : []); },
@@ -144,7 +145,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     undoBuildEdit: function() { return this._call("undoBuildEdit", []); },
     redoBuildEdit: function() { return this._call("redoBuildEdit", []); },
     nudgeSelectedBuildItem: function(dxIn, dyIn) { return this._call("nudgeSelectedBuildItem", [dxIn, dyIn]); },
-    duplicateSelectedBuildItem: function(dxIn, dyIn) { return this._call("duplicateSelectedBuildItem", [dxIn, dyIn]); }
+    duplicateSelectedBuildItem: function(dxIn, dyIn) { return this._call("duplicateSelectedBuildItem", [dxIn, dyIn]); },
+    cycleBuildSelection: function(step) { return this._call("cycleBuildSelection", [step === undefined ? 1 : step]); }
   };
 })();
 """
@@ -529,6 +531,54 @@ static func format_run_ledger_csv(history: Array) -> String:
 
 func export_run_ledger_csv() -> String:
 	return format_run_ledger_csv(_run_history)
+
+
+static func format_run_ledger_markdown(history: Array) -> String:
+	var lines: PackedStringArray = PackedStringArray([
+		"### Arena Sim Session Run Ledger (Synthetic 120 Hz Jolt — Not Physical Hardware)",
+		"",
+		"| Run | World | Seed | Controller | Build | Phase | Score | Δ vs #1 | Time | Park | W/V Laps | Rec |",
+		"| --- | --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | --- | ---: |",
+	])
+	if history.is_empty():
+		lines.append("| — | *(no completed runs yet)* | — | — | — | — | — | — | — | — | — | — |")
+		return "\n".join(lines) + "\n"
+	var base_pts := int((history[0] as Dictionary).get("total_pts", 0)) if history[0] is Dictionary else 0
+	var first_row := true
+	for item in history:
+		if not (item is Dictionary):
+			continue
+		var r: Dictionary = item as Dictionary
+		var pts := int(r.get("total_pts", 0))
+		var delta_str := "—"
+		if not first_row:
+			var dp := pts - base_pts
+			delta_str = ("+%d" % dp) if dp > 0 else ("%d" % dp)
+		first_row = false
+		var wid_short := str(r.get("world_id", "")).trim_prefix("world-")
+		var build_str := "%s / %.0fmm" % [str(r.get("chassis_id", "square_10in")), float(r.get("track_mm", 190.0))]
+		lines.append(
+			"| `#%d` | `%s` | %d | `%s` | `%s` | %s | %d/390 | %s | %.1fs | %d%% | %d/%d | %d |" % [
+				int(r.get("run_num", 0)),
+				wid_short,
+				int(r.get("seed", 0)),
+				str(r.get("controller_mode", "")),
+				build_str,
+				str(r.get("phase", "")),
+				pts,
+				delta_str,
+				float(r.get("sim_time_s", 0.0)),
+				int(r.get("park_overlap_pct", 0)),
+				int(r.get("wall_contact_laps", 0)),
+				int(r.get("vehicle_contact_laps", 0)),
+				int(r.get("stall_recoveries", 0)),
+			]
+		)
+	return "\n".join(lines) + "\n"
+
+
+func export_run_ledger_markdown() -> String:
+	return format_run_ledger_markdown(_run_history)
 
 
 static func parse_query_string(query: String) -> Dictionary:
@@ -1135,6 +1185,15 @@ func duplicate_selected_build_item(dx_in: float = 2.0, dy_in: float = 0.0) -> Di
 	var res := build_mode.duplicate_selected(Vector2(dx_in, dy_in))
 	if hud != null and bool(res.get("ok", false)):
 		hud.show_toast("Duplicated selected arena item (%s)." % str(res.get("id", "")), false)
+	return res
+
+
+func cycle_build_selection(step: int = 1) -> Dictionary:
+	if build_mode == null:
+		return {"ok": false, "id": "", "item": {}, "total": 0}
+	var res := build_mode.select_next_item(step)
+	if hud != null:
+		hud.refresh_from_diagnostics(get_diagnostics())
 	return res
 
 
@@ -1838,6 +1897,9 @@ func _handle_hotkey(ke: InputEventKey) -> bool:
 			if not build_mode.get_selected_id().is_empty():
 				duplicate_selected_build_item()
 				return true
+		if ke.keycode == KEY_TAB and not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed:
+			cycle_build_selection(-1 if ke.shift_pressed else 1)
+			return true
 		if not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed and not build_mode.get_selected_id().is_empty():
 			var step_in := 0.1 if ke.shift_pressed else 0.5
 			if ke.keycode == KEY_LEFT:
@@ -1939,6 +2001,17 @@ func _maybe_record_run_history() -> void:
 	_run_history.append(rec)
 	if _run_history.size() > MAX_RUN_HISTORY:
 		_run_history.remove_at(0)
+	if hud != null and not _headless_stepping:
+		var pts_i := int(rec["total_pts"])
+		var t_s := float(rec["sim_time_s"])
+		if ph == "DONE":
+			var ov_pct := int(rec["park_overlap_pct"])
+			var bonus_txt := ", +10 speed bonus" if t_s < 165.0 else ""
+			hud.show_toast("Match DONE — %d/390 pts in %.1fs (Park %d%%%s)." % [pts_i, t_s, ov_pct, bonus_txt], false)
+		else:
+			var sr := str(rec["stop_reason"])
+			var sr_txt := (" (%s)" % sr) if not sr.is_empty() else ""
+			hud.show_toast("Match STOPPED%s — %d/390 pts at %.1fs." % [sr_txt, pts_i, t_s], true)
 
 
 func _handle_build_pointer_input(event: InputEvent) -> bool:
@@ -2246,6 +2319,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_run_telemetry_json()
 		"exportRunLedgerCsv":
 			result = export_run_ledger_csv()
+		"exportRunLedgerMarkdown":
+			result = export_run_ledger_markdown()
 		"stepTicks":
 			result = step_headless_ticks(_arg_int(args, 0, 1))
 		"stepPausedTicks":
@@ -2288,6 +2363,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = nudge_selected_build_item(_arg_float(args, 0, 0.0), _arg_float(args, 1, 0.0))
 		"duplicateSelectedBuildItem":
 			result = duplicate_selected_build_item(_arg_float(args, 0, 2.0), _arg_float(args, 1, 0.0))
+		"cycleBuildSelection":
+			result = cycle_build_selection(_arg_int(args, 0, 1))
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}
 

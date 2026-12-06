@@ -160,6 +160,37 @@ func select_item(item_id: String) -> bool:
 	return true
 
 
+func select_next_item(step: int = 1) -> Dictionary:
+	if _layout == null:
+		return {"ok": false, "id": "", "item": {}, "total": 0}
+	var items := _layout.get_items()
+	var n := items.size()
+	if n == 0:
+		select_item("")
+		return {"ok": false, "id": "", "item": {}, "total": 0}
+	var cur_idx := -1
+	if not _selected_id.is_empty():
+		for i in range(n):
+			if str(items[i].get("id", "")) == _selected_id:
+				cur_idx = i
+				break
+	var dir := -1 if step < 0 else 1
+	var next_idx := 0
+	if cur_idx < 0:
+		next_idx = (n - 1) if dir < 0 else 0
+	else:
+		next_idx = posmod(cur_idx + dir, n)
+	var next_id := str(items[next_idx].get("id", ""))
+	select_item(next_id)
+	return {
+		"ok": not next_id.is_empty(),
+		"id": next_id,
+		"item": get_selected_item(),
+		"index": next_idx,
+		"total": n,
+	}
+
+
 func select_at_arena_in(pos_in: Vector2, pick_pad_in: float = 1.5) -> Dictionary:
 	if _layout == null or not _vec2_finite(pos_in):
 		select_item("")

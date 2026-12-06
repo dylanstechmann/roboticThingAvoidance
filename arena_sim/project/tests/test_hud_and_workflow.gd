@@ -655,6 +655,32 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_true(bool((b_nudge as Dictionary).get("ok", false)), "Wave 39: bridge nudgeSelectedBuildItem succeeds")
 	var b_dup: Variant = main.invoke_bridge_method("duplicateSelectedBuildItem", [1.0, 0.0])
 	t.assert_true(bool((b_dup as Dictionary).get("ok", false)), "Wave 39: bridge duplicateSelectedBuildItem succeeds")
+	# Wave 40 UX: Tab/Shift+Tab Build Mode selection cycling, Run Ledger Markdown export & Copy Markdown button
+	var tab_ev := InputEventKey.new()
+	tab_ev.keycode = KEY_TAB
+	tab_ev.pressed = true
+	var prev_sel_w40: String = main.build_mode.get_selected_id()
+	t.assert_true(bool(main._handle_hotkey(tab_ev)), "Wave 40: Tab cycles Build Mode item selection forward")
+	var next_sel_w40: String = main.build_mode.get_selected_id()
+	t.assert_true(not next_sel_w40.is_empty() and next_sel_w40 != prev_sel_w40, "Wave 40: Tab moved selection to a different arena item")
+	var stab_ev := InputEventKey.new()
+	stab_ev.keycode = KEY_TAB
+	stab_ev.shift_pressed = true
+	stab_ev.pressed = true
+	t.assert_true(bool(main._handle_hotkey(stab_ev)), "Wave 40: Shift+Tab cycles Build Mode selection backward")
+	t.assert_eq(main.build_mode.get_selected_id(), prev_sel_w40, "Wave 40: Shift+Tab returns to previous selected item")
+	var b_cyc: Variant = main.invoke_bridge_method("cycleBuildSelection", [1])
+	t.assert_true(bool((b_cyc as Dictionary).get("ok", false)), "Wave 40: bridge cycleBuildSelection succeeds")
+	var copy_md_btn_w40 := hud.find_child("CopyLedgerMdBtn", true, false) as Button
+	t.assert_not_null(copy_md_btn_w40, "Wave 40: CopyLedgerMdBtn present in Session Run Ledger")
+	var md_sample: String = Main.format_run_ledger_markdown([
+		{"run_num": 1, "world_id": "world-ccw-line-sq-adv-align", "seed": 100, "controller_mode": "classical", "chassis_id": "square_10in", "track_mm": 190.0, "phase": "DONE", "total_pts": 340, "sim_time_s": 81.2, "park_overlap_pct": 92, "wall_contact_laps": 1, "vehicle_contact_laps": 0, "stall_recoveries": 0},
+		{"run_num": 2, "world_id": "world-ccw-line-sq-adv-align", "seed": 100, "controller_mode": "rl_single_plush_policy", "chassis_id": "round_10in", "track_mm": 202.0, "phase": "DONE", "total_pts": 390, "sim_time_s": 61.5, "park_overlap_pct": 98, "wall_contact_laps": 0, "vehicle_contact_laps": 0, "stall_recoveries": 0},
+	])
+	t.assert_contains(md_sample, "Synthetic 120 Hz Jolt — Not Physical Hardware", "Wave 40: Markdown Run Ledger includes honest provenance")
+	t.assert_contains(md_sample, "| `#2` | `ccw-line-sq-adv-align` | 100 | `rl_single_plush_policy` | `round_10in / 202mm` | DONE | 390/390 | +50 | 61.5s | 98% | 0/0 | 0 |", "Wave 40: Markdown Run Ledger renders exact A/B delta (+50)")
+	var b_md: String = str(main.invoke_bridge_method("exportRunLedgerMarkdown", []))
+	t.assert_contains(b_md, "Arena Sim Session Run Ledger", "Wave 40: bridge exportRunLedgerMarkdown returns Markdown table")
 	main.reset_build_layout()
 	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})
