@@ -938,6 +938,40 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_contains(wire_svg, "GP6", "Wave 55: wiring SVG documents GP6 encoder pin")
 	t.assert_contains(wire_svg, "GP28", "Wave 55: wiring SVG documents GP28 battery ADC pin")
 
+	# Wave 59: Browser Paired-CRN A/B Controller Duel & Live RL Policy Inspector
+	var duel_opt := hud.find_child("BatchDuelTargetOption", true, false) as OptionButton
+	var duel_btn := hud.find_child("BatchDuel5Btn", true, false) as Button
+	var duel_md_btn := hud.find_child("CopyDuelMdBtn", true, false) as Button
+	var rl_insp := hud.get_rl_inspector_panel()
+	t.assert_not_null(duel_opt, "Wave 59: BatchDuelTargetOption present in World & Run batch card")
+	t.assert_not_null(duel_btn, "Wave 59: BatchDuel5Btn present in World & Run batch card")
+	t.assert_not_null(duel_md_btn, "Wave 59: CopyDuelMdBtn present in World & Run batch card")
+	t.assert_not_null(rl_insp, "Wave 59: RlInspectorPanel present in Save & RL tab")
+	main.set_controller("rl_compact_8_5_policy")
+	main.invoke_bridge_method("stepTicks", [12])
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	if rl_insp != null:
+		var insp_d := rl_insp.get_inspection()
+		t.assert_true(bool(insp_d.get("is_rl_active", false)), "Wave 59: RlInspectorPanel reflects active RL policy")
+		t.assert_eq((insp_d.get("obs", []) as Array).size(), 18, "Wave 59: RlInspectorPanel displays all 18 normalized inputs")
+	var bad_duel: Dictionary = main.invoke_bridge_method("startBatchDuel", ["classical", "manual_teleop", [100], "nominal", ""])
+	t.assert_false(bool(bad_duel.get("ok", true)), "Wave 59: startBatchDuel rejects manual_teleop opponent")
+	var duel_start: Dictionary = main.invoke_bridge_method("startBatchDuel", ["classical", "rl_single_plush_policy", [100, 101], "nominal", "Test Duel"])
+	t.assert_true(bool(duel_start.get("ok", false)), "Wave 59: startBatchDuel launches paired-CRN duel cleanly")
+	for _dk in range(120):
+		var dst: Dictionary = main.step_batch_sweep_budget(200)
+		if not bool(dst.get("active", false)):
+			break
+	var duel_done: Dictionary = main.invoke_bridge_method("getBatchDuelState", [])
+	t.assert_false(bool(duel_done.get("active", true)), "Wave 59: 2-seed paired-CRN duel completes within frame budget")
+	t.assert_true(bool(duel_done.get("is_duel", false)), "Wave 59: getBatchDuelState reports is_duel=true")
+	t.assert_eq(int(duel_done.get("completed_pairs", 0)), 2, "Wave 59: paired-CRN duel completed both seeds (100, 101)")
+	t.assert_eq(int(duel_done.get("wins_b", 0)) + int(duel_done.get("ties", 0)) + int(duel_done.get("losses_b", 0)), 2, "Wave 59: W+T+L sums to completed_pairs")
+	var duel_md := str(main.invoke_bridge_method("exportBatchDuelMarkdown", []))
+	t.assert_contains(duel_md, "Paired-CRN Controller Duel", "Wave 59: duel Markdown carries honest paired-CRN header")
+	t.assert_contains(duel_md, "rl_single_plush_policy", "Wave 59: duel Markdown names controller B")
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+
 	main.reset_build_layout()
 	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})

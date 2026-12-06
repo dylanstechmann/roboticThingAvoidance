@@ -17,6 +17,10 @@ const LAP_TOLERANCE := 0.15
 const EXCHANGE_BUDGET_S := 20.0
 const REPLAN_LOOKAHEAD_IN := 30.0
 const OBS_LEN := 18
+const OBS_LABELS: Array[String] = [
+	"x", "y", "sin", "cos", "v", "w", "lx", "ly", "ang",
+	"rem", "ph", "lap", "box", "flg", "t", "obs", "spd", "cd",
+]
 const POLICY_WEIGHT_COUNT := 38
 const RL_POLICY_SCHEMA := "rl-policy/1"
 const RL_POLICY_V2_SCHEMA := "rl-policy/2"
@@ -224,6 +228,9 @@ var _replan_count: int = 0
 var _sensed_precision_mode: bool = false
 var _last_sensed_replan_t: float = -10.0
 var _last_sensed_centers: Dictionary = {}
+var _last_obs_vec: Array[float] = []
+var _last_v_cmd: float = 0.0
+var _last_w_cmd: float = 0.0
 
 var _stall_anchor_pos: Vector2 = Vector2.ZERO
 var _stall_anchor_heading: float = 0.0
@@ -347,6 +354,9 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_replan_count = 0
 	_last_sensed_replan_t = -10.0
 	_last_sensed_centers.clear()
+	_last_obs_vec = []
+	_last_v_cmd = 0.0
+	_last_w_cmd = 0.0
 
 	_phase = "WAIT_START"
 	_t = 0.0
@@ -542,6 +552,78 @@ func has_custom_policy() -> bool:
 	return _custom_policy_weights.size() == POLICY_WEIGHT_COUNT
 
 
+func get_policy_inspection() -> Dictionary:
+	var obs := _last_obs_vec
+	if obs.size() != OBS_LEN:
+		obs = build_observation({
+			"pose_in": _sim_pose_in,
+			"v_in_s": _sim_v_in_s,
+			"w_rad_s": _sim_w_rad_s,
+		})
+	var is_rl := controller_mode in [
+		"rl_single_plush_policy",
+		"rl_compact_8_5_policy",
+		"rl_v2_policy",
+		"rl_v3_primary_policy",
+		"custom_rl_policy",
+	]
+	var arch := "none"
+	var hdim := 0
+	var pid := ""
+	var weights: Array[float] = []
+	if is_rl:
+		weights = _active_policy_weights()
+		if controller_mode == "custom_rl_policy":
+			arch = _custom_policy_arch
+			hdim = _custom_policy_hidden_dim
+			pid = str(_custom_policy_meta.get("policy_id", "custom_rl"))
+		elif controller_mode == "rl_single_plush_policy":
+			arch = "linear"
+			pid = str(_rl_single_plush_meta.get("policy_id", "rl_single_plush_cem"))
+		elif controller_mode == "rl_compact_8_5_policy":
+			arch = "linear"
+			pid = str(_rl_compact_8_5_meta.get("policy_id", "rl_compact_8_5_cem"))
+		elif controller_mode == "rl_v2_policy":
+			arch = "linear"
+			pid = "rl_v2"
+		elif controller_mode == "rl_v3_primary_policy":
+			arch = "linear"
+			pid = "rl_v3_primary"
+
+	var top_v: Array[Dictionary] = []
+	var top_w: Array[Dictionary] = []
+	if is_rl and arch == "linear" and weights.size() == POLICY_WEIGHT_COUNT:
+		var v_items: Array[Dictionary] = []
+		var w_items: Array[Dictionary] = []
+		for i in range(OBS_LEN):
+			var c_v := weights[i] * obs[i]
+			var c_w := weights[19 + i] * obs[i]
+			v_items.append({"idx": i, "label": OBS_LABELS[i], "contrib": snappedf(c_v, 0.001), "abs_c": absf(c_v)})
+			w_items.append({"idx": i, "label": OBS_LABELS[i], "contrib": snappedf(c_w, 0.001), "abs_c": absf(c_w)})
+		v_items.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["abs_c"]) > float(b["abs_c"]))
+		w_items.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["abs_c"]) > float(b["abs_c"]))
+		for k in range(3):
+			top_v.append({"idx": int(v_items[k]["idx"]), "label": str(v_items[k]["label"]), "contrib": float(v_items[k]["contrib"])})
+			top_w.append({"idx": int(w_items[k]["idx"]), "label": str(w_items[k]["label"]), "contrib": float(w_items[k]["contrib"])})
+
+	var rounded_obs: Array[float] = []
+	for fv in obs:
+		rounded_obs.append(snappedf(fv, 0.001))
+	return {
+		"controller_mode": controller_mode,
+		"is_rl_active": is_rl,
+		"policy_id": pid,
+		"arch": arch,
+		"hidden_dim": hdim,
+		"labels": OBS_LABELS.duplicate(),
+		"obs": rounded_obs,
+		"v_cmd": snappedf(_last_v_cmd, 0.001),
+		"w_cmd": snappedf(_last_w_cmd, 0.001),
+		"top_v_contrib": top_v,
+		"top_w_contrib": top_w,
+	}
+
+
 func step(state: Dictionary, dt: float) -> Dictionary:
 	var step_dt := maxf(0.0, dt) if is_finite(dt) else 0.0
 	if state.has("sim_time_s") and _is_finite_number(state["sim_time_s"]):
@@ -677,6 +759,13 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 
 	var sensed_vehicles := _vmap.vehicles()
 	_prev_pose_in = cur_pose
+	_last_v_cmd = float(cmd["v_cmd"])
+	_last_w_cmd = float(cmd["w_cmd"])
+	_last_obs_vec = build_observation({
+		"pose_in": cur_pose,
+		"v_in_s": cur_v_in_s,
+		"w_rad_s": cur_w_rad_s,
+	})
 	var ekf_errs := _ekf.get_errors(cur_pose, false)
 	var planned_pts := PackedVector2Array()
 	if not _route_name.is_empty() and _routes.has(_route_name):
@@ -873,7 +962,7 @@ func build_observation(state: Dictionary) -> Array[float]:
 	var ly := s * rx + c * ry
 
 	var nearest := 96.0
-	var obstacles := _layout.get_plush_obstacles() if _layout != null else []
+	var obstacles: Array = _layout.get_plush_obstacles() if _layout != null else []
 	if not obstacles.is_empty():
 		nearest = INF
 		for v in obstacles:

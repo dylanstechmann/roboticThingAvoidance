@@ -258,6 +258,15 @@ var _batch_status_lbl: Label = null
 var _batch_progress: ProgressBar = null
 var _batch_summary_lbl: RichTextLabel = null
 var _batch_cancel_btn: Button = null
+var _batch_duel_opt: OptionButton = null
+var _batch_duel_ids: Array[String] = [
+	"rl_compact_8_5_policy",
+	"sensed_recovery",
+	"rl_single_plush_policy",
+	"classical",
+	"rl_v3_primary_policy",
+	"custom_rl_policy",
+]
 
 # Swap Parts Configurator controls
 var _chassis_opt: OptionButton = null
@@ -330,6 +339,7 @@ var _last_synced_soft_mu_sig: String = ""
 # Save / RL / Telemetry controls
 var _json_text_edit: TextEdit = null
 var _lbl_custom_policy_meta: Label = null
+var _rl_inspector_panel: RlInspectorPanel = null
 var _lbl_save_status: Label = null
 
 # Mobile Touch HUD controls
@@ -1520,6 +1530,34 @@ func _build_world_tab(parent: Control) -> void:
 	var b_md_btn := _make_chip_button("Copy Sweep MD", "CopyBatchMdBtn", COL_EMERALD, false)
 	b_md_btn.pressed.connect(_on_copy_batch_md_pressed)
 	batch_exp_row.add_child(b_md_btn)
+	var duel_md_btn := _make_chip_button("Copy Duel MD", "CopyDuelMdBtn", COL_EMERALD, false)
+	duel_md_btn.tooltip_text = "Copy paired-CRN A/B duel table as GitHub Markdown"
+	duel_md_btn.pressed.connect(_on_copy_duel_md_pressed)
+	batch_exp_row.add_child(duel_md_btn)
+
+	# Wave 59: Paired-CRN A/B Controller Duel inside Browser Batch Sweep Lab
+	var duel_row := HBoxContainer.new()
+	duel_row.add_theme_constant_override("separation", 6)
+	batch_card.add_child(duel_row)
+	duel_row.add_child(_make_label("Duel vs:", COL_MUTED, 11))
+	_batch_duel_opt = OptionButton.new()
+	_batch_duel_opt.name = "BatchDuelTargetOption"
+	_batch_duel_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_batch_duel_opt.focus_mode = Control.FOCUS_NONE
+	_batch_duel_opt.add_theme_font_size_override("font_size", 11)
+	for did in _batch_duel_ids:
+		_batch_duel_opt.add_item(did)
+	_batch_duel_opt.select(0)
+	duel_row.add_child(_batch_duel_opt)
+	var duel_btn := _make_chip_button("Duel A vs B (5)", "BatchDuel5Btn", COL_CYAN, false)
+	duel_btn.tooltip_text = "Run paired Common Random Numbers (CRN) A/B duel over seeds 100-104 (active controller vs selected opponent)"
+	duel_btn.pressed.connect(func() -> void:
+		var idx := _batch_duel_opt.selected if _batch_duel_opt != null else 0
+		var ctrl_b := _batch_duel_ids[clampi(idx, 0, _batch_duel_ids.size() - 1)]
+		_call_main("start_batch_duel", ["", ctrl_b, [100, 101, 102, 103, 104], "", ""])
+		show_toast("Started 5-seed paired-CRN A/B duel vs %s." % ctrl_b, false)
+	)
+	duel_row.add_child(duel_btn)
 
 
 func _build_parts_tab(parent: Control) -> void:
@@ -2221,6 +2259,10 @@ func _build_save_rl_tab(parent: Control) -> void:
 	_lbl_custom_policy_meta.custom_minimum_size = Vector2(40.0, 0.0)
 	_lbl_custom_policy_meta.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	act_card.add_child(_lbl_custom_policy_meta)
+
+	var rl_insp_card := _make_section_card(page, "Live RL Observation & Action Inspector (18 Features)")
+	_rl_inspector_panel = RlInspectorPanel.new()
+	rl_insp_card.add_child(_rl_inspector_panel)
 
 	var rl_hint := _make_label(
 		"Built-in synthetic CEM policies (disjoint train seeds 0-5, agent-run 120 Hz Jolt eval 100-119): rl_single_plush_cem.json (10\" sq: 20/20 DONE, mean 320.8/390) & rl_compact_8_5_cem.json (8.5\" round bidir: 20/20 DONE, 20/20 390/390, 63.0s). Train via train_modular_rl.py or sweep via benchmark_suite.py.",
@@ -3291,13 +3333,51 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 	if _batch_status_lbl != null and _batch_progress != null and _batch_summary_lbl != null:
 		var bs_raw: Variant = diag.get("batch_sweep", {})
 		var bs: Dictionary = (bs_raw as Dictionary) if (bs_raw is Dictionary) else {}
+		var bd_raw: Variant = diag.get("batch_duel", {})
+		var bd: Dictionary = (bd_raw as Dictionary) if (bd_raw is Dictionary) else {}
+		var is_duel := bool(bd.get("is_duel", false))
 		var b_active := bool(bs.get("active", false))
 		var b_comp := int(bs.get("completed", 0))
 		var b_tot := int(bs.get("total", 0))
-		_batch_progress.value = float(bs.get("progress_frac", 0.0)) * 100.0
+		_batch_progress.value = (float(bd.get("progress_frac", 0.0)) if is_duel else float(bs.get("progress_frac", 0.0))) * 100.0
 		if _batch_cancel_btn != null:
 			_batch_cancel_btn.visible = b_active
-		if b_active:
+		if is_duel:
+			var cp := int(bd.get("completed_pairs", 0))
+			var tp := int(bd.get("total_pairs", 0))
+			var ca := str(bd.get("controller_a", "A"))
+			var cb := str(bd.get("controller_b", "B"))
+			if b_active:
+				_batch_status_lbl.text = "Duel %d/%d CRN pairs: %s vs %s..." % [cp, tp, ca, cb]
+				_batch_status_lbl.add_theme_color_override("font_color", COL_CYAN)
+			elif cp > 0:
+				_batch_status_lbl.text = "Duel (%d/%d): %.1f vs %.1f (%+.1f) · W/T/L %d/%d/%d" % [
+					cp, tp,
+					float(bd.get("mean_a", 0.0)),
+					float(bd.get("mean_b", 0.0)),
+					float(bd.get("delta_mean", 0.0)),
+					int(bd.get("wins_b", 0)),
+					int(bd.get("ties", 0)),
+					int(bd.get("losses_b", 0)),
+				]
+				_batch_status_lbl.add_theme_color_override("font_color", COL_EMERALD)
+			var p_arr: Array = bd.get("pairs", [])
+			if p_arr.is_empty():
+				_batch_summary_lbl.text = "Running paired CRN duel (20 Hz synthetic surrogate)..."
+			else:
+				var dchips: Array[String] = []
+				for item in p_arr:
+					if item is Dictionary:
+						var pd := item as Dictionary
+						dchips.append("#%d:%d/%d(%+d)" % [int(pd.get("seed", 0)), int(pd.get("pts_a", 0)), int(pd.get("pts_b", 0)), int(pd.get("delta_pts", 0))])
+				_batch_summary_lbl.text = (
+					"A=%s (%.1fs, 390:%d) vs B=%s (%.1fs, 390:%d) [20 Hz CRN]\n%s" % [
+						ca, float(bd.get("avg_time_a", 0.0)), int(bd.get("perfect_a", 0)),
+						cb, float(bd.get("avg_time_b", 0.0)), int(bd.get("perfect_b", 0)),
+						"  ".join(dchips),
+					]
+				)
+		elif b_active:
 			_batch_status_lbl.text = "Running %s: %d/%d seeds (%s · %s)..." % [
 				str(bs.get("label", "Sweep")),
 				b_comp,
@@ -3324,27 +3404,28 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 			_batch_status_lbl.text = "Idle — pick a preset to sweep current robot & controller across eval seeds."
 			_batch_status_lbl.add_theme_color_override("font_color", COL_MUTED)
 
-		var b_res: Array = bs.get("results", [])
-		if b_res.is_empty():
-			_batch_summary_lbl.text = "No sweep results yet. Fast 20 Hz browser surrogate (use benchmark_suite.py for 120 Hz 3D Jolt)."
-		else:
-			var chips: Array[String] = []
-			for item in b_res:
-				if item is Dictionary:
-					var rd := item as Dictionary
-					chips.append("#%d:%d" % [int(rd.get("seed", 0)), int(rd.get("total_pts", 0))])
-			var sm2: Dictionary = bs.get("summary", {})
-			_batch_summary_lbl.text = (
-				"DONE %d/%d | Avg %.1fs | Min %d / Max %d | Contacts %d (20 Hz synthetic)\n%s" % [
-					int(sm2.get("done", 0)),
-					b_comp,
-					float(sm2.get("avg_time_s", 0.0)),
-					int(sm2.get("min_pts", 0)),
-					int(sm2.get("max_pts", 0)),
-					int(bs.get("contact_count", 0)),
-					"  ".join(chips),
-				]
-			)
+		if not is_duel:
+			var b_res: Array = bs.get("results", [])
+			if b_res.is_empty():
+				_batch_summary_lbl.text = "No sweep results yet. Fast 20 Hz browser surrogate (use benchmark_suite.py for 120 Hz 3D Jolt)."
+			else:
+				var chips: Array[String] = []
+				for item in b_res:
+					if item is Dictionary:
+						var rd := item as Dictionary
+						chips.append("#%d:%d" % [int(rd.get("seed", 0)), int(rd.get("total_pts", 0))])
+				var sm2: Dictionary = bs.get("summary", {})
+				_batch_summary_lbl.text = (
+					"DONE %d/%d | Avg %.1fs | Min %d / Max %d | Contacts %d (20 Hz synthetic)\n%s" % [
+						int(sm2.get("done", 0)),
+						b_comp,
+						float(sm2.get("avg_time_s", 0.0)),
+						int(sm2.get("min_pts", 0)),
+						int(sm2.get("max_pts", 0)),
+						int(bs.get("contact_count", 0)),
+						"  ".join(chips),
+					]
+				)
 
 
 func _refresh_parts_tab(diag: Dictionary) -> void:
@@ -3800,6 +3881,10 @@ func _on_soft_reset_pressed() -> void:
 
 
 func _refresh_save_rl_tab(diag: Dictionary) -> void:
+	if _rl_inspector_panel != null:
+		var insp_raw: Variant = diag.get("policy_inspection", {})
+		if insp_raw is Dictionary:
+			_rl_inspector_panel.update_inspection(insp_raw as Dictionary)
 	if _lbl_custom_policy_meta == null:
 		return
 	var loaded := bool(diag.get("custom_policy_loaded", false))
@@ -4163,6 +4248,21 @@ func _on_copy_batch_md_pressed() -> void:
 	else:
 		DisplayServer.clipboard_set(md_str)
 	show_toast("Copied Browser Batch Sweep Markdown summary.", false)
+
+
+func get_rl_inspector_panel() -> RlInspectorPanel:
+	return _rl_inspector_panel
+
+
+func _on_copy_duel_md_pressed() -> void:
+	if _main == null or not _main.has_method("export_batch_duel_markdown"):
+		return
+	var md_str := str(_main.call("export_batch_duel_markdown"))
+	if OS.has_feature("web"):
+		JavaScriptBridge.eval("try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(%s); } catch (_) {}" % JSON.stringify(md_str), true)
+	else:
+		DisplayServer.clipboard_set(md_str)
+	show_toast("Copied Paired-CRN A/B Duel Markdown summary.", false)
 
 
 func get_soft_contact_visualizer() -> SoftContactVisualizerPanel:

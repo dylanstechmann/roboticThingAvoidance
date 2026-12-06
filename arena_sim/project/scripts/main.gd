@@ -176,6 +176,9 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     getBatchSweepState: function() { return this._call("getBatchSweepState", []); },
     exportBatchSweepCsv: function() { return this._call("exportBatchSweepCsv", []); },
     exportBatchSweepMarkdown: function() { return this._call("exportBatchSweepMarkdown", []); },
+    startBatchDuel: function(ctrlA, ctrlB, seeds, noiseProfile, label) { return this._call("startBatchDuel", [ctrlA === undefined ? "" : String(ctrlA), ctrlB === undefined ? "rl_compact_8_5_policy" : String(ctrlB), seeds === undefined ? null : seeds, noiseProfile === undefined ? "" : String(noiseProfile), label === undefined ? "" : String(label)]); },
+    getBatchDuelState: function() { return this._call("getBatchDuelState", []); },
+    exportBatchDuelMarkdown: function() { return this._call("exportBatchDuelMarkdown", []); },
     setOrbitViewpoint: function(presetId) { return this._call("setOrbitViewpoint", [String(presetId || "overview")]); },
     setLightingMood: function(moodId) { return this._call("setLightingMood", [String(moodId || "studio_bright")]); }
   };
@@ -279,6 +282,10 @@ var _batch_prev_wc_sum: int = 0
 var _batch_prev_vc_sum: int = 0
 var _batch_results: Array[Dictionary] = []
 var _batch_contact_points: Array[Dictionary] = []
+var _batch_is_duel: bool = false
+var _batch_ctrl_b: String = ""
+var _batch_side_b: bool = false
+var _batch_results_b: Array[Dictionary] = []
 
 
 func _ready() -> void:
@@ -580,6 +587,8 @@ func get_diagnostics() -> Dictionary:
 		"sensed_vehicle_count": (_last_mission_out.get("sensed_vehicles", []) as Array).size() if (_last_mission_out.get("sensed_vehicles", []) is Array) else 0,
 		"camera_read": _summarize_camera_read(),
 		"batch_sweep": get_batch_sweep_state(),
+		"batch_duel": get_batch_duel_state(),
+		"policy_inspection": _mission.get_policy_inspection() if _mission != null else {},
 	}
 
 
@@ -2821,7 +2830,11 @@ func start_batch_sweep(
 	_batch_track_mm = _robot_cfg.track_mm
 	_batch_cfg_snapshot = _robot_cfg.clone()
 	_batch_results.clear()
+	_batch_results_b.clear()
 	_batch_contact_points.clear()
+	_batch_is_duel = false
+	_batch_ctrl_b = ""
+	_batch_side_b = false
 	_batch_worker_mc = null
 	_batch_active = true
 	_prepare_next_batch_seed()
@@ -2830,6 +2843,80 @@ func start_batch_sweep(
 		hud.refresh_from_diagnostics(get_diagnostics())
 	_push_js_bridge_state()
 	return {"ok": true, "state": get_batch_sweep_state()}
+
+
+func start_batch_duel(
+	ctrl_a: String = "",
+	ctrl_b: String = "rl_compact_8_5_policy",
+	seeds_raw: Variant = null,
+	noise_profile_id: String = "",
+	label: String = ""
+) -> Dictionary:
+	if _catalog == null or _world == null or _robot_cfg == null:
+		return {"ok": false, "error": "Simulator not initialized yet"}
+
+	var eff_a := ctrl_a.strip_edges()
+	if eff_a.is_empty():
+		eff_a = "classical" if _controller_mode == "manual_teleop" else _controller_mode
+	var eff_b := ctrl_b.strip_edges()
+	if eff_b.is_empty():
+		eff_b = "rl_compact_8_5_policy" if eff_a != "rl_compact_8_5_policy" else "sensed_recovery"
+	if not (eff_a in MissionController.VALID_MODES) or eff_a == "manual_teleop":
+		return {"ok": false, "error": "Unsupported duel controller A: %s" % eff_a}
+	if not (eff_b in MissionController.VALID_MODES) or eff_b == "manual_teleop":
+		return {"ok": false, "error": "Unsupported duel controller B: %s" % eff_b}
+
+	var parsed_seeds: Array[int] = []
+	if seeds_raw is Array:
+		for sv in (seeds_raw as Array):
+			if _is_finite_num(sv):
+				var si := clampi(int(roundf(float(sv))), 0, 999999)
+				if not (si in parsed_seeds):
+					parsed_seeds.append(si)
+					if parsed_seeds.size() >= BATCH_SWEEP_MAX_SEEDS:
+						break
+	elif seeds_raw is String and not str(seeds_raw).strip_edges().is_empty():
+		for tok in str(seeds_raw).split(",", false):
+			var clean := tok.strip_edges()
+			if clean.is_valid_int():
+				var si := clampi(int(clean), 0, 999999)
+				if not (si in parsed_seeds):
+					parsed_seeds.append(si)
+					if parsed_seeds.size() >= BATCH_SWEEP_MAX_SEEDS:
+						break
+	if parsed_seeds.is_empty():
+		parsed_seeds = [100, 101, 102, 103, 104]
+
+	var prof := _hardware_noise_profile
+	if not noise_profile_id.strip_edges().is_empty():
+		prof = HardwareNoiseProfile.normalize_profile_id(noise_profile_id)
+
+	_batch_seeds = parsed_seeds
+	_batch_index = 0
+	_batch_noise_profile = prof
+	_batch_label = label.strip_edges() if not label.strip_edges().is_empty() else ("Duel %s vs %s (%d)" % [eff_a, eff_b, parsed_seeds.size()])
+	_batch_world_id = _world.world_id
+	_batch_divider_variant = _world.divider_variant
+	_batch_wall_thickness_in = _world.wall_thickness_in
+	_batch_obstacle_preset = _world.obstacle_preset
+	_batch_controller_mode = eff_a
+	_batch_ctrl_b = eff_b
+	_batch_is_duel = true
+	_batch_side_b = false
+	_batch_chassis_id = _robot_cfg.chassis_id
+	_batch_track_mm = _robot_cfg.track_mm
+	_batch_cfg_snapshot = _robot_cfg.clone()
+	_batch_results.clear()
+	_batch_results_b.clear()
+	_batch_contact_points.clear()
+	_batch_worker_mc = null
+	_batch_active = true
+	_prepare_next_batch_seed()
+	_hud_dirty = true
+	if hud != null:
+		hud.refresh_from_diagnostics(get_diagnostics())
+	_push_js_bridge_state()
+	return {"ok": true, "state": get_batch_duel_state()}
 
 
 func cancel_batch_sweep() -> Dictionary:
@@ -2858,14 +2945,15 @@ func _prepare_next_batch_seed() -> void:
 	)
 	var lay := ArenaLayoutModel.from_world(w)
 	var hw_realized := HardwareNoiseProfile.sample_realization(_batch_noise_profile, cur_seed)
+	var active_ctrl := _batch_ctrl_b if (_batch_is_duel and _batch_side_b) else _batch_controller_mode
 	var mc := MissionController.new()
-	if _batch_controller_mode == "custom_rl_policy" and _mission != null and _mission.has_custom_policy():
+	if active_ctrl == "custom_rl_policy" and _mission != null and _mission.has_custom_policy():
 		mc._custom_policy_weights = _mission._custom_policy_weights.duplicate()
 		mc._custom_policy_arch = _mission._custom_policy_arch
 		mc._custom_policy_hidden_dim = _mission._custom_policy_hidden_dim
 		mc._custom_policy_meta = _mission._custom_policy_meta.duplicate(true)
 	mc.reset(w, _batch_cfg_snapshot, lay, {
-		"controller_mode": _batch_controller_mode,
+		"controller_mode": active_ctrl,
 		"physical_exchange": _physical_exchange,
 		"contact_aware_lanes": true,
 		"pit_align_entry": true,
@@ -2918,7 +3006,7 @@ func step_batch_sweep_budget(max_ticks: int = BATCH_SWEEP_TICKS_PER_FRAME) -> Di
 			var fvc: Array = final_sc.get("vehicle_contacts", [0, 0, 0])
 			var wc_laps := (1 if int(fwc[0]) > 0 else 0) + (1 if int(fwc[1]) > 0 else 0) + (1 if int(fwc[2]) > 0 else 0)
 			var vc_laps := (1 if int(fvc[0]) > 0 else 0) + (1 if int(fvc[1]) > 0 else 0) + (1 if int(fvc[2]) > 0 else 0)
-			_batch_results.append({
+			var rec_item := {
 				"seed": _batch_seeds[_batch_index],
 				"phase": ph if not ph.is_empty() else "TIMEOUT",
 				"stop_reason": str(step_out.get("stop_reason", "")),
@@ -2930,8 +3018,17 @@ func step_batch_sweep_budget(max_ticks: int = BATCH_SWEEP_TICKS_PER_FRAME) -> Di
 				"line_violations": int(final_sc.get("line_violations", 0)),
 				"exchange_result": str(_batch_worker_mc._exchange_result),
 				"parked": bool(_batch_worker_mc._parked),
-			})
-			_batch_index += 1
+			}
+			if _batch_is_duel and _batch_side_b:
+				_batch_results_b.append(rec_item)
+				_batch_side_b = false
+				_batch_index += 1
+			elif _batch_is_duel:
+				_batch_results.append(rec_item)
+				_batch_side_b = true
+			else:
+				_batch_results.append(rec_item)
+				_batch_index += 1
 			_batch_worker_mc = null
 			finished_any = true
 			_prepare_next_batch_seed()
@@ -3115,6 +3212,154 @@ func export_batch_sweep_markdown() -> String:
 	return "\n".join(lines) + "\n"
 
 
+func get_batch_duel_state() -> Dictionary:
+	var total_pairs := _batch_seeds.size() if _batch_is_duel else 0
+	var comp_pairs := mini(_batch_results.size(), _batch_results_b.size()) if _batch_is_duel else 0
+	var pairs: Array[Dictionary] = []
+	var sum_a := 0.0
+	var sum_b := 0.0
+	var time_a := 0.0
+	var time_b := 0.0
+	var done_a := 0
+	var done_b := 0
+	var wc0_a := 0
+	var wc0_b := 0
+	var perf_a := 0
+	var perf_b := 0
+	var wins_b := 0
+	var ties := 0
+	var losses_b := 0
+	for i in range(comp_pairs):
+		var ra: Dictionary = _batch_results[i]
+		var rb: Dictionary = _batch_results_b[i]
+		var pa := int(ra.get("total_pts", 0))
+		var pb := int(rb.get("total_pts", 0))
+		var ta := float(ra.get("sim_time_s", 0.0))
+		var tb := float(rb.get("sim_time_s", 0.0))
+		sum_a += float(pa)
+		sum_b += float(pb)
+		if str(ra.get("phase", "")) == "DONE":
+			done_a += 1
+			time_a += ta
+		if str(rb.get("phase", "")) == "DONE":
+			done_b += 1
+			time_b += tb
+		if int(ra.get("wc_laps", 0)) == 0:
+			wc0_a += 1
+		if int(rb.get("wc_laps", 0)) == 0:
+			wc0_b += 1
+		if pa >= 390:
+			perf_a += 1
+		if pb >= 390:
+			perf_b += 1
+		var winner := "tie"
+		if pb > pa:
+			wins_b += 1
+			winner = "B"
+		elif pb < pa:
+			losses_b += 1
+			winner = "A"
+		else:
+			ties += 1
+		pairs.append({
+			"seed": int(ra.get("seed", 0)),
+			"pts_a": pa,
+			"pts_b": pb,
+			"delta_pts": pb - pa,
+			"time_a": ta,
+			"time_b": tb,
+			"winner": winner,
+		})
+	var mean_a := snappedf(sum_a / float(comp_pairs), 0.1) if comp_pairs > 0 else 0.0
+	var mean_b := snappedf(sum_b / float(comp_pairs), 0.1) if comp_pairs > 0 else 0.0
+	var total_runs := total_pairs * 2
+	var done_runs := (_batch_results.size() + _batch_results_b.size()) if _batch_is_duel else 0
+	return {
+		"is_duel": _batch_is_duel,
+		"active": _batch_active and _batch_is_duel,
+		"label": _batch_label if _batch_is_duel else "",
+		"world_id": _batch_world_id,
+		"obstacle_preset": _batch_obstacle_preset,
+		"chassis_id": _batch_chassis_id,
+		"track_mm": snappedf(_batch_track_mm, 0.1),
+		"noise_profile": _batch_noise_profile,
+		"controller_a": _batch_controller_mode if _batch_is_duel else "",
+		"controller_b": _batch_ctrl_b if _batch_is_duel else "",
+		"completed_pairs": comp_pairs,
+		"total_pairs": total_pairs,
+		"progress_frac": (float(done_runs) / float(total_runs)) if total_runs > 0 else 0.0,
+		"mean_a": mean_a,
+		"mean_b": mean_b,
+		"delta_mean": snappedf(mean_b - mean_a, 0.1),
+		"wins_b": wins_b,
+		"ties": ties,
+		"losses_b": losses_b,
+		"done_a": done_a,
+		"done_b": done_b,
+		"wc0_a": wc0_a,
+		"wc0_b": wc0_b,
+		"perfect_a": perf_a,
+		"perfect_b": perf_b,
+		"avg_time_a": snappedf(time_a / float(done_a), 0.1) if done_a > 0 else 0.0,
+		"avg_time_b": snappedf(time_b / float(done_b), 0.1) if done_b > 0 else 0.0,
+		"pairs": pairs,
+		"provenance": "Browser 20 Hz paired-CRN fast-kinematics duel (synthetic surrogate — not physically measured hardware; use arena_sim/tools/benchmark_suite.py for 120 Hz 3D Jolt).",
+	}
+
+
+func export_batch_duel_markdown() -> String:
+	var d := get_batch_duel_state()
+	var n := int(d.get("completed_pairs", 0))
+	var ca := str(d.get("controller_a", "A"))
+	var cb := str(d.get("controller_b", "B"))
+	var lines: Array[String] = [
+		"### Browser 20 Hz Paired-CRN Controller Duel (Synthetic — Not Physical Hardware)",
+		"",
+		"- **Arena & Robot:** `%s` · `%s` · `%s` (`%.1f mm`) · noise=`%s`" % [
+			str(d.get("world_id", "")),
+			str(d.get("obstacle_preset", "")),
+			str(d.get("chassis_id", "")),
+			float(d.get("track_mm", 0.0)),
+			str(d.get("noise_profile", "nominal")),
+		],
+		"- **A (`%s`) vs B (`%s`) over %d/%d paired CRN seeds:** Mean **%.1f** vs **%.1f** (**%+.1f pts**) · W/T/L (for B): **`%d/%d/%d`** · `390/390`: `%d` vs `%d` · Avg t: `%.1fs` vs `%.1fs`" % [
+			ca,
+			cb,
+			n,
+			int(d.get("total_pairs", 0)),
+			float(d.get("mean_a", 0.0)),
+			float(d.get("mean_b", 0.0)),
+			float(d.get("delta_mean", 0.0)),
+			int(d.get("wins_b", 0)),
+			int(d.get("ties", 0)),
+			int(d.get("losses_b", 0)),
+			int(d.get("perfect_a", 0)),
+			int(d.get("perfect_b", 0)),
+			float(d.get("avg_time_a", 0.0)),
+			float(d.get("avg_time_b", 0.0)),
+		],
+		"",
+		"| Seed | A (%s) | B (%s) | Δ (B-A) | A Time | B Time | Winner |" % [ca, cb],
+		"| ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+	]
+	for p in (d.get("pairs", []) as Array):
+		var pd := p as Dictionary
+		lines.append(
+			"| %d | %d/390 | %d/390 | %+d | %.1fs | %.1fs | %s |" % [
+				int(pd.get("seed", 0)),
+				int(pd.get("pts_a", 0)),
+				int(pd.get("pts_b", 0)),
+				int(pd.get("delta_pts", 0)),
+				float(pd.get("time_a", 0.0)),
+				float(pd.get("time_b", 0.0)),
+				str(pd.get("winner", "tie")),
+			]
+		)
+	lines.append("")
+	lines.append("> _Note: Fast browser 20 Hz kinematics surrogate (not physically measured hardware); run `arena_sim/tools/benchmark_suite.py --compare` for full 120 Hz 3D Jolt CRN comparisons._")
+	return "\n".join(lines) + "\n"
+
+
 # ==============================================================================
 # Web JS Bridge (window.__ARENA_SIM__)
 # ==============================================================================
@@ -3185,6 +3430,8 @@ func _build_js_bridge_state() -> Dictionary:
 		"hardwareNoiseRealized": d.get("hardware_noise_realized", {}),
 		"robotState": d.get("robot_state", {}),
 		"batchSweep": d.get("batch_sweep", {}),
+		"batchDuel": d.get("batch_duel", {}),
+		"policyInspection": d.get("policy_inspection", {}),
 		"softContactSlotReady": bool(d.get("soft_contact_slot_ready", false)),
 		"softContactState": _soft_contact_state_to_js(d.get("soft_contact_state", {})),
 	}
@@ -3404,6 +3651,18 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_batch_sweep_csv()
 		"exportBatchSweepMarkdown":
 			result = export_batch_sweep_markdown()
+		"startBatchDuel":
+			result = start_batch_duel(
+				_arg_str(args, 0, ""),
+				_arg_str(args, 1, "rl_compact_8_5_policy"),
+				args[2] if args.size() > 2 else null,
+				_arg_str(args, 3, ""),
+				_arg_str(args, 4, "")
+			)
+		"getBatchDuelState":
+			result = get_batch_duel_state()
+		"exportBatchDuelMarkdown":
+			result = export_batch_duel_markdown()
 		"setOrbitViewpoint":
 			result = set_orbit_viewpoint(_arg_str(args, 0, "overview"))
 		"setLightingMood":

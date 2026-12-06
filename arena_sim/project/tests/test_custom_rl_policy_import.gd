@@ -291,6 +291,28 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 	var bad_mlp_h := mc_mlp.load_custom_policy_json(JSON.stringify({"schema": "rl-policy/2", "arch": "mlp", "hidden_dim": 1, "weights": [0.0]}))
 	t.assert_false(bool(bad_mlp_h.get("ok", true)), "Wave 43: rejects out-of-range hidden_dim=1")
 
+	# 7. Wave 59: Live RL Policy Observation & Action Inspector payload (linear, MLP, and non-RL preview)
+	mc_mlp.controller_mode = "custom_rl_policy"
+	var insp_mlp := mc_mlp.get_policy_inspection()
+	t.assert_true(bool(insp_mlp.get("is_rl_active", false)), "Wave 59: MLP policy inspection flags is_rl_active=true")
+	t.assert_eq(str(insp_mlp.get("arch", "")), "mlp", "Wave 59: MLP inspection reports arch='mlp'")
+	t.assert_eq(int(insp_mlp.get("hidden_dim", 0)), 6, "Wave 59: MLP inspection reports hidden_dim=6")
+	t.assert_eq((insp_mlp.get("obs", []) as Array).size(), 18, "Wave 59: inspection emits 18 normalized observations")
+	t.assert_eq((insp_mlp.get("labels", []) as Array).size(), 18, "Wave 59: inspection emits 18 feature labels")
+
+	main.set_controller("rl_compact_8_5_policy")
+	var d_rl_insp: Dictionary = main.step_headless_ticks(12)
+	var insp_lin: Dictionary = d_rl_insp.get("policy_inspection", {})
+	t.assert_true(bool(insp_lin.get("is_rl_active", false)), "Wave 59: linear RL policy inspection active via Main diagnostics")
+	t.assert_eq(str(insp_lin.get("arch", "")), "linear", "Wave 59: linear RL policy inspection reports arch='linear'")
+	t.assert_eq((insp_lin.get("top_v_contrib", []) as Array).size(), 3, "Wave 59: linear RL policy reports top-3 v_cmd contributors")
+	t.assert_eq((insp_lin.get("top_w_contrib", []) as Array).size(), 3, "Wave 59: linear RL policy reports top-3 w_cmd contributors")
+	main.set_controller("classical")
+	var d_cls_insp: Dictionary = main.get_diagnostics()
+	var insp_cls: Dictionary = d_cls_insp.get("policy_inspection", {})
+	t.assert_false(bool(insp_cls.get("is_rl_active", true)), "Wave 59: classical mode reports is_rl_active=false preview")
+	t.assert_eq((insp_cls.get("obs", []) as Array).size(), 18, "Wave 59: non-RL preview still exposes all 18 live observations")
+
 
 func _resolve_uv_command() -> String:
 	var out: Array = []
