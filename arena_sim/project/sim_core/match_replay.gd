@@ -129,6 +129,81 @@ func get_contact_events() -> Array[Dictionary]:
 	return _contact_events.duplicate(true)
 
 
+func get_phase_spans() -> Array[Dictionary]:
+	var spans: Array[Dictionary] = []
+	if _frames.is_empty():
+		return spans
+	var cur_phase := str(_frames[0].get("phase", ""))
+	var start_idx := 0
+	for i in range(1, _frames.size()):
+		var ph := str(_frames[i].get("phase", ""))
+		if ph != cur_phase:
+			spans.append({"phase": cur_phase, "start_idx": start_idx, "end_idx": i - 1})
+			cur_phase = ph
+			start_idx = i
+	spans.append({"phase": cur_phase, "start_idx": start_idx, "end_idx": _frames.size() - 1})
+	return spans
+
+
+func get_timeline_markers() -> Array[Dictionary]:
+	var markers: Array[Dictionary] = []
+	if _frames.is_empty():
+		return markers
+	var prev_phase := ""
+	var prev_laps := 0
+	for i in range(_frames.size()):
+		var fr: Dictionary = _frames[i]
+		var ph := str(fr.get("phase", ""))
+		var laps := int(fr.get("laps", 0))
+		var t_s := float(fr.get("time_s", 0.0))
+		if i > 0 and laps > prev_laps:
+			markers.append({"frame_idx": i, "time_s": snappedf(t_s, 0.01), "kind": "lap", "label": "L%d" % laps})
+		if ph != prev_phase:
+			if ph == "ENTER":
+				markers.append({"frame_idx": i, "time_s": snappedf(t_s, 0.01), "kind": "enter", "label": "ENT"})
+			elif ph == "EXCHANGE":
+				markers.append({"frame_idx": i, "time_s": snappedf(t_s, 0.01), "kind": "exchange", "label": "EXCH"})
+			elif ph == "PARK":
+				markers.append({"frame_idx": i, "time_s": snappedf(t_s, 0.01), "kind": "park", "label": "PARK"})
+			elif ph == "DONE":
+				markers.append({"frame_idx": i, "time_s": snappedf(t_s, 0.01), "kind": "done", "label": "DONE"})
+			elif ph == "STOPPED":
+				markers.append({"frame_idx": i, "time_s": snappedf(t_s, 0.01), "kind": "stopped", "label": "STOP"})
+		prev_phase = ph
+		prev_laps = laps
+	for ev in _contact_events:
+		var kind := str(ev.get("kind", ""))
+		markers.append({
+			"frame_idx": int(ev.get("frame_idx", 0)),
+			"time_s": snappedf(float(ev.get("time_s", 0.0)), 0.01),
+			"kind": kind,
+			"label": "W" if kind == "gray_wall" else "V",
+		})
+	markers.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var fa := int(a["frame_idx"])
+		var fb := int(b["frame_idx"])
+		return fa < fb if fa != fb else str(a["kind"]) < str(b["kind"])
+	)
+	return markers
+
+
+func find_adjacent_event_frame(cur_idx: int, direction: int) -> int:
+	var markers := get_timeline_markers()
+	if markers.is_empty():
+		return -1
+	if direction >= 0:
+		for m in markers:
+			var fi := int(m["frame_idx"])
+			if fi > cur_idx:
+				return fi
+		return int(markers[0]["frame_idx"])
+	for i in range(markers.size() - 1, -1, -1):
+		var fi := int(markers[i]["frame_idx"])
+		if fi < cur_idx:
+			return fi
+	return int(markers[markers.size() - 1]["frame_idx"])
+
+
 func find_adjacent_contact_frame(cur_idx: int, direction: int) -> int:
 	if _contact_events.is_empty():
 		return -1
@@ -304,3 +379,202 @@ func import_replay_dict(data: Dictionary) -> Dictionary:
 	_prev_vehicle_contact = prev_vc
 	_prev_phase = str(_frames[_frames.size() - 1].get("phase", ""))
 	return {"ok": true, "summary": get_summary(), "meta": (data.get("meta", {}) as Dictionary).duplicate(true)}
+
+
+func import_mission_log_jsonl(
+	jsonl_text: String,
+	cfg: RobotConfig = null,
+	world: RulesetWorld = null
+) -> Dictionary:
+	var raw_lines := jsonl_text.split("\n")
+	var clean_lines: Array[String] = []
+	for ln in raw_lines:
+		var s := ln.strip_edges()
+		if not s.is_empty():
+			clean_lines.append(s)
+	if clean_lines.size() < 2:
+		return {"ok": false, "error": "mission-log-v1 JSONL must contain a header line and at least 1 record"}
+	if clean_lines.size() - 1 > MAX_FRAMES:
+		return {"ok": false, "error": "mission-log-v1 JSONL exceeds MAX_FRAMES (%d)" % MAX_FRAMES}
+
+	var jp_hdr := JSON.new()
+	if jp_hdr.parse(clean_lines[0]) != OK or not (jp_hdr.data is Dictionary):
+		return {"ok": false, "error": "Invalid mission-log-v1 header JSON on line 1"}
+	var hdr: Dictionary = jp_hdr.data as Dictionary
+	if int(hdr.get("v", 0)) != 1 or str(hdr.get("log", "")) != "mission":
+		return {"ok": false, "error": "Unsupported mission-log header (expected v=1, log='mission')"}
+	var sp_raw: Variant = hdr.get("start_pose", hdr.get("start_pose_in", null))
+	if not (sp_raw is Array) or (sp_raw as Array).size() < 3:
+		return {"ok": false, "error": "mission-log-v1 header missing 3-element start_pose"}
+	var spa: Array = sp_raw as Array
+	var start_pose := Vector3(float(spa[0]), float(spa[1]), float(spa[2]))
+	if not (is_finite(start_pose.x) and is_finite(start_pose.y) and is_finite(start_pose.z)):
+		return {"ok": false, "error": "mission-log-v1 header has non-finite start_pose_in"}
+	var sensing := str(hdr.get("sensing", "full"))
+
+	var ekf := EkfEstimator.new()
+	var wr_in := EkfEstimator.DEFAULT_WHEEL_RADIUS_IN
+	var cpr := EkfEstimator.DEFAULT_COUNTS_PER_REV
+	if cfg != null:
+		wr_in = (cfg.wheel_diameter_mm * 0.5) * 0.001 * RobotConfig.M_TO_IN
+		cpr = maxi(1, int(roundf(float(cfg.motor_output_cpr) * 0.25)))
+		ekf.configure_wheel(wr_in, cpr)
+	ekf.init_pose(start_pose)
+
+	var rings := SensorSuite.band_rings_from_catalog(null)
+	var outer_ring: PackedVector2Array = rings.get("outer", PackedVector2Array()) as PackedVector2Array
+	var inner_ring: PackedVector2Array = rings.get("inner", PackedVector2Array()) as PackedVector2Array
+	var barriers: Array = world.barriers_in if world != null else []
+
+	var parsed_frames: Array[Dictionary] = []
+	var prev_t := -1.0
+	var wheel_ang := Vector2.ZERO
+	var rad_per_count := TAU / float(maxi(1, cpr))
+	var phase := "WAIT_START"
+	var laps := 0
+	var flag_seen_up := false
+	var prev_white: Array[bool] = []
+	var last_pose := start_pose
+
+	for line_i in range(1, clean_lines.size()):
+		var jp_rec := JSON.new()
+		if jp_rec.parse(clean_lines[line_i]) != OK or not (jp_rec.data is Dictionary):
+			return {"ok": false, "error": "Invalid JSON on mission-log line %d" % (line_i + 1)}
+		var rec: Dictionary = jp_rec.data as Dictionary
+		if int(rec.get("v", 0)) != 1:
+			return {"ok": false, "error": "Unsupported record version on line %d" % (line_i + 1)}
+		var t_s := float(rec.get("t_s", rec.get("t", -1.0)))
+		if not is_finite(t_s) or t_s < 0.0:
+			return {"ok": false, "error": "Invalid timestamp 't_s' on line %d" % (line_i + 1)}
+		var enc_v: Variant = rec.get("enc", null)
+		if not (enc_v is Array) or (enc_v as Array).size() < 2:
+			return {"ok": false, "error": "Missing 2-element 'enc' on line %d" % (line_i + 1)}
+		var enc_a: Array = enc_v as Array
+		var enc_delta := Vector2(float(enc_a[0]), float(enc_a[1]))
+		var gyro := float(rec.get("gyro", 0.0))
+		if not (is_finite(enc_delta.x) and is_finite(enc_delta.y) and is_finite(gyro)):
+			return {"ok": false, "error": "Non-finite enc/gyro on line %d" % (line_i + 1)}
+		var white_v: Variant = rec.get("white", null)
+		if not (white_v is Array) or (white_v as Array).size() != 8:
+			return {"ok": false, "error": "Missing 8-element 'white' on line %d" % (line_i + 1)}
+		var tof_v: Variant = rec.get("tof", null)
+		if not (tof_v is Array) or (tof_v as Array).size() != 4:
+			return {"ok": false, "error": "Missing 4-element 'tof' on line %d" % (line_i + 1)}
+
+		var dt := (t_s - prev_t) if prev_t >= 0.0 else 0.05
+		if dt < 0.0:
+			return {"ok": false, "error": "Non-monotonic timestamp on line %d" % (line_i + 1)}
+		prev_t = t_s
+
+		if line_i > 1 and dt > 0.0:
+			ekf.predict(enc_delta, gyro, dt)
+			if enc_delta == Vector2.ZERO:
+				ekf.update_stillness(gyro)
+			wheel_ang += enc_delta * rad_per_count
+
+		var white_a: Array = white_v as Array
+		var cur_white: Array[bool] = []
+		for wb in white_a:
+			cur_white.append(bool(wb))
+		if sensing == "full":
+			var changes_v: Variant = rec.get("changes", [])
+			if changes_v is Array and not (changes_v as Array).is_empty():
+				for ch in (changes_v as Array):
+					if ch is Array and (ch as Array).size() >= 2:
+						var ci := int((ch as Array)[0])
+						if ci >= 0 and ci < SensorSuite.REFLECTANCE_OFFSETS.size():
+							ekf.update_line_crossing(SensorSuite.REFLECTANCE_OFFSETS[ci], bool((ch as Array)[1]), outer_ring, inner_ring)
+			elif prev_white.size() == 8:
+				for ci in range(8):
+					if cur_white[ci] != prev_white[ci]:
+						ekf.update_line_crossing(SensorSuite.REFLECTANCE_OFFSETS[ci], cur_white[ci], outer_ring, inner_ring)
+		prev_white = cur_white
+
+		if not barriers.is_empty():
+			var tof_a: Array = tof_v as Array
+			for ri in range(mini(4, SensorSuite.EKF_WALL_RAYS.size())):
+				var rv: Variant = tof_a[ri]
+				if rv != null and (typeof(rv) == TYPE_FLOAT or typeof(rv) == TYPE_INT):
+					var d_in := float(rv)
+					if is_finite(d_in) and d_in >= 0.0:
+						var wr_spec: Dictionary = SensorSuite.EKF_WALL_RAYS[ri]
+						ekf.update_range_wall(
+							Vector2(float(wr_spec["forward_in"]), float(wr_spec["lateral_in"])),
+							float(wr_spec["angle_rad"]),
+							d_in,
+							barriers
+						)
+
+		var obs_v: Variant = rec.get("obs", {})
+		var obs: Dictionary = (obs_v as Dictionary) if (obs_v is Dictionary) else {}
+		if bool(obs.get("estop", false)):
+			phase = "STOPPED"
+		elif phase != "STOPPED" and phase != "DONE":
+			if phase == "WAIT_START":
+				if bool(obs.get("flag_up", false)):
+					flag_seen_up = true
+					phase = "ENTER"
+				elif bool(obs.get("start_switch", false)):
+					phase = "SWITCH_HOLD"
+			elif phase == "SWITCH_HOLD":
+				if bool(obs.get("checker_crossing", false)):
+					phase = "LAP"
+			elif phase == "ENTER":
+				if bool(obs.get("checker_crossing", false)):
+					phase = "LAP"
+			elif phase == "LAP":
+				if bool(obs.get("checker_crossing", false)):
+					laps += 1
+					if laps == 2:
+						phase = "TO_PIT"
+					elif laps >= 3:
+						phase = "PARK"
+			elif phase == "TO_PIT":
+				if bool(obs.get("at_pit_box", false)):
+					phase = "EXCHANGE"
+			elif phase == "EXCHANGE":
+				if bool(obs.get("exchange_done", false)) or bool(obs.get("exchange_failed", false)):
+					phase = "EXIT_PIT"
+			elif phase == "EXIT_PIT":
+				if bool(obs.get("checker_crossing", false)):
+					phase = "LAP"
+			elif phase == "PARK":
+				if bool(obs.get("in_assigned_box", false)):
+					phase = "DONE"
+
+		last_pose = ekf.get_pose_in()
+		var est_score := laps * 50 + (15 if phase == "DONE" else 0) + (10 if flag_seen_up else 0)
+		parsed_frames.append({
+			"time_s": t_s,
+			"pose_in": last_pose,
+			"wheel_angles": wheel_ang,
+			"lift_m": 0.045 if (phase in ["LAP", "EXIT_PIT", "PARK", "DONE"]) else 0.0,
+			"gate_open": 1.0 if phase == "EXCHANGE" else 0.0,
+			"flag_up": flag_seen_up or (phase != "WAIT_START"),
+			"phase": phase,
+			"laps": laps,
+			"score_total": est_score,
+			"park_overlap_frac": 0.85 if phase == "DONE" else 0.0,
+			"red_xf": Transform3D.IDENTITY,
+			"blue_xf": Transform3D.IDENTITY,
+			"plush_xfs": [] as Array[Transform3D],
+			"wall_contact": false,
+			"vehicle_contact": false,
+		})
+
+	# Atomic swap only after every record parses cleanly
+	_frames = parsed_frames
+	_contact_events.clear()
+	_last_sample_time_s = float(_frames[_frames.size() - 1].get("time_s", 0.0))
+	_prev_wall_contact = false
+	_prev_vehicle_contact = false
+	_prev_phase = phase
+	return {
+		"ok": true,
+		"source_schema": "mission-log-v1",
+		"sensing": sensing,
+		"final_phase": phase,
+		"laps": laps,
+		"final_pose_in": [snappedf(last_pose.x, 0.01), snappedf(last_pose.y, 0.01), snappedf(last_pose.z, 0.001)],
+		"summary": get_summary(),
+	}

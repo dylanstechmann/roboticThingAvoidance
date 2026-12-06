@@ -173,6 +173,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     exportPico2WiringSvg: function() { return this._call("exportPico2WiringSvg", []); },
     exportDeckStlBase64: function() { return this._call("exportDeckStlBase64", []); },
     exportMissionLogJsonl: function() { return this._call("exportMissionLogJsonl", []); },
+    importMissionLogJsonl: function(jsonlText) { return this._call("importMissionLogJsonl", [jsonlText === undefined ? "" : String(jsonlText)]); },
+    jumpReplayEvent: function(dir) { return this._call("jumpReplayEvent", [dir === undefined ? 1 : Number(dir)]); },
     startBatchSweep: function(seeds, noiseProfile, label) { return this._call("startBatchSweep", [seeds === undefined ? null : seeds, noiseProfile === undefined ? "" : String(noiseProfile), label === undefined ? "" : String(label)]); },
     cancelBatchSweep: function() { return this._call("cancelBatchSweep", []); },
     getBatchSweepState: function() { return this._call("getBatchSweepState", []); },
@@ -583,6 +585,8 @@ func get_diagnostics() -> Dictionary:
 		"replay_index": _replay_index,
 		"replay_speed": _replay_speed,
 		"replay_summary": _replay.get_summary() if _replay != null else {},
+		"replay_markers": _replay.get_timeline_markers() if (_replay_active and _replay != null) else [],
+		"replay_phase_spans": _replay.get_phase_spans() if (_replay_active and _replay != null) else [],
 		"replay_frame": _summarize_replay_frame(_replay.get_frame(_replay_index)) if (_replay_active and _replay != null and _replay.get_frame_count() > 0) else {},
 		"hardware_noise_profile": _hardware_noise_profile,
 		"hardware_noise_realized": _hardware_noise_realized.duplicate(true),
@@ -1594,6 +1598,19 @@ func jump_replay_contact(direction: int = 1) -> Dictionary:
 	return scrub_replay_index(target_idx)
 
 
+func jump_replay_event(direction: int = 1) -> Dictionary:
+	if _replay == null or _replay.get_frame_count() <= 0:
+		return {"ok": false, "error": "No recorded replay frames available yet"}
+	var cur_idx := _replay_index if _replay_active else (-1 if direction >= 0 else _replay.get_frame_count())
+	var target_idx := _replay.find_adjacent_event_frame(cur_idx, direction)
+	if target_idx < 0:
+		if hud != null:
+			hud.show_toast("No milestone or contact events recorded in this run.", false)
+		return {"ok": false, "error": "No timeline events recorded", "marker_count": 0}
+	_replay_playing = false
+	return scrub_replay_index(target_idx)
+
+
 func set_replay_playing(playing: bool) -> Dictionary:
 	if playing:
 		if not _replay_active:
@@ -1692,6 +1709,29 @@ func export_mission_log_jsonl() -> String:
 	if _mission == null:
 		return ""
 	return _mission.export_mission_log_jsonl()
+
+
+func import_mission_log_jsonl(jsonl_text: String) -> Dictionary:
+	if _replay == null:
+		return {"ok": false, "error": "Replay recorder unavailable"}
+	var res := _replay.import_mission_log_jsonl(jsonl_text, _robot_cfg, _world)
+	if not bool(res.get("ok", false)):
+		return res
+	var act_res := set_replay_active(true)
+	if bool(act_res.get("ok", false)):
+		scrub_replay_index(0)
+	_refresh_overlays_and_hud(true)
+	if hud != null:
+		var sm: Dictionary = res.get("summary", {}) as Dictionary
+		hud.show_toast(
+			"Loaded mission-log-v1 (%d frames, %.1fs, %s) — EKF-reconstructed 3D replay." % [
+				int(sm.get("frame_count", 0)),
+				float(sm.get("duration_s", 0.0)),
+				str(res.get("final_phase", "WAIT_START")),
+			],
+			false
+		)
+	return res
 
 
 func _capture_replay_live_snapshot() -> void:
@@ -3442,6 +3482,7 @@ func _build_js_bridge_state() -> Dictionary:
 		"replayIndex": int(d.get("replay_index", 0)),
 		"replaySpeed": float(d.get("replay_speed", 1.0)),
 		"replaySummary": d.get("replay_summary", {}),
+		"replayMarkers": d.get("replay_markers", []),
 		"hardwareNoiseProfile": str(d.get("hardware_noise_profile", "nominal")),
 		"hardwareNoiseRealized": d.get("hardware_noise_realized", {}),
 		"robotState": d.get("robot_state", {}),
@@ -3657,6 +3698,10 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_deck_stl_base64()
 		"exportMissionLogJsonl":
 			result = export_mission_log_jsonl()
+		"importMissionLogJsonl":
+			result = import_mission_log_jsonl(_arg_str(args, 0, ""))
+		"jumpReplayEvent":
+			result = jump_replay_event(_arg_int(args, 0, 1))
 		"startBatchSweep":
 			result = start_batch_sweep(
 				args[0] if args.size() > 0 else null,

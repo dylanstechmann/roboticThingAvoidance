@@ -367,7 +367,10 @@ var _btn_replay_play: Button = null
 var _btn_replay_speed: Button = null
 var _btn_replay_prev_contact: Button = null
 var _btn_replay_next_contact: Button = null
+var _btn_replay_prev_event: Button = null
+var _btn_replay_next_event: Button = null
 var _lbl_replay_info: Label = null
+var _replay_timeline_bar: ReplayTimelineBar = null
 var _replay_slider: HSlider = null
 var _btn_replay_exit: Button = null
 
@@ -2268,6 +2271,11 @@ func _build_save_rl_tab(parent: Control) -> void:
 	exp_mlog_btn.pressed.connect(_on_export_mission_log_pressed)
 	btn_row.add_child(exp_mlog_btn)
 
+	var imp_mlog_btn := _make_chip_button("Import Mission Log (.jsonl)", "ImportMissionLogBtn", COL_CYAN, false)
+	imp_mlog_btn.tooltip_text = "Reconstruct and scrub a canonical schemas/mission-log-v1.json JSONL run in 3D via EKF replay"
+	imp_mlog_btn.pressed.connect(_on_import_mission_log_pressed)
+	btn_row.add_child(imp_mlog_btn)
+
 	_lbl_custom_policy_meta = _make_label("Custom RL: none loaded", COL_MUTED, 11)
 	_lbl_custom_policy_meta.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_lbl_custom_policy_meta.custom_minimum_size = Vector2(40.0, 0.0)
@@ -2362,9 +2370,9 @@ func _build_replay_bar() -> void:
 	_replay_bar.anchor_right = 0.5
 	_replay_bar.anchor_top = 1.0
 	_replay_bar.anchor_bottom = 1.0
-	_replay_bar.offset_left = -360.0
-	_replay_bar.offset_right = 360.0
-	_replay_bar.offset_top = -108.0
+	_replay_bar.offset_left = -380.0
+	_replay_bar.offset_right = 380.0
+	_replay_bar.offset_top = -142.0
 	_replay_bar.offset_bottom = -40.0
 	_replay_bar.visible = false
 	_replay_bar.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -2410,6 +2418,16 @@ func _build_replay_bar() -> void:
 	_btn_replay_next_contact.pressed.connect(func() -> void: _call_main("jump_replay_contact", [1]))
 	row.add_child(_btn_replay_next_contact)
 
+	_btn_replay_prev_event = _make_chip_button("< Event", "ReplayPrevEventBtn", COL_CYAN, false)
+	_btn_replay_prev_event.tooltip_text = "Jump to previous lap, exchange, park, or contact event"
+	_btn_replay_prev_event.pressed.connect(func() -> void: _call_main("jump_replay_event", [-1]))
+	row.add_child(_btn_replay_prev_event)
+
+	_btn_replay_next_event = _make_chip_button("Event >", "ReplayNextEventBtn", COL_CYAN, false)
+	_btn_replay_next_event.tooltip_text = "Jump to next lap, exchange, park, or contact event"
+	_btn_replay_next_event.pressed.connect(func() -> void: _call_main("jump_replay_event", [1]))
+	row.add_child(_btn_replay_next_event)
+
 	_lbl_replay_info = _make_label("REPLAY 0.0s / 0.0s | WAIT_START | L0 | 0/390", COL_TEXT, 12)
 	_lbl_replay_info.name = "ReplayInfoLabel"
 	_lbl_replay_info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2426,6 +2444,13 @@ func _build_replay_bar() -> void:
 	_btn_replay_exit.tooltip_text = "Exit replay and restore exact live physics state (Esc)"
 	_btn_replay_exit.pressed.connect(func() -> void: _call_main("set_replay_active", [false]))
 	row.add_child(_btn_replay_exit)
+
+	_replay_timeline_bar = ReplayTimelineBar.new()
+	_replay_timeline_bar.scrub_requested.connect(func(idx: int) -> void:
+		if not _syncing_ui:
+			_call_main("scrub_replay_index", [idx])
+	)
+	vb.add_child(_replay_timeline_bar)
 
 	_replay_slider = HSlider.new()
 	_replay_slider.name = "ReplayTimelineSlider"
@@ -2656,10 +2681,18 @@ func _refresh_replay_bar(diag: Dictionary) -> void:
 			_btn_replay_speed.text = "%.1fx" % rep_sp
 		else:
 			_btn_replay_speed.text = "%dx" % int(roundf(rep_sp))
+	var rmarkers: Array = diag.get("replay_markers", []) as Array
+	var rspans: Array = diag.get("replay_phase_spans", []) as Array
 	if _btn_replay_prev_contact != null:
 		_btn_replay_prev_contact.disabled = (c_cnt <= 0)
 	if _btn_replay_next_contact != null:
 		_btn_replay_next_contact.disabled = (c_cnt <= 0)
+	if _btn_replay_prev_event != null:
+		_btn_replay_prev_event.disabled = rmarkers.is_empty()
+	if _btn_replay_next_event != null:
+		_btn_replay_next_event.disabled = rmarkers.is_empty()
+	if _replay_timeline_bar != null:
+		_replay_timeline_bar.set_timeline_data(fcnt, rep_idx, rmarkers, rspans)
 	if _replay_slider != null:
 		_replay_slider.max_value = float(maxi(1, fcnt - 1))
 		_replay_slider.set_value_no_signal(float(clampi(rep_idx, 0, fcnt - 1)))
@@ -4302,6 +4335,10 @@ func _on_export_deck_stl_pressed() -> void:
 	show_toast("Exported watertight %s (%d tris, %d B) — synthetic/unmeasured template." % [fname, tri_n, stl_bytes.size()], false)
 
 
+func get_replay_timeline_bar() -> ReplayTimelineBar:
+	return _replay_timeline_bar
+
+
 func _on_export_mission_log_pressed() -> void:
 	if _main == null or not _main.has_method("export_mission_log_jsonl"):
 		return
@@ -4311,6 +4348,15 @@ func _on_export_mission_log_pressed() -> void:
 	_trigger_download_or_clipboard("arena-sim-mission-log-v1.jsonl", jsonl)
 	var line_cnt := maxi(0, jsonl.split("\n", false).size() - 1)
 	show_toast("Exported schemas/mission-log-v1.json JSONL (%d records — compatible with tools/replay-log.py)." % line_cnt, false)
+
+
+func _on_import_mission_log_pressed() -> void:
+	if _main == null or not _main.has_method("import_mission_log_jsonl"):
+		return
+	var raw_txt := _json_text_edit.text if _json_text_edit != null else ""
+	var res: Variant = _main.call("import_mission_log_jsonl", raw_txt)
+	if res is Dictionary and not bool((res as Dictionary).get("ok", false)):
+		show_toast("Mission log import failed: %s" % str((res as Dictionary).get("error", "invalid JSONL")), true)
 
 
 func _infer_mime_type(filename: String) -> String:

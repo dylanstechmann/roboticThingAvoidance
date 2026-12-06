@@ -1004,6 +1004,52 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 		t.assert_eq((rd.get("tof", []) as Array).size(), 4, "Wave 60: mission-log record has 4 wall ToF slots")
 		t.assert_eq((rd.get("enc", []) as Array).size(), 2, "Wave 60: mission-log record has 2 encoder count deltas")
 
+	# Wave 63: Interactive ReplayTimelineBar + canonical schemas/mission-log-v1.json 3D replay import
+	var imp_mlog_btn := hud.find_child("ImportMissionLogBtn", true, false) as Button
+	var prev_ev_btn := hud.find_child("ReplayPrevEventBtn", true, false) as Button
+	var next_ev_btn := hud.find_child("ReplayNextEventBtn", true, false) as Button
+	var tl_bar: ReplayTimelineBar = hud.get_replay_timeline_bar()
+	t.assert_not_null(imp_mlog_btn, "Wave 63: ImportMissionLogBtn present in Save & RL drawer")
+	t.assert_not_null(prev_ev_btn, "Wave 63: ReplayPrevEventBtn present in ReplayScrubberBar")
+	t.assert_not_null(next_ev_btn, "Wave 63: ReplayNextEventBtn present in ReplayScrubberBar")
+	t.assert_not_null(tl_bar, "Wave 63: ReplayTimelineBar mounted inside ReplayScrubberBar")
+	var bad_mlog_res: Dictionary = main.invoke_bridge_method("importMissionLogJsonl", ["{\"v\":2,\"log\":\"bad\"}\n{}"]) as Dictionary
+	t.assert_false(bool(bad_mlog_res.get("ok", true)), "Wave 63: malformed mission-log-v1 JSONL is rejected atomically")
+	var good_mlog_res: Dictionary = main.invoke_bridge_method("importMissionLogJsonl", [mlog_jsonl]) as Dictionary
+	t.assert_true(bool(good_mlog_res.get("ok", false)), "Wave 63: canonical mission-log-v1 JSONL imports into 3D EKF replay cleanly")
+	t.assert_eq(str(good_mlog_res.get("source_schema", "")), "mission-log-v1", "Wave 63: import reports source_schema == 'mission-log-v1'")
+	var rep_diag_63: Dictionary = main.get_diagnostics()
+	t.assert_true(bool(rep_diag_63.get("replay_active", false)), "Wave 63: importing mission-log-v1 activates ReplayScrubberBar")
+	var rmarkers_63: Array = rep_diag_63.get("replay_markers", []) as Array
+	var rspans_63: Array = rep_diag_63.get("replay_phase_spans", []) as Array
+	t.assert_gt(rspans_63.size(), 0, "Wave 63: diagnostics include replay_phase_spans during active replay")
+	t.assert_true(rmarkers_63 is Array, "Wave 63: diagnostics include replay_markers array")
+	if tl_bar != null:
+		var tl_sum: Dictionary = tl_bar.get_last_render_summary()
+		t.assert_gt(int(tl_sum.get("frame_count", 0)), 1, "Wave 63: ReplayTimelineBar synced with imported mission-log frame count")
+		t.assert_eq(int(tl_sum.get("phase_span_count", 0)), rspans_63.size(), "Wave 63: ReplayTimelineBar tracks phase spans")
+	# Synthetic multi-phase mission-log-v1 import exercises lap/exchange/park markers & jumpReplayEvent
+	var synth_mlog := "\n".join(PackedStringArray([
+		"{\"v\":1,\"log\":\"mission\",\"sensing\":\"full\",\"start_pose\":[20.0,39.0,0.0]}",
+		"{\"v\":1,\"seq\":0,\"t_s\":0.00,\"enc\":[0,0],\"gyro\":0.0,\"white\":[false,false,false,false,false,false,false,false],\"changes\":[],\"tof\":[null,null,null,null],\"obs\":{}}",
+		"{\"v\":1,\"seq\":1,\"t_s\":0.05,\"enc\":[12,12],\"gyro\":0.0,\"white\":[false,false,false,false,false,false,false,false],\"changes\":[],\"tof\":[null,null,null,null],\"obs\":{\"flag_up\":true}}",
+		"{\"v\":1,\"seq\":2,\"t_s\":0.10,\"enc\":[12,12],\"gyro\":0.0,\"white\":[false,false,false,false,false,false,false,false],\"changes\":[],\"tof\":[null,null,null,null],\"obs\":{\"checker_crossing\":true}}",
+		"{\"v\":1,\"seq\":3,\"t_s\":0.15,\"enc\":[12,12],\"gyro\":0.0,\"white\":[false,false,false,false,false,false,false,false],\"changes\":[],\"tof\":[null,null,null,null],\"obs\":{\"checker_crossing\":true}}",
+		"{\"v\":1,\"seq\":4,\"t_s\":0.20,\"enc\":[12,12],\"gyro\":0.0,\"white\":[false,false,false,false,false,false,false,false],\"changes\":[],\"tof\":[null,null,null,null],\"obs\":{\"checker_crossing\":true}}",
+		"{\"v\":1,\"seq\":5,\"t_s\":0.25,\"enc\":[10,10],\"gyro\":0.0,\"white\":[false,false,false,false,false,false,false,false],\"changes\":[],\"tof\":[null,null,null,null],\"obs\":{\"at_pit_box\":true}}",
+		"{\"v\":1,\"seq\":6,\"t_s\":0.30,\"enc\":[0,0],\"gyro\":0.0,\"white\":[false,false,false,false,false,false,false,false],\"changes\":[],\"tof\":[null,null,null,null],\"obs\":{\"exchange_done\":true}}",
+		"{\"v\":1,\"seq\":7,\"t_s\":0.35,\"enc\":[10,10],\"gyro\":0.0,\"white\":[false,false,false,false,false,false,false,false],\"changes\":[],\"tof\":[null,null,null,null],\"obs\":{\"checker_crossing\":true}}",
+		"{\"v\":1,\"seq\":8,\"t_s\":0.40,\"enc\":[10,10],\"gyro\":0.0,\"white\":[false,false,false,false,false,false,false,false],\"changes\":[],\"tof\":[null,null,null,null],\"obs\":{\"checker_crossing\":true}}",
+		"{\"v\":1,\"seq\":9,\"t_s\":0.45,\"enc\":[5,5],\"gyro\":0.0,\"white\":[false,false,false,false,false,false,false,false],\"changes\":[],\"tof\":[null,null,null,null],\"obs\":{\"in_assigned_box\":true}}",
+	])) + "\n"
+	var synth_res: Dictionary = main.invoke_bridge_method("importMissionLogJsonl", [synth_mlog]) as Dictionary
+	t.assert_true(bool(synth_res.get("ok", false)), "Wave 63: synthetic full-lifecycle mission-log-v1 imports cleanly")
+	t.assert_eq(str(synth_res.get("final_phase", "")), "DONE", "Wave 63: supervisor transitions reach DONE on complete mission-log-v1")
+	t.assert_eq(int(synth_res.get("laps", 0)), 3, "Wave 63: supervisor tracks 3 completed laps from checker_crossing obs")
+	var jmp_res: Dictionary = main.invoke_bridge_method("jumpReplayEvent", [1]) as Dictionary
+	t.assert_true(bool(jmp_res.get("ok", false)) and int(jmp_res.get("replay_index", 0)) > 0, "Wave 63: jumpReplayEvent advances to first timeline milestone marker")
+	main.set_replay_active(false)
+
 	main.reset_build_layout()
 	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})
