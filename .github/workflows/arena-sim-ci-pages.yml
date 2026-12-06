@@ -2,9 +2,9 @@ name: Arena Sim CI & GitHub Pages
 
 on:
   push:
-    branches: [arena-sim-godot, arena-sim-v2, arena-sim-v3, main]
+    branches: [arena-sim-godot, arena-sim-v2, arena-sim-v3, arena-sim-v4, main]
   pull_request:
-    branches: [arena-sim-godot, arena-sim-v2, arena-sim-v3, main]
+    branches: [arena-sim-godot, arena-sim-v2, arena-sim-v3, arena-sim-v4, main]
   workflow_dispatch:
 
 permissions:

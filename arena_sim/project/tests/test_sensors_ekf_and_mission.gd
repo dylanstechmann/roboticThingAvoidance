@@ -1978,3 +1978,35 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 	mc_r85_s.reset(w_single, cfg_r85, l_single, {"controller_mode": "sensed_recovery", "contact_aware_lanes": true, "pit_align_entry": true, "catalog": catalog})
 	t.assert_true(mc_r85_s._sensed_precision_mode and mc_r85_s._vmap.estimate_center, "Wave 52: compact 8.5 in enables precision VehicleMap center estimation")
 	t.assert_false(mc_donut._sensed_precision_mode, "Wave 52: 10 in square preserves legacy VehicleMap behavior for zero regressions")
+
+	# 16. Wave 57: Adaptive CW ENTER merge on blocked west-end high straight (seed 103) + wall-safe fallback + settled pit intake
+	var w_cw103 := RulesetWorld.build(catalog, "world-cw-line-sq-adv-align", "cad_1x1", 1.0, 103, "single_plush")
+	var l_cw103 := ArenaLayoutModel.from_world(w_cw103)
+	var mc_cw103 := MissionController.new()
+	mc_cw103.reset(w_cw103, cfg_r85, l_cw103, {"controller_mode": "classical", "contact_aware_lanes": true, "pit_align_entry": true, "catalog": catalog})
+	t.assert_gt(mc_cw103._cw_merge_y, 35.0, "Wave 57: CW seed 103 shifts tangential ENTER merge above west-end high obstacle (got %.2f)" % mc_cw103._cw_merge_y)
+	var w_cw104 := RulesetWorld.build(catalog, "world-cw-line-sq-adv-align", "cad_1x1", 1.0, 104, "single_plush")
+	var l_cw104 := ArenaLayoutModel.from_world(w_cw104)
+	var mc_cw104 := MissionController.new()
+	mc_cw104.reset(w_cw104, cfg_r85, l_cw104, {"controller_mode": "classical", "contact_aware_lanes": true, "pit_align_entry": true, "catalog": catalog})
+	t.assert_near(mc_cw104._cw_merge_y, 31.5, 0.05, "Wave 57: CW seed 104 with clear west entry preserves default y=31.5 merge")
+	# Zero-oracle CW sensed_recovery replans ENTER when west-end obstacle enters VehicleMap
+	var mc_cw103_s := MissionController.new()
+	mc_cw103_s.reset(w_cw103, cfg_r85, l_cw103, {"controller_mode": "sensed_recovery", "contact_aware_lanes": true, "pit_align_entry": true, "catalog": catalog})
+	t.assert_near(mc_cw103_s._cw_merge_y, 31.5, 0.05, "Wave 57: zero-oracle CW sensed_recovery starts with default y=31.5 before sensing")
+	mc_cw103_s._phase = "ENTER"
+	mc_cw103_s._set_route_for_phase("ENTER")
+	mc_cw103_s._vmap.add([
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(31.0, 39.25), "world_xy": Vector2(44.5, 31.5)},
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(31.0, 39.25), "world_xy": Vector2(44.5, 32.3)},
+	], Vector3(31.0, 39.25, -0.3))
+	mc_cw103_s._t = 2.0
+	mc_cw103_s._maybe_replan_sensed_cw_enter(Vector3(31.0, 39.25, -0.3))
+	t.assert_gt(mc_cw103_s._cw_merge_y, 35.0, "Wave 57: zero-oracle CW sensed_recovery replans ENTER merge above sensed west-end obstacle")
+	# Compact round tight-fallback wall protection stays >= 0.16 in off rigid center divider (y <= 19.09)
+	var tight_yaw_obs := [{"id": "tight_yaw", "side": "low", "cx_in": 76.5, "cy_in": 11.75, "length_in": 5.0, "width_in": 4.2, "yaw_rad": deg_to_rad(45.0)}]
+	var mc_tf := MissionController.new()
+	mc_tf.reset(w_single, cfg_r85, l_single, {"controller_mode": "classical", "contact_aware_lanes": true, "pit_align_entry": true, "catalog": catalog})
+	var tf_spans := mc_tf._build_spans("low", tight_yaw_obs, 44.0, 80.0, 8.5)
+	t.assert_eq(tf_spans.size(), 1, "Wave 57: tight rotated obstacle produces 1 valid span")
+	t.assert_lt(float(tf_spans[0]["y"]), 19.12, "Wave 57: compact round tight fallback keeps >= 0.13 in off rigid divider y=23.5 (got %.2f)" % float(tf_spans[0]["y"]))
