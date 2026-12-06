@@ -1591,6 +1591,133 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         schema: parsedSb && parsedSb.schema,
       })}`
     );
+
+    // 10. Waves 47-50: Compact 8.5 in + rl_compact_8_5_policy, telemetry robotState & Browser Batch Sweep Lab,
+    // FPV Reticle / Contact Heatmap / Workshop Viewpoints / Lighting Mood, and 1:1 Deck Drill SVG Export
+    const w47to50Setup = await page.evaluate(() => {
+      const demoC = window.__ARENA_SIM__.applyDemoScenario('compact_8_5_round');
+      const rlC = window.__ARENA_SIM__.setController('rl_compact_8_5_policy');
+      const stC = window.__ARENA_SIM__.stepTicks(45);
+      const vpPit = window.__ARENA_SIM__.setOrbitViewpoint('pit_exchange');
+      const moodDark = window.__ARENA_SIM__.setLightingMood('pit_contrast');
+      const hmOn = window.__ARENA_SIM__.setOverlayFlags({ contact_heatmap: true });
+      const pipOn = window.__ARENA_SIM__.setPipFpvEnabled(true);
+      const drillSvg = window.__ARENA_SIM__.exportDeckDrillSvg();
+      const rs = window.__ARENA_SIM__.robotState || null;
+      const diagC = window.__ARENA_SIM__.getDiagnostics();
+      return { demoC, rlC, stC, vpPit, moodDark, hmOn, pipOn, drillSvg, rs, diagC };
+    });
+    assert(
+      w47to50Setup &&
+        w47to50Setup.demoC &&
+        w47to50Setup.demoC.ok === true &&
+        w47to50Setup.rlC &&
+        w47to50Setup.rlC.ok === true &&
+        w47to50Setup.stC &&
+        w47to50Setup.stC.controller_mode === 'rl_compact_8_5_policy' &&
+        w47to50Setup.stC.robot_config &&
+        w47to50Setup.stC.robot_config.chassis_id === 'round_8_5in' &&
+        w47to50Setup.stC.pose_in.every((n) => typeof n === 'number' && Number.isFinite(n)) &&
+        w47to50Setup.vpPit &&
+        w47to50Setup.vpPit.ok === true &&
+        w47to50Setup.vpPit.orbit_viewpoint === 'pit_exchange' &&
+        w47to50Setup.moodDark &&
+        w47to50Setup.moodDark.ok === true &&
+        w47to50Setup.moodDark.lighting_mood === 'pit_contrast' &&
+        w47to50Setup.hmOn &&
+        w47to50Setup.hmOn.overlay_flags &&
+        w47to50Setup.hmOn.overlay_flags.contact_heatmap === true &&
+        w47to50Setup.pipOn &&
+        w47to50Setup.pipOn.pip_fpv_enabled === true &&
+        typeof w47to50Setup.drillSvg === 'string' &&
+        w47to50Setup.drillSvg.includes('calibration_bar_100mm') &&
+        w47to50Setup.drillSvg.includes('SYNTHETIC / UNMEASURED TEMPLATE') &&
+        w47to50Setup.drillSvg.includes('round_8_5in') &&
+        w47to50Setup.diagC &&
+        w47to50Setup.diagC.robot_state &&
+        typeof w47to50Setup.diagC.robot_state.bus_v === 'number' &&
+        typeof w47to50Setup.diagC.robot_state.current_a === 'number' &&
+        typeof w47to50Setup.diagC.robot_state.slip_ratio === 'number',
+      `Pass 3: Waves 47-50 compact/RL/viewpoint/lighting/heatmap/SVG/robot_state check failed: ${JSON.stringify({
+        demoC: w47to50Setup && w47to50Setup.demoC,
+        rlMode: w47to50Setup && w47to50Setup.stC && w47to50Setup.stC.controller_mode,
+        vp: w47to50Setup && w47to50Setup.vpPit,
+        mood: w47to50Setup && w47to50Setup.moodDark,
+        rs: w47to50Setup && w47to50Setup.diagC && w47to50Setup.diagC.robot_state,
+      })}`
+    );
+
+    // Wave 48: non-blocking frame-budgeted Browser Batch Sweep Lab (2 seeds) + CSV/MD export
+    const batchStart = await page.evaluate(() =>
+      window.__ARENA_SIM__.startBatchSweep([100, 101], 'nominal', 'e2e_compact')
+    );
+    assert(
+      batchStart &&
+        batchStart.ok === true &&
+        batchStart.state &&
+        batchStart.state.active === true &&
+        Number(batchStart.state.total) === 2,
+      `Pass 3: Wave 48 startBatchSweep failed: ${JSON.stringify(batchStart)}`
+    );
+    const batchDeadline = Date.now() + 25000;
+    let batchState = null;
+    while (Date.now() < batchDeadline) {
+      batchState = await page.evaluate(() => window.__ARENA_SIM__.getBatchSweepState());
+      if (batchState && batchState.active === false && Number(batchState.completed) === 2) {
+        break;
+      }
+      await page.waitForTimeout(150);
+    }
+    assert(
+      batchState &&
+        batchState.active === false &&
+        Number(batchState.completed) === 2 &&
+        Number(batchState.total) === 2 &&
+        batchState.summary &&
+        Number(batchState.summary.done) >= 1,
+      `Pass 3: Wave 48 Browser Batch Sweep did not complete cleanly: ${JSON.stringify(batchState)}`
+    );
+    const batchExports = await page.evaluate(() => ({
+      csv: window.__ARENA_SIM__.exportBatchSweepCsv(),
+      md: window.__ARENA_SIM__.exportBatchSweepMarkdown(),
+    }));
+    assert(
+      typeof batchExports.csv === 'string' &&
+        batchExports.csv.startsWith('seed,world_id,obstacle_preset,controller_mode,chassis_id,track_mm,noise_profile,') &&
+        batchExports.csv.includes('100,') &&
+        batchExports.csv.includes('101,') &&
+        typeof batchExports.md === 'string' &&
+        batchExports.md.includes('Browser 20 Hz Fast-Kinematics Multi-Seed Sweep') &&
+        batchExports.md.includes('Not Physical Hardware'),
+      `Pass 3: Wave 48 Batch Sweep CSV/MD export invalid: ${JSON.stringify({
+        csvHead: String(batchExports.csv).slice(0, 120),
+        mdHead: String(batchExports.md).slice(0, 120),
+      })}`
+    );
+
+    // Capture Wave 47-49 visual showcase (compact 8.5 in round + pit_contrast + PiP FPV Reticle + Pit Exchange tour)
+    await waitFrames(page, 400);
+    const compactPitShot = await captureAndVerify(page, opts.shotsDir, '07-compact-8-5-pit-wall.png');
+    assert(!compactPitShot.buf.equals(tier1ArenaShot.buf), 'Pass 3: compact 8.5 in pit-wall shot must differ from default');
+
+    // Restore clean baseline defaults after Waves 47-50 checks
+    await page.evaluate(() => {
+      window.__ARENA_SIM__.setPipFpvEnabled(false);
+      window.__ARENA_SIM__.setOverlayFlags({ contact_heatmap: false });
+      window.__ARENA_SIM__.setLightingMood('studio_bright');
+      window.__ARENA_SIM__.setOrbitViewpoint('overview');
+      window.__ARENA_SIM__.applyUrlParams({
+        world: 'world-ccw-line-sq-adv-align',
+        seed: 100,
+        obs: 'single_plush',
+        ctrl: 'classical',
+        profile: 'baseline_190',
+        cam: 'orbit',
+        speed: 1,
+        paused: 1,
+      });
+    });
+
     assert(
       parsedTelem &&
         parsedTelem.schema === 'arena-sim/telemetry/1' &&
@@ -1682,6 +1809,15 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         onboardCam: onboardShot.stats,
         buildModeSwap: buildShot.stats,
         mujocoSoftContact: mujocoShot.stats,
+        compactPitWall: compactPitShot.stats,
+      },
+      waves47to50: {
+        compactChassis: w47to50Setup.stC.robot_config.chassis_id,
+        compactRlMode: w47to50Setup.stC.controller_mode,
+        batchCompleted: batchState.completed,
+        batchDoneCount: batchState.summary.done,
+        batchMeanScore: batchState.summary.mean_pts,
+        drillSvgBytes: w47to50Setup.drillSvg.length,
       },
       errors: guards.counts(),
     };
