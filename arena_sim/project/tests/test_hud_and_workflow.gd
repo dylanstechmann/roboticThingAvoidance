@@ -681,6 +681,25 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_contains(md_sample, "| `#2` | `ccw-line-sq-adv-align` | 100 | `rl_single_plush_policy` | `round_10in / 202mm` | DONE | 390/390 | +50 | 61.5s | 98% | 0/0 | 0 |", "Wave 40: Markdown Run Ledger renders exact A/B delta (+50)")
 	var b_md: String = str(main.invoke_bridge_method("exportRunLedgerMarkdown", []))
 	t.assert_contains(b_md, "Arena Sim Session Run Ledger", "Wave 40: bridge exportRunLedgerMarkdown returns Markdown table")
+	# Wave 41 UX: Real-time toast auto-dismiss timer (independent of Engine.time_scale) & active demo highlight
+	hud.show_toast("Wave 41 auto-dismiss check", false, 0.35)
+	var toast_w41 := hud.find_child("StatusToast", true, false) as PanelContainer
+	t.assert_not_null(toast_w41, "Wave 41: StatusToast present")
+	if toast_w41 != null:
+		t.assert_true(toast_w41.visible, "Wave 41: StatusToast visible immediately after show_toast")
+		var prev_ts := Engine.time_scale
+		Engine.time_scale = 8.0
+		hud._process(0.8) # real_dt clamped to 0.1s at 8x speed -> 0.25s remaining
+		t.assert_true(toast_w41.visible, "Wave 41: toast remains visible at 8x time_scale (uses unscaled wall time)")
+		Engine.time_scale = prev_ts
+		for _i in range(5):
+			hud._process(0.1)
+		t.assert_false(toast_w41.visible, "Wave 41: StatusToast auto-dismisses cleanly after duration elapses")
+		t.assert_near(toast_w41.modulate.a, 1.0, 0.01, "Wave 41: StatusToast resets alpha to 1.0 after auto-dismiss")
+	main.apply_demo_scenario("rl_cem_single")
+	var demo_rl_btn := hud.find_child("DemoBtn_rl_cem_single", true, false) as Button
+	if demo_rl_btn != null:
+		t.assert_true(bool(demo_rl_btn.get_meta("chip_filled", false)), "Wave 41: active Quick Showcase Demo button highlights as filled")
 	main.reset_build_layout()
 	main.set_build_mode(false)
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})

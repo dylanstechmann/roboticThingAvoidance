@@ -170,8 +170,15 @@ var _preset_buttons: Dictionary = {}
 var _bottom_strip: PanelContainer = null
 var _live_mode_pill: PanelContainer = null
 var _live_mode_pill_label: Label = null
+const TOAST_DEFAULT_DURATION_S := 4.5
+const TOAST_ERROR_DURATION_S := 6.5
+const TOAST_FADE_S := 0.45
+
 var _status_toast: PanelContainer = null
 var _status_toast_label: Label = null
+var _toast_remaining_s: float = 0.0
+var _demo_buttons: Dictionary = {}
+var _active_demo_id: String = ""
 
 # Top bar live readouts
 var _top_title_lbl: Label = null
@@ -337,10 +344,10 @@ func setup(
 
 
 func _process(delta: float) -> void:
+	var real_dt := clampf(delta / maxf(0.01, Engine.time_scale), 0.0, 0.1)
 	if _exploded_anim_playing and _main != null:
-		var dt := clampf(delta, 0.0, 0.1)
 		var cur := float(_last_diag.get("exploded_factor", 0.0))
-		var nxt := cur + _exploded_anim_dir * dt * 0.75
+		var nxt := cur + _exploded_anim_dir * real_dt * 0.75
 		if nxt >= 1.0:
 			nxt = 1.0
 			_exploded_anim_playing = false
@@ -348,6 +355,15 @@ func _process(delta: float) -> void:
 			nxt = 0.0
 			_exploded_anim_playing = false
 		_call_main("set_exploded_factor", [nxt])
+	if _status_toast != null and _status_toast.visible and _toast_remaining_s > 0.0:
+		_toast_remaining_s = maxf(0.0, _toast_remaining_s - real_dt)
+		if _toast_remaining_s <= 0.0:
+			_status_toast.visible = false
+			_status_toast.modulate.a = 1.0
+		elif _toast_remaining_s < TOAST_FADE_S:
+			_status_toast.modulate.a = clampf(_toast_remaining_s / TOAST_FADE_S, 0.0, 1.0)
+		else:
+			_status_toast.modulate.a = 1.0
 
 
 # ==============================================================================
@@ -472,16 +488,38 @@ func set_soft_contact_slot_content(custom_panel: Control) -> void:
 		_soft_contact_slot.add_child(custom_panel)
 
 
-func show_toast(message: String, is_error: bool = false) -> void:
+func show_toast(message: String, is_error: bool = false, duration_s: float = -1.0) -> void:
 	_ensure_ui_built()
 	if _status_toast == null or _status_toast_label == null:
 		return
 	_status_toast_label.text = message
-	_status_toast.visible = not message.is_empty()
+	var show_it := not message.is_empty()
+	_status_toast.visible = show_it
+	_status_toast.modulate.a = 1.0
+	if show_it:
+		_toast_remaining_s = duration_s if duration_s > 0.0 else (TOAST_ERROR_DURATION_S if is_error else TOAST_DEFAULT_DURATION_S)
+	else:
+		_toast_remaining_s = 0.0
 	var accent := COL_RED if is_error else COL_EMERALD
 	_status_toast.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.14, 0.96), accent, 6, 2, 10, 6))
 	_status_toast_label.add_theme_color_override("font_color", Color(1.0, 0.85, 0.85) if is_error else Color(0.86, 1.0, 0.90))
 	_sync_center_overlay_bounds()
+
+
+func hide_toast() -> void:
+	_toast_remaining_s = 0.0
+	if _status_toast != null:
+		_status_toast.visible = false
+		_status_toast.modulate.a = 1.0
+
+
+func set_active_demo_highlight(demo_id: String) -> void:
+	_active_demo_id = demo_id.strip_edges().to_lower()
+	for did in _demo_buttons.keys():
+		var btn := _demo_buttons[did] as Button
+		if btn != null:
+			var acc: Color = btn.get_meta("demo_accent", COL_CYAN) as Color if btn.has_meta("demo_accent") else COL_CYAN
+			_style_chip_button(btn, acc, str(did) == _active_demo_id)
 
 
 static func compute_responsive_content_scale(
@@ -1016,11 +1054,18 @@ func _build_world_tab(parent: Control) -> void:
 		{"id": "round_scoop_fpv", "label": "Round+Scoop FPV", "accent": COL_CYAN},
 		{"id": "guide_4pack_stress", "label": "4-Pack Stress", "accent": COL_AMBER},
 	]
+	_demo_buttons.clear()
 	for dspec in demo_specs:
 		var did := str(dspec["id"])
-		var dbtn := _make_chip_button(str(dspec["label"]), "DemoBtn_%s" % did, dspec["accent"] as Color, false)
-		dbtn.pressed.connect(func() -> void: _call_main("apply_demo_scenario", [did]))
+		var acc_c: Color = dspec["accent"] as Color
+		var dbtn := _make_chip_button(str(dspec["label"]), "DemoBtn_%s" % did, acc_c, false)
+		dbtn.set_meta("demo_accent", acc_c)
+		dbtn.pressed.connect(func() -> void:
+			set_active_demo_highlight(did)
+			_call_main("apply_demo_scenario", [did])
+		)
 		demo_row.add_child(dbtn)
+		_demo_buttons[did] = dbtn
 	var world_copy_btn := _make_chip_button("Copy Link", "WorldCopyShareLinkBtn", COL_BORDER, false)
 	world_copy_btn.pressed.connect(_on_copy_share_link_pressed)
 	demo_row.add_child(world_copy_btn)

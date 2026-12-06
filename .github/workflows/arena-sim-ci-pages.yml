@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -30,17 +30,17 @@ jobs:
         run: git fetch origin '+refs/heads/world-*:refs/heads/world-*'
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
 
       - name: Set up Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
 
@@ -55,13 +55,13 @@ jobs:
         run: uv run arena_sim/soft_contact/verify_mjcf.py --check
 
       - name: Cache pinned Godot 4.7.2-stable binary and export templates
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/godot/4.7.2-stable
           key: godot-4.7.2-stable-${{ hashFiles('arena_sim/project/tools.lock.json') }}
 
       - name: Cache pinned @mujoco/mujoco 4.1.0 WASM tarball
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/arena-sim/mujoco-wasm
           key: mujoco-wasm-4.1.0-${{ hashFiles('arena_sim/project/tools.lock.json') }}
@@ -110,21 +110,21 @@ jobs:
         run: node tools/check-all.js
 
       - name: Upload Linux desktop build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: arena-sim-linux-x86_64
           path: arena_sim/dist/linux/
           retention-days: 14
 
       - name: Upload Windows desktop build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: arena-sim-windows-x86_64
           path: arena_sim/dist/windows/
           retention-days: 14
 
       - name: Upload macOS desktop build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: arena-sim-macos-universal
           path: arena_sim/dist/macos/
@@ -132,7 +132,7 @@ jobs:
 
       - name: Upload Playwright verification screenshots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: arena-sim-playwright-screenshots
           path: arena_sim/dist/web-verify-screenshots/
@@ -141,11 +141,11 @@ jobs:
 
       - name: Configure GitHub Pages
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/arena-sim-godot' || github.ref == 'refs/heads/main')
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Upload static WebAssembly bundle for GitHub Pages
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/arena-sim-godot' || github.ref == 'refs/heads/main')
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: arena_sim/dist/web
 
@@ -160,4 +160,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

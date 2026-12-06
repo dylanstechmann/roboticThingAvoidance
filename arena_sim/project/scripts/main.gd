@@ -641,6 +641,7 @@ func apply_demo_scenario(demo_id: String) -> Dictionary:
 	if spec.has("overlays") and spec["overlays"] is Dictionary:
 		set_overlay_flags(spec["overlays"] as Dictionary)
 	if hud != null:
+		hud.set_active_demo_highlight(key)
 		hud.show_toast(str(spec.get("toast", "Loaded demo scenario.")), false)
 	return {"ok": true, "demo_id": key, "applied": res.get("applied", [])}
 
@@ -671,6 +672,8 @@ func apply_url_params(params: Dictionary) -> Dictionary:
 			apply_url_params(dspec.get("params", {}) as Dictionary)
 			if dspec.has("overlays") and dspec["overlays"] is Dictionary:
 				set_overlay_flags(dspec["overlays"] as Dictionary)
+			if hud != null:
+				hud.set_active_demo_highlight(req_demo)
 			applied.append("demo=%s" % req_demo)
 		else:
 			ignored.append("demo")
