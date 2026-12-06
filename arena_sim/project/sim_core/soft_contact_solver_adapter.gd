@@ -832,6 +832,36 @@ func _check_scalars_finite() -> bool:
 
 func get_state_summary() -> Dictionary:
 	var spec: Dictionary = _benches.get(active_bench_id, {})
+	var vref: Dictionary = spec.get("verified_reference", {}) as Dictionary
+	var nom: Dictionary = vref.get("nominal", {}) as Dictionary
+	var nominal_ref := {}
+	var delta_nom := {"has_delta": false}
+	if not nom.is_empty():
+		var nom_peak := float(nom.get("peak_force_n", 0.0))
+		var nom_comp := float(nom.get("compression_mm", 0.0))
+		var nom_disp := float(nom.get("displacement_mm", 0.0))
+		var nom_yaw := float(nom.get("yaw_kick_deg", 0.0))
+		var nom_slip := float(nom.get("slip_ratio", 0.0))
+		var nom_tip := float(nom.get("tip_deg", 0.0))
+		nominal_ref = {
+			"peak_force_n": snappedf(nom_peak, 0.0001),
+			"compression_mm": snappedf(nom_comp, 0.0001),
+			"displacement_mm": snappedf(nom_disp, 0.0001),
+			"yaw_kick_deg": snappedf(nom_yaw, 0.0001),
+			"slip_ratio": snappedf(nom_slip, 0.0001),
+			"tip_deg": snappedf(nom_tip, 0.0001),
+			"steps_run": int(nom.get("steps_run", 0)),
+		}
+		if step_count > 0:
+			delta_nom = {
+				"has_delta": true,
+				"peak_force_n": snappedf(peak_force_n - nom_peak, 0.01),
+				"compression_mm": snappedf(compression_mm - nom_comp, 0.01),
+				"displacement_mm": snappedf(displacement_mm - nom_disp, 0.01),
+				"yaw_kick_deg": snappedf(yaw_kick_deg - nom_yaw, 0.01),
+				"slip_ratio": snappedf(slip_ratio - nom_slip, 0.001),
+				"tip_deg": snappedf(tip_deg - nom_tip, 0.01),
+			}
 	return {
 		"bench_id": active_bench_id,
 		"bench_title": str(spec.get("title", active_bench_id)),
@@ -857,4 +887,6 @@ func get_state_summary() -> Dictionary:
 		"current_cmd": current_cmd.duplicate(true),
 		"robot_params": robot_params.duplicate(true),
 		"xml_sha256": str(spec.get("xml_sha256", "")),
+		"nominal_reference": nominal_ref,
+		"delta_vs_nominal": delta_nom,
 	}

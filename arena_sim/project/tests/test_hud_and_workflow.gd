@@ -521,6 +521,34 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	var sb_json_str: String = str(main.invoke_bridge_method("exportSoftContactJson", []))
 	t.assert_contains(sb_json_str, "arena-sim/soft-contact-snapshot/1", "Wave 34: exportSoftContactJson returns schema v1")
 	t.assert_contains(sb_json_str.to_lower(), "not a physically measured", "Wave 34: exportSoftContactJson includes honest provenance notice")
+	t.assert_contains(sb_json_str, "nominal_reference", "Wave 35: exportSoftContactJson includes verified nominal_reference")
+	t.assert_contains(sb_json_str, "delta_vs_nominal", "Wave 35: exportSoftContactJson includes delta_vs_nominal")
+	# Wave 35 UX: StatusToast & LiveModePill center over unobstructed left viewport when SideDrawer is open (zero overlap)
+	hud.apply_responsive_mobile_layout(Vector2(1280.0, 720.0))
+	main.set_camera_mode("onboard")
+	hud.set_active_drawer("soft_contact")
+	hud.show_toast("Wave 35 overlap check", false)
+	var toast_box := hud.find_child("StatusToast", true, false) as PanelContainer
+	var drawer_box := hud.find_child("SideDrawer", true, false) as PanelContainer
+	var pill_box := hud.find_child("LiveModePill", true, false) as PanelContainer
+	var sb_readout := hud.find_child("SoftBenchReadoutLabel", true, false) as RichTextLabel
+	t.assert_not_null(toast_box, "Wave 35: StatusToast present")
+	t.assert_not_null(drawer_box, "Wave 35: SideDrawer present")
+	if toast_box != null and drawer_box != null and pill_box != null:
+		var drawer_left_x := 1280.0 + drawer_box.offset_left
+		var toast_right_x := 640.0 + toast_box.offset_right
+		var pill_right_x := 640.0 + pill_box.offset_right
+		t.assert_lt(toast_right_x, drawer_left_x - 4.0, "Wave 35: StatusToast has zero horizontal overlap with open SideDrawer")
+		t.assert_lt(pill_right_x, drawer_left_x - 4.0, "Wave 35: LiveModePill has zero horizontal overlap with open SideDrawer")
+		hud.set_active_drawer("")
+		t.assert_near(toast_box.offset_left + toast_box.offset_right, 0.0, 0.5, "Wave 35: StatusToast re-centers when SideDrawer closes")
+		t.assert_near(pill_box.offset_left + pill_box.offset_right, 0.0, 0.5, "Wave 35: LiveModePill re-centers when SideDrawer closes")
+	if sb_readout != null:
+		main.reset_soft_contact_bench()
+		t.assert_contains(sb_readout.text, "Nominal Ref:", "Wave 35: SoftBenchReadoutLabel displays verified MuJoCo 4.1.0 Nominal Ref at rest")
+		main.step_soft_contact_bench({"lift_force_n": 8.0, "gate_force_n": 28.0}, 100, true)
+		t.assert_contains(sb_readout.text, "Delta vs MuJoCo Nominal:", "Wave 35: SoftBenchReadoutLabel displays live Delta vs MuJoCo Nominal after stepping")
+		main.reset_soft_contact_bench()
 	main.apply_url_params({"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "single_plush", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "1"})
 
 	# Wave 24 UX: LiveModePill cockpit telemetry auto-shows in Manual Drive & Walk Camera, hides in Autonomous Orbit and Mobile Touch

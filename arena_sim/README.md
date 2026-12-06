@@ -68,7 +68,7 @@ Additional live toggles in **World & Run**:
 
 ## MuJoCo 4.1.0 Soft-Contact Focus Benches
 
-Open **Soft Bench** to inspect elastomer and drivetrain contact phenomena in real MuJoCo `4.1.0` WASM (or local sidecar / analytical fallback) with one-tap **Nominal Test** vs **Overload Test** toggles and **Export Bench JSON** snapshot downloads (`arena-sim/soft-contact-snapshot/1`). Operator commands are intentionally unclamped so unsafe inputs trigger honest overload alarms:
+Open **Soft Bench** to inspect elastomer and drivetrain contact phenomena in real MuJoCo `4.1.0` WASM (or local sidecar / analytical fallback) with one-tap **Nominal Test** vs **Overload Test** toggles, live **Delta vs MuJoCo Nominal** readouts against the verified MuJoCo `4.1.0` reference baselines, and **Export Bench JSON** snapshot downloads (`arena-sim/soft-contact-snapshot/1`). Operator commands are intentionally unclamped so unsafe inputs trigger honest overload alarms:
 
 | Bench ID | Focus | Nominal | Overload Alarms |
 | --- | --- | --- | --- |

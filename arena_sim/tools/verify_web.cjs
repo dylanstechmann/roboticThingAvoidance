@@ -1313,8 +1313,12 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       'plush_obstacle_contact_bench mujoco_plush_wedge_stall'
     );
     assert(
-      plushOverload.all_finite === true && Number(plushOverload.peak_force_n) > 18.0,
-      `Pass 3: plush_overload invalid: ${JSON.stringify(plushOverload)}`
+      plushOverload.all_finite === true &&
+        Number(plushOverload.peak_force_n) > 18.0 &&
+        plushOverload.delta_vs_nominal &&
+        plushOverload.delta_vs_nominal.has_delta === true &&
+        Number(plushOverload.delta_vs_nominal.peak_force_n) > 50.0,
+      `Pass 3: plush_overload (or Wave 35 delta_vs_nominal) invalid: ${JSON.stringify(plushOverload)}`
     );
 
     await waitFrames(page, 350);
@@ -1334,8 +1338,12 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       'plush_obstacle_contact_bench nominal recovery after overload'
     );
     assert(
-      plushRecovered.all_finite === true && plushRecovered.active_hazards.length === 0,
-      `Pass 3: plush nominal recovery after overload invalid: ${JSON.stringify(plushRecovered)}`
+      plushRecovered.all_finite === true &&
+        plushRecovered.active_hazards.length === 0 &&
+        plushRecovered.delta_vs_nominal &&
+        plushRecovered.delta_vs_nominal.has_delta === true &&
+        Math.abs(Number(plushRecovered.delta_vs_nominal.peak_force_n)) < 5.0,
+      `Pass 3: plush nominal recovery (or Wave 35 delta_vs_nominal) invalid: ${JSON.stringify(plushRecovered)}`
     );
 
     await page.evaluate(() => window.__ARENA_SIM__.resetSoftContactBench());
@@ -1347,6 +1355,13 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         sc.active_hazards.length === 0 &&
         sc.all_finite === true,
       'plush_obstacle_contact_bench reset'
+    );
+    assert(
+      plushReset.delta_vs_nominal &&
+        plushReset.delta_vs_nominal.has_delta === false &&
+        plushReset.nominal_reference &&
+        Number(plushReset.nominal_reference.peak_force_n) > 1.0,
+      `Pass 3: Wave 35 plush reset nominal_reference/delta_vs_nominal invalid: ${JSON.stringify(plushReset)}`
     );
 
     // Bench 3: drivetrain_traction_curb_bench (nominal -> mujoco_wheel_slip_limit -> reset)

@@ -2058,6 +2058,8 @@ func _soft_contact_state_to_js(st: Dictionary) -> Dictionary:
 		"currentCmd": st.get("current_cmd", {}),
 		"robotParams": _to_json_safe(st.get("robot_params", {})),
 		"xmlSha256": str(st.get("xml_sha256", "")),
+		"nominalReference": _to_json_safe(st.get("nominal_reference", {})),
+		"deltaVsNominal": _to_json_safe(st.get("delta_vs_nominal", {})),
 	}
 
 

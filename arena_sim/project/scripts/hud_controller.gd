@@ -375,6 +375,7 @@ func set_active_drawer(drawer_id: String) -> void:
 	if _btn_top_drawer_toggle != null:
 		_btn_top_drawer_toggle.text = "Close Panel" if not _active_drawer.is_empty() else "Pit-Wall Panel"
 	_sync_touch_visibility()
+	_sync_center_overlay_bounds()
 	if changed:
 		drawer_changed.emit(_active_drawer)
 
@@ -476,6 +477,7 @@ func show_toast(message: String, is_error: bool = false) -> void:
 	var accent := COL_RED if is_error else COL_EMERALD
 	_status_toast.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.14, 0.96), accent, 6, 2, 10, 6))
 	_status_toast_label.add_theme_color_override("font_color", Color(1.0, 0.85, 0.85) if is_error else Color(0.86, 1.0, 0.90))
+	_sync_center_overlay_bounds()
 
 
 static func compute_responsive_content_scale(
@@ -585,11 +587,6 @@ func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bo
 	if _bottom_keys_lbl != null:
 		_bottom_keys_lbl.visible = not (use_compact or touch_enabled)
 
-	if _status_toast != null:
-		var toast_half := minf(260.0, maxf(120.0, (vp.x - 24.0) * 0.5))
-		_status_toast.offset_left = -toast_half
-		_status_toast.offset_right = toast_half
-
 	if _side_drawer != null:
 		var drawer_w := clampf(vp.x - 24.0, 280.0, 420.0)
 		_side_drawer.offset_left = -drawer_w - 12.0
@@ -599,6 +596,7 @@ func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bo
 		else:
 			_side_drawer.offset_bottom = -46.0
 
+	_sync_center_overlay_bounds(vp)
 	_sync_top_bar_layout_bounds()
 
 	var layout_sig := "%s|%d|%d" % ["1" if use_portrait else "0", int(roundf(vp.x)), int(roundf(vp.y))]
@@ -1767,7 +1765,7 @@ func _build_soft_contact_tab(parent: Control) -> void:
 	cmd_card.add_child(_soft_chk_max_torque)
 
 	var out_card := _make_section_card(_soft_contact_slot, "Live Soft-Contact Readouts & RobotConfig Projection")
-	_soft_readout_lbl = _make_rich_label("SoftBenchReadoutLabel", 98.0)
+	_soft_readout_lbl = _make_rich_label("SoftBenchReadoutLabel", 114.0)
 	out_card.add_child(_soft_readout_lbl)
 
 	var sb_exp_btn := _make_chip_button("Export Bench JSON", "SoftBenchExportJsonBtn", COL_CYAN, false)
@@ -1903,6 +1901,8 @@ func _build_live_mode_pill() -> void:
 	_live_mode_pill_label = _make_label("", COL_TEXT, 12)
 	_live_mode_pill_label.name = "LiveModePillLabel"
 	_live_mode_pill_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_live_mode_pill_label.clip_text = true
+	_live_mode_pill_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_live_mode_pill_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_live_mode_pill.add_child(_live_mode_pill_label)
 
@@ -2732,10 +2732,28 @@ func _refresh_soft_contact_slot(diag: Dictionary) -> void:
 			]
 
 	if _soft_readout_lbl != null:
+		var delta_line := ""
+		var delta_nom: Dictionary = sc.get("delta_vs_nominal", {}) as Dictionary
+		var nom_ref: Dictionary = sc.get("nominal_reference", {}) as Dictionary
+		if bool(delta_nom.get("has_delta", false)):
+			delta_line = "\nDelta vs MuJoCo Nominal: Peak %+.2f N | Comp %+.2f mm | Disp %+.2f mm | Slip %+.3f | Tip %+.2f deg" % [
+				float(delta_nom.get("peak_force_n", 0.0)),
+				float(delta_nom.get("compression_mm", 0.0)),
+				float(delta_nom.get("displacement_mm", 0.0)),
+				float(delta_nom.get("slip_ratio", 0.0)),
+				float(delta_nom.get("tip_deg", 0.0)),
+			]
+		elif not nom_ref.is_empty():
+			delta_line = "\nMuJoCo 4.1.0 Nominal Ref: Peak %.2f N | Comp %.2f mm | Disp %.2f mm | Slip %.3f" % [
+				float(nom_ref.get("peak_force_n", 0.0)),
+				float(nom_ref.get("compression_mm", 0.0)),
+				float(nom_ref.get("displacement_mm", 0.0)),
+				float(nom_ref.get("slip_ratio", 0.0)),
+			]
 		_soft_readout_lbl.text = (
 			"Bench: %s | t=%.3fs (steps=%d, contacts=%d, all_finite=%s)\n"
 			+ "Contact Force: %.2f N | Peak Force: %.2f N | Compression: %.2f mm\n"
-			+ "Displacement: %.2f mm | Yaw Kick: %.2f deg | Slip Ratio: %.3f | Tip: %.2f deg\n"
+			+ "Displacement: %.2f mm | Yaw Kick: %.2f deg | Slip Ratio: %.3f | Tip: %.2f deg%s\n"
 			+ "Status: %s"
 		) % [
 			bench_id,
@@ -2750,6 +2768,7 @@ func _refresh_soft_contact_slot(diag: Dictionary) -> void:
 			float(sc.get("yaw_kick_deg", 0.0)),
 			float(sc.get("slip_ratio", 0.0)),
 			float(sc.get("tip_deg", 0.0)),
+			delta_line,
 			str(sc.get("status_message", "Ready")),
 		]
 
@@ -3391,6 +3410,33 @@ func _apply_gate_badge_style(panel: PanelContainer, lbl: Label, pass_flag: bool)
 	panel.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, col, 6, 2, 8, 6))
 	lbl.add_theme_color_override("font_color", col)
 	panel.set_meta("gate_pass_state", pass_flag)
+
+
+func _sync_center_overlay_bounds(viewport_size: Vector2 = Vector2.ZERO) -> void:
+	var vp := viewport_size
+	if vp.x <= 0.0 or vp.y <= 0.0:
+		if _last_layout_vp.x > 0.0 and _last_layout_vp.y > 0.0:
+			vp = _last_layout_vp
+		elif is_inside_tree() and get_viewport() != null:
+			vp = get_viewport().get_visible_rect().size
+		else:
+			vp = Vector2(1280.0, 720.0)
+	var drawer_open_desktop := (_side_drawer != null and _side_drawer.visible and vp.x >= 760.0)
+	var avail_left := 12.0
+	var avail_right := vp.x - 12.0
+	if drawer_open_desktop:
+		var drawer_w := clampf(vp.x - 24.0, 280.0, 420.0)
+		avail_right = maxf(avail_left + 240.0, vp.x - drawer_w - 24.0)
+	var avail_w := maxf(240.0, avail_right - avail_left)
+	var center_shift := ((avail_left + avail_right) * 0.5) - (vp.x * 0.5)
+	if _status_toast != null:
+		var toast_half := minf(260.0, avail_w * 0.5)
+		_status_toast.offset_left = center_shift - toast_half
+		_status_toast.offset_right = center_shift + toast_half
+	if _live_mode_pill != null:
+		var pill_half := minf(370.0, avail_w * 0.5)
+		_live_mode_pill.offset_left = center_shift - pill_half
+		_live_mode_pill.offset_right = center_shift + pill_half
 
 
 func _sync_top_bar_layout_bounds() -> void:

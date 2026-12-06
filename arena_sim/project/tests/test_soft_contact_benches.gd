@@ -416,8 +416,15 @@ func _test_main_and_hud_soft_contact_integration(t: TestHarness) -> void:
 	# Open & step via Main / JS bridge dispatcher
 	var open_r: Variant = main.invoke_bridge_method("openSoftContactBench", ["plush_obstacle_contact_bench"])
 	t.assert_true(bool((open_r as Dictionary).get("ok", false)), "bridge openSoftContactBench succeeds")
+	var open_nom: Dictionary = (open_r as Dictionary).get("nominal_reference", {})
+	var open_delta: Dictionary = (open_r as Dictionary).get("delta_vs_nominal", {})
+	t.assert_gt(float(open_nom.get("peak_force_n", 0.0)), 1.0, "Wave 35: plush bench exposes verified MuJoCo 4.1.0 nominal_reference")
+	t.assert_false(bool(open_delta.get("has_delta", true)), "Wave 35: delta_vs_nominal.has_delta is false before stepping")
 	var step_r: Variant = main.invoke_bridge_method("stepSoftContactBench", [{"approach_speed_m_s": 1.0, "lateral_offset_mm": 45.0}, 350])
 	t.assert_true(bool((step_r as Dictionary).get("ok", false)), "bridge stepSoftContactBench succeeds")
+	var step_delta: Dictionary = (step_r as Dictionary).get("delta_vs_nominal", {})
+	t.assert_true(bool(step_delta.get("has_delta", false)), "Wave 35: delta_vs_nominal.has_delta is true after stepping")
+	t.assert_gt(float(step_delta.get("peak_force_n", 0.0)), 15.0, "Wave 35: overload step shows large positive peak force delta vs nominal")
 	t.assert_contains((step_r as Dictionary).get("active_hazards", []), "mujoco_plush_wedge_stall", "bridge step triggers plush wedge stall")
 
 	var rst_r: Variant = main.invoke_bridge_method("resetSoftContactBench", [])
