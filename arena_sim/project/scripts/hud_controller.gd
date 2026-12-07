@@ -494,6 +494,9 @@ func set_active_drawer(drawer_id: String) -> void:
 		var page := _drawer_pages[did] as Control
 		if page != null:
 			page.visible = (str(did) == _active_drawer)
+	if changed and _drawer_scroll != null:
+		_drawer_scroll.scroll_vertical = 0
+		_drawer_scroll.scroll_horizontal = 0
 	for did in _drawer_tab_buttons.keys():
 		var btn := _drawer_tab_buttons[did] as Button
 		if btn != null:

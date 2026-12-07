@@ -2045,6 +2045,21 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 				max_end_x <= sd_rect.end.x + 1.0,
 				"SideDrawer '%s' contents fit inside drawer width (max_end=%.1f <= drawer_end=%.1f)" % [did, max_end_x, sd_rect.end.x]
 			)
+		# Wave 81: switching drawer tabs resets shared ScrollContainer back to top (scroll_vertical == 0)
+		mob_hud.set_active_drawer("world")
+		await t.tree.process_frame
+		var sd_scroll := side_drawer.find_child("DrawerScroll", true, false) as ScrollContainer
+		if sd_scroll == null:
+			for sc_cand in side_drawer.find_children("*", "ScrollContainer", true, false):
+				if sc_cand is ScrollContainer:
+					sd_scroll = sc_cand as ScrollContainer
+					break
+		t.assert_not_null(sd_scroll, "Wave 81: SideDrawer contains ScrollContainer")
+		if sd_scroll != null:
+			sd_scroll.scroll_vertical = 420
+			mob_hud.set_active_drawer("assembly")
+			await t.tree.process_frame
+			t.assert_eq(sd_scroll.scroll_vertical, 0, "Wave 81: switching SideDrawer tab resets scroll_vertical to 0")
 		mob_hud.set_active_drawer("")
 
 	t.tree.root.remove_child(sv)
