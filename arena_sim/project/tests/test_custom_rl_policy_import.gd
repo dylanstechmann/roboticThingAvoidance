@@ -477,6 +477,43 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 			if duel_lbl_79 != null:
 				t.assert_contains(duel_lbl_79.text, "SnapA", "Wave 79: snapshot duel readout labels SnapA vs SnapB")
 				t.assert_contains(duel_lbl_79.text, "100:", "Wave 79: snapshot duel readout prints per-seed score for seed 100")
+			if snap_opt != null and snap_opt.item_count >= 2:
+				t.assert_contains(snap_opt.get_item_text(snap_opt.selected), "eval", "Wave 81b: BrowserCemSnapshotOption refreshes item text with eval score after duel completes")
+
+		# Wave 81b hardening: 5th-element held-out eval seed guard, non-numeric guard, active-training duel guard, Gen-0 cancel preserving snapshots & chassis mismatch detection
+		var bad_5th_eval: Dictionary = main.start_browser_cem_train(1, 3, [0, 1, 2, 3, 100], 42)
+		t.assert_false(bool(bad_5th_eval.get("ok", true)), "Wave 81b: strictly rejects held-out eval seed 100 even past MAX_TRAIN_SEEDS index 4")
+		var bad_str_seed: Dictionary = main.start_browser_cem_train(1, 3, ["100"], 42)
+		t.assert_false(bool(bad_str_seed.get("ok", true)), "Wave 81b: strictly rejects non-numeric train seed entry")
+		var active_start: Dictionary = main.invoke_bridge_method("startBrowserCemPreset", ["multi_seed_gen", 99]) as Dictionary
+		t.assert_true(bool(active_start.get("ok", false)), "Wave 81b: startBrowserCemPreset('multi_seed_gen') starts cleanly")
+		var duel_while_active: Dictionary = main.invoke_bridge_method("duelBrowserCemSnapshots", [id_a, id_b, [100], "nominal"]) as Dictionary
+		t.assert_false(bool(duel_while_active.get("ok", true)), "Wave 81b: duelBrowserCemSnapshots rejects launching while CEM training is active")
+		if hud_node != null:
+			hud_node.refresh_from_diagnostics(main.get_diagnostics())
+			var preset_opt_act := hud_node.find_child("BrowserCemPresetOption", true, false) as OptionButton
+			if preset_opt_act != null:
+				t.assert_true(preset_opt_act.disabled, "Wave 81b: BrowserCemPresetOption disables while CEM training is active")
+				t.assert_contains(preset_opt_act.get_item_text(preset_opt_act.selected), "Multi-Seed", "Wave 81b: BrowserCemPresetOption syncs to active preset_id='multi_seed_gen'")
+		main.cancel_browser_cem_train()
+		var snaps_after_cancel: Array = main.invoke_bridge_method("listBrowserCemSnapshots", []) as Array
+		t.assert_eq(snaps_after_cancel.size(), snaps_79.size(), "Wave 81b: cancelling during Gen 0 preserves existing snapshots without storing untrained prior")
+		if hud_node != null:
+			hud_node.refresh_from_diagnostics(main.get_diagnostics())
+			var duel_btn_after := hud_node.find_child("BrowserCemDuelBtn", true, false) as Button
+			if duel_btn_after != null:
+				t.assert_false(duel_btn_after.disabled, "Wave 81b: BrowserCemDuelBtn remains enabled for saved snapshot after Gen-0 cancel")
+		# Switching chassis flags chassis_mismatch on snapshots trained on previous chassis
+		main.apply_robot_patch({"chassis_id": "round_8_5in", "track_mm": 202.0})
+		var snaps_mis: Array = main.invoke_bridge_method("listBrowserCemSnapshots", []) as Array
+		t.assert_true(snaps_mis.size() >= 1 and bool((snaps_mis[0] as Dictionary).get("chassis_mismatch", false)), "Wave 81b: listBrowserCemSnapshots flags chassis_mismatch after robot chassis swap")
+		var sel_mis: Dictionary = main.invoke_bridge_method("selectBrowserCemSnapshot", [id_a, false]) as Dictionary
+		t.assert_true(bool(sel_mis.get("ok", false)) and bool(sel_mis.get("chassis_mismatch", false)), "Wave 81b: selectBrowserCemSnapshot reports chassis_mismatch=true")
+		if hud_node != null:
+			hud_node.refresh_from_diagnostics(main.get_diagnostics())
+			var snap_opt_mis := hud_node.find_child("BrowserCemSnapshotOption", true, false) as OptionButton
+			if snap_opt_mis != null and snap_opt_mis.item_count >= 1:
+				t.assert_contains(snap_opt_mis.get_item_text(0), "diff chassis", "Wave 81b: BrowserCemSnapshotOption labels [diff chassis] when chassis changed")
 
 
 func _resolve_uv_command() -> String:

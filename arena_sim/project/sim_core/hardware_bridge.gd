@@ -590,14 +590,18 @@ static func build_deck_geometry(cfg: RobotConfig) -> Dictionary:
 			"l_mm": motor_l,
 		})
 
-	var wheel_slot_radial_clr := maxf(0.0, wheel_slot_half_l - 0.5 * c.wheel_diameter_mm) if has_wheel_slots else maxf(0.0, half_track - 0.5 * c.wheel_width_mm - half_w)
-	var wheel_slot_lat_clr := maxf(0.0, half_track - 0.5 * c.wheel_width_mm - wheel_slot_inner_y) if has_wheel_slots else maxf(0.0, half_track - 0.5 * c.wheel_width_mm - half_w)
-	var wheel_slot_min_clr := minf(wheel_slot_radial_clr, wheel_slot_lat_clr) if has_wheel_slots else wheel_slot_lat_clr
+	var wheel_outside_clr := half_track - 0.5 * c.wheel_width_mm - half_w
+	var wheel_slot_radial_clr := maxf(0.0, wheel_slot_half_l - 0.5 * c.wheel_diameter_mm) if has_wheel_slots else wheel_outside_clr
+	var wheel_slot_lat_clr := maxf(0.0, half_track - 0.5 * c.wheel_width_mm - wheel_slot_inner_y) if has_wheel_slots else wheel_outside_clr
+	var wheel_slot_min_clr := minf(wheel_slot_radial_clr, wheel_slot_lat_clr) if has_wheel_slots else wheel_outside_clr
 	var motor_gap_mm := float(gates.get("motor_gap_mm", c.track_mm - 2.0 * c.hub_offset_mm - 2.0 * motor_l))
-	var sizing_margin_mm := 254.0 - maxf(width_mm, length_mm)
+	var overall_w_mm := float(gates.get("overall_width_in", width_mm / 25.4)) * 25.4
+	var overall_l_mm := float(gates.get("overall_length_in", length_mm / 25.4)) * 25.4
+	var overall_h_mm := float(gates.get("overall_height_in", 0.0)) * 25.4
+	var sizing_margin_mm := 254.0 - maxf(maxf(overall_w_mm, overall_l_mm), overall_h_mm)
 	var edge_ok := (min_edge_lig >= 2.5 - 1e-6) if min_edge_lig < 998.0 else true
 	var hole_ok := (min_hole_lig >= 2.0 - 1e-6) if min_hole_lig < 998.0 else true
-	var slot_ok := (wheel_slot_min_clr >= 2.0 - 1e-6) if has_wheel_slots else true
+	var slot_ok := (wheel_slot_min_clr >= 2.0 - 1e-6) if has_wheel_slots else (wheel_outside_clr >= -1e-6)
 	var gap_ok := bool(gates.get("motor_gap_pass", motor_gap_mm >= 8.0))
 	var box_ok := bool(gates.get("sizing_box_pass", sizing_margin_mm >= -1e-6))
 	var tol_all_pass := edge_ok and hole_ok and slot_ok and gap_ok and box_ok
@@ -608,6 +612,7 @@ static func build_deck_geometry(cfg: RobotConfig) -> Dictionary:
 		"hole_ligament_mm": snappedf(min_hole_lig, 0.01) if min_hole_lig < 998.0 else -1.0,
 		"hole_ligament_min_mm": 2.0,
 		"hole_ligament_pass": hole_ok,
+		"omitted_hole_count": maxi(0, raw_holes.size() - holes.size()),
 		"wheel_slot_clearance_mm": snappedf(wheel_slot_min_clr, 0.01),
 		"wheel_slot_radial_mm": snappedf(wheel_slot_radial_clr, 0.01),
 		"wheel_slot_lateral_mm": snappedf(wheel_slot_lat_clr, 0.01),

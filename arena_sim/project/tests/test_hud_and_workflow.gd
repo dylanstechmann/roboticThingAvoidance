@@ -1247,6 +1247,50 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 			t.assert_contains(tol_lbl_80.text, "synthetic", "Wave 80: tolerance label preserves honest synthetic template disclaimer")
 		var clr_m80: Dictionary = main.invoke_bridge_method("clearDeckBlueprintMeasurement", []) as Dictionary
 		t.assert_true(bool(clr_m80.get("ok", false)) and not bool(((clr_m80.get("summary", {}) as Dictionary).get("measurement", {}) as Dictionary).get("active", true)), "Wave 80: clearDeckBlueprintMeasurement clears active dimension line")
+		# Wave 81b hardening: same-hole double-click ignored, empty-canvas point-to-point does not toggle grid, immediate transform update & wide-track sizing-box margin consistency
+		var pre_sb_pos: Array = bp_panel.get_blueprint_summary().get("sample_hole_global_pos", []) as Array
+		var sb_off_res: Dictionary = main.invoke_bridge_method("setDeckBlueprintOptions", [{"measure_mode": true, "show_sizing_box": false}]) as Dictionary
+		var post_sb_pos: Array = ((sb_off_res.get("summary", {}) as Dictionary).get("sample_hole_global_pos", []) as Array)
+		t.assert_true(pre_sb_pos.size() == 2 and post_sb_pos.size() == 2 and (absf(float(pre_sb_pos[0]) - float(post_sb_pos[0])) > 0.2 or absf(float(pre_sb_pos[1]) - float(post_sb_pos[1])) > 0.2), "Wave 81b: setDeckBlueprintOptions immediately updates hole coordinates without stale frame lag")
+		var ev_dup1 := InputEventMouseButton.new()
+		ev_dup1.button_index = MOUSE_BUTTON_LEFT
+		ev_dup1.pressed = true
+		ev_dup1.position = bp_panel.get_hole_local_position(idx_a80)
+		bp_panel._gui_input(ev_dup1)
+		bp_panel._gui_input(ev_dup1)
+		var meas_dup: Dictionary = bp_panel.get_blueprint_summary().get("measurement", {}) as Dictionary
+		t.assert_false(bool(meas_dup.get("active", true)), "Wave 81b: clicking the same hole twice in measure mode does not create a degenerate 0 mm measurement")
+		t.assert_true(bool(meas_dup.get("has_a", false)) and not bool(meas_dup.get("has_b", true)), "Wave 81b: same-hole click retains anchor A waiting for distinct B")
+		bp_panel.clear_measurement()
+		var grid_before_p2p := bool(bp_panel.get_blueprint_summary().get("show_grid", true))
+		var cv_rect_81b: Array = bp_panel.get_blueprint_summary().get("canvas_global_rect", [0.0, 0.0, 100.0, 100.0]) as Array
+		var g_bp_rect := bp_panel.get_global_rect()
+		var cv_loc_x := float(cv_rect_81b[0]) - g_bp_rect.position.x
+		var cv_loc_y := float(cv_rect_81b[1]) - g_bp_rect.position.y
+		var ev_pt1 := InputEventMouseButton.new()
+		ev_pt1.button_index = MOUSE_BUTTON_LEFT
+		ev_pt1.pressed = true
+		ev_pt1.position = Vector2(cv_loc_x + 14.0, cv_loc_y + 24.0)
+		var ev_pt2 := InputEventMouseButton.new()
+		ev_pt2.button_index = MOUSE_BUTTON_LEFT
+		ev_pt2.pressed = true
+		ev_pt2.position = Vector2(cv_loc_x + float(cv_rect_81b[2]) - 14.0, cv_loc_y + 24.0)
+		bp_panel._gui_input(ev_pt1)
+		bp_panel._gui_input(ev_pt2)
+		var bp_after_p2p := bp_panel.get_blueprint_summary()
+		t.assert_eq(bool(bp_after_p2p.get("show_grid", false)), grid_before_p2p, "Wave 81b: empty-canvas clicks in measure mode do not toggle grid")
+		var m_p2p_gui: Dictionary = bp_after_p2p.get("measurement", {}) as Dictionary
+		t.assert_true(bool(m_p2p_gui.get("active", false)) and str(m_p2p_gui.get("kind", "")) == "point_to_point", "Wave 81b: clicking two empty points in measure mode produces point_to_point distance")
+		t.assert_gt(float(m_p2p_gui.get("center_dist_mm", 0.0)), 20.0, "Wave 81b: GUI point-to-point distance > 20 mm")
+		# Wide track exceeding 254 mm outer wheel span -> sizing_box_pass=false AND sizing_box_margin_mm < 0
+		var cfg_wide := RobotConfig.default_config(null)
+		cfg_wide.apply_patch({"chassis_id": "round_8_5in", "mechanism_id": "none_race_only", "track_mm": 250.0, "wheel_id": "80mm_rubber"})
+		var g_wide := HardwareBridge.build_deck_geometry(cfg_wide)
+		var tol_wide: Dictionary = g_wide.get("tolerance_checks", {}) as Dictionary
+		t.assert_false(bool(tol_wide.get("sizing_box_pass", true)), "Wave 81b: 250mm track + 13.5mm wheel fails 254mm sizing box")
+		t.assert_lt(float(tol_wide.get("sizing_box_margin_mm", 99.0)), 0.0, "Wave 81b: sizing_box_margin_mm is negative when outer wheel span exceeds 254mm")
+		t.assert_false(bool(g_wide.get("has_pickup", true)), "Wave 81b: none_race_only blueprint omits front pickup cutout")
+		main.invoke_bridge_method("clearDeckBlueprintMeasurement", [])
 		main.invoke_bridge_method("setDeckBlueprintOptions", [{"measure_mode": false, "show_motor_bodies": false, "show_sizing_box": false, "show_wheel_sweep": true}])
 
 		# Wave 73 replay EKF consistency: minimap/diagnostics/set_overlay_flags stay synced to active replay frame and restore on exit
@@ -1364,12 +1408,15 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_eq(int(cmp_78_rep.get("ref_total_contacts", 0)), 1, "Wave 78: reference ghost records contact count=1")
 	t.assert_near(float(cmp_78_rep.get("ref_min_wall_in", -1.0)), 0.45, 1e-3, "Wave 78: reference ghost preserves min_wall_clearance_in")
 	t.assert_near(float(cmp_78_rep.get("ref_min_veh_in", -1.0)), 0.30, 1e-3, "Wave 78: reference ghost preserves min_veh_clearance_in")
-	# Exit replay, reset live match & step -> pinned ghost persists across match reset and computes live split deltas
+	# Exit replay without reset -> live replay buffer & contact counts are restored uncontaminated by imported replay
 	main.set_replay_active(false)
+	var live_after_exit: Dictionary = main.invoke_bridge_method("getReferenceGhostComparison", []) as Dictionary
+	t.assert_eq(int(live_after_exit.get("cur_total_contacts", -1)), 0, "Wave 81b: exiting imported replay restores clean live replay buffer without leaking imported contacts")
 	main.reset_match()
 	main.invoke_bridge_method("stepTicks", [60])
 	var cmp_78_live: Dictionary = main.invoke_bridge_method("getReferenceGhostComparison", []) as Dictionary
 	t.assert_true(bool(cmp_78_live.get("pinned", false)), "Wave 78: pinned reference ghost persists across reset_match()")
+	t.assert_false(bool(cmp_78_live.get("scenario_mismatch", true)), "Wave 81b: matching world/seed/obstacles has scenario_mismatch=false")
 	t.assert_true(cmp_78_live.has("score_delta") and cmp_78_live.has("time_delta_s") and cmp_78_live.has("contact_count_delta"), "Wave 78: live split-delta includes score_delta, time_delta_s, and contact_count_delta")
 	t.assert_eq((cmp_78_live.get("ghost_pose_in", []) as Array).size(), 3, "Wave 78: live split-delta exposes interpolated ghost_pose_in")
 	hud.refresh_from_diagnostics(main.get_diagnostics())
@@ -1379,6 +1426,39 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 		t.assert_contains(lbl_rg_delta.text, "Time Δ:", "Wave 78: Pit-Wall split-delta readout displays Time Δ")
 		t.assert_contains(lbl_rg_delta.text, "Min Clear Δ:", "Wave 78: Pit-Wall split-delta readout displays Min Clear Δ")
 		t.assert_contains(lbl_rg_delta.text, "Contacts Δ:", "Wave 78: Pit-Wall split-delta readout displays Contacts Δ")
+	# Wave 81b: cross-world/cross-seed/cross-chassis mismatch warning & preserved ghost chassis radius
+	main.set_world("world-cw-line-sq-adv-align", 102)
+	main.apply_robot_patch({"chassis_id": "round_8_5in", "track_mm": 202.0})
+	var cmp_mis: Dictionary = main.invoke_bridge_method("getReferenceGhostComparison", []) as Dictionary
+	t.assert_true(bool(cmp_mis.get("world_mismatch", false)), "Wave 81b: cross-world reference ghost sets world_mismatch=true")
+	t.assert_true(bool(cmp_mis.get("seed_mismatch", false)), "Wave 81b: cross-seed reference ghost sets seed_mismatch=true")
+	t.assert_true(bool(cmp_mis.get("chassis_mismatch", false)), "Wave 81b: cross-chassis reference ghost sets chassis_mismatch=true")
+	t.assert_true(bool(cmp_mis.get("scenario_mismatch", false)), "Wave 81b: cross-world/seed sets scenario_mismatch=true")
+	t.assert_near(float(cmp_mis.get("ref_chassis_width_in", 0.0)), 10.0, 0.05, "Wave 81b: reference ghost preserves original 10.0 in chassis width after live swap to 8.5 in")
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	if lbl_rg_delta != null:
+		t.assert_contains(lbl_rg_delta.text, "Mismatch", "Wave 81b: Pit-Wall RefGhostDeltaLabel warns on scenario mismatch")
+	# Legacy replay without clearance metadata + timestamp exceeding ref duration -> no NaN, clean n/a
+	var legacy_ref_78 := {
+		"schema": "arena-sim/replay/1",
+		"meta": {"world_id": "world-cw-line-sq-adv-align", "seed": 102, "controller_mode": "classical", "chassis_id": "round_8_5in"},
+		"frames": [
+			{"time_s": 0.0, "pose_in": [19.5, 39.0, 0.0], "phase": "WAIT_START", "laps": 0, "score_total": 0},
+			{"time_s": 0.4, "pose_in": [28.0, 34.0, -0.2], "phase": "ENTER", "laps": 0, "score_total": 10, "wall_contact": true},
+		],
+	}
+	main.invoke_bridge_method("importReplayJson", [JSON.stringify(legacy_ref_78)])
+	main.invoke_bridge_method("pinReferenceGhost", ["Legacy NoClear"])
+	main.set_replay_active(false)
+	main.reset_match()
+	main.invoke_bridge_method("stepTicks", [120])
+	var cmp_leg_78: Dictionary = main.invoke_bridge_method("getReferenceGhostComparison", []) as Dictionary
+	t.assert_false(bool(cmp_leg_78.get("has_wall_clearance_delta", true)), "Wave 81b: legacy replay without clearances reports has_wall_clearance_delta=false")
+	t.assert_gt(float(cmp_leg_78.get("time_delta_s", -99.0)), 0.0, "Wave 81b: live time exceeding reference duration produces positive time_delta_s")
+	t.assert_true(is_finite(float(cmp_leg_78.get("spatial_gap_in", NAN))), "Wave 81b: post-duration spatial_gap_in remains finite")
+	# Restore baseline world/seed/chassis
+	main.set_world("world-ccw-line-sq-adv-align", 100)
+	main.apply_robot_patch({"chassis_id": "square_10in", "track_mm": 190.0})
 	# Hide & clear reference ghost cleanly
 	var hide_78: Dictionary = main.invoke_bridge_method("setReferenceGhostVisible", [false]) as Dictionary
 	t.assert_true(bool(hide_78.get("ok", false)) and not bool(hide_78.get("reference_ghost_visible", true)), "Wave 78: setReferenceGhostVisible(false) hides 3D ghost while keeping pin")

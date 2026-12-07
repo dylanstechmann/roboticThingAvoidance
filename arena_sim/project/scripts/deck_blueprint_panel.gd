@@ -113,7 +113,11 @@ func _gui_input(event: InputEvent) -> void:
 					_meas_a = anchor
 					_meas_b = {}
 				else:
-					_meas_b = anchor
+					var same_hole := (hit >= 0 and int(_meas_a.get("hole_idx", -1)) == hit)
+					var a_v := Vector2(float(_meas_a.get("x_mm", 0.0)), float(_meas_a.get("y_mm", 0.0)))
+					var b_v := Vector2(float(anchor.get("x_mm", 0.0)), float(anchor.get("y_mm", 0.0)))
+					if not same_hole and a_v.distance_to(b_v) >= 0.2:
+						_meas_b = anchor
 				queue_redraw()
 				blueprint_state_changed.emit()
 				accept_event()
@@ -163,6 +167,7 @@ func update_from_config(cfg: RobotConfig) -> void:
 	_selected_hole_idx = -1
 	_meas_a.clear()
 	_meas_b.clear()
+	_recompute_canvas_transform()
 	queue_redraw()
 
 
@@ -191,6 +196,7 @@ func set_blueprint_options(opts: Dictionary) -> Dictionary:
 		_show_motor_bodies = bool(opts["show_motor_bodies"])
 	if opts.has("show_sizing_box"):
 		_show_sizing_box = bool(opts["show_sizing_box"])
+	_recompute_canvas_transform()
 	queue_redraw()
 	blueprint_state_changed.emit()
 	return get_blueprint_summary()
@@ -199,6 +205,7 @@ func set_blueprint_options(opts: Dictionary) -> Dictionary:
 func clear_measurement() -> void:
 	_meas_a.clear()
 	_meas_b.clear()
+	_recompute_canvas_transform()
 	queue_redraw()
 	blueprint_state_changed.emit()
 
@@ -321,6 +328,7 @@ func _px_to_mm(pos_px: Vector2) -> Vector2:
 func get_blueprint_summary() -> Dictionary:
 	if _geom.is_empty() or _fit.is_empty():
 		update_from_config(RobotConfig.default_config(null))
+	_recompute_canvas_transform()
 	var c := _geom.get("config", null) as RobotConfig
 	var gates: Dictionary = _geom.get("gates", {}) as Dictionary
 	var deck_d: Dictionary = _fit.get("deck", {}) as Dictionary
@@ -439,6 +447,40 @@ func _hit_test_hole(pos_px: Vector2) -> int:
 	return best_idx
 
 
+func _recompute_canvas_transform() -> void:
+	var w := size.x
+	var h := size.y
+	if w < 140.0 or h < 140.0 or _geom.is_empty() or _fit.is_empty():
+		return
+	var c := _geom.get("config", null) as RobotConfig
+	var stack_d: Dictionary = _fit.get("stack", {}) as Dictionary
+	var lat_d: Dictionary = _fit.get("lateral", {}) as Dictionary
+	var hdr_h := 19.0
+	var footer_h := 56.0
+	var legend_h := 14.0
+	var canvas_rect := Rect2(
+		Vector2(5.0, hdr_h + 4.0),
+		Vector2(maxf(80.0, w - 10.0), maxf(80.0, h - hdr_h - footer_h - legend_h - 10.0))
+	)
+	_last_canvas_rect = canvas_rect
+	var length_mm := maxf(40.0, float(_geom.get("length_mm", 254.0)))
+	var width_mm := maxf(40.0, float(_geom.get("width_mm", 254.0)))
+	var track_mm := float(lat_d.get("track_mm", 190.0))
+	var wheel_w_mm := c.wheel_width_mm if c != null else 13.5
+	var wheel_d_mm := float(stack_d.get("wheel_diameter_mm", 80.0))
+	var ref_x_mm := maxf(length_mm, SIZING_BOX_MM) if _show_sizing_box else length_mm
+	var ref_y_mm := maxf(width_mm, SIZING_BOX_MM) if _show_sizing_box else width_mm
+	var span_x_mm := maxf(ref_x_mm, wheel_d_mm + 10.0) + 34.0
+	var span_y_mm := maxf(ref_y_mm, track_mm + wheel_w_mm + 6.0) + 46.0
+	var avail_w := maxf(40.0, canvas_rect.size.x - 16.0)
+	var avail_h := maxf(40.0, canvas_rect.size.y - 26.0)
+	_last_scale_px_per_mm = minf(avail_w / span_x_mm, avail_h / span_y_mm)
+	_last_center_px = Vector2(
+		canvas_rect.position.x + canvas_rect.size.x * 0.5,
+		canvas_rect.position.y + (canvas_rect.size.y - 16.0) * 0.5 + 3.0
+	)
+
+
 func _draw() -> void:
 	var w := size.x
 	var h := size.y
@@ -473,13 +515,10 @@ func _draw() -> void:
 		draw_rect(brect, bcol, false, 1.0)
 		draw_string(font, Vector2(brect.position.x + 2.0, 13.0), "FIT PASS" if all_pass else "FIT WARN", HORIZONTAL_ALIGNMENT_CENTER, badge_w - 4.0, 8, bcol)
 
+	_recompute_canvas_transform()
 	var footer_h := 56.0
 	var legend_h := 14.0
-	var canvas_rect := Rect2(
-		Vector2(5.0, hdr_h + 4.0),
-		Vector2(maxf(80.0, w - 10.0), maxf(80.0, h - hdr_h - footer_h - legend_h - 10.0))
-	)
-	_last_canvas_rect = canvas_rect
+	var canvas_rect := _last_canvas_rect
 	draw_rect(canvas_rect, Color(0.025, 0.045, 0.078, 0.98), true)
 	draw_rect(canvas_rect, COL_BORDER, false, 1.0)
 
@@ -488,18 +527,6 @@ func _draw() -> void:
 	var track_mm := float(lat_d.get("track_mm", 190.0))
 	var wheel_w_mm := c.wheel_width_mm if c != null else 13.5
 	var wheel_d_mm := float(stack_d.get("wheel_diameter_mm", 80.0))
-	var ref_x_mm := maxf(length_mm, SIZING_BOX_MM) if _show_sizing_box else length_mm
-	var ref_y_mm := maxf(width_mm, SIZING_BOX_MM) if _show_sizing_box else width_mm
-	var span_x_mm := maxf(ref_x_mm, wheel_d_mm + 10.0) + 34.0
-	var span_y_mm := maxf(ref_y_mm, track_mm + wheel_w_mm + 6.0) + 46.0
-
-	var avail_w := maxf(40.0, canvas_rect.size.x - 16.0)
-	var avail_h := maxf(40.0, canvas_rect.size.y - 26.0)
-	_last_scale_px_per_mm = minf(avail_w / span_x_mm, avail_h / span_y_mm)
-	_last_center_px = Vector2(
-		canvas_rect.position.x + canvas_rect.size.x * 0.5,
-		canvas_rect.position.y + (canvas_rect.size.y - 16.0) * 0.5 + 3.0
-	)
 
 	# 20 mm engineering blueprint grid
 	if _show_grid and _last_scale_px_per_mm > 0.12:
@@ -537,7 +564,7 @@ func _draw() -> void:
 		draw_dashed_line(s_br, s_bl, sb_col, 1.3, 5.0)
 		draw_dashed_line(s_bl, s_tl, sb_col, 1.3, 5.0)
 		if font != null:
-			draw_string(font, Vector2(s_tl.x + 3.0, maxf(canvas_rect.position.y + 20.0, s_tl.y + 9.0)), "254mm BOX", HORIZONTAL_ALIGNMENT_LEFT, 70.0, 8, sb_col)
+			draw_string(font, Vector2(minf(canvas_rect.end.x - 62.0, s_br.x - 56.0), minf(canvas_rect.end.y - 4.0, s_br.y - 3.0)), "254mm BOX", HORIZONTAL_ALIGNMENT_RIGHT, 58.0, 8, sb_col)
 
 	# Live drive wheel footprints & sweep clearance envelopes at ±track/2
 	if _show_wheel_sweep:
@@ -625,7 +652,9 @@ func _draw() -> void:
 		draw_line(gp0 - Vector2(4.0, 0.0), gp0 + Vector2(4.0, 0.0), g_col, 1.2)
 		draw_line(gp1 - Vector2(4.0, 0.0), gp1 + Vector2(4.0, 0.0), g_col, 1.2)
 		if font != null:
-			draw_string(font, Vector2(_last_center_px.x + 6.0, _last_center_px.y + 3.0), "Gap %.1fmm" % gap_v, HORIZONTAL_ALIGNMENT_LEFT, 68.0, 8, g_col)
+			var motor_half_d_mm := 0.5 * (c.motor_d_mm if c != null else 37.0)
+			var gap_lbl_x := minf(canvas_rect.end.x - 60.0, _mm_to_px(Vector2(motor_half_d_mm + 4.0, 0.0)).x)
+			draw_string(font, Vector2(gap_lbl_x, _last_center_px.y + 3.0), "Gap %.1fmm" % gap_v, HORIZONTAL_ALIGNMENT_LEFT, 58.0, 8, g_col)
 
 	# Color-coded mounting & E-stop holes
 	var holes_arr: Array = _geom.get("holes", []) as Array

@@ -172,7 +172,8 @@ func _draw() -> void:
 	var ref_pose_raw: Variant = _state.get("reference_ghost_pose", [])
 	if ref_pose_raw is Array and (ref_pose_raw as Array).size() >= 2:
 		var rgc := _arena_to_px(float((ref_pose_raw as Array)[0]), float((ref_pose_raw as Array)[1]), map_rect)
-		draw_arc(rgc, maxf(3.5, 4.25 * scale), 0.0, TAU, 16, COL_REF_GHOST, 1.4, true)
+		var rg_rad_in := clampf(float(_state.get("reference_ghost_radius_in", 4.25)), 2.0, 8.0)
+		draw_arc(rgc, maxf(3.5, rg_rad_in * scale), 0.0, TAU, 16, COL_REF_GHOST, 1.4, true)
 
 	# Live plush obstacles
 	var obs_raw: Variant = _state.get("obstacles", [])

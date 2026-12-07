@@ -143,17 +143,20 @@ func start(
 	var parsed_seeds: Array[int] = []
 	var raw_seeds: Variant = options.get("train_seeds", def_seeds)
 	if raw_seeds is Array:
-		for sv in (raw_seeds as Array):
-			if (typeof(sv) == TYPE_INT or typeof(sv) == TYPE_FLOAT) and is_finite(float(sv)):
-				var si := int(roundf(float(sv)))
-				if si >= 100 and si <= 119:
-					return {"ok": false, "error": "Train seed %d overlaps held-out eval split (100-119); use disjoint train seeds 0-99" % si}
-				if si < 0 or si >= 100:
-					return {"ok": false, "error": "Train seed %d out of disjoint training range (0-99)" % si}
-				if not (si in parsed_seeds):
-					parsed_seeds.append(si)
-					if parsed_seeds.size() >= MAX_TRAIN_SEEDS:
-						break
+		var seed_arr: Array = raw_seeds as Array
+		# Validate EVERY supplied seed before deduplicating/capping so a held-out eval
+		# seed (100-119) or invalid entry past index MAX_TRAIN_SEEDS cannot silently slip by.
+		for idx in range(seed_arr.size()):
+			var sv: Variant = seed_arr[idx]
+			if not ((typeof(sv) == TYPE_INT or typeof(sv) == TYPE_FLOAT) and is_finite(float(sv))):
+				return {"ok": false, "error": "Train seed at index %d must be a finite integer in disjoint range 0-99" % idx}
+			var si := int(roundf(float(sv)))
+			if si >= 100 and si <= 119:
+				return {"ok": false, "error": "Train seed %d overlaps held-out eval split (100-119); use disjoint train seeds 0-99" % si}
+			if si < 0 or si >= 100:
+				return {"ok": false, "error": "Train seed %d out of disjoint training range (0-99)" % si}
+			if not (si in parsed_seeds) and parsed_seeds.size() < MAX_TRAIN_SEEDS:
+				parsed_seeds.append(si)
 	if parsed_seeds.is_empty():
 		parsed_seeds = [0, 1]
 

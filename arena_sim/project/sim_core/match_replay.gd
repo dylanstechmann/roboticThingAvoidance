@@ -675,6 +675,9 @@ func build_reference_ghost_snapshot(meta: Dictionary = {}, min_spacing_in: float
 	var custom_lbl := str(meta.get("label", "")).strip_edges()
 	var ctrl_s := str(meta.get("controller_mode", "run"))
 	var chassis_s := str(meta.get("chassis_id", ""))
+	var default_w_in := 8.5 if chassis_s.contains("8_5") else 10.0
+	var raw_w_in := float(meta.get("chassis_width_in", default_w_in))
+	var chassis_w_in := clampf(raw_w_in, 4.0, 14.0) if (is_finite(raw_w_in) and raw_w_in > 0.0) else default_w_in
 	var seed_v := int(meta.get("seed", 100))
 	if custom_lbl.is_empty():
 		var short_c := ctrl_s.replace("_policy", "").replace("rl_compact_8_5", "rl_8.5").replace("rl_single_plush", "rl_cem")
@@ -688,6 +691,7 @@ func build_reference_ghost_snapshot(meta: Dictionary = {}, min_spacing_in: float
 		"obstacle_preset": str(meta.get("obstacle_preset", "")),
 		"controller_mode": ctrl_s,
 		"chassis_id": chassis_s,
+		"chassis_width_in": snappedf(chassis_w_in, 0.01),
 		"hardware_noise_profile": str(meta.get("hardware_noise_profile", "nominal")),
 		"frame_count": _frames.size(),
 		"duration_s": dur_s,
@@ -800,6 +804,35 @@ static func compute_split_delta(ghost: Dictionary, current: Dictionary, visible_
 	var veh_delta := snappedf(cur_min_veh - ref_min_veh, 0.001) if has_veh_delta else 0.0
 	var trail_pts: PackedVector2Array = ghost.get("trail_points", PackedVector2Array()) as PackedVector2Array if (ghost.get("trail_points", null) is PackedVector2Array) else PackedVector2Array()
 
+	var ref_world := str(ghost.get("world_id", ""))
+	var ref_seed := int(ghost.get("seed", 100))
+	var ref_obs := str(ghost.get("obstacle_preset", ""))
+	var ref_chassis := str(ghost.get("chassis_id", ""))
+	var ref_w_default := 8.5 if ref_chassis.contains("8_5") else 10.0
+	var ref_chassis_w := float(ghost.get("chassis_width_in", ref_w_default))
+	if not is_finite(ref_chassis_w) or ref_chassis_w <= 0.0:
+		ref_chassis_w = ref_w_default
+
+	var cur_world := str(current.get("world_id", ""))
+	var cur_seed_present := current.has("seed")
+	var cur_seed := int(current.get("seed", ref_seed))
+	var cur_obs := str(current.get("obstacle_preset", ""))
+	var cur_chassis := str(current.get("chassis_id", ""))
+	var cur_ctrl := str(current.get("controller_mode", ""))
+
+	var world_mismatch := (not ref_world.is_empty()) and (not cur_world.is_empty()) and (ref_world != cur_world)
+	var seed_mismatch := cur_seed_present and ghost.has("seed") and (cur_seed != ref_seed)
+	var obstacle_mismatch := (not ref_obs.is_empty()) and (not cur_obs.is_empty()) and (ref_obs != cur_obs)
+	var chassis_mismatch := (not ref_chassis.is_empty()) and (not cur_chassis.is_empty()) and (ref_chassis != cur_chassis)
+	var mismatch_reasons: Array[String] = []
+	if world_mismatch:
+		mismatch_reasons.append("world")
+	if seed_mismatch:
+		mismatch_reasons.append("seed")
+	if obstacle_mismatch:
+		mismatch_reasons.append("obstacles")
+	var scenario_mismatch := not mismatch_reasons.is_empty()
+
 	return {
 		"pinned": true,
 		"visible": visible_flag,
@@ -835,12 +868,27 @@ static func compute_split_delta(ghost: Dictionary, current: Dictionary, visible_
 		"ghost_pose_in": [snappedf(ghost_pose.x, 0.01), snappedf(ghost_pose.y, 0.01), snappedf(ghost_pose.z, 0.001)],
 		"spatial_gap_in": snappedf(spatial_gap, 0.02),
 		"trail_point_count": trail_pts.size(),
+		"ref_chassis_width_in": snappedf(ref_chassis_w, 0.01),
+		"world_mismatch": world_mismatch,
+		"seed_mismatch": seed_mismatch,
+		"obstacle_mismatch": obstacle_mismatch,
+		"chassis_mismatch": chassis_mismatch,
+		"scenario_mismatch": scenario_mismatch,
+		"mismatch_reasons": mismatch_reasons,
+		"cur_meta": {
+			"world_id": cur_world,
+			"seed": cur_seed,
+			"controller_mode": cur_ctrl,
+			"chassis_id": cur_chassis,
+			"obstacle_preset": cur_obs,
+		},
 		"ref_meta": {
-			"world_id": str(ghost.get("world_id", "")),
-			"seed": int(ghost.get("seed", 100)),
+			"world_id": ref_world,
+			"seed": ref_seed,
 			"controller_mode": str(ghost.get("controller_mode", "")),
-			"chassis_id": str(ghost.get("chassis_id", "")),
-			"obstacle_preset": str(ghost.get("obstacle_preset", "")),
+			"chassis_id": ref_chassis,
+			"chassis_width_in": snappedf(ref_chassis_w, 0.01),
+			"obstacle_preset": ref_obs,
 			"hardware_noise_profile": str(ghost.get("hardware_noise_profile", "nominal")),
 			"frame_count": int(ghost.get("frame_count", 0)),
 		},

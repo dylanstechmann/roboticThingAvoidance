@@ -366,6 +366,8 @@ var _cem_preset_opt: OptionButton = null
 var _cem_preset_ids: Array[String] = []
 var _cem_snapshot_opt: OptionButton = null
 var _cem_snapshot_ids: Array[String] = []
+var _cem_snapshot_sig: String = ""
+var _cem_ui_run_counter: int = 0
 var _cem_snap_load_btn: Button = null
 var _cem_snap_duel_btn: Button = null
 var _cem_snapshots_lbl: Label = null
@@ -2454,8 +2456,8 @@ func _build_save_rl_tab(parent: Control) -> void:
 	_cem_train_btn.pressed.connect(func() -> void:
 		var p_idx := _cem_preset_opt.selected if _cem_preset_opt != null else 0
 		var sel_pid := _cem_preset_ids[clampi(p_idx, 0, maxi(0, _cem_preset_ids.size() - 1))] if not _cem_preset_ids.is_empty() else "quick_demo"
-		var snaps_arr: Variant = _last_diag.get("browser_cem_snapshots", [])
-		var m_seed := 42 + ((snaps_arr as Array).size() if (snaps_arr is Array) else 0)
+		var m_seed := 42 + _cem_ui_run_counter
+		_cem_ui_run_counter += 1
 		_call_main("start_browser_cem_preset", [sel_pid, m_seed])
 		show_toast("Started synthetic 20 Hz CEM preset '%s' (master seed %d)." % [sel_pid, m_seed], false)
 	)
@@ -3747,20 +3749,32 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 				int(rg_cmp.get("cur_veh_contacts", 0)),
 				int(rg_cmp.get("ref_veh_contacts", 0)),
 			]
+			var ch_note := " [diff chassis]" if bool(rg_cmp.get("chassis_mismatch", false)) else ""
+			var mis_line := ""
+			if bool(rg_cmp.get("scenario_mismatch", false)):
+				var raw_mr: Variant = rg_cmp.get("mismatch_reasons", [])
+				var mr_parts: PackedStringArray = PackedStringArray()
+				if raw_mr is Array:
+					for r_v in (raw_mr as Array):
+						mr_parts.append(str(r_v))
+				var mr_txt := ", ".join(mr_parts) if not mr_parts.is_empty() else "scenario"
+				mis_line = "\n⚠ Mismatch (%s): reference pinned from a different scenario!" % mr_txt
 			_lbl_ref_ghost_delta.text = (
-				"Ref: %s (%s)\n"
+				"Ref: %s (%s)%s\n"
 				+ "Score Δ: %s | Time Δ: %s\n"
 				+ "Min Clear Δ: Wall %s | Plush %s\n"
-				+ "Contacts Δ: %s | Ghost Sep: %.1f\""
+				+ "Contacts Δ: %s | Ghost Sep: %.1f\"%s"
 			) % [
 				str(rg_cmp.get("label", "Reference")),
 				"3D ON" if rg_vis else "3D OFF",
+				ch_note,
 				sc_tag,
 				t_tag,
 				w_clr_str,
 				v_clr_str,
 				c_tag,
 				float(rg_cmp.get("spatial_gap_in", 0.0)),
+				mis_line,
 			]
 
 	if _lbl_run_history != null:
@@ -4465,17 +4479,27 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 		var bc_hist_raw: Variant = bc.get("history", [])
 		var bc_has_gen := (bc_hist_raw is Array) and not (bc_hist_raw as Array).is_empty()
 		var bd_act := bool(bd.get("active", false))
+		var raw_snaps: Variant = diag.get("browser_cem_snapshots", [])
+		var snaps: Array = (raw_snaps as Array) if (raw_snaps is Array) else []
+		var sel_id := str(diag.get("selected_cem_snapshot_id", ""))
+		var has_selected_snap := (not snaps.is_empty()) and (not sel_id.is_empty())
 		_cem_progress.value = float(bc.get("progress_frac", 0.0)) * 100.0
+		if _cem_preset_opt != null:
+			_cem_preset_opt.disabled = bc_act
+			var active_preset := str(bc.get("preset_id", ""))
+			var p_match := _cem_preset_ids.find(active_preset)
+			if p_match >= 0 and p_match < _cem_preset_opt.item_count and _cem_preset_opt.selected != p_match and bc_act:
+				_cem_preset_opt.select(p_match)
 		if _cem_cancel_btn != null:
 			_cem_cancel_btn.visible = bc_act
 		if _cem_train_btn != null:
 			_cem_train_btn.disabled = bc_act
 		if _cem_load_btn != null:
-			_cem_load_btn.disabled = not bc_has or bc_act
+			_cem_load_btn.disabled = (not bc_has and not has_selected_snap) or bc_act
 		if _cem_duel_btn != null:
-			_cem_duel_btn.disabled = not bc_has or not bc_has_gen or bc_act or bd_act or bs_active
+			_cem_duel_btn.disabled = (not (bc_has and bc_has_gen) and not has_selected_snap) or bc_act or bd_act or bs_active
 		if _cem_export_btn != null:
-			_cem_export_btn.disabled = not bc_has or bc_act
+			_cem_export_btn.disabled = (not bc_has and not has_selected_snap) or bc_act
 		if bc_act:
 			_cem_status_lbl.text = "Training Gen %d/%d · Cand %d/%d (%d/%d evals) · Best %.1f/390..." % [
 				int(bc.get("current_generation", 0)) + 1,
@@ -4549,22 +4573,33 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 					per_seed_str,
 				]
 				_cem_duel_lbl.add_theme_color_override("font_color", COL_EMERALD if d_mean >= 0.0 else COL_AMBER)
-			elif bc_has and bc_has_gen:
+			elif (bc_has and bc_has_gen) or has_selected_snap:
 				_cem_duel_lbl.text = "Held-out eval seeds 100-104 ready — click Duel vs Classical (100-104)."
 				_cem_duel_lbl.add_theme_color_override("font_color", COL_MUTED)
 			else:
 				_cem_duel_lbl.text = "Held-out A/B eval (100-104): train first to duel vs Classical."
 				_cem_duel_lbl.add_theme_color_override("font_color", COL_MUTED)
 		if _cem_snapshot_opt != null:
-			var raw_snaps: Variant = diag.get("browser_cem_snapshots", [])
-			var snaps: Array = (raw_snaps as Array) if (raw_snaps is Array) else []
-			var sel_id := str(diag.get("selected_cem_snapshot_id", ""))
 			var new_ids: Array[String] = []
+			var sig_parts: PackedStringArray = PackedStringArray()
 			for sn_v in snaps:
 				if sn_v is Dictionary:
-					new_ids.append(str((sn_v as Dictionary).get("policy_id", "")))
-			if new_ids != _cem_snapshot_ids or (_cem_snapshot_opt.item_count == 0):
+					var sn_d: Dictionary = sn_v as Dictionary
+					var pid_s := str(sn_d.get("policy_id", ""))
+					var ev_s0: Dictionary = sn_d.get("eval_summary", {}) as Dictionary
+					new_ids.append(pid_s)
+					sig_parts.append("%s|%.1f|%d|%.1f|%s|%s" % [
+						pid_s,
+						float(sn_d.get("best_score", 0.0)),
+						int(ev_s0.get("completed_pairs", 0)),
+						float(ev_s0.get("mean_b", 0.0)),
+						"1" if bool(sn_d.get("world_mismatch", false)) else "0",
+						"1" if bool(sn_d.get("chassis_mismatch", false)) else "0",
+					])
+			var snap_sig := ";".join(sig_parts)
+			if new_ids != _cem_snapshot_ids or snap_sig != _cem_snapshot_sig or (_cem_snapshot_opt.item_count == 0):
 				_cem_snapshot_ids = new_ids
+				_cem_snapshot_sig = snap_sig
 				_cem_snapshot_opt.clear()
 				if snaps.is_empty():
 					_cem_snapshot_opt.add_item("(no snapshots yet)")
@@ -4574,7 +4609,20 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 							var sn: Dictionary = sn_v as Dictionary
 							var ev_s: Dictionary = sn.get("eval_summary", {}) as Dictionary
 							var ev_tag := (" · eval %.0f" % float(ev_s.get("mean_b", 0.0))) if int(ev_s.get("completed_pairs", 0)) > 0 else ""
-							_cem_snapshot_opt.add_item("%s (%.0f%s)" % [str(sn.get("preset_id", "cem")), float(sn.get("best_score", 0.0)), ev_tag])
+							var mis_tag := ""
+							if bool(sn.get("chassis_mismatch", false)) and bool(sn.get("world_mismatch", false)):
+								mis_tag = " [diff chassis+world]"
+							elif bool(sn.get("chassis_mismatch", false)):
+								mis_tag = " [diff chassis]"
+							elif bool(sn.get("world_mismatch", false)):
+								mis_tag = " [diff world]"
+							_cem_snapshot_opt.add_item("%s s%d (%.0f%s)%s" % [
+								str(sn.get("preset_id", "cem")),
+								int(sn.get("master_seed", 42)),
+								float(sn.get("best_score", 0.0)),
+								ev_tag,
+								mis_tag,
+							])
 			_cem_snapshot_opt.disabled = snaps.is_empty() or bc_act
 			var sel_idx := _cem_snapshot_ids.find(sel_id)
 			if sel_idx >= 0 and sel_idx < _cem_snapshot_opt.item_count:
@@ -4594,12 +4642,17 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 							var mark := "*" if str(sn.get("policy_id", "")) == sel_id else " "
 							var ev_d: Dictionary = sn.get("eval_summary", {}) as Dictionary
 							var ev_txt := (" | eval %.1f (Δ%+.1f)" % [float(ev_d.get("mean_b", 0.0)), float(ev_d.get("delta_mean", 0.0))]) if int(ev_d.get("completed_pairs", 0)) > 0 else ""
-							lines_sn.append("%s%s [%s] train=%.0f%s" % [
+							var mis_s := ""
+							if bool(sn.get("chassis_mismatch", false)) or bool(sn.get("world_mismatch", false)):
+								mis_s = " [diff]"
+							lines_sn.append("%s%s s%d %s train=%.0f%s%s" % [
 								mark,
 								str(sn.get("preset_id", "cem")),
+								int(sn.get("master_seed", 42)),
 								str(sn.get("train_seeds", [])),
 								float(sn.get("best_score", 0.0)),
 								ev_txt,
+								mis_s,
 							])
 					_cem_snapshots_lbl.text = "Snapshots (%d, 20 Hz synthetic): %s" % [snaps.size(), " ; ".join(lines_sn)]
 	if _lbl_custom_policy_meta == null:
