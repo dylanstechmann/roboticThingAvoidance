@@ -2181,3 +2181,67 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 					min_sym_old = minf(min_sym_old, SensorSuite.circle_polygon_distance(p.x, p.y, 4.25, SensorSuite.obstacle_to_polygon(o)))
 		t.assert_true(min_sym_new >= min_sym_old - 1e-4, "Wave 72: polygon S-curve never degrades clearance on zero-yaw pairs (new=%.3f >= old=%.3f)" % [min_sym_new, min_sym_old])
 		t.assert_near(y_at_mid, 12.25, 0.35, "Wave 72: symmetric zero-yaw S-curve passes cleanly through symmetry midpoint (y=%.2f)" % y_at_mid)
+
+	# 21. Wave 77: Noisy front-face VehicleMap quantile debiasing, overlap fragment merge & compact-round post-nudge gap recovery
+	# 21a. Noisy Gaussian front-face ToF cloud around x_front=64.41 (true cx=66.91, L=5.0, W=4.2)
+	var vm_w77_noisy := SensorSuite.VehicleMap.new(2, 4.25, 5.0, 4.2, SensorSuite.CENTRE_Y_IN, true)
+	var front_noisy_hits: Array[Dictionary] = []
+	var offsets_x: Array[float] = [-0.95, -0.78, -0.62, -0.50, -0.40, -0.32, -0.24, -0.18, -0.12, -0.06, 0.0, 0.04, 0.10, 0.18, 0.28, 0.38, 0.50, 0.65, 0.82, 1.02]
+	for oi in range(offsets_x.size()):
+		var hy := 3.1 + float(oi) * (4.6 / float(offsets_x.size() - 1))  # spans 4.6 > 4.2 + 0.30 (noisy Y spread)
+		front_noisy_hits.append({
+			"is_vehicle": true,
+			"dropped": false,
+			"world_xy": Vector2(64.41 + offsets_x[oi], hy),
+			"origin_world_in": Vector2(48.0, 5.4),
+		})
+	vm_w77_noisy.add(front_noisy_hits, Vector3(48.0, 5.4, 0.0))
+	var v77_noisy := vm_w77_noisy.vehicles()
+	t.assert_eq(v77_noisy.size(), 1, "Wave 77: noisy front-face cloud produces 1 cluster")
+	if v77_noisy.size() == 1:
+		t.assert_near(float(v77_noisy[0]["cx_in"]), 66.91, 0.20, "Wave 77: median front-face debias recovers true cx~66.91 within 0.20 in (got %.2f)" % float(v77_noisy[0]["cx_in"]))
+
+	# 21b. Clean zero-noise front-face hits remain exact (bounds_stretched == false)
+	var vm_w77_clean := SensorSuite.VehicleMap.new(2, 4.25, 5.0, 4.2, SensorSuite.CENTRE_Y_IN, true)
+	var clean_hits: Array[Dictionary] = []
+	for ci_h in range(20):
+		clean_hits.append({
+			"is_vehicle": true,
+			"dropped": false,
+			"world_xy": Vector2(64.41, 3.3 + float(ci_h) * 0.20),
+			"origin_world_in": Vector2(48.0, 5.2),
+		})
+	vm_w77_clean.add(clean_hits, Vector3(48.0, 5.2, 0.0))
+	var v77_clean := vm_w77_clean.vehicles()
+	t.assert_eq(v77_clean.size(), 1, "Wave 77: clean zero-noise front-face hits produce 1 cluster")
+	if v77_clean.size() == 1:
+		t.assert_near(float(v77_clean[0]["cx_in"]), 66.91, 0.08, "Wave 77: clean zero-noise center estimate remains exact (got %.2f)" % float(v77_clean[0]["cx_in"]))
+
+	# 21c. Same-side overlapping corner-split fragment merges into parent, while distinct quadrant obstacles stay separate
+	var vm_w77_merge := SensorSuite.VehicleMap.new(2, 4.25, 5.0, 4.2, SensorSuite.CENTRE_Y_IN, true)
+	vm_w77_merge.clusters = [
+		{"cx": 53.5, "cy": 31.6, "sx": 535.0, "sy": 316.0, "count": 10, "clear_hits": 0, "dir_sx": -8.0, "dir_sy": 0.0, "min_x": 51.0, "max_x": 56.0, "min_y": 29.5, "max_y": 33.7, "points": [Vector2(53.5, 31.6)]},
+		{"cx": 57.3, "cy": 33.7, "sx": 114.6, "sy": 67.4, "count": 2, "clear_hits": 0, "dir_sx": -1.8, "dir_sy": 0.0, "min_x": 57.0, "max_x": 57.6, "min_y": 33.5, "max_y": 33.9, "points": [Vector2(57.3, 33.7)]},
+		{"cx": 66.9, "cy": 39.0, "sx": 669.0, "sy": 390.0, "count": 10, "clear_hits": 0, "dir_sx": -8.0, "dir_sy": 0.0, "min_x": 64.4, "max_x": 69.4, "min_y": 36.9, "max_y": 41.1, "points": [Vector2(66.9, 39.0)]},
+	]
+	vm_w77_merge._merge_overlapping_clusters()
+	t.assert_eq(vm_w77_merge.clusters.size(), 2, "Wave 77: overlapping corner-split fragment merges while distinct quadrant obstacles remain separate")
+
+	# 21d. Post-nudge narrow corridor (8.596 in gap above, 7.75 in blocked below, matching rotated seed=101 Lap 2)
+	var mc_w77_cls := MissionController.new()
+	mc_w77_cls.reset(w_yaw101, cfg_r85, l_yaw101, {"controller_mode": "classical", "contact_aware_lanes": true, "pit_align_entry": true, "catalog": catalog})
+	# Obstacle covering y=[8.754, 14.904] in low band [1.0, 23.5] -> gap_lo = 7.754 (blocked), gap_hi = 8.596 in (passable for 8.50 in round deck)
+	var post_nudge_obs: Array = [{"id": "pn_east", "cx_in": 68.0, "cy_in": 11.829, "yaw_rad": 0.0, "length_in": 5.0, "width_in": 6.15, "side": "low"}]
+	var pn_spans := mc_w77_cls._build_spans("low", post_nudge_obs, 44.0, 80.0, 8.5)
+	t.assert_eq(pn_spans.size(), 1, "Wave 77: post-nudge obstacle builds 1 span")
+	if pn_spans.size() == 1:
+		var pn_y := float(pn_spans[0]["y"])
+		# Robot r=4.25: must clear plush y_max=14.904 (pn_y >= 19.159) AND divider y=23.5 (pn_y <= 19.175)
+		t.assert_gt(pn_y, 19.155, "Wave 77: post-nudge compact-round lane clears plush (y=%.3f > 19.155 instead of lc_margin 18.80)" % pn_y)
+		t.assert_lt(pn_y, 19.180, "Wave 77: post-nudge compact-round lane keeps >= 0.07 in divider clearance (y=%.3f < 19.180)" % pn_y)
+	# Under sensed_recovery, ultra-tight 0.075 in wall margin is NOT used (preserves wider noisy EKF wall safety)
+	var mc_w77_snd := MissionController.new()
+	mc_w77_snd.reset(w_yaw101, cfg_r85, l_yaw101, {"controller_mode": "sensed_recovery", "contact_aware_lanes": true, "pit_align_entry": true, "catalog": catalog})
+	var pn_spans_snd := mc_w77_snd._build_spans("low", post_nudge_obs, 44.0, 80.0, 8.5)
+	if pn_spans_snd.size() == 1:
+		t.assert_lt(float(pn_spans_snd[0]["y"]), 19.05, "Wave 77: sensed_recovery declines ultra-tight 0.075 in wall clearance on noisy EKF")

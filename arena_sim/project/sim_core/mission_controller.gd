@@ -2038,9 +2038,17 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 		if contact_aware_lanes:
 			var free_ivs := _free_center_intervals(band, poly, robot_w, CORRIDOR_MARGIN_IN)
 			var used_tight_fallback := false
+			var used_ultra_tight := false
 			if free_ivs.is_empty():
 				free_ivs = _free_center_intervals(band, poly, robot_w, 0.05)
 				used_tight_fallback = true
+			if free_ivs.is_empty() and is_round_chassis and robot_w < 9.5 and controller_mode != "sensed_recovery":
+				# Post-nudge narrow corridor on compact round deck: when a plush shifts to leave
+				# 8.58-8.60 in (just under 0.05+0.05 symmetric margin), keep >= 0.075 in from rigid
+				# walls while squeezing cleanly past the plush instead of nudging it again.
+				free_ivs = _free_center_intervals(band, poly, robot_w, 0.005, 0.075)
+				used_tight_fallback = not free_ivs.is_empty()
+				used_ultra_tight = used_tight_fallback
 			if free_ivs.is_empty():
 				var flip := bool(_lane_flip_ids.get(str(obs.get("id", "")), false))
 				var obs_w := maxf(float(obs.get("width_in", 8.2)), float(obs.get("length_in", 8.55)))
@@ -2057,8 +2065,9 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 					for iv_tf in free_ivs:
 						if (iv_tf.y - iv_tf.x) > (best_tf.y - best_tf.x):
 							best_tf = iv_tf
-					var wall_lo_tf := band.x + 0.5 * robot_w + 0.16
-					var wall_hi_tf := band.y - 0.5 * robot_w - 0.16
+					var wall_pad_tf := 0.075 if used_ultra_tight else 0.16
+					var wall_lo_tf := band.x + 0.5 * robot_w + wall_pad_tf
+					var wall_hi_tf := band.y - 0.5 * robot_w - wall_pad_tf
 					lane_y = clampf(0.5 * (best_tf.x + best_tf.y), maxf(best_tf.x, wall_lo_tf), minf(best_tf.y, wall_hi_tf))
 					if maxf(best_tf.x, wall_lo_tf) > minf(best_tf.y, wall_hi_tf):
 						lane_y = best_tf.y if (best_tf.y < wall_lo_tf) else best_tf.x
