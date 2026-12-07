@@ -1260,6 +1260,75 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 		main.apply_preset("run_match")
 		t.assert_false(mode_pill.visible, "LiveModePill hides again upon returning to autonomous Run Match")
 
+	# Wave 78: Reference Ghost Run Comparison & Split-Delta Overlay (OFF at boot, persists across reset, live & replay split-delta)
+	var d_w78_boot: Dictionary = main.get_diagnostics()
+	t.assert_false(bool(d_w78_boot.get("reference_ghost_pinned", true)), "Wave 78: reference_ghost_pinned is false at boot")
+	t.assert_false(bool(d_w78_boot.get("reference_ghost_visible", true)), "Wave 78: reference_ghost_visible is false at boot")
+	t.assert_false(bool((d_w78_boot.get("overlay_flags", {}) as Dictionary).get("reference_ghost", true)), "Wave 78: overlay_flags.reference_ghost is false at boot")
+	var btn_pin_rg := hud.find_child("PinRefGhostBtn", true, false) as Button
+	var btn_tog_rg := hud.find_child("ToggleRefGhostBtn", true, false) as Button
+	var btn_clr_rg := hud.find_child("ClearRefGhostBtn", true, false) as Button
+	var lbl_rg_delta := hud.find_child("RefGhostDeltaLabel", true, false) as RichTextLabel
+	var btn_rep_pin := hud.find_child("ReplayPinRefBtn", true, false) as Button
+	var chk_rg_ov := hud.find_child("OverlayChk_reference_ghost", true, false) as CheckBox
+	t.assert_not_null(btn_pin_rg, "Wave 78: PinRefGhostBtn present in Pit-Wall World & Run")
+	t.assert_not_null(btn_tog_rg, "Wave 78: ToggleRefGhostBtn present in Pit-Wall World & Run")
+	t.assert_not_null(btn_clr_rg, "Wave 78: ClearRefGhostBtn present in Pit-Wall World & Run")
+	t.assert_not_null(lbl_rg_delta, "Wave 78: RefGhostDeltaLabel present in Pit-Wall World & Run")
+	t.assert_not_null(btn_rep_pin, "Wave 78: ReplayPinRefBtn present in ReplayScrubberBar")
+	t.assert_not_null(chk_rg_ov, "Wave 78: OverlayChk_reference_ghost checkbox present")
+	var vis_unpinned: Dictionary = main.invoke_bridge_method("setReferenceGhostVisible", [true]) as Dictionary
+	t.assert_false(bool(vis_unpinned.get("ok", true)), "Wave 78: enabling reference ghost before pinning rejects cleanly")
+	# Import a multi-frame replay with contact & clearance metadata, then pin it as Reference Ghost
+	var ref_replay_78 := {
+		"schema": "arena-sim/replay/1",
+		"meta": {
+			"world_id": "world-ccw-line-sq-adv-align",
+			"seed": 100,
+			"controller_mode": "classical",
+			"chassis_id": "square_10in",
+			"min_wall_clearance_in": 0.45,
+			"min_veh_clearance_in": 0.30,
+		},
+		"frames": [
+			{"time_s": 0.0, "pose_in": [19.5, 39.0, 0.0], "phase": "WAIT_START", "laps": 0, "score_total": 0, "wall_contact": false, "vehicle_contact": false},
+			{"time_s": 0.5, "pose_in": [34.0, 26.0, -0.5], "phase": "ENTER", "laps": 0, "score_total": 35, "wall_contact": false, "vehicle_contact": false},
+			{"time_s": 1.0, "pose_in": [52.0, 12.0, 0.0], "phase": "LAP", "laps": 1, "score_total": 110, "wall_contact": false, "vehicle_contact": true},
+			{"time_s": 1.5, "pose_in": [72.0, 12.0, 0.0], "phase": "DONE", "laps": 3, "score_total": 365, "wall_contact": false, "vehicle_contact": false},
+		],
+	}
+	var imp_78: Dictionary = main.invoke_bridge_method("importReplayJson", [JSON.stringify(ref_replay_78)]) as Dictionary
+	t.assert_true(bool(imp_78.get("ok", false)), "Wave 78: imported replay ready to pin as reference ghost")
+	var pin_78: Dictionary = main.invoke_bridge_method("pinReferenceGhost", ["Baseline Ref"]) as Dictionary
+	t.assert_true(bool(pin_78.get("ok", false)), "Wave 78: pinReferenceGhost pins imported replay cleanly")
+	t.assert_eq(str(pin_78.get("label", "")), "Baseline Ref", "Wave 78: pinReferenceGhost stores custom label")
+	var cmp_78_rep: Dictionary = main.invoke_bridge_method("getReferenceGhostComparison", []) as Dictionary
+	t.assert_true(bool(cmp_78_rep.get("pinned", false)) and bool(cmp_78_rep.get("visible", false)), "Wave 78: pinned reference ghost activates overlay and comparison state")
+	t.assert_eq(int(cmp_78_rep.get("ref_score_total", 0)), 365, "Wave 78: reference ghost records ref_score_total=365")
+	t.assert_eq(int(cmp_78_rep.get("ref_total_contacts", 0)), 1, "Wave 78: reference ghost records contact count=1")
+	t.assert_near(float(cmp_78_rep.get("ref_min_wall_in", -1.0)), 0.45, 1e-3, "Wave 78: reference ghost preserves min_wall_clearance_in")
+	t.assert_near(float(cmp_78_rep.get("ref_min_veh_in", -1.0)), 0.30, 1e-3, "Wave 78: reference ghost preserves min_veh_clearance_in")
+	# Exit replay, reset live match & step -> pinned ghost persists across match reset and computes live split deltas
+	main.set_replay_active(false)
+	main.reset_match()
+	main.invoke_bridge_method("stepTicks", [60])
+	var cmp_78_live: Dictionary = main.invoke_bridge_method("getReferenceGhostComparison", []) as Dictionary
+	t.assert_true(bool(cmp_78_live.get("pinned", false)), "Wave 78: pinned reference ghost persists across reset_match()")
+	t.assert_true(cmp_78_live.has("score_delta") and cmp_78_live.has("time_delta_s") and cmp_78_live.has("contact_count_delta"), "Wave 78: live split-delta includes score_delta, time_delta_s, and contact_count_delta")
+	t.assert_eq((cmp_78_live.get("ghost_pose_in", []) as Array).size(), 3, "Wave 78: live split-delta exposes interpolated ghost_pose_in")
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	if lbl_rg_delta != null:
+		t.assert_contains(lbl_rg_delta.text, "Baseline Ref", "Wave 78: Pit-Wall split-delta readout displays pinned reference label")
+		t.assert_contains(lbl_rg_delta.text, "Score Δ:", "Wave 78: Pit-Wall split-delta readout displays Score Δ")
+		t.assert_contains(lbl_rg_delta.text, "Time Δ:", "Wave 78: Pit-Wall split-delta readout displays Time Δ")
+		t.assert_contains(lbl_rg_delta.text, "Min Clear Δ:", "Wave 78: Pit-Wall split-delta readout displays Min Clear Δ")
+		t.assert_contains(lbl_rg_delta.text, "Contacts Δ:", "Wave 78: Pit-Wall split-delta readout displays Contacts Δ")
+	# Hide & clear reference ghost cleanly
+	var hide_78: Dictionary = main.invoke_bridge_method("setReferenceGhostVisible", [false]) as Dictionary
+	t.assert_true(bool(hide_78.get("ok", false)) and not bool(hide_78.get("reference_ghost_visible", true)), "Wave 78: setReferenceGhostVisible(false) hides 3D ghost while keeping pin")
+	var clr_78: Dictionary = main.invoke_bridge_method("clearReferenceGhost", []) as Dictionary
+	t.assert_true(bool(clr_78.get("ok", false)) and not bool(clr_78.get("reference_ghost_pinned", true)), "Wave 78: clearReferenceGhost clears pin and disables overlay")
+
 	# Wave 20 UX: High-contrast procedural CheckBox theme icons, 0.05 in BuildSize precision, and live PARK (XX%) top bar readout
 	var hud_root := hud.find_child("HudRoot", true, false) as Control
 	t.assert_not_null(hud_root, "HudRoot control present")

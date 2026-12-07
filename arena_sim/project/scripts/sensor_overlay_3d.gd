@@ -6,6 +6,7 @@ const LAYER_KEYS: Array[String] = [
 	"camera_cone",
 	"planned_path",
 	"driven_trail",
+	"reference_ghost",
 	"sensed_map",
 	"contact_heatmap",
 	"clearance_gaps",
@@ -28,6 +29,10 @@ const PATH_CHEVRON_BACK_IN := 1.35
 const PATH_CHEVRON_HALF_W_IN := 0.85
 const COLOR_DRIVEN_TRAIL := Color(0.20, 0.96, 0.70, 0.92)
 const COLOR_EKF_TRAIL := Color(0.68, 0.48, 1.0, 0.88)
+const COLOR_REF_GHOST_TRAIL := Color(1.0, 0.74, 0.16, 0.94)
+const COLOR_REF_GHOST_MARKER := Color(1.0, 0.88, 0.34, 0.98)
+const REF_GHOST_DASH_LEN_IN := 1.45
+const REF_GHOST_GAP_LEN_IN := 0.55
 const EKF_DASH_LEN_IN := 0.85
 const EKF_GAP_LEN_IN := 0.45
 const COLOR_SENSED_MAP := Color(0.86, 0.34, 1.0, 0.94)
@@ -54,6 +59,7 @@ var _flags: Dictionary = {
 	"camera_cone": true,
 	"planned_path": true,
 	"driven_trail": true,
+	"reference_ghost": false,
 	"sensed_map": true,
 	"contact_heatmap": false,
 	"clearance_gaps": true,
@@ -67,6 +73,10 @@ var _collider_roots: Array[Node] = []
 var _layout_ref: ArenaLayoutModel = null
 var _trail_points: PackedVector2Array = PackedVector2Array()
 var _ekf_trail_points: PackedVector2Array = PackedVector2Array()
+var _ref_ghost_points: PackedVector2Array = PackedVector2Array()
+var _ref_ghost_pose_in: Vector3 = Vector3.ZERO
+var _ref_ghost_has_pose: bool = false
+var _ref_ghost_radius_in: float = 4.25
 var _contact_pins: Array[Dictionary] = []
 var _contact_pulses: Array[Dictionary] = []
 var _batch_heatmap_points: Array[Dictionary] = []
@@ -280,6 +290,45 @@ func get_ekf_trail_point_count() -> int:
 	return _ekf_trail_points.size()
 
 
+func set_reference_ghost_trail(
+	pts: PackedVector2Array,
+	ghost_pose_in: Variant = null,
+	radius_in: float = 4.25
+) -> void:
+	_ref_ghost_points.clear()
+	var start_i := maxi(0, pts.size() - MAX_TRAIL_POINTS)
+	for i in range(start_i, pts.size()):
+		var p := pts[i]
+		if is_finite(p.x) and is_finite(p.y):
+			_ref_ghost_points.append(p)
+	_ref_ghost_radius_in = clampf(radius_in, 2.0, 8.0)
+	if ghost_pose_in is Vector3:
+		var gp := ghost_pose_in as Vector3
+		if is_finite(gp.x) and is_finite(gp.y) and is_finite(gp.z):
+			_ref_ghost_pose_in = gp
+			_ref_ghost_has_pose = true
+		else:
+			_ref_ghost_has_pose = false
+	else:
+		_ref_ghost_has_pose = false
+
+
+func clear_reference_ghost() -> void:
+	_ref_ghost_points.clear()
+	_ref_ghost_has_pose = false
+	var im := get_layer_mesh("reference_ghost")
+	if im != null:
+		im.clear_surfaces()
+
+
+func get_reference_ghost_point_count() -> int:
+	return _ref_ghost_points.size()
+
+
+func get_reference_ghost_points() -> PackedVector2Array:
+	return _ref_ghost_points
+
+
 func get_contact_pin_count() -> int:
 	return _contact_pins.size()
 
@@ -390,6 +439,7 @@ func update_overlays(
 	_update_camera_cone(robot_state, mission_out, world, surf_y, inv_self)
 	_update_planned_path(robot_state, mission_out, surf_y, inv_self)
 	_update_driven_trail(robot_state, surf_y, inv_self)
+	_update_reference_ghost(surf_y, inv_self)
 	_update_sensed_map(robot_state, mission_out, surf_y, inv_self)
 	_update_contact_heatmap(surf_y, inv_self)
 	_update_clearance_gaps(robot_state, mission_out, warnings, world, surf_y, inv_self)
@@ -691,6 +741,80 @@ func _update_driven_trail(robot_state: Dictionary, surf_y: float, inv_self: Tran
 			if s > 0:
 				_push_seg(segs, prev_p, cur_p, fade_c)
 			prev_p = cur_p
+
+	_commit_segments(im, segs)
+
+
+func _update_reference_ghost(surf_y: float, inv_self: Transform3D) -> void:
+	var im := _prepare_layer("reference_ghost")
+	if im == null:
+		return
+	if _ref_ghost_points.size() < 2 and not _ref_ghost_has_pose:
+		return
+
+	var segs: Array[Array] = []
+	var z_ghost := 0.58
+	if _ref_ghost_points.size() >= 2:
+		var in_dash := true
+		var rem_phase := REF_GHOST_DASH_LEN_IN
+		for i in range(_ref_ghost_points.size() - 1):
+			var ga := _ref_ghost_points[i]
+			var gb := _ref_ghost_points[i + 1]
+			var slen := ga.distance_to(gb)
+			if not is_finite(slen) or slen <= 1e-4:
+				continue
+			var dir := (gb - ga) / slen
+			var cur := 0.0
+			var guard := 0
+			var max_steps := mini(1024, maxi(64, int(ceilf(slen / 0.25)) + 4))
+			while cur < slen - 1e-4 and guard < max_steps:
+				guard += 1
+				var step_d := minf(rem_phase, slen - cur)
+				if in_dash and step_d > 1e-4:
+					var p0 := ga + dir * cur
+					var p1 := ga + dir * (cur + step_d)
+					var w0 := inv_self * ArenaBuilder.arena_in_to_world(p0.x, p0.y, z_ghost, surf_y)
+					var w1 := inv_self * ArenaBuilder.arena_in_to_world(p1.x, p1.y, z_ghost, surf_y)
+					_push_seg(segs, w0, w1, COLOR_REF_GHOST_TRAIL)
+				cur += step_d
+				rem_phase -= step_d
+				if rem_phase <= 1e-4:
+					in_dash = not in_dash
+					rem_phase = REF_GHOST_DASH_LEN_IN if in_dash else REF_GHOST_GAP_LEN_IN
+		# Finish pin marker at end of reference ghost trajectory
+		var end_pt := _ref_ghost_points[_ref_ghost_points.size() - 1]
+		var end_lo := inv_self * ArenaBuilder.arena_in_to_world(end_pt.x, end_pt.y, z_ghost, surf_y)
+		var end_hi := inv_self * ArenaBuilder.arena_in_to_world(end_pt.x, end_pt.y, z_ghost + 3.2, surf_y)
+		_push_seg(segs, end_lo, end_hi, COLOR_REF_GHOST_MARKER)
+		_add_cross_marker(segs, end_hi, 0.032, COLOR_REF_GHOST_MARKER)
+
+	# Synchronized time-matched ghost footprint ring + heading indicator
+	if _ref_ghost_has_pose:
+		var gx := _ref_ghost_pose_in.x
+		var gy := _ref_ghost_pose_in.y
+		var gyaw := _ref_ghost_pose_in.z
+		var ring_steps := 20
+		var z_ring := 1.15
+		var prev_p := Vector3.ZERO
+		for s in range(ring_steps + 1):
+			var ang := TAU * float(s) / float(ring_steps)
+			var cur_p := inv_self * ArenaBuilder.arena_in_to_world(
+				gx + cos(ang) * _ref_ghost_radius_in,
+				gy + sin(ang) * _ref_ghost_radius_in,
+				z_ring,
+				surf_y
+			)
+			if s > 0:
+				_push_seg(segs, prev_p, cur_p, COLOR_REF_GHOST_MARKER)
+			prev_p = cur_p
+		var ctr_w := inv_self * ArenaBuilder.arena_in_to_world(gx, gy, z_ring, surf_y)
+		var nose_w := inv_self * ArenaBuilder.arena_in_to_world(
+			gx + cos(gyaw) * (_ref_ghost_radius_in + 1.8),
+			gy + sin(gyaw) * (_ref_ghost_radius_in + 1.8),
+			z_ring,
+			surf_y
+		)
+		_push_seg(segs, ctr_w, nose_w, COLOR_REF_GHOST_MARKER)
 
 	_commit_segments(im, segs)
 

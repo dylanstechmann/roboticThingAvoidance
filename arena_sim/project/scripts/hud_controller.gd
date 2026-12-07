@@ -64,6 +64,7 @@ const OVERLAY_DEFS: Array[Dictionary] = [
 	{"id": "ekf_ghost", "label": "EKF Ghost"},
 	{"id": "planned_path", "label": "Planned Path"},
 	{"id": "driven_trail", "label": "Driven Trail"},
+	{"id": "reference_ghost", "label": "Ref Ghost"},
 	{"id": "sensed_map", "label": "Sensed Map"},
 	{"id": "contact_heatmap", "label": "Contact Heatmap"},
 	{"id": "clearance_gaps", "label": "Clearance Gaps"},
@@ -253,6 +254,10 @@ var _quality_buttons: Dictionary = {}
 var _lbl_score_breakdown: RichTextLabel = null
 var _lbl_ekf_errors: RichTextLabel = null
 var _telemetry_chart: TelemetryChartPanel = null
+var _lbl_ref_ghost_delta: RichTextLabel = null
+var _btn_pin_ref_ghost: Button = null
+var _btn_toggle_ref_ghost: Button = null
+var _btn_clear_ref_ghost: Button = null
 var _lbl_run_history: RichTextLabel = null
 var _batch_status_lbl: Label = null
 var _batch_progress: ProgressBar = null
@@ -1465,6 +1470,36 @@ func _build_world_tab(parent: Control) -> void:
 	)
 	chart_row.add_child(clr_chart_btn)
 
+	var ref_card := _make_section_card(page, "Reference Ghost Comparison & Split-Delta")
+	var ref_row := HFlowContainer.new()
+	ref_row.add_theme_constant_override("h_separation", 6)
+	ref_row.add_theme_constant_override("v_separation", 4)
+	ref_card.add_child(ref_row)
+	_btn_pin_ref_ghost = _make_chip_button("Pin Ref Ghost", "PinRefGhostBtn", COL_AMBER, false)
+	_btn_pin_ref_ghost.tooltip_text = "Pin the current completed, live, or imported replay trajectory as a gold 3D Reference Ghost"
+	_btn_pin_ref_ghost.pressed.connect(func() -> void:
+		if _main != null and _main.has_method("pin_reference_ghost"):
+			var res: Variant = _main.call("pin_reference_ghost", "")
+			if res is Dictionary and not bool((res as Dictionary).get("ok", false)):
+				show_toast("Pin failed: %s" % str((res as Dictionary).get("error", "no run recorded yet")), true)
+	)
+	ref_row.add_child(_btn_pin_ref_ghost)
+	_btn_toggle_ref_ghost = _make_chip_button("Overlay: OFF", "ToggleRefGhostBtn", COL_BORDER, false)
+	_btn_toggle_ref_ghost.disabled = true
+	_btn_toggle_ref_ghost.tooltip_text = "Toggle 3D gold reference ghost trajectory & synced ghost ring (OFF by default at boot)"
+	_btn_toggle_ref_ghost.pressed.connect(func() -> void:
+		var cur_vis := bool(_last_diag.get("reference_ghost_visible", false))
+		_call_main("set_reference_ghost_visible", [not cur_vis])
+	)
+	ref_row.add_child(_btn_toggle_ref_ghost)
+	_btn_clear_ref_ghost = _make_chip_button("Clear Ref", "ClearRefGhostBtn", COL_BORDER, false)
+	_btn_clear_ref_ghost.disabled = true
+	_btn_clear_ref_ghost.pressed.connect(func() -> void: _call_main("clear_reference_ghost", []))
+	ref_row.add_child(_btn_clear_ref_ghost)
+	_lbl_ref_ghost_delta = _make_rich_label("RefGhostDeltaLabel", 78.0)
+	_lbl_ref_ghost_delta.text = "No reference ghost pinned (OFF at boot). Complete, run, or import a replay and click Pin Ref Ghost to overlay & track split-deltas."
+	ref_card.add_child(_lbl_ref_ghost_delta)
+
 	var hist_card := _make_section_card(page, "Session Run Ledger (A/B Compare)")
 	_lbl_run_history = _make_rich_label("RunHistoryLabel", 84.0)
 	hist_card.add_child(_lbl_run_history)
@@ -2621,6 +2656,16 @@ func _build_replay_bar() -> void:
 	_lbl_replay_info.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	row.add_child(_lbl_replay_info)
 
+	var btn_rep_pin := _make_chip_button("Pin Ref", "ReplayPinRefBtn", COL_AMBER, false)
+	btn_rep_pin.tooltip_text = "Pin this recorded or imported replay as the 3D gold Reference Ghost"
+	btn_rep_pin.pressed.connect(func() -> void:
+		if _main != null and _main.has_method("pin_reference_ghost"):
+			var res: Variant = _main.call("pin_reference_ghost", "")
+			if res is Dictionary and not bool((res as Dictionary).get("ok", false)):
+				show_toast("Pin failed: %s" % str((res as Dictionary).get("error", "no frames")), true)
+	)
+	row.add_child(btn_rep_pin)
+
 	var btn_rep_exp := _make_chip_button("Export", "ReplayExportBtn", COL_EMERALD, false)
 	btn_rep_exp.tooltip_text = "Download recorded 20 Hz arena-sim/replay/1 JSON trace"
 	btn_rep_exp.pressed.connect(_on_export_replay_json_pressed)
@@ -3509,6 +3554,50 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 			int(ee.get("range_rejected", 0)),
 			int(ee.get("line_updates", 0)),
 		]
+
+	var rg_pinned := bool(diag.get("reference_ghost_pinned", false))
+	var rg_vis := bool(diag.get("reference_ghost_visible", false))
+	var rg_cmp: Dictionary = diag.get("reference_ghost_comparison", {}) as Dictionary if (diag.get("reference_ghost_comparison", null) is Dictionary) else {}
+	if _btn_toggle_ref_ghost != null:
+		_btn_toggle_ref_ghost.disabled = not rg_pinned
+		_btn_toggle_ref_ghost.text = "Overlay: ON" if rg_vis else "Overlay: OFF"
+		_style_chip_button(_btn_toggle_ref_ghost, COL_AMBER if rg_vis else COL_BORDER, rg_vis)
+	if _btn_clear_ref_ghost != null:
+		_btn_clear_ref_ghost.disabled = not rg_pinned
+	if _lbl_ref_ghost_delta != null:
+		if not rg_pinned or not bool(rg_cmp.get("pinned", false)):
+			_lbl_ref_ghost_delta.text = "No reference ghost pinned (OFF at boot). Complete, run, or import a replay and click Pin Ref Ghost to overlay & track split-deltas."
+		else:
+			var sc_d := int(rg_cmp.get("score_delta", 0))
+			var sp_sc_d := int(rg_cmp.get("split_score_delta", 0))
+			var t_d := float(rg_cmp.get("time_delta_s", 0.0))
+			var c_d := int(rg_cmp.get("contact_count_delta", 0))
+			var w_clr_str := ("%+.2f\"" % float(rg_cmp.get("min_wall_delta_in", 0.0))) if bool(rg_cmp.get("has_wall_clearance_delta", false)) else "n/a"
+			var v_clr_str := ("%+.2f\"" % float(rg_cmp.get("min_veh_delta_in", 0.0))) if bool(rg_cmp.get("has_veh_clearance_delta", false)) else "n/a"
+			var sc_tag := "%+d pts (split %+d)" % [sc_d, sp_sc_d]
+			var t_tag := "%+.1fs (%.1fs vs %.1fs)" % [t_d, float(rg_cmp.get("cur_time_s", 0.0)), float(rg_cmp.get("ref_time_s", 0.0))]
+			var c_tag := "%+d (W:%d/%d V:%d/%d)" % [
+				c_d,
+				int(rg_cmp.get("cur_wall_contacts", 0)),
+				int(rg_cmp.get("ref_wall_contacts", 0)),
+				int(rg_cmp.get("cur_veh_contacts", 0)),
+				int(rg_cmp.get("ref_veh_contacts", 0)),
+			]
+			_lbl_ref_ghost_delta.text = (
+				"Ref: %s (%s)\n"
+				+ "Score Δ: %s | Time Δ: %s\n"
+				+ "Min Clear Δ: Wall %s | Plush %s\n"
+				+ "Contacts Δ: %s | Ghost Sep: %.1f\""
+			) % [
+				str(rg_cmp.get("label", "Reference")),
+				"3D ON" if rg_vis else "3D OFF",
+				sc_tag,
+				t_tag,
+				w_clr_str,
+				v_clr_str,
+				c_tag,
+				float(rg_cmp.get("spatial_gap_in", 0.0)),
+			]
 
 	if _lbl_run_history != null:
 		var raw_hist: Variant = diag.get("run_history", [])

@@ -77,6 +77,9 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     replayIndex: 0,
     replaySpeed: 1.0,
     replaySummary: {},
+    referenceGhostPinned: false,
+    referenceGhostVisible: false,
+    referenceGhostComparison: {},
     hardwareNoiseProfile: "nominal",
     hardwareNoiseRealized: {},
     softContactSlotReady: true,
@@ -167,6 +170,10 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     setReplaySpeed: function(speed) { return this._call("setReplaySpeed", [speed]); },
     exportReplayJson: function() { return this._call("exportReplayJson", []); },
     importReplayJson: function(text) { return this._call("importReplayJson", [String(text || "")]); },
+    pinReferenceGhost: function(label) { return this._call("pinReferenceGhost", [label === undefined ? "" : String(label)]); },
+    clearReferenceGhost: function() { return this._call("clearReferenceGhost", []); },
+    setReferenceGhostVisible: function(enabled) { return this._call("setReferenceGhostVisible", [Boolean(enabled)]); },
+    getReferenceGhostComparison: function() { return this._call("getReferenceGhostComparison", []); },
     setHardwareNoiseProfile: function(profileId) { return this._call("setHardwareNoiseProfile", [profileId]); },
     importCaliperBenchJson: function(text) { return this._call("importCaliperBenchJson", [text]); },
     exportCaliperBenchJson: function() { return this._call("exportCaliperBenchJson", []); },
@@ -249,6 +256,10 @@ var _replay_speed: float = 1.0
 var _replay_play_time_s: float = 0.0
 var _replay_was_paused: bool = false
 var _replay_live_snapshot: Dictionary = {}
+var _imported_replay_meta: Dictionary = {}
+var _reference_ghost: Dictionary = {}
+var _reference_ghost_visible: bool = false
+var _last_completed_ghost: Dictionary = {}
 var _hardware_noise_profile: String = "nominal"
 var _hardware_noise_realized: Dictionary = {}
 var _active_preset: String = "run_match"
@@ -647,6 +658,9 @@ func get_diagnostics() -> Dictionary:
 		"replay_markers": _replay.get_timeline_markers() if (_replay_active and _replay != null) else [],
 		"replay_phase_spans": _replay.get_phase_spans() if (_replay_active and _replay != null) else [],
 		"replay_frame": _summarize_replay_frame(_replay.get_frame(_replay_index)) if (_replay_active and _replay != null and _replay.get_frame_count() > 0) else {},
+		"reference_ghost_pinned": not _reference_ghost.is_empty(),
+		"reference_ghost_visible": _reference_ghost_visible,
+		"reference_ghost_comparison": get_reference_ghost_comparison(),
 		"hardware_noise_profile": _hardware_noise_profile,
 		"hardware_noise_realized": _hardware_noise_realized.duplicate(true),
 		"sensed_vehicle_count": (_last_mission_out.get("sensed_vehicles", []) as Array).size() if (_last_mission_out.get("sensed_vehicles", []) is Array) else 0,
@@ -1250,8 +1264,12 @@ func set_overlay_flags(flags: Dictionary) -> Dictionary:
 		_sizing_box_visible = bool(flags["sizing_box"])
 		if robot_rig != null:
 			robot_rig.set_sizing_box_visible(_sizing_box_visible)
+	if flags.has("reference_ghost"):
+		_reference_ghost_visible = bool(flags["reference_ghost"]) and not _reference_ghost.is_empty()
 	if sensor_overlay != null:
 		sensor_overlay.set_flags(flags)
+		if flags.has("reference_ghost") and _reference_ghost.is_empty():
+			sensor_overlay.set_flag("reference_ghost", false)
 	_refresh_overlays_and_hud(true)
 	return {"ok": true, "overlay_flags": get_overlay_flags()}
 
@@ -1532,6 +1550,18 @@ func _build_minimap_data() -> Dictionary:
 			var pin: Dictionary = raw_pins[i]
 			var pv: Vector2 = pin.get("pos", Vector2.ZERO) as Vector2
 			pins_arr.append({"x": snappedf(pv.x, 0.1), "y": snappedf(pv.y, 0.1), "kind": str(pin.get("kind", "vehicle"))})
+	var ref_ghost_trail_arr: Array = []
+	var ref_ghost_pose_arr: Array = []
+	if _reference_ghost_visible and not _reference_ghost.is_empty():
+		var rg_pts: PackedVector2Array = _reference_ghost.get("trail_points", PackedVector2Array()) as PackedVector2Array
+		var rg_step := maxi(1, int(ceilf(float(rg_pts.size()) / 64.0)))
+		for i in range(0, rg_pts.size(), rg_step):
+			ref_ghost_trail_arr.append([snappedf(rg_pts[i].x, 0.1), snappedf(rg_pts[i].y, 0.1)])
+		var active_t_mm := _replay_play_time_s if _replay_active else _sim_time_s
+		var matched_mm := MatchReplay.sample_ghost_at_time(_reference_ghost, active_t_mm)
+		if matched_mm.has("pose_in") and matched_mm["pose_in"] is Vector3:
+			var gp_mm: Vector3 = matched_mm["pose_in"] as Vector3
+			ref_ghost_pose_arr = [snappedf(gp_mm.x, 0.1), snappedf(gp_mm.y, 0.1), snappedf(gp_mm.z, 0.01)]
 	var sc_d: Dictionary = _last_mission_out.get("score_breakdown", {}) as Dictionary
 	return {
 		"robot_pose": [snappedf(pose_v.x, 0.1), snappedf(pose_v.y, 0.1), snappedf(pose_v.z, 0.01)],
@@ -1548,6 +1578,8 @@ func _build_minimap_data() -> Dictionary:
 		"planned_path": plan_arr,
 		"driven_trail": trail_arr,
 		"ekf_trail": ekf_trail_arr,
+		"reference_ghost_trail": ref_ghost_trail_arr,
+		"reference_ghost_pose": ref_ghost_pose_arr,
 		"contact_pins": pins_arr,
 	}
 
@@ -1555,6 +1587,7 @@ func _build_minimap_data() -> Dictionary:
 func export_replay_json() -> String:
 	if _replay == null:
 		return "{}"
+	var cm_exp: Dictionary = _last_mission_out.get("clearance_margins", {}) as Dictionary
 	var meta := {
 		"world_id": _world.world_id if _world != null else "world-ccw-line-sq-adv-align",
 		"seed": _world.seed if _world != null else 100,
@@ -1563,6 +1596,8 @@ func export_replay_json() -> String:
 		"chassis_id": _robot_cfg.chassis_id if _robot_cfg != null else "square_10in",
 		"track_mm": snappedf(_robot_cfg.track_mm, 0.1) if _robot_cfg != null else 190.0,
 		"hardware_noise_profile": _hardware_noise_profile,
+		"min_wall_clearance_in": float(cm_exp.get("min_wall_in", -1.0)),
+		"min_veh_clearance_in": float(cm_exp.get("min_veh_in", -1.0)),
 	}
 	return JSON.stringify(_to_json_safe(_replay.export_replay_dict(meta)), "\t")
 
@@ -1579,6 +1614,9 @@ func import_replay_json(json_text: String) -> Dictionary:
 	var res := _replay.import_replay_dict(jp.data as Dictionary)
 	if not bool(res.get("ok", false)):
 		return res
+	var imp_meta: Dictionary = (res.get("meta", {}) as Dictionary).duplicate(true) if (res.get("meta", null) is Dictionary) else {}
+	imp_meta["source"] = "replay"
+	_imported_replay_meta = imp_meta
 	var act_res := set_replay_active(true)
 	if bool(act_res.get("ok", false)):
 		scrub_replay_index(0)
@@ -1587,6 +1625,159 @@ func import_replay_json(json_text: String) -> Dictionary:
 		var sm: Dictionary = res.get("summary", {}) as Dictionary
 		hud.show_toast("Loaded replay (%d frames, %.1fs)." % [int(sm.get("frame_count", 0)), float(sm.get("duration_s", 0.0))], false)
 	return res
+
+
+func _build_current_replay_ghost_dict(source_tag: String, custom_label: String = "") -> Dictionary:
+	if _replay == null or _replay.get_frame_count() < 2:
+		return {}
+	var meta: Dictionary = {}
+	if not _imported_replay_meta.is_empty() and (_replay_active or source_tag in ["replay", "mission_log"]):
+		meta = _imported_replay_meta.duplicate(true)
+		meta["source"] = str(meta.get("source", source_tag))
+	else:
+		var cm_cur: Dictionary = _last_mission_out.get("clearance_margins", {}) as Dictionary
+		var sc_cur: Dictionary = _last_mission_out.get("score_breakdown", {}) as Dictionary
+		var w_laps := 0
+		var v_laps := 0
+		for wc_v in (sc_cur.get("wall_contacts", [0, 0, 0]) as Array):
+			if int(wc_v) > 0:
+				w_laps += 1
+		for vc_v in (sc_cur.get("vehicle_contacts", [0, 0, 0]) as Array):
+			if int(vc_v) > 0:
+				v_laps += 1
+		var rsum := _replay.get_summary()
+		var w_cnt := maxi(w_laps, int(rsum.get("wall_event_count", 0)))
+		var v_cnt := maxi(v_laps, int(rsum.get("vehicle_event_count", 0)))
+		meta = {
+			"source": source_tag,
+			"world_id": _world.world_id if _world != null else "world-ccw-line-sq-adv-align",
+			"seed": _world.seed if _world != null else 100,
+			"obstacle_preset": _obstacle_preset,
+			"controller_mode": _controller_mode,
+			"chassis_id": _robot_cfg.chassis_id if _robot_cfg != null else "square_10in",
+			"hardware_noise_profile": _hardware_noise_profile,
+			"score_total": int(sc_cur.get("total_pts", 0)),
+			"final_phase": str(_last_mission_out.get("phase", "")),
+			"laps": int(_last_mission_out.get("laps", 0)),
+			"wall_contacts": w_cnt,
+			"vehicle_contacts": v_cnt,
+			"min_wall_clearance_in": float(cm_cur.get("min_wall_in", -1.0)),
+			"min_veh_clearance_in": float(cm_cur.get("min_veh_in", -1.0)),
+		}
+	if not custom_label.strip_edges().is_empty():
+		meta["label"] = custom_label.strip_edges()
+	return _replay.build_reference_ghost_snapshot(meta, 1.0)
+
+
+func pin_reference_ghost(label: String = "") -> Dictionary:
+	var src := "replay" if _replay_active else ("completed" if str(_last_mission_out.get("phase", "")) in ["DONE", "STOPPED"] else "live")
+	var snap := _build_current_replay_ghost_dict(src, label)
+	if snap.is_empty() and not _last_completed_ghost.is_empty():
+		snap = _last_completed_ghost.duplicate(true)
+		if not label.strip_edges().is_empty():
+			snap["label"] = label.strip_edges()
+	if snap.is_empty():
+		return {"ok": false, "error": "No recorded or imported trajectory available to pin yet — run or import a match first"}
+	_reference_ghost = snap
+	_reference_ghost_visible = true
+	if sensor_overlay != null:
+		sensor_overlay.set_flag("reference_ghost", true)
+	_refresh_overlays_and_hud(true)
+	if hud != null and not _headless_stepping:
+		hud.show_toast("Pinned reference ghost: %s" % str(_reference_ghost.get("label", "Reference")), false)
+	return {
+		"ok": true,
+		"label": str(_reference_ghost.get("label", "")),
+		"comparison": get_reference_ghost_comparison(),
+	}
+
+
+func clear_reference_ghost() -> Dictionary:
+	_reference_ghost.clear()
+	_reference_ghost_visible = false
+	if sensor_overlay != null:
+		sensor_overlay.set_flag("reference_ghost", false)
+		sensor_overlay.clear_reference_ghost()
+	_refresh_overlays_and_hud(true)
+	if hud != null and not _headless_stepping:
+		hud.show_toast("Cleared reference ghost comparison overlay.", false)
+	return {"ok": true, "reference_ghost_pinned": false, "reference_ghost_visible": false}
+
+
+func set_reference_ghost_visible(enabled: bool) -> Dictionary:
+	if enabled and _reference_ghost.is_empty():
+		_reference_ghost_visible = false
+		if sensor_overlay != null:
+			sensor_overlay.set_flag("reference_ghost", false)
+		_refresh_overlays_and_hud(true)
+		return {"ok": false, "error": "No reference ghost pinned yet — pin a completed or imported run first", "reference_ghost_visible": false}
+	_reference_ghost_visible = enabled and not _reference_ghost.is_empty()
+	if sensor_overlay != null:
+		sensor_overlay.set_flag("reference_ghost", _reference_ghost_visible)
+	_refresh_overlays_and_hud(true)
+	return {
+		"ok": true,
+		"reference_ghost_pinned": not _reference_ghost.is_empty(),
+		"reference_ghost_visible": _reference_ghost_visible,
+		"comparison": get_reference_ghost_comparison(),
+	}
+
+
+func get_reference_ghost_comparison() -> Dictionary:
+	if _reference_ghost.is_empty():
+		return {
+			"pinned": false,
+			"visible": false,
+			"label": "",
+		}
+	var cur_dict: Dictionary = {}
+	if _replay_active and _replay != null and _replay.get_frame_count() > 0:
+		var fr := _replay.get_frame(_replay_index)
+		var rsum := _replay.get_summary()
+		var wc_up := 0
+		var vc_up := 0
+		for ev in _replay.get_contact_events():
+			if int(ev.get("frame_idx", 0)) <= _replay_index:
+				if str(ev.get("kind", "")) == "gray_wall":
+					wc_up += 1
+				elif str(ev.get("kind", "")) == "vehicle":
+					vc_up += 1
+		var mw_r := float(_imported_replay_meta.get("min_wall_clearance_in", -1.0)) if not _imported_replay_meta.is_empty() else float((_last_mission_out.get("clearance_margins", {}) as Dictionary).get("min_wall_in", -1.0))
+		var mv_r := float(_imported_replay_meta.get("min_veh_clearance_in", -1.0)) if not _imported_replay_meta.is_empty() else float((_last_mission_out.get("clearance_margins", {}) as Dictionary).get("min_veh_in", -1.0))
+		cur_dict = {
+			"sim_time_s": float(fr.get("time_s", _replay_play_time_s)),
+			"score_total": int(fr.get("score_total", 0)),
+			"phase": str(fr.get("phase", "")),
+			"pose_in": fr.get("pose_in", Vector3.ZERO),
+			"wall_contacts": wc_up if _replay_index < _replay.get_frame_count() - 1 else int(rsum.get("wall_event_count", wc_up)),
+			"vehicle_contacts": vc_up if _replay_index < _replay.get_frame_count() - 1 else int(rsum.get("vehicle_event_count", vc_up)),
+			"min_wall_clearance_in": mw_r,
+			"min_veh_clearance_in": mv_r,
+		}
+	else:
+		var sc: Dictionary = _last_mission_out.get("score_breakdown", {}) as Dictionary
+		var cm: Dictionary = _last_mission_out.get("clearance_margins", {}) as Dictionary
+		var rsum_l := _replay.get_summary() if _replay != null else {}
+		var w_laps := 0
+		var v_laps := 0
+		for wc_v in (sc.get("wall_contacts", [0, 0, 0]) as Array):
+			if int(wc_v) > 0:
+				w_laps += 1
+		for vc_v in (sc.get("vehicle_contacts", [0, 0, 0]) as Array):
+			if int(vc_v) > 0:
+				v_laps += 1
+		var pose_cur: Vector3 = robot_rig.get_pose_in() if (robot_rig != null and is_instance_valid(robot_rig)) else (_last_mission_out.get("pose_in", Vector3.ZERO) as Vector3)
+		cur_dict = {
+			"sim_time_s": _sim_time_s,
+			"score_total": int(sc.get("total_pts", 0)),
+			"phase": str(_last_mission_out.get("phase", "WAIT_START")),
+			"pose_in": pose_cur,
+			"wall_contacts": maxi(w_laps, int(rsum_l.get("wall_event_count", 0))),
+			"vehicle_contacts": maxi(v_laps, int(rsum_l.get("vehicle_event_count", 0))),
+			"min_wall_clearance_in": float(cm.get("min_wall_in", -1.0)),
+			"min_veh_clearance_in": float(cm.get("min_veh_in", -1.0)),
+		}
+	return MatchReplay.compute_split_delta(_reference_ghost, cur_dict, _reference_ghost_visible)
 
 
 func set_replay_active(enabled: bool) -> Dictionary:
@@ -1828,6 +2019,13 @@ func import_mission_log_jsonl(jsonl_text: String) -> Dictionary:
 	var res := _replay.import_mission_log_jsonl(jsonl_text, _robot_cfg, _world)
 	if not bool(res.get("ok", false)):
 		return res
+	_imported_replay_meta = {
+		"source": "mission_log",
+		"world_id": _world.world_id if _world != null else "",
+		"seed": _world.seed if _world != null else 100,
+		"controller_mode": "mission_log_ekf",
+		"chassis_id": _robot_cfg.chassis_id if _robot_cfg != null else "square_10in",
+	}
 	var act_res := set_replay_active(true)
 	if bool(act_res.get("ok", false)):
 		scrub_replay_index(0)
@@ -2458,6 +2656,7 @@ func _rebuild_simulation_state(
 		_replay_index = 0
 		_replay_play_time_s = 0.0
 		_replay_live_snapshot.clear()
+		_imported_replay_meta.clear()
 		if _replay != null:
 			_replay.clear()
 		_sim_time_s = 0.0
@@ -2602,6 +2801,16 @@ func _update_overlays() -> void:
 	snap["layout"] = _layout
 	var warnings := build_mode.get_clearance_warnings() if build_mode != null else []
 	var surf_y := arena_builder.get_arena_surface_y() if arena_builder != null else ArenaBuilder.ARENA_SURFACE_Y
+	if _reference_ghost_visible and not _reference_ghost.is_empty():
+		var active_t_ov := _replay_play_time_s if _replay_active else _sim_time_s
+		var matched_ov := MatchReplay.sample_ghost_at_time(_reference_ghost, active_t_ov)
+		var g_pose: Variant = matched_ov.get("pose_in", null)
+		var g_rad := 0.5 * (_robot_cfg.chassis_width_in if _robot_cfg != null else 8.5)
+		sensor_overlay.set_reference_ghost_trail(
+			_reference_ghost.get("trail_points", PackedVector2Array()) as PackedVector2Array,
+			g_pose,
+			g_rad
+		)
 	sensor_overlay.update_overlays(snap, _last_mission_out, warnings, _world, surf_y)
 
 
@@ -2849,6 +3058,9 @@ func _maybe_record_run_history() -> void:
 	_run_history.append(rec)
 	if _run_history.size() > MAX_RUN_HISTORY:
 		_run_history.remove_at(0)
+	var cached_g := _build_current_replay_ghost_dict("completed", "")
+	if not cached_g.is_empty():
+		_last_completed_ghost = cached_g
 	if hud != null and not _headless_stepping:
 		var pts_i := int(rec["total_pts"])
 		var t_s := float(rec["sim_time_s"])
@@ -3785,6 +3997,9 @@ func _build_js_bridge_state() -> Dictionary:
 		"replaySpeed": float(d.get("replay_speed", 1.0)),
 		"replaySummary": d.get("replay_summary", {}),
 		"replayMarkers": d.get("replay_markers", []),
+		"referenceGhostPinned": bool(d.get("reference_ghost_pinned", false)),
+		"referenceGhostVisible": bool(d.get("reference_ghost_visible", false)),
+		"referenceGhostComparison": d.get("reference_ghost_comparison", {}),
 		"hardwareNoiseProfile": str(d.get("hardware_noise_profile", "nominal")),
 		"hardwareNoiseRealized": d.get("hardware_noise_realized", {}),
 		"robotState": d.get("robot_state", {}),
@@ -3986,6 +4201,14 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_replay_json()
 		"importReplayJson":
 			result = import_replay_json(_arg_str(args, 0, ""))
+		"pinReferenceGhost":
+			result = pin_reference_ghost(_arg_str(args, 0, ""))
+		"clearReferenceGhost":
+			result = clear_reference_ghost()
+		"setReferenceGhostVisible":
+			result = set_reference_ghost_visible(_arg_bool(args, 0, false))
+		"getReferenceGhostComparison":
+			result = get_reference_ghost_comparison()
 		"setHardwareNoiseProfile":
 			result = set_hardware_noise_profile(_arg_str(args, 0, "nominal"))
 		"importCaliperBenchJson":

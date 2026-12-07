@@ -483,6 +483,23 @@ func _test_sensor_overlay_3d_five_layers(t: TestHarness) -> void:
 	overlay.clear_driven_trail()
 	t.assert_eq(overlay.get_ekf_trail_point_count(), 0, "Wave 73: clear_driven_trail resets EKF ghost trail")
 
+	# Wave 78: Reference Ghost 3D overlay defaults OFF at boot, draws finite gold dashed ribbon + ring when enabled
+	t.assert_false(overlay.is_flag_enabled("reference_ghost"), "Wave 78: reference_ghost overlay starts OFF by default")
+	var rg_node := overlay.get_layer_node("reference_ghost")
+	t.assert_not_null(rg_node, "Wave 78: SensorOverlay3D creates Overlay_reference_ghost layer node")
+	if rg_node != null:
+		t.assert_false(rg_node.visible, "Wave 78: Overlay_reference_ghost starts hidden at boot")
+	var rg_pts := PackedVector2Array([Vector2(20.0, 39.0), Vector2(36.0, 24.0), Vector2(60.0, 12.0), Vector2(80.0, 12.0)])
+	overlay.set_reference_ghost_trail(rg_pts, Vector3(60.0, 12.0, 0.25), 4.25)
+	overlay.set_flag("reference_ghost", true)
+	overlay.update_overlays(robot_state, mission_out, warnings, world, arena.get_arena_surface_y())
+	t.assert_eq(overlay.get_reference_ghost_point_count(), 4, "Wave 78: set_reference_ghost_trail stores reference trajectory points")
+	t.assert_gt(overlay.get_layer_vertex_count("reference_ghost"), 30, "Wave 78: enabled reference_ghost emits non-empty dashed ribbon + synced ghost ring")
+	_assert_mesh_vertices_finite(t, overlay.get_layer_mesh("reference_ghost"), "reference_ghost")
+	overlay.clear_reference_ghost()
+	t.assert_eq(overlay.get_reference_ghost_point_count(), 0, "Wave 78: clear_reference_ghost removes trail points")
+	overlay.set_flag("reference_ghost", false)
+
 	var chevrons := arena.find_child("TrackDirectionChevrons", true, false) as MeshInstance3D
 	t.assert_not_null(chevrons, "ArenaBuilder builds TrackDirectionChevrons floor markings")
 	if chevrons != null:
