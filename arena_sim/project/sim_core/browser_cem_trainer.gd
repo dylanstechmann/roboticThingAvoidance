@@ -16,6 +16,33 @@ const MAX_GENERATIONS := 20
 const MAX_POPULATION := 24
 const MAX_TRAIN_SEEDS := 4
 
+const PRESETS: Array[Dictionary] = [
+	{
+		"id": "quick_demo",
+		"label": "Quick Demo (4 Gen x 8 · Seeds 0-1)",
+		"short_label": "Quick 0-1",
+		"generations": 4,
+		"pop_size": 8,
+		"train_seeds": [0, 1],
+	},
+	{
+		"id": "multi_seed_gen",
+		"label": "Multi-Seed Gen (5 Gen x 10 · Seeds 0-3)",
+		"short_label": "Multi 0-3",
+		"generations": 5,
+		"pop_size": 10,
+		"train_seeds": [0, 1, 2, 3],
+	},
+	{
+		"id": "deep_generalize",
+		"label": "Deep Search (8 Gen x 12 · Seeds 0-3)",
+		"short_label": "Deep 0-3",
+		"generations": 8,
+		"pop_size": 12,
+		"train_seeds": [0, 1, 2, 3],
+	},
+]
+
 # Ego-centric feature indices (rotation/world-coordinate invariant for CCW+CW transfer):
 # 4:v, 5:w, 6:lx, 7:ly, 8:ang, 9:rem, 15:obs, 16:spd, 17:cd
 const EGO_FEATURE_INDICES: Array[int] = [4, 5, 6, 7, 8, 9, 15, 16, 17]
@@ -59,6 +86,23 @@ var _best_score: float = 0.0
 var _best_done_rate: float = 0.0
 var _history: Array[Dictionary] = []
 var _policy_id: String = ""
+var _preset_id: String = "quick_demo"
+var _preset_label: String = "Quick Demo (4 Gen x 8 · Seeds 0-1)"
+
+
+static func list_presets() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for p in PRESETS:
+		out.append(p.duplicate(true))
+	return out
+
+
+static func get_preset(preset_id: String) -> Dictionary:
+	var clean := preset_id.strip_edges().to_lower()
+	for p in PRESETS:
+		if str(p.get("id", "")) == clean:
+			return p.duplicate(true)
+	return {}
 
 
 func is_active() -> bool:
@@ -84,23 +128,40 @@ func start(
 	if catalog == null or world == null or cfg == null:
 		return {"ok": false, "error": "Simulator catalog, world, and robot config are required"}
 
-	var gens := clampi(int(options.get("generations", 4)), 1, MAX_GENERATIONS)
-	var pop := clampi(int(options.get("pop_size", 8)), 3, MAX_POPULATION)
+	var req_preset := str(options.get("preset_id", "")).strip_edges().to_lower()
+	var preset_def := get_preset(req_preset) if not req_preset.is_empty() else {}
+	if not req_preset.is_empty() and preset_def.is_empty() and req_preset != "custom":
+		return {"ok": false, "error": "Unknown browser CEM training preset '%s'" % req_preset}
+
+	var def_gens := int(preset_def.get("generations", 4)) if not preset_def.is_empty() else 4
+	var def_pop := int(preset_def.get("pop_size", 8)) if not preset_def.is_empty() else 8
+	var def_seeds: Array = (preset_def.get("train_seeds", [0, 1]) as Array) if not preset_def.is_empty() else [0, 1]
+
+	var gens := clampi(int(options.get("generations", def_gens)), 1, MAX_GENERATIONS)
+	var pop := clampi(int(options.get("pop_size", def_pop)), 3, MAX_POPULATION)
 	var mseed := int(options.get("master_seed", 42))
 	var parsed_seeds: Array[int] = []
-	var raw_seeds: Variant = options.get("train_seeds", [0, 1])
+	var raw_seeds: Variant = options.get("train_seeds", def_seeds)
 	if raw_seeds is Array:
-		for sv in (raw_seeds as Array):
-			if (typeof(sv) == TYPE_INT or typeof(sv) == TYPE_FLOAT) and is_finite(float(sv)):
-				var si := int(roundf(float(sv)))
-				if si >= 100 and si <= 119:
-					return {"ok": false, "error": "Train seed %d overlaps held-out eval split (100-119); use seeds 0-99" % si}
-				if si >= 0 and si < 100 and not (si in parsed_seeds):
-					parsed_seeds.append(si)
-					if parsed_seeds.size() >= MAX_TRAIN_SEEDS:
-						break
+		var seed_arr: Array = raw_seeds as Array
+		# Validate EVERY supplied seed before deduplicating/capping so a held-out eval
+		# seed (100-119) or invalid entry past index MAX_TRAIN_SEEDS cannot silently slip by.
+		for idx in range(seed_arr.size()):
+			var sv: Variant = seed_arr[idx]
+			if not ((typeof(sv) == TYPE_INT or typeof(sv) == TYPE_FLOAT) and is_finite(float(sv))):
+				return {"ok": false, "error": "Train seed at index %d must be a finite integer in disjoint range 0-99" % idx}
+			var si := int(roundf(float(sv)))
+			if si >= 100 and si <= 119:
+				return {"ok": false, "error": "Train seed %d overlaps held-out eval split (100-119); use disjoint train seeds 0-99" % si}
+			if si < 0 or si >= 100:
+				return {"ok": false, "error": "Train seed %d out of disjoint training range (0-99)" % si}
+			if not (si in parsed_seeds) and parsed_seeds.size() < MAX_TRAIN_SEEDS:
+				parsed_seeds.append(si)
 	if parsed_seeds.is_empty():
 		parsed_seeds = [0, 1]
+
+	_preset_id = str(preset_def.get("id", "custom")) if not preset_def.is_empty() else "custom"
+	_preset_label = str(preset_def.get("label", "Custom (%d Gen x %d · %d seeds)" % [gens, pop, parsed_seeds.size()])) if not preset_def.is_empty() else ("Custom (%d Gen x %d · %d seeds)" % [gens, pop, parsed_seeds.size()])
 
 	_catalog = catalog
 	_cfg_snapshot = cfg.clone()
@@ -125,7 +186,8 @@ func start(
 	_best_score = 0.0
 	_best_done_rate = 0.0
 	_history.clear()
-	_policy_id = "browser_cem_%s_s%d_g%d" % [_cfg_snapshot.chassis_id, _master_seed, _generations]
+	var ptag := _preset_id.replace("multi_seed_gen", "multi").replace("quick_demo", "quick").replace("deep_generalize", "deep")
+	_policy_id = "browser_cem_%s_%s_s%d_g%d" % [_cfg_snapshot.chassis_id, ptag, _master_seed, _generations]
 
 	_cur_gen = 0
 	_cur_cand = 0
@@ -180,6 +242,9 @@ func get_state() -> Dictionary:
 		"cancelled": _cancelled,
 		"has_policy": has_policy(),
 		"policy_id": _policy_id,
+		"preset_id": _preset_id,
+		"preset_label": _preset_label,
+		"available_presets": list_presets(),
 		"world_id": _world_id,
 		"obstacle_preset": _obstacle_preset,
 		"chassis_id": _cfg_snapshot.chassis_id if _cfg_snapshot != null else "",
@@ -210,9 +275,11 @@ func export_policy_dict() -> Dictionary:
 	return {
 		"schema": MissionController.RL_POLICY_SCHEMA,
 		"policy_id": _policy_id,
-		"label": "Browser CEM (%s, %s, %d gen x %d pop, 20 Hz surrogate)" % [
+		"preset_id": _preset_id,
+		"label": "Browser CEM (%s, %s, %s, %d gen x %d pop, synthetic 20 Hz)" % [
 			_cfg_snapshot.chassis_id if _cfg_snapshot != null else "robot",
 			_obstacle_preset,
+			_preset_id,
 			_generations,
 			_pop_size,
 		],

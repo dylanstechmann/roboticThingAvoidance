@@ -620,3 +620,276 @@ func import_mission_log_jsonl(
 		"final_pose_in": [snappedf(last_pose.x, 0.01), snappedf(last_pose.y, 0.01), snappedf(last_pose.z, 0.001)],
 		"summary": get_summary(),
 	}
+
+
+func build_reference_ghost_snapshot(meta: Dictionary = {}, min_spacing_in: float = 1.0) -> Dictionary:
+	if _frames.is_empty():
+		return {}
+	var last_idx := _frames.size() - 1
+	var last_fr: Dictionary = _frames[last_idx]
+	var trails := get_trails_up_to(last_idx, min_spacing_in)
+	var trail_pts: PackedVector2Array = trails.get("ground_truth", PackedVector2Array()) as PackedVector2Array
+	var summary := get_summary()
+
+	# Build compact ~0.25 s time-pose-score samples for live split-delta matching
+	var samples: Array[Dictionary] = []
+	var wc_cum := 0
+	var vc_cum := 0
+	var prev_wc := false
+	var prev_vc := false
+	var last_sample_t := -1.0
+	for i in range(_frames.size()):
+		var fr: Dictionary = _frames[i]
+		var wc := bool(fr.get("wall_contact", false))
+		var vc := bool(fr.get("vehicle_contact", false))
+		if wc and not prev_wc:
+			wc_cum += 1
+		if vc and not prev_vc:
+			vc_cum += 1
+		prev_wc = wc
+		prev_vc = vc
+		var t_s := float(fr.get("time_s", 0.0))
+		if i == 0 or i == last_idx or (t_s - last_sample_t) >= 0.249:
+			last_sample_t = t_s
+			var p3: Vector3 = fr.get("pose_in", Vector3.ZERO) as Vector3
+			samples.append({
+				"t": snappedf(t_s, 0.01),
+				"x": snappedf(p3.x, 0.02),
+				"y": snappedf(p3.y, 0.02),
+				"yaw": snappedf(p3.z, 0.001),
+				"score": int(fr.get("score_total", 0)),
+				"laps": int(fr.get("laps", 0)),
+				"phase": str(fr.get("phase", "")),
+				"wc": wc_cum,
+				"vc": vc_cum,
+			})
+
+	var dur_s := snappedf(get_duration_s(), 0.01)
+	var final_score := int(meta.get("score_total", last_fr.get("score_total", 0)))
+	var final_phase := str(meta.get("final_phase", last_fr.get("phase", "")))
+	var final_laps := int(meta.get("laps", last_fr.get("laps", 0)))
+	var wall_cnt := int(meta.get("wall_contacts", summary.get("wall_event_count", wc_cum)))
+	var veh_cnt := int(meta.get("vehicle_contacts", summary.get("vehicle_event_count", vc_cum)))
+	var min_wall := float(meta.get("min_wall_clearance_in", -1.0))
+	var min_veh := float(meta.get("min_veh_clearance_in", -1.0))
+	var custom_lbl := str(meta.get("label", "")).strip_edges()
+	var ctrl_s := str(meta.get("controller_mode", "run"))
+	var chassis_s := str(meta.get("chassis_id", ""))
+	var default_w_in := 8.5 if chassis_s.contains("8_5") else 10.0
+	var raw_w_in := float(meta.get("chassis_width_in", default_w_in))
+	var chassis_w_in := clampf(raw_w_in, 4.0, 14.0) if (is_finite(raw_w_in) and raw_w_in > 0.0) else default_w_in
+	var seed_v := int(meta.get("seed", 100))
+	if custom_lbl.is_empty():
+		var short_c := ctrl_s.replace("_policy", "").replace("rl_compact_8_5", "rl_8.5").replace("rl_single_plush", "rl_cem")
+		custom_lbl = "%s #%d · %d/390 · %.1fs" % [short_c, seed_v, final_score, dur_s]
+
+	return {
+		"label": custom_lbl,
+		"source": str(meta.get("source", "live")),
+		"world_id": str(meta.get("world_id", "")),
+		"seed": seed_v,
+		"obstacle_preset": str(meta.get("obstacle_preset", "")),
+		"controller_mode": ctrl_s,
+		"chassis_id": chassis_s,
+		"chassis_width_in": snappedf(chassis_w_in, 0.01),
+		"hardware_noise_profile": str(meta.get("hardware_noise_profile", "nominal")),
+		"frame_count": _frames.size(),
+		"duration_s": dur_s,
+		"final_phase": final_phase,
+		"laps": final_laps,
+		"score_total": final_score,
+		"wall_contacts": wall_cnt,
+		"vehicle_contacts": veh_cnt,
+		"total_contacts": wall_cnt + veh_cnt,
+		"min_wall_clearance_in": snappedf(min_wall, 0.001) if (is_finite(min_wall) and min_wall >= 0.0) else -1.0,
+		"min_veh_clearance_in": snappedf(min_veh, 0.001) if (is_finite(min_veh) and min_veh >= 0.0) else -1.0,
+		"trail_points": trail_pts,
+		"samples": samples,
+	}
+
+
+static func sample_ghost_at_time(ghost: Dictionary, target_t: float) -> Dictionary:
+	var raw_samples: Variant = ghost.get("samples", [])
+	if not (raw_samples is Array) or (raw_samples as Array).is_empty():
+		return {}
+	var arr: Array = raw_samples as Array
+	var n := arr.size()
+	var t_clamped := maxf(0.0, target_t) if is_finite(target_t) else 0.0
+	var s0: Dictionary = arr[0] as Dictionary
+	if n == 1 or t_clamped <= float(s0.get("t", 0.0)):
+		return {
+			"time_s": float(s0.get("t", 0.0)),
+			"pose_in": Vector3(float(s0.get("x", 0.0)), float(s0.get("y", 0.0)), float(s0.get("yaw", 0.0))),
+			"score_total": int(s0.get("score", 0)),
+			"laps": int(s0.get("laps", 0)),
+			"phase": str(s0.get("phase", "")),
+			"wall_contacts": int(s0.get("wc", 0)),
+			"vehicle_contacts": int(s0.get("vc", 0)),
+		}
+	var s_last: Dictionary = arr[n - 1] as Dictionary
+	if t_clamped >= float(s_last.get("t", 0.0)):
+		return {
+			"time_s": float(s_last.get("t", 0.0)),
+			"pose_in": Vector3(float(s_last.get("x", 0.0)), float(s_last.get("y", 0.0)), float(s_last.get("yaw", 0.0))),
+			"score_total": int(s_last.get("score", 0)),
+			"laps": int(s_last.get("laps", 0)),
+			"phase": str(s_last.get("phase", "")),
+			"wall_contacts": int(s_last.get("wc", 0)),
+			"vehicle_contacts": int(s_last.get("vc", 0)),
+		}
+	var lo := 0
+	var hi := n - 2
+	while lo < hi:
+		var mid := (lo + hi) >> 1
+		var sm: Dictionary = arr[mid + 1] as Dictionary
+		if float(sm.get("t", 0.0)) < t_clamped:
+			lo = mid + 1
+		else:
+			hi = mid
+	var a: Dictionary = arr[lo] as Dictionary
+	var b: Dictionary = arr[lo + 1] as Dictionary
+	var ta := float(a.get("t", 0.0))
+	var tb := float(b.get("t", ta))
+	var u := clampf((t_clamped - ta) / maxf(1e-6, tb - ta), 0.0, 1.0)
+	var yaw_a := float(a.get("yaw", 0.0))
+	var yaw_b := float(b.get("yaw", yaw_a))
+	var dyaw := SensorSuite.wrap_angle(yaw_b - yaw_a)
+	return {
+		"time_s": t_clamped,
+		"pose_in": Vector3(
+			lerpf(float(a.get("x", 0.0)), float(b.get("x", 0.0)), u),
+			lerpf(float(a.get("y", 0.0)), float(b.get("y", 0.0)), u),
+			SensorSuite.wrap_angle(yaw_a + dyaw * u)
+		),
+		"score_total": int(a.get("score", 0)),
+		"laps": int(a.get("laps", 0)),
+		"phase": str(a.get("phase", "")),
+		"wall_contacts": int(a.get("wc", 0)),
+		"vehicle_contacts": int(a.get("vc", 0)),
+	}
+
+
+static func compute_split_delta(ghost: Dictionary, current: Dictionary, visible_flag: bool = false) -> Dictionary:
+	if ghost.is_empty():
+		return {
+			"pinned": false,
+			"visible": false,
+			"label": "",
+		}
+	var cur_t := float(current.get("sim_time_s", 0.0))
+	var cur_score := int(current.get("score_total", 0))
+	var cur_wall_c := int(current.get("wall_contacts", 0))
+	var cur_veh_c := int(current.get("vehicle_contacts", 0))
+	var cur_total_c := cur_wall_c + cur_veh_c
+	var cur_min_wall := float(current.get("min_wall_clearance_in", -1.0))
+	var cur_min_veh := float(current.get("min_veh_clearance_in", -1.0))
+	var cur_pose: Vector3 = current.get("pose_in", Vector3.ZERO) as Vector3 if (current.get("pose_in", null) is Vector3) else Vector3.ZERO
+	var cur_phase := str(current.get("phase", ""))
+
+	var ref_score := int(ghost.get("score_total", 0))
+	var ref_dur := float(ghost.get("duration_s", 0.0))
+	var ref_wall_c := int(ghost.get("wall_contacts", 0))
+	var ref_veh_c := int(ghost.get("vehicle_contacts", 0))
+	var ref_total_c := ref_wall_c + ref_veh_c
+	var ref_min_wall := float(ghost.get("min_wall_clearance_in", -1.0))
+	var ref_min_veh := float(ghost.get("min_veh_clearance_in", -1.0))
+
+	var matched := sample_ghost_at_time(ghost, cur_t)
+	var ghost_pose: Vector3 = matched.get("pose_in", Vector3.ZERO) as Vector3 if (matched.get("pose_in", null) is Vector3) else Vector3.ZERO
+	var spatial_gap := Vector2(cur_pose.x - ghost_pose.x, cur_pose.y - ghost_pose.y).length() if not matched.is_empty() else 0.0
+
+	var has_wall_delta := cur_min_wall >= 0.0 and ref_min_wall >= 0.0
+	var has_veh_delta := cur_min_veh >= 0.0 and ref_min_veh >= 0.0
+	var wall_delta := snappedf(cur_min_wall - ref_min_wall, 0.001) if has_wall_delta else 0.0
+	var veh_delta := snappedf(cur_min_veh - ref_min_veh, 0.001) if has_veh_delta else 0.0
+	var trail_pts: PackedVector2Array = ghost.get("trail_points", PackedVector2Array()) as PackedVector2Array if (ghost.get("trail_points", null) is PackedVector2Array) else PackedVector2Array()
+
+	var ref_world := str(ghost.get("world_id", ""))
+	var ref_seed := int(ghost.get("seed", 100))
+	var ref_obs := str(ghost.get("obstacle_preset", ""))
+	var ref_chassis := str(ghost.get("chassis_id", ""))
+	var ref_w_default := 8.5 if ref_chassis.contains("8_5") else 10.0
+	var ref_chassis_w := float(ghost.get("chassis_width_in", ref_w_default))
+	if not is_finite(ref_chassis_w) or ref_chassis_w <= 0.0:
+		ref_chassis_w = ref_w_default
+
+	var cur_world := str(current.get("world_id", ""))
+	var cur_seed_present := current.has("seed")
+	var cur_seed := int(current.get("seed", ref_seed))
+	var cur_obs := str(current.get("obstacle_preset", ""))
+	var cur_chassis := str(current.get("chassis_id", ""))
+	var cur_ctrl := str(current.get("controller_mode", ""))
+
+	var world_mismatch := (not ref_world.is_empty()) and (not cur_world.is_empty()) and (ref_world != cur_world)
+	var seed_mismatch := cur_seed_present and ghost.has("seed") and (cur_seed != ref_seed)
+	var obstacle_mismatch := (not ref_obs.is_empty()) and (not cur_obs.is_empty()) and (ref_obs != cur_obs)
+	var chassis_mismatch := (not ref_chassis.is_empty()) and (not cur_chassis.is_empty()) and (ref_chassis != cur_chassis)
+	var mismatch_reasons: Array[String] = []
+	if world_mismatch:
+		mismatch_reasons.append("world")
+	if seed_mismatch:
+		mismatch_reasons.append("seed")
+	if obstacle_mismatch:
+		mismatch_reasons.append("obstacles")
+	var scenario_mismatch := not mismatch_reasons.is_empty()
+
+	return {
+		"pinned": true,
+		"visible": visible_flag,
+		"label": str(ghost.get("label", "")),
+		"source": str(ghost.get("source", "live")),
+		"cur_phase": cur_phase,
+		"ref_phase": str(ghost.get("final_phase", "")),
+		"cur_score_total": cur_score,
+		"ref_score_total": ref_score,
+		"score_delta": cur_score - ref_score,
+		"split_ref_score": int(matched.get("score_total", ref_score)),
+		"split_score_delta": cur_score - int(matched.get("score_total", ref_score)),
+		"cur_time_s": snappedf(cur_t, 0.01),
+		"ref_time_s": snappedf(ref_dur, 0.01),
+		"time_delta_s": snappedf(cur_t - ref_dur, 0.01),
+		"cur_min_wall_in": snappedf(cur_min_wall, 0.001) if cur_min_wall >= 0.0 else -1.0,
+		"ref_min_wall_in": snappedf(ref_min_wall, 0.001) if ref_min_wall >= 0.0 else -1.0,
+		"has_wall_clearance_delta": has_wall_delta,
+		"min_wall_delta_in": wall_delta,
+		"cur_min_veh_in": snappedf(cur_min_veh, 0.001) if cur_min_veh >= 0.0 else -1.0,
+		"ref_min_veh_in": snappedf(ref_min_veh, 0.001) if ref_min_veh >= 0.0 else -1.0,
+		"has_veh_clearance_delta": has_veh_delta,
+		"min_veh_delta_in": veh_delta,
+		"cur_wall_contacts": cur_wall_c,
+		"ref_wall_contacts": ref_wall_c,
+		"wall_contacts_delta": cur_wall_c - ref_wall_c,
+		"cur_veh_contacts": cur_veh_c,
+		"ref_veh_contacts": ref_veh_c,
+		"veh_contacts_delta": cur_veh_c - ref_veh_c,
+		"cur_total_contacts": cur_total_c,
+		"ref_total_contacts": ref_total_c,
+		"contact_count_delta": cur_total_c - ref_total_c,
+		"ghost_pose_in": [snappedf(ghost_pose.x, 0.01), snappedf(ghost_pose.y, 0.01), snappedf(ghost_pose.z, 0.001)],
+		"spatial_gap_in": snappedf(spatial_gap, 0.02),
+		"trail_point_count": trail_pts.size(),
+		"ref_chassis_width_in": snappedf(ref_chassis_w, 0.01),
+		"world_mismatch": world_mismatch,
+		"seed_mismatch": seed_mismatch,
+		"obstacle_mismatch": obstacle_mismatch,
+		"chassis_mismatch": chassis_mismatch,
+		"scenario_mismatch": scenario_mismatch,
+		"mismatch_reasons": mismatch_reasons,
+		"cur_meta": {
+			"world_id": cur_world,
+			"seed": cur_seed,
+			"controller_mode": cur_ctrl,
+			"chassis_id": cur_chassis,
+			"obstacle_preset": cur_obs,
+		},
+		"ref_meta": {
+			"world_id": ref_world,
+			"seed": ref_seed,
+			"controller_mode": str(ghost.get("controller_mode", "")),
+			"chassis_id": ref_chassis,
+			"chassis_width_in": snappedf(ref_chassis_w, 0.01),
+			"obstacle_preset": ref_obs,
+			"hardware_noise_profile": str(ghost.get("hardware_noise_profile", "nominal")),
+			"frame_count": int(ghost.get("frame_count", 0)),
+		},
+	}

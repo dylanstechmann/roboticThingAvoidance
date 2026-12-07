@@ -28,6 +28,7 @@ const COL_HUMAN := Color(0.937, 0.267, 0.267, 0.85)
 const COL_SENSED := Color(0.92, 0.28, 0.86, 0.92)
 const COL_ROBOT := Color(0.133, 0.827, 0.933, 1.0)
 const COL_EKF := Color(0.655, 0.545, 0.980, 0.90)
+const COL_REF_GHOST := Color(1.0, 0.74, 0.16, 0.88)
 const COL_PIN_WALL := Color(0.961, 0.620, 0.043, 0.95)
 const COL_PIN_VEH := Color(0.937, 0.267, 0.267, 0.95)
 
@@ -158,6 +159,21 @@ func _draw() -> void:
 				e_pts.append(_arena_to_px(float(item[0]), float(item[1]), map_rect))
 		if e_pts.size() >= 2:
 			draw_polyline(e_pts, Color(COL_EKF.r, COL_EKF.g, COL_EKF.b, 0.72), 1.2, true)
+
+	# Wave 78: Pinned reference ghost comparison trail & synchronized ghost marker (gold)
+	var ref_trail_raw: Variant = _state.get("reference_ghost_trail", [])
+	if ref_trail_raw is Array and (ref_trail_raw as Array).size() >= 2:
+		var r_pts := PackedVector2Array()
+		for item in (ref_trail_raw as Array):
+			if item is Array and (item as Array).size() >= 2:
+				r_pts.append(_arena_to_px(float(item[0]), float(item[1]), map_rect))
+		if r_pts.size() >= 2:
+			draw_polyline(r_pts, COL_REF_GHOST, 1.5, true)
+	var ref_pose_raw: Variant = _state.get("reference_ghost_pose", [])
+	if ref_pose_raw is Array and (ref_pose_raw as Array).size() >= 2:
+		var rgc := _arena_to_px(float((ref_pose_raw as Array)[0]), float((ref_pose_raw as Array)[1]), map_rect)
+		var rg_rad_in := clampf(float(_state.get("reference_ghost_radius_in", 4.25)), 2.0, 8.0)
+		draw_arc(rgc, maxf(3.5, rg_rad_in * scale), 0.0, TAU, 16, COL_REF_GHOST, 1.4, true)
 
 	# Live plush obstacles
 	var obs_raw: Variant = _state.get("obstacles", [])

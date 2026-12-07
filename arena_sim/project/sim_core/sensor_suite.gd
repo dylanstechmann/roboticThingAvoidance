@@ -106,21 +106,50 @@ class VehicleMap extends RefCounted:
 		var max_y := float(c["max_y"])
 		var span_x := maxf(0.0, max_x - min_x)
 		var span_y := maxf(0.0, max_y - min_y)
-		# Only when noisy ToF/EKF outliers stretch raw hit bounds physically beyond the obstacle
-		# footprint (> guide + 0.30 in) do we apply a light 5% quantile trim, preserving exact
-		# clean-sensor corner bounds on nominal runs.
+		var cnt := maxf(1.0, float(c.get("count", 1)))
+		var dir_x := float(c.get("dir_sx", 0.0)) / cnt
+		var dir_y := float(c.get("dir_sy", 0.0)) / cnt
+		# When noisy ToF/EKF outliers stretch raw hit bounds physically beyond the obstacle
+		# footprint (> guide + 0.30 in), or create a symmetric Gaussian front-face hit cloud
+		# (nonzero outer + inner tails on the approached face), apply directional quantile
+		# trimming so front-face noise does not systematically shift the estimated obstacle center
+		# toward the robot. Clean zero-noise hit bounds are left untouched.
 		var pts: Array = c.get("points", [])
-		if pts.size() >= 16 and (span_x > guide_length_in + 0.30 or span_y > guide_width_in + 0.30):
+		var bounds_stretched := span_x > guide_length_in + 0.30 or span_y > guide_width_in + 0.30
+		if pts.size() >= 16 and bounds_stretched:
 			var trim_k := maxi(1, int(floor(float(pts.size()) * 0.05)))
-			if span_x > guide_length_in + 0.30:
-				var xs: Array[float] = []
-				for p_v in pts:
-					if p_v is Vector2:
-						xs.append((p_v as Vector2).x)
-				if xs.size() > 2 * trim_k:
-					xs.sort()
-					min_x = xs[trim_k]
-					max_x = xs[xs.size() - 1 - trim_k]
+			var xs: Array[float] = []
+			for p_v in pts:
+				if p_v is Vector2:
+					xs.append((p_v as Vector2).x)
+			if xs.size() > 2 * trim_k:
+				xs.sort()
+				var xn := xs.size()
+				var p05 := xs[trim_k]
+				var p20 := xs[int(floor(float(xn - 1) * 0.20))]
+				var p50 := xs[int(floor(float(xn - 1) * 0.50))]
+				var p80 := xs[int(floor(float(xn - 1) * 0.80))]
+				var p95 := xs[xn - 1 - trim_k]
+				var iqr_x := maxf(0.0, p95 - p05)
+				var noisy_front_cloud := (
+					absf(dir_x) >= 0.70
+					and iqr_x < 0.72 * guide_length_in
+					and minf(p50 - p05, p95 - p50) >= 0.28
+				)
+				if noisy_front_cloud:
+					min_x = p50
+					max_x = p50
+					span_x = 0.0
+				elif span_x > guide_length_in + 0.30:
+					if dir_x >= 0.65:
+						min_x = p20
+						max_x = p95
+					elif dir_x <= -0.65:
+						min_x = p05
+						max_x = p80
+					else:
+						min_x = p05
+						max_x = p95
 					span_x = maxf(0.0, max_x - min_x)
 			if span_y > guide_width_in + 0.30:
 				var ys: Array[float] = []
@@ -134,9 +163,6 @@ class VehicleMap extends RefCounted:
 					span_y = maxf(0.0, max_y - min_y)
 		var mid_x := 0.5 * (min_x + max_x)
 		var mid_y := 0.5 * (min_y + max_y)
-		var cnt := maxf(1.0, float(c.get("count", 1)))
-		var dir_x := float(c.get("dir_sx", 0.0)) / cnt
-		var dir_y := float(c.get("dir_sy", 0.0)) / cnt
 		var rem_x := maxf(0.0, guide_length_in - span_x)
 		var rem_y := maxf(0.0, guide_width_in - span_y)
 		var est_x := mid_x + 0.5 * rem_x * clampf(dir_x, -1.0, 1.0)
@@ -147,6 +173,8 @@ class VehicleMap extends RefCounted:
 		if not estimate_center or clusters.size() < 2:
 			return
 		var merge_dist := maxf(3.6, 0.78 * minf(guide_length_in, guide_width_in))
+		var overlap_dx := maxf(4.6, 0.90 * guide_length_in)
+		var overlap_dy := maxf(3.8, 0.90 * guide_width_in)
 		var changed := true
 		while changed:
 			changed = false
@@ -157,7 +185,10 @@ class VehicleMap extends RefCounted:
 				for j in range(i + 1, clusters.size()):
 					var cj: Dictionary = clusters[j]
 					var pj := Vector2(float(cj["cx"]), float(cj["cy"]))
-					if hypot_v(pi - pj) <= merge_dist:
+					var d := hypot_v(pi - pj)
+					var same_side := (pi.y < centre_y_in) == (pj.y < centre_y_in)
+					var box_overlap := same_side and absf(pi.x - pj.x) <= overlap_dx and absf(pi.y - pj.y) <= overlap_dy
+					if d <= merge_dist or box_overlap:
 						merged_j = j
 						break
 				if merged_j >= 0:

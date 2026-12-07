@@ -64,6 +64,7 @@ const OVERLAY_DEFS: Array[Dictionary] = [
 	{"id": "ekf_ghost", "label": "EKF Ghost"},
 	{"id": "planned_path", "label": "Planned Path"},
 	{"id": "driven_trail", "label": "Driven Trail"},
+	{"id": "reference_ghost", "label": "Ref Ghost"},
 	{"id": "sensed_map", "label": "Sensed Map"},
 	{"id": "contact_heatmap", "label": "Contact Heatmap"},
 	{"id": "clearance_gaps", "label": "Clearance Gaps"},
@@ -253,6 +254,10 @@ var _quality_buttons: Dictionary = {}
 var _lbl_score_breakdown: RichTextLabel = null
 var _lbl_ekf_errors: RichTextLabel = null
 var _telemetry_chart: TelemetryChartPanel = null
+var _lbl_ref_ghost_delta: RichTextLabel = null
+var _btn_pin_ref_ghost: Button = null
+var _btn_toggle_ref_ghost: Button = null
+var _btn_clear_ref_ghost: Button = null
 var _lbl_run_history: RichTextLabel = null
 var _batch_status_lbl: Label = null
 var _batch_progress: ProgressBar = null
@@ -310,6 +315,12 @@ var _lbl_exploded_val: Label = null
 var _btn_exploded_play: Button = null
 var _chk_assembly_sizing_box: CheckBox = null
 var _deck_blueprint_panel: DeckBlueprintPanel = null
+var _btn_bp_measure: Button = null
+var _btn_bp_wheel_sweep: Button = null
+var _btn_bp_motor_bodies: Button = null
+var _btn_bp_sizing_box: Button = null
+var _btn_bp_clear_meas: Button = null
+var _lbl_bp_tolerance: Label = null
 var _lbl_bom_table: RichTextLabel = null
 var _caliper_checks: Array[CheckBox] = []
 
@@ -351,6 +362,15 @@ var _last_synced_soft_mu_sig: String = ""
 var _json_text_edit: TextEdit = null
 var _lbl_custom_policy_meta: Label = null
 var _rl_inspector_panel: RlInspectorPanel = null
+var _cem_preset_opt: OptionButton = null
+var _cem_preset_ids: Array[String] = []
+var _cem_snapshot_opt: OptionButton = null
+var _cem_snapshot_ids: Array[String] = []
+var _cem_snapshot_sig: String = ""
+var _cem_ui_run_counter: int = 0
+var _cem_snap_load_btn: Button = null
+var _cem_snap_duel_btn: Button = null
+var _cem_snapshots_lbl: Label = null
 var _cem_train_btn: Button = null
 var _cem_load_btn: Button = null
 var _cem_duel_btn: Button = null
@@ -476,6 +496,9 @@ func set_active_drawer(drawer_id: String) -> void:
 		var page := _drawer_pages[did] as Control
 		if page != null:
 			page.visible = (str(did) == _active_drawer)
+	if changed and _drawer_scroll != null:
+		_drawer_scroll.scroll_vertical = 0
+		_drawer_scroll.scroll_horizontal = 0
 	for did in _drawer_tab_buttons.keys():
 		var btn := _drawer_tab_buttons[did] as Button
 		if btn != null:
@@ -1465,6 +1488,36 @@ func _build_world_tab(parent: Control) -> void:
 	)
 	chart_row.add_child(clr_chart_btn)
 
+	var ref_card := _make_section_card(page, "Reference Ghost Comparison & Split-Delta")
+	var ref_row := HFlowContainer.new()
+	ref_row.add_theme_constant_override("h_separation", 6)
+	ref_row.add_theme_constant_override("v_separation", 4)
+	ref_card.add_child(ref_row)
+	_btn_pin_ref_ghost = _make_chip_button("Pin Ref Ghost", "PinRefGhostBtn", COL_AMBER, false)
+	_btn_pin_ref_ghost.tooltip_text = "Pin the current completed, live, or imported replay trajectory as a gold 3D Reference Ghost"
+	_btn_pin_ref_ghost.pressed.connect(func() -> void:
+		if _main != null and _main.has_method("pin_reference_ghost"):
+			var res: Variant = _main.call("pin_reference_ghost", "")
+			if res is Dictionary and not bool((res as Dictionary).get("ok", false)):
+				show_toast("Pin failed: %s" % str((res as Dictionary).get("error", "no run recorded yet")), true)
+	)
+	ref_row.add_child(_btn_pin_ref_ghost)
+	_btn_toggle_ref_ghost = _make_chip_button("Overlay: OFF", "ToggleRefGhostBtn", COL_BORDER, false)
+	_btn_toggle_ref_ghost.disabled = true
+	_btn_toggle_ref_ghost.tooltip_text = "Toggle 3D gold reference ghost trajectory & synced ghost ring (OFF by default at boot)"
+	_btn_toggle_ref_ghost.pressed.connect(func() -> void:
+		var cur_vis := bool(_last_diag.get("reference_ghost_visible", false))
+		_call_main("set_reference_ghost_visible", [not cur_vis])
+	)
+	ref_row.add_child(_btn_toggle_ref_ghost)
+	_btn_clear_ref_ghost = _make_chip_button("Clear Ref", "ClearRefGhostBtn", COL_BORDER, false)
+	_btn_clear_ref_ghost.disabled = true
+	_btn_clear_ref_ghost.pressed.connect(func() -> void: _call_main("clear_reference_ghost", []))
+	ref_row.add_child(_btn_clear_ref_ghost)
+	_lbl_ref_ghost_delta = _make_rich_label("RefGhostDeltaLabel", 78.0)
+	_lbl_ref_ghost_delta.text = "No reference ghost pinned (OFF at boot). Complete, run, or import a replay and click Pin Ref Ghost to overlay & track split-deltas."
+	ref_card.add_child(_lbl_ref_ghost_delta)
+
 	var hist_card := _make_section_card(page, "Session Run Ledger (A/B Compare)")
 	_lbl_run_history = _make_rich_label("RunHistoryLabel", 84.0)
 	hist_card.add_child(_lbl_run_history)
@@ -1944,8 +1997,72 @@ func _build_assembly_tab(parent: Control) -> void:
 	anim_card.add_child(_chk_assembly_sizing_box)
 
 	var bp_card := _make_section_card(page, "Live 2D Parametric CAD Deck Blueprint")
+	var bp_bar := HFlowContainer.new()
+	bp_bar.name = "DeckBlueprintToolbar"
+	bp_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bp_bar.add_theme_constant_override("h_separation", 4)
+	bp_bar.add_theme_constant_override("v_separation", 4)
+	bp_card.add_child(bp_bar)
+
+	_btn_bp_measure = _make_chip_button("Measure (mm)", "BlueprintMeasureBtn", COL_AMBER, false)
+	_btn_bp_measure.tooltip_text = "Click two holes or points on the 2D blueprint to measure center distance and edge-to-edge ligament in mm"
+	_btn_bp_measure.pressed.connect(func() -> void:
+		if _deck_blueprint_panel != null:
+			var cur := bool(_deck_blueprint_panel.get_blueprint_summary().get("measure_mode", false))
+			_deck_blueprint_panel.set_blueprint_options({"measure_mode": not cur})
+			_sync_blueprint_toolbar_state()
+	)
+	bp_bar.add_child(_btn_bp_measure)
+
+	_btn_bp_wheel_sweep = _make_chip_button("Wheel Sweep", "BlueprintWheelSweepBtn", COL_CYAN, true)
+	_btn_bp_wheel_sweep.tooltip_text = "Toggle drive wheel footprint & clearance slot sweep envelope overlay"
+	_btn_bp_wheel_sweep.pressed.connect(func() -> void:
+		if _deck_blueprint_panel != null:
+			var cur := bool(_deck_blueprint_panel.get_blueprint_summary().get("show_wheel_sweep", true))
+			_deck_blueprint_panel.set_blueprint_options({"show_wheel_sweep": not cur})
+			_sync_blueprint_toolbar_state()
+	)
+	bp_bar.add_child(_btn_bp_wheel_sweep)
+
+	_btn_bp_motor_bodies = _make_chip_button("Motor Bodies", "BlueprintMotorBodiesBtn", COL_CYAN, false)
+	_btn_bp_motor_bodies.tooltip_text = "Toggle physical gearmotor body envelopes & inboard motor-gap caliper"
+	_btn_bp_motor_bodies.pressed.connect(func() -> void:
+		if _deck_blueprint_panel != null:
+			var cur := bool(_deck_blueprint_panel.get_blueprint_summary().get("show_motor_bodies", false))
+			_deck_blueprint_panel.set_blueprint_options({"show_motor_bodies": not cur})
+			_sync_blueprint_toolbar_state()
+	)
+	bp_bar.add_child(_btn_bp_motor_bodies)
+
+	_btn_bp_sizing_box = _make_chip_button("254mm Box", "BlueprintSizingBoxBtn", COL_EMERALD, false)
+	_btn_bp_sizing_box.tooltip_text = "Toggle 254.0 mm (10.0 in) competition sizing-box boundary overlay"
+	_btn_bp_sizing_box.pressed.connect(func() -> void:
+		if _deck_blueprint_panel != null:
+			var cur := bool(_deck_blueprint_panel.get_blueprint_summary().get("show_sizing_box", false))
+			_deck_blueprint_panel.set_blueprint_options({"show_sizing_box": not cur})
+			_sync_blueprint_toolbar_state()
+	)
+	bp_bar.add_child(_btn_bp_sizing_box)
+
+	_btn_bp_clear_meas = _make_chip_button("Clear Meas", "BlueprintClearMeasBtn", COL_BORDER, false)
+	_btn_bp_clear_meas.disabled = true
+	_btn_bp_clear_meas.pressed.connect(func() -> void:
+		if _deck_blueprint_panel != null:
+			_deck_blueprint_panel.clear_measurement()
+			_sync_blueprint_toolbar_state()
+	)
+	bp_bar.add_child(_btn_bp_clear_meas)
+
 	_deck_blueprint_panel = DeckBlueprintPanel.new()
+	_deck_blueprint_panel.blueprint_state_changed.connect(_sync_blueprint_toolbar_state)
 	bp_card.add_child(_deck_blueprint_panel)
+
+	_lbl_bp_tolerance = _make_label("Tolerances: — (SYNTHETIC / UNMEASURED CAD TEMPLATE)", COL_MUTED, 10)
+	_lbl_bp_tolerance.name = "BlueprintToleranceLabel"
+	_lbl_bp_tolerance.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_lbl_bp_tolerance.custom_minimum_size = Vector2(40.0, 0.0)
+	_lbl_bp_tolerance.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bp_card.add_child(_lbl_bp_tolerance)
 
 	var bom_card := _make_section_card(page, "Open-Source Parametric BOM & Part Dimensions (Zero Vendor CAD)")
 	_lbl_bom_table = _make_rich_label("BomTableLabel", 230.0)
@@ -2306,18 +2423,43 @@ func _build_save_rl_tab(parent: Control) -> void:
 	_rl_inspector_panel = RlInspectorPanel.new()
 	rl_insp_card.add_child(_rl_inspector_panel)
 
-	# Wave 70: Live In-Browser CEM RL Policy Trainer (20 Hz Fast-Kinematics Surrogate)
-	var cem_card := _make_section_card(page, "In-Browser RL Policy Trainer (20 Hz CEM · Disjoint Seeds 0-1)")
+	# Wave 70 + 79: Live In-Browser CEM RL Policy Trainer (Synthetic 20 Hz Surrogate, Presets & Snapshots)
+	var cem_card := _make_section_card(page, "In-Browser RL Trainer (Synthetic 20 Hz CEM · Disjoint Seeds 0-3)")
+	var preset_row := HBoxContainer.new()
+	preset_row.add_theme_constant_override("separation", 6)
+	cem_card.add_child(preset_row)
+	preset_row.add_child(_make_label("Preset:", COL_MUTED, 11))
+	_cem_preset_opt = OptionButton.new()
+	_cem_preset_opt.name = "BrowserCemPresetOption"
+	_cem_preset_opt.custom_minimum_size = Vector2(60.0, 0.0)
+	_cem_preset_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cem_preset_opt.fit_to_longest_item = false
+	_cem_preset_opt.clip_text = true
+	_cem_preset_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_cem_preset_opt.focus_mode = Control.FOCUS_NONE
+	_cem_preset_opt.add_theme_font_size_override("font_size", 11)
+	_cem_preset_ids.clear()
+	for pdef in BrowserCemTrainer.list_presets():
+		var pid_c := str(pdef.get("id", "quick_demo"))
+		_cem_preset_ids.append(pid_c)
+		_cem_preset_opt.add_item(str(pdef.get("label", pid_c)))
+	_cem_preset_opt.select(0)
+	preset_row.add_child(_cem_preset_opt)
+
 	var cem_btn_row := HFlowContainer.new()
 	cem_btn_row.add_theme_constant_override("h_separation", 6)
 	cem_btn_row.add_theme_constant_override("v_separation", 4)
 	cem_card.add_child(cem_btn_row)
 
-	_cem_train_btn = _make_chip_button("Train Custom RL (4 Gen)", "BrowserCemTrainBtn", COL_EMERALD, false)
-	_cem_train_btn.tooltip_text = "Evolve a 38-weight ego-symmetric rl-policy/1 live in-browser over disjoint train seeds [0, 1] (4 gen x 8 pop, non-blocking 20 Hz surrogate)"
+	_cem_train_btn = _make_chip_button("Train Custom RL", "BrowserCemTrainBtn", COL_EMERALD, false)
+	_cem_train_btn.tooltip_text = "Evolve a 38-weight ego-symmetric rl-policy/1 live in-browser using the selected synthetic 20 Hz preset (strictly disjoint train seeds 0-3; eval 100-119 held out)"
 	_cem_train_btn.pressed.connect(func() -> void:
-		_call_main("start_browser_cem_train", [4, 8, [0, 1], 42])
-		show_toast("Started in-browser 20 Hz CEM RL training (4 gen x 8 pop, disjoint seeds 0-1).", false)
+		var p_idx := _cem_preset_opt.selected if _cem_preset_opt != null else 0
+		var sel_pid := _cem_preset_ids[clampi(p_idx, 0, maxi(0, _cem_preset_ids.size() - 1))] if not _cem_preset_ids.is_empty() else "quick_demo"
+		var m_seed := 42 + _cem_ui_run_counter
+		_cem_ui_run_counter += 1
+		_call_main("start_browser_cem_preset", [sel_pid, m_seed])
+		show_toast("Started synthetic 20 Hz CEM preset '%s' (master seed %d)." % [sel_pid, m_seed], false)
 	)
 	cem_btn_row.add_child(_cem_train_btn)
 
@@ -2383,6 +2525,65 @@ func _build_save_rl_tab(parent: Control) -> void:
 	_cem_duel_lbl.custom_minimum_size = Vector2(40.0, 0.0)
 	_cem_duel_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	cem_card.add_child(_cem_duel_lbl)
+
+	# Wave 79: In-Session Browser-Trained Policy Snapshot Switcher & Head-to-Head Compare
+	var snap_row := HBoxContainer.new()
+	snap_row.add_theme_constant_override("separation", 6)
+	cem_card.add_child(snap_row)
+	snap_row.add_child(_make_label("Snapshots:", COL_MUTED, 11))
+	_cem_snapshot_opt = OptionButton.new()
+	_cem_snapshot_opt.name = "BrowserCemSnapshotOption"
+	_cem_snapshot_opt.custom_minimum_size = Vector2(60.0, 0.0)
+	_cem_snapshot_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cem_snapshot_opt.fit_to_longest_item = false
+	_cem_snapshot_opt.clip_text = true
+	_cem_snapshot_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_cem_snapshot_opt.focus_mode = Control.FOCUS_NONE
+	_cem_snapshot_opt.add_theme_font_size_override("font_size", 11)
+	_cem_snapshot_opt.disabled = true
+	_cem_snapshot_opt.add_item("(no snapshots yet)")
+	_cem_snapshot_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= _cem_snapshot_ids.size():
+			return
+		_call_main("select_browser_cem_snapshot", [_cem_snapshot_ids[idx], false])
+	)
+	snap_row.add_child(_cem_snapshot_opt)
+
+	var snap_btn_row := HFlowContainer.new()
+	snap_btn_row.add_theme_constant_override("h_separation", 6)
+	snap_btn_row.add_theme_constant_override("v_separation", 4)
+	cem_card.add_child(snap_btn_row)
+
+	_cem_snap_load_btn = _make_chip_button("Load Snap", "BrowserCemSnapLoadBtn", COL_CYAN, false)
+	_cem_snap_load_btn.disabled = true
+	_cem_snap_load_btn.tooltip_text = "Load selected in-session browser CEM snapshot into live 3D Jolt & RL Inspector"
+	_cem_snap_load_btn.pressed.connect(func() -> void:
+		var idx := _cem_snapshot_opt.selected if _cem_snapshot_opt != null else -1
+		if idx >= 0 and idx < _cem_snapshot_ids.size():
+			_call_main("select_browser_cem_snapshot", [_cem_snapshot_ids[idx], true])
+	)
+	snap_btn_row.add_child(_cem_snap_load_btn)
+
+	_cem_snap_duel_btn = _make_chip_button("Compare 2 Snapshots", "BrowserCemSnapCompareBtn", COL_AMBER, false)
+	_cem_snap_duel_btn.disabled = true
+	_cem_snap_duel_btn.tooltip_text = "Run held-out paired-CRN A/B duel (seeds 100-104) comparing two browser-trained snapshots"
+	_cem_snap_duel_btn.pressed.connect(func() -> void:
+		if _cem_snapshot_ids.size() >= 2:
+			var id_b := _cem_snapshot_ids[_cem_snapshot_ids.size() - 1]
+			var id_a := _cem_snapshot_ids[_cem_snapshot_ids.size() - 2]
+			var sel_i := _cem_snapshot_opt.selected if _cem_snapshot_opt != null else -1
+			if sel_i >= 0 and sel_i < _cem_snapshot_ids.size() and _cem_snapshot_ids[sel_i] != id_b:
+				id_a = _cem_snapshot_ids[sel_i]
+			_call_main("duel_browser_cem_snapshots", [id_a, id_b, [100, 101, 102, 103, 104], ""])
+	)
+	snap_btn_row.add_child(_cem_snap_duel_btn)
+
+	_cem_snapshots_lbl = _make_label("Session snapshots (synthetic 20 Hz): train 1+ presets to switch or duel policies in-browser.", COL_MUTED, 10)
+	_cem_snapshots_lbl.name = "BrowserCemSnapshotsLabel"
+	_cem_snapshots_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_cem_snapshots_lbl.custom_minimum_size = Vector2(40.0, 0.0)
+	_cem_snapshots_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cem_card.add_child(_cem_snapshots_lbl)
 
 	var act_card := _make_section_card(page, "Save Scenario, Custom RL Policy & Telemetry")
 	var btn_row := HFlowContainer.new()
@@ -2620,6 +2821,16 @@ func _build_replay_bar() -> void:
 	_lbl_replay_info.clip_text = true
 	_lbl_replay_info.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	row.add_child(_lbl_replay_info)
+
+	var btn_rep_pin := _make_chip_button("Pin Ref", "ReplayPinRefBtn", COL_AMBER, false)
+	btn_rep_pin.tooltip_text = "Pin this recorded or imported replay as the 3D gold Reference Ghost"
+	btn_rep_pin.pressed.connect(func() -> void:
+		if _main != null and _main.has_method("pin_reference_ghost"):
+			var res: Variant = _main.call("pin_reference_ghost", "")
+			if res is Dictionary and not bool((res as Dictionary).get("ok", false)):
+				show_toast("Pin failed: %s" % str((res as Dictionary).get("error", "no frames")), true)
+	)
+	row.add_child(btn_rep_pin)
 
 	var btn_rep_exp := _make_chip_button("Export", "ReplayExportBtn", COL_EMERALD, false)
 	btn_rep_exp.tooltip_text = "Download recorded 20 Hz arena-sim/replay/1 JSON trace"
@@ -3510,6 +3721,62 @@ func _refresh_world_tab(diag: Dictionary) -> void:
 			int(ee.get("line_updates", 0)),
 		]
 
+	var rg_pinned := bool(diag.get("reference_ghost_pinned", false))
+	var rg_vis := bool(diag.get("reference_ghost_visible", false))
+	var rg_cmp: Dictionary = diag.get("reference_ghost_comparison", {}) as Dictionary if (diag.get("reference_ghost_comparison", null) is Dictionary) else {}
+	if _btn_toggle_ref_ghost != null:
+		_btn_toggle_ref_ghost.disabled = not rg_pinned
+		_btn_toggle_ref_ghost.text = "Overlay: ON" if rg_vis else "Overlay: OFF"
+		_style_chip_button(_btn_toggle_ref_ghost, COL_AMBER if rg_vis else COL_BORDER, rg_vis)
+	if _btn_clear_ref_ghost != null:
+		_btn_clear_ref_ghost.disabled = not rg_pinned
+	if _lbl_ref_ghost_delta != null:
+		if not rg_pinned or not bool(rg_cmp.get("pinned", false)):
+			_lbl_ref_ghost_delta.text = "No reference ghost pinned (OFF at boot). Complete, run, or import a replay and click Pin Ref Ghost to overlay & track split-deltas."
+		else:
+			var sc_d := int(rg_cmp.get("score_delta", 0))
+			var sp_sc_d := int(rg_cmp.get("split_score_delta", 0))
+			var t_d := float(rg_cmp.get("time_delta_s", 0.0))
+			var c_d := int(rg_cmp.get("contact_count_delta", 0))
+			var w_clr_str := ("%+.2f\"" % float(rg_cmp.get("min_wall_delta_in", 0.0))) if bool(rg_cmp.get("has_wall_clearance_delta", false)) else "n/a"
+			var v_clr_str := ("%+.2f\"" % float(rg_cmp.get("min_veh_delta_in", 0.0))) if bool(rg_cmp.get("has_veh_clearance_delta", false)) else "n/a"
+			var sc_tag := "%+d pts (split %+d)" % [sc_d, sp_sc_d]
+			var t_tag := "%+.1fs (%.1fs vs %.1fs)" % [t_d, float(rg_cmp.get("cur_time_s", 0.0)), float(rg_cmp.get("ref_time_s", 0.0))]
+			var c_tag := "%+d (W:%d/%d V:%d/%d)" % [
+				c_d,
+				int(rg_cmp.get("cur_wall_contacts", 0)),
+				int(rg_cmp.get("ref_wall_contacts", 0)),
+				int(rg_cmp.get("cur_veh_contacts", 0)),
+				int(rg_cmp.get("ref_veh_contacts", 0)),
+			]
+			var ch_note := " [diff chassis]" if bool(rg_cmp.get("chassis_mismatch", false)) else ""
+			var mis_line := ""
+			if bool(rg_cmp.get("scenario_mismatch", false)):
+				var raw_mr: Variant = rg_cmp.get("mismatch_reasons", [])
+				var mr_parts: PackedStringArray = PackedStringArray()
+				if raw_mr is Array:
+					for r_v in (raw_mr as Array):
+						mr_parts.append(str(r_v))
+				var mr_txt := ", ".join(mr_parts) if not mr_parts.is_empty() else "scenario"
+				mis_line = "\n⚠ Mismatch (%s): reference pinned from a different scenario!" % mr_txt
+			_lbl_ref_ghost_delta.text = (
+				"Ref: %s (%s)%s\n"
+				+ "Score Δ: %s | Time Δ: %s\n"
+				+ "Min Clear Δ: Wall %s | Plush %s\n"
+				+ "Contacts Δ: %s | Ghost Sep: %.1f\"%s"
+			) % [
+				str(rg_cmp.get("label", "Reference")),
+				"3D ON" if rg_vis else "3D OFF",
+				ch_note,
+				sc_tag,
+				t_tag,
+				w_clr_str,
+				v_clr_str,
+				c_tag,
+				float(rg_cmp.get("spatial_gap_in", 0.0)),
+				mis_line,
+			]
+
 	if _lbl_run_history != null:
 		var raw_hist: Variant = diag.get("run_history", [])
 		var hist: Array = (raw_hist as Array) if (raw_hist is Array) else []
@@ -3801,6 +4068,7 @@ func _refresh_assembly_tab(diag: Dictionary) -> void:
 			_deck_blueprint_panel.update_from_config(_main.call("get_robot_config") as RobotConfig)
 		elif not rc.is_empty():
 			_deck_blueprint_panel.update_from_dict(rc, _catalog)
+		_sync_blueprint_toolbar_state()
 	if _lbl_bom_table != null and not rc.is_empty():
 		var w_mm := float(rc.get("chassis_width_in", 10.0)) * 25.4
 		var l_mm := float(rc.get("chassis_length_in", 10.0)) * 25.4
@@ -3845,6 +4113,52 @@ func _refresh_assembly_tab(diag: Dictionary) -> void:
 			"PASS" if bool(gates.get("motor_gap_pass", false)) else "FAIL",
 			"PASS" if bool(gates.get("sizing_box_pass", true)) else "FAIL",
 		]
+
+
+func _sync_blueprint_toolbar_state() -> void:
+	if _deck_blueprint_panel == null:
+		return
+	var bp := _deck_blueprint_panel.get_blueprint_summary()
+	var m_on := bool(bp.get("measure_mode", false))
+	var ws_on := bool(bp.get("show_wheel_sweep", true))
+	var mb_on := bool(bp.get("show_motor_bodies", false))
+	var sb_on := bool(bp.get("show_sizing_box", false))
+	var meas: Dictionary = bp.get("measurement", {}) as Dictionary if (bp.get("measurement", null) is Dictionary) else {}
+	var tol: Dictionary = bp.get("tolerance_checks", {}) as Dictionary if (bp.get("tolerance_checks", null) is Dictionary) else {}
+	if _btn_bp_measure != null:
+		_btn_bp_measure.text = "Measure: ON" if m_on else "Measure (mm)"
+		_style_chip_button(_btn_bp_measure, COL_AMBER if m_on else COL_BORDER, m_on)
+	if _btn_bp_wheel_sweep != null:
+		_style_chip_button(_btn_bp_wheel_sweep, COL_CYAN if ws_on else COL_BORDER, ws_on)
+	if _btn_bp_motor_bodies != null:
+		_style_chip_button(_btn_bp_motor_bodies, COL_CYAN if mb_on else COL_BORDER, mb_on)
+	if _btn_bp_sizing_box != null:
+		_style_chip_button(_btn_bp_sizing_box, COL_EMERALD if sb_on else COL_BORDER, sb_on)
+	if _btn_bp_clear_meas != null:
+		_btn_bp_clear_meas.disabled = not bool(meas.get("has_a", false))
+	if _lbl_bp_tolerance != null:
+		var meas_prefix := ""
+		if bool(meas.get("active", false)):
+			var lig_part := (" · Lig %.1fmm" % float(meas.get("ligament_mm", 0.0))) if bool(meas.get("has_ligament", false)) else ""
+			meas_prefix = "Meas %s->%s: %.1fmm%s (dx %.1f, dy %.1f) | " % [
+				str(meas.get("label_a", "A")),
+				str(meas.get("label_b", "B")),
+				float(meas.get("center_dist_mm", 0.0)),
+				lig_part,
+				absf(float(meas.get("dx_mm", 0.0))),
+				absf(float(meas.get("dy_mm", 0.0))),
+			]
+		var tol_stat := str(tol.get("overall_status", "PASS"))
+		_lbl_bp_tolerance.text = "%sTol %s: Edge %.1fmm | Hole %.1fmm | Slot %.1fmm | Gap %.1fmm | Box Margin %+.1fmm (synthetic template)" % [
+			meas_prefix,
+			tol_stat,
+			float(tol.get("edge_ligament_mm", 0.0)),
+			float(tol.get("hole_ligament_mm", 0.0)),
+			float(tol.get("wheel_slot_clearance_mm", 0.0)),
+			float(tol.get("motor_gap_mm", 0.0)),
+			float(tol.get("sizing_box_margin_mm", 0.0)),
+		]
+		_lbl_bp_tolerance.add_theme_color_override("font_color", COL_EMERALD if tol_stat == "PASS" else COL_AMBER)
 
 
 func _refresh_build_tab(diag: Dictionary) -> void:
@@ -4165,17 +4479,27 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 		var bc_hist_raw: Variant = bc.get("history", [])
 		var bc_has_gen := (bc_hist_raw is Array) and not (bc_hist_raw as Array).is_empty()
 		var bd_act := bool(bd.get("active", false))
+		var raw_snaps: Variant = diag.get("browser_cem_snapshots", [])
+		var snaps: Array = (raw_snaps as Array) if (raw_snaps is Array) else []
+		var sel_id := str(diag.get("selected_cem_snapshot_id", ""))
+		var has_selected_snap := (not snaps.is_empty()) and (not sel_id.is_empty())
 		_cem_progress.value = float(bc.get("progress_frac", 0.0)) * 100.0
+		if _cem_preset_opt != null:
+			_cem_preset_opt.disabled = bc_act
+			var active_preset := str(bc.get("preset_id", ""))
+			var p_match := _cem_preset_ids.find(active_preset)
+			if p_match >= 0 and p_match < _cem_preset_opt.item_count and _cem_preset_opt.selected != p_match and bc_act:
+				_cem_preset_opt.select(p_match)
 		if _cem_cancel_btn != null:
 			_cem_cancel_btn.visible = bc_act
 		if _cem_train_btn != null:
 			_cem_train_btn.disabled = bc_act
 		if _cem_load_btn != null:
-			_cem_load_btn.disabled = not bc_has or bc_act
+			_cem_load_btn.disabled = (not bc_has and not has_selected_snap) or bc_act
 		if _cem_duel_btn != null:
-			_cem_duel_btn.disabled = not bc_has or not bc_has_gen or bc_act or bd_act or bs_active
+			_cem_duel_btn.disabled = (not (bc_has and bc_has_gen) and not has_selected_snap) or bc_act or bd_act or bs_active
 		if _cem_export_btn != null:
-			_cem_export_btn.disabled = not bc_has or bc_act
+			_cem_export_btn.disabled = (not bc_has and not has_selected_snap) or bc_act
 		if bc_act:
 			_cem_status_lbl.text = "Training Gen %d/%d · Cand %d/%d (%d/%d evals) · Best %.1f/390..." % [
 				int(bc.get("current_generation", 0)) + 1,
@@ -4208,37 +4532,129 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 			_cem_chart_panel.update_trainer_state(bc)
 		if _cem_duel_lbl != null:
 			var bc_pid := str(bc.get("policy_id", ""))
+			var sel_snap_id := str(diag.get("selected_cem_snapshot_id", ""))
+			var active_cem_pid := sel_snap_id if not sel_snap_id.is_empty() else bc_pid
 			var bd_src_pid := str(bd.get("source_policy_id", ""))
+			var bd_src_pid_a := str(bd.get("source_policy_id_a", ""))
 			var is_cem_duel := (
 				bool(bd.get("is_duel", false))
 				and str(bd.get("controller_b", "")) == "custom_rl_policy"
 				and not bd_src_pid.is_empty()
-				and bd_src_pid == bc_pid
+				and (bd_src_pid == bc_pid or bd_src_pid == active_cem_pid)
 			)
 			if is_cem_duel and bd_act:
-				_cem_duel_lbl.text = "Held-Out Duel (Classical vs Browser CEM): %d/%d unseen pairs complete..." % [
+				var vs_tag := "Snap A vs Snap B" if not bd_src_pid_a.is_empty() else "Classical vs Browser CEM"
+				_cem_duel_lbl.text = "Held-Out Duel (%s, 20 Hz): %d/%d unseen pairs complete..." % [
+					vs_tag,
 					int(bd.get("completed_pairs", 0)),
 					int(bd.get("total_pairs", 5)),
 				]
 				_cem_duel_lbl.add_theme_color_override("font_color", COL_CYAN)
 			elif is_cem_duel and int(bd.get("completed_pairs", 0)) > 0:
 				var d_mean := float(bd.get("delta_mean", 0.0))
-				_cem_duel_lbl.text = "Held-Out Eval (%d seeds): Cls %.1f vs CEM %.1f (Δ %+.1f · W/T/L %d/%d/%d)" % [
+				var pair_tokens: PackedStringArray = PackedStringArray()
+				for p_item in (bd.get("pairs", []) as Array):
+					if p_item is Dictionary:
+						var pd: Dictionary = p_item as Dictionary
+						pair_tokens.append("%d:%d/%d" % [int(pd.get("seed", 0)), int(pd.get("pts_a", 0)), int(pd.get("pts_b", 0))])
+				var per_seed_str := (" | Seeds(A/B): " + " · ".join(pair_tokens)) if not pair_tokens.is_empty() else ""
+				var lbl_a := "SnapA" if not bd_src_pid_a.is_empty() else "Cls"
+				var lbl_b := "SnapB" if not bd_src_pid_a.is_empty() else "CEM"
+				_cem_duel_lbl.text = "Held-Out Eval (%d seeds) [20 Hz]: %s %.1f vs %s %.1f (Δ %+.1f · W/T/L %d/%d/%d)%s" % [
 					int(bd.get("completed_pairs", 0)),
+					lbl_a,
 					float(bd.get("mean_a", 0.0)),
+					lbl_b,
 					float(bd.get("mean_b", 0.0)),
 					d_mean,
 					int(bd.get("wins_b", 0)),
 					int(bd.get("ties", 0)),
 					int(bd.get("losses_b", 0)),
+					per_seed_str,
 				]
 				_cem_duel_lbl.add_theme_color_override("font_color", COL_EMERALD if d_mean >= 0.0 else COL_AMBER)
-			elif bc_has and bc_has_gen:
+			elif (bc_has and bc_has_gen) or has_selected_snap:
 				_cem_duel_lbl.text = "Held-out eval seeds 100-104 ready — click Duel vs Classical (100-104)."
 				_cem_duel_lbl.add_theme_color_override("font_color", COL_MUTED)
 			else:
 				_cem_duel_lbl.text = "Held-out A/B eval (100-104): train first to duel vs Classical."
 				_cem_duel_lbl.add_theme_color_override("font_color", COL_MUTED)
+		if _cem_snapshot_opt != null:
+			var new_ids: Array[String] = []
+			var sig_parts: PackedStringArray = PackedStringArray()
+			for sn_v in snaps:
+				if sn_v is Dictionary:
+					var sn_d: Dictionary = sn_v as Dictionary
+					var pid_s := str(sn_d.get("policy_id", ""))
+					var ev_s0: Dictionary = sn_d.get("eval_summary", {}) as Dictionary
+					new_ids.append(pid_s)
+					sig_parts.append("%s|%.1f|%d|%.1f|%s|%s" % [
+						pid_s,
+						float(sn_d.get("best_score", 0.0)),
+						int(ev_s0.get("completed_pairs", 0)),
+						float(ev_s0.get("mean_b", 0.0)),
+						"1" if bool(sn_d.get("world_mismatch", false)) else "0",
+						"1" if bool(sn_d.get("chassis_mismatch", false)) else "0",
+					])
+			var snap_sig := ";".join(sig_parts)
+			if new_ids != _cem_snapshot_ids or snap_sig != _cem_snapshot_sig or (_cem_snapshot_opt.item_count == 0):
+				_cem_snapshot_ids = new_ids
+				_cem_snapshot_sig = snap_sig
+				_cem_snapshot_opt.clear()
+				if snaps.is_empty():
+					_cem_snapshot_opt.add_item("(no snapshots yet)")
+				else:
+					for sn_v in snaps:
+						if sn_v is Dictionary:
+							var sn: Dictionary = sn_v as Dictionary
+							var ev_s: Dictionary = sn.get("eval_summary", {}) as Dictionary
+							var ev_tag := (" · eval %.0f" % float(ev_s.get("mean_b", 0.0))) if int(ev_s.get("completed_pairs", 0)) > 0 else ""
+							var mis_tag := ""
+							if bool(sn.get("chassis_mismatch", false)) and bool(sn.get("world_mismatch", false)):
+								mis_tag = " [diff chassis+world]"
+							elif bool(sn.get("chassis_mismatch", false)):
+								mis_tag = " [diff chassis]"
+							elif bool(sn.get("world_mismatch", false)):
+								mis_tag = " [diff world]"
+							_cem_snapshot_opt.add_item("%s s%d (%.0f%s)%s" % [
+								str(sn.get("preset_id", "cem")),
+								int(sn.get("master_seed", 42)),
+								float(sn.get("best_score", 0.0)),
+								ev_tag,
+								mis_tag,
+							])
+			_cem_snapshot_opt.disabled = snaps.is_empty() or bc_act
+			var sel_idx := _cem_snapshot_ids.find(sel_id)
+			if sel_idx >= 0 and sel_idx < _cem_snapshot_opt.item_count:
+				_cem_snapshot_opt.select(sel_idx)
+			if _cem_snap_load_btn != null:
+				_cem_snap_load_btn.disabled = snaps.is_empty() or bc_act
+			if _cem_snap_duel_btn != null:
+				_cem_snap_duel_btn.disabled = snaps.size() < 2 or bc_act or bd_act or bs_active
+			if _cem_snapshots_lbl != null:
+				if snaps.is_empty():
+					_cem_snapshots_lbl.text = "Session snapshots (synthetic 20 Hz): train 1+ presets to switch or duel policies in-browser."
+				else:
+					var lines_sn: PackedStringArray = PackedStringArray()
+					for sn_v in snaps:
+						if sn_v is Dictionary:
+							var sn: Dictionary = sn_v as Dictionary
+							var mark := "*" if str(sn.get("policy_id", "")) == sel_id else " "
+							var ev_d: Dictionary = sn.get("eval_summary", {}) as Dictionary
+							var ev_txt := (" | eval %.1f (Δ%+.1f)" % [float(ev_d.get("mean_b", 0.0)), float(ev_d.get("delta_mean", 0.0))]) if int(ev_d.get("completed_pairs", 0)) > 0 else ""
+							var mis_s := ""
+							if bool(sn.get("chassis_mismatch", false)) or bool(sn.get("world_mismatch", false)):
+								mis_s = " [diff]"
+							lines_sn.append("%s%s s%d %s train=%.0f%s%s" % [
+								mark,
+								str(sn.get("preset_id", "cem")),
+								int(sn.get("master_seed", 42)),
+								str(sn.get("train_seeds", [])),
+								float(sn.get("best_score", 0.0)),
+								ev_txt,
+								mis_s,
+							])
+					_cem_snapshots_lbl.text = "Snapshots (%d, 20 Hz synthetic): %s" % [snaps.size(), " ; ".join(lines_sn)]
 	if _lbl_custom_policy_meta == null:
 		return
 	var loaded := bool(diag.get("custom_policy_loaded", false))

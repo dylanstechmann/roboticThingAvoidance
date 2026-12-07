@@ -517,7 +517,7 @@ async function runPass1_iOSSafariST(browser, plainPort, opts) {
 
     const shot = await captureAndVerify(page, opts.shotsDir, '01-ios-portrait-st.png');
 
-    // Wave 75 mobile portrait check: Assembly & BOM 2D CAD Deck Blueprint fits inside portrait viewport without horizontal overflow
+    // Wave 75/80 mobile portrait check: Assembly & BOM 2D CAD Deck Blueprint + real tap hole-to-hole measurement fit inside portrait viewport without horizontal overflow
     await page.evaluate(() => window.__ARENA_SIM__.setActiveDrawer('assembly'));
     await waitFrames(page, 250);
     const bpMobile = await page.evaluate(() => window.__ARENA_SIM__.getDeckBlueprintSummary());
@@ -527,10 +527,51 @@ async function runPass1_iOSSafariST(browser, plainPort, opts) {
         Array.isArray(bpMobile.viewport_size) &&
         bpMobile.canvas_global_rect[0] >= 0 &&
         bpMobile.canvas_global_rect[2] > 60 &&
-        bpMobile.canvas_global_rect[0] + bpMobile.canvas_global_rect[2] <= bpMobile.viewport_size[0] + 1.0,
-      `Pass 1: Wave 75 portrait 2D blueprint overflowed viewport: ${JSON.stringify(bpMobile)}`
+        bpMobile.canvas_global_rect[0] + bpMobile.canvas_global_rect[2] <= bpMobile.viewport_size[0] + 1.0 &&
+        bpMobile.measure_mode === false &&
+        bpMobile.show_wheel_sweep === true &&
+        bpMobile.show_motor_bodies === false &&
+        bpMobile.show_sizing_box === false &&
+        bpMobile.tolerance_checks &&
+        typeof bpMobile.tolerance_checks.overall_status === 'string',
+      `Pass 1: Wave 75/80 portrait 2D blueprint overflowed viewport or missing tolerance summary: ${JSON.stringify(bpMobile)}`
     );
-    await page.evaluate(() => window.__ARENA_SIM__.setActiveDrawer(''));
+    const bpMobMeasOn = await page.evaluate(() =>
+      window.__ARENA_SIM__.setDeckBlueprintOptions({ measure_mode: true })
+    );
+    await waitFrames(page, 180);
+    const bpMobLayout = (bpMobMeasOn && bpMobMeasOn.summary) || bpMobile;
+    if (
+      Array.isArray(bpMobLayout.sample_hole_global_pos) &&
+      bpMobLayout.sample_hole_global_pos.length === 2 &&
+      Array.isArray(bpMobLayout.sample_hole_b_global_pos) &&
+      bpMobLayout.sample_hole_b_global_pos.length === 2
+    ) {
+      const mSx = canvasBox.width / Math.max(1, Number(bpMobLayout.viewport_size[0]));
+      const mSy = canvasBox.height / Math.max(1, Number(bpMobLayout.viewport_size[1]));
+      const maX = canvasBox.x + Number(bpMobLayout.sample_hole_global_pos[0]) * mSx;
+      const maY = canvasBox.y + Number(bpMobLayout.sample_hole_global_pos[1]) * mSy;
+      const mbX = canvasBox.x + Number(bpMobLayout.sample_hole_b_global_pos[0]) * mSx;
+      const mbY = canvasBox.y + Number(bpMobLayout.sample_hole_b_global_pos[1]) * mSy;
+      await page.mouse.click(maX, maY);
+      await waitFrames(page, 120);
+      await page.mouse.click(mbX, mbY);
+      await waitFrames(page, 160);
+      const bpMobMeasured = await page.evaluate(() => window.__ARENA_SIM__.getDeckBlueprintSummary());
+      assert(
+        bpMobMeasured &&
+          bpMobMeasured.measurement &&
+          bpMobMeasured.measurement.active === true &&
+          bpMobMeasured.measurement.kind === 'hole_to_hole' &&
+          Number(bpMobMeasured.measurement.center_dist_mm) > 5.0,
+        `Pass 1: Wave 80b portrait click-to-measure failed: ${JSON.stringify(bpMobMeasured && bpMobMeasured.measurement)}`
+      );
+    }
+    await page.evaluate(() => {
+      window.__ARENA_SIM__.clearDeckBlueprintMeasurement();
+      window.__ARENA_SIM__.setDeckBlueprintOptions({ measure_mode: false });
+      window.__ARENA_SIM__.setActiveDrawer('');
+    });
     await waitFrames(page, 120);
 
     guards.assertClean('Pass 1 (iOS Safari ST)');
@@ -782,6 +823,32 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         diag0.soft_contact_state &&
         diag0.soft_contact_state.worker_started === false,
       `Pass 3: expected lazy soft-contact slot at boot, got ${JSON.stringify(diag0.soft_contact_state)}`
+    );
+    // Preserve clean boot defaults (Wave 78 reference ghost strictly OFF at boot alongside PiP/minimap/heatmap)
+    assert(
+      diag0.robot_config &&
+        diag0.robot_config.chassis_id === 'square_10in' &&
+        diag0.obstacle_preset === 'single_plush' &&
+        diag0.hardware_noise_profile === 'nominal' &&
+        diag0.lighting_mood === 'studio_bright' &&
+        diag0.pip_fpv_enabled === false &&
+        diag0.minimap_enabled === false &&
+        diag0.reference_ghost_pinned === false &&
+        diag0.reference_ghost_visible === false &&
+        diag0.overlay_flags &&
+        diag0.overlay_flags.contact_heatmap === false &&
+        diag0.overlay_flags.reference_ghost === false,
+      `Pass 3: boot default invariant drifted: ${JSON.stringify({
+        chassis: diag0.robot_config && diag0.robot_config.chassis_id,
+        obs: diag0.obstacle_preset,
+        noise: diag0.hardware_noise_profile,
+        mood: diag0.lighting_mood,
+        pip: diag0.pip_fpv_enabled,
+        minimap: diag0.minimap_enabled,
+        refPinned: diag0.reference_ghost_pinned,
+        refVis: diag0.reference_ghost_visible,
+        overlays: diag0.overlay_flags,
+      })}`
     );
 
     // Pause during initial visual comparison & inspection so screenshots are crisp & deterministic
@@ -1688,14 +1755,16 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         Number(batchStart.state.total) === 2,
       `Pass 3: Wave 48 startBatchSweep failed: ${JSON.stringify(batchStart)}`
     );
-    const batchDeadline = Date.now() + 75000;
+    await waitFrames(page, 250);
+    const batchDeadline = Date.now() + 90000;
     let batchState = null;
     while (Date.now() < batchDeadline) {
+      await page.evaluate(() => window.__ARENA_SIM__.stepBatchSweepBudget(1200));
       batchState = await page.evaluate(() => window.__ARENA_SIM__.getBatchSweepState());
       if (batchState && batchState.active === false && Number(batchState.completed) === 2) {
         break;
       }
-      await page.waitForTimeout(150);
+      await page.waitForTimeout(30);
     }
     assert(
       batchState &&
@@ -1767,14 +1836,16 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       window.__ARENA_SIM__.startBatchDuel('classical', 'rl_compact_8_5_policy', [100, 101], 'nominal', 'E2E Duel')
     );
     assert(duelStart && duelStart.ok === true, `Pass 3: Wave 59 startBatchDuel failed: ${JSON.stringify(duelStart)}`);
+    await waitFrames(page, 250);
     let duelState = null;
-    const duelDeadline = Date.now() + 75000;
+    const duelDeadline = Date.now() + 90000;
     while (Date.now() < duelDeadline) {
+      await page.evaluate(() => window.__ARENA_SIM__.stepBatchSweepBudget(1200));
       duelState = await page.evaluate(() => window.__ARENA_SIM__.getBatchDuelState());
       if (duelState && !duelState.active && Number(duelState.completed_pairs || 0) >= 2) {
         break;
       }
-      await page.waitForTimeout(250);
+      await page.waitForTimeout(30);
     }
     assert(
       duelState &&
@@ -1958,22 +2029,198 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       assert(zipBuf69.includes(Buffer.from(fname, 'utf8')), `Pass 3: Wave 69 ZIP missing entry '${fname}'`);
     }
 
-    const cemStart = await page.evaluate(() => {
-      window.__ARENA_SIM__.setActiveDrawer('save_rl');
-      return window.__ARENA_SIM__.startBrowserCemTrain(2, 3, [0], 42);
+    // Wave 78: Reference Ghost Run Comparison & Split-Delta Overlay (genuinely pin Classical baseline -> compare diverging live RL trajectory)
+    const w78Pin = await page.evaluate(() => {
+      const visBefore = window.__ARENA_SIM__.setReferenceGhostVisible(true);
+      // Explicitly switch to classical first so pinned reference truly diverges from RL compact 8.5 in
+      window.__ARENA_SIM__.setController('classical');
+      window.__ARENA_SIM__.setPaused(true);
+      window.__ARENA_SIM__.stepTicks(960);
+      const pinRes = window.__ARENA_SIM__.pinReferenceGhost('Classical Baseline');
+      window.__ARENA_SIM__.setController('rl_compact_8_5_policy');
+      window.__ARENA_SIM__.setPaused(true);
+      window.__ARENA_SIM__.setLightingMood('studio_bright');
+      window.__ARENA_SIM__.setOrbitViewpoint('overview');
+      window.__ARENA_SIM__.setMinimapEnabled(true);
+      window.__ARENA_SIM__.setOverlayFlags({
+        driven_trail: true,
+        planned_path: true,
+        ekf_ghost: false,
+        contact_heatmap: false,
+        reference_ghost: true,
+      });
+      window.__ARENA_SIM__.stepTicks(840);
+      window.__ARENA_SIM__.setActiveDrawer('world');
+      const cmp = window.__ARENA_SIM__.getReferenceGhostComparison();
+      const st = window.__ARENA_SIM__.getState() || {};
+      return { visBefore, pinRes, cmp, st };
     });
-    assert(cemStart && cemStart.ok === true, `Pass 3: Wave 70 startBrowserCemTrain failed: ${JSON.stringify(cemStart)}`);
+    assert(
+      w78Pin &&
+        w78Pin.visBefore &&
+        w78Pin.visBefore.ok === false &&
+        w78Pin.pinRes &&
+        w78Pin.pinRes.ok === true &&
+        w78Pin.pinRes.label === 'Classical Baseline' &&
+        w78Pin.cmp &&
+        w78Pin.cmp.pinned === true &&
+        w78Pin.cmp.visible === true &&
+        w78Pin.cmp.label === 'Classical Baseline' &&
+        w78Pin.cmp.scenario_mismatch === false &&
+        Number.isFinite(Number(w78Pin.cmp.score_delta)) &&
+        Number.isFinite(Number(w78Pin.cmp.time_delta_s)) &&
+        Number.isFinite(Number(w78Pin.cmp.contact_count_delta)) &&
+        Number.isFinite(Number(w78Pin.cmp.spatial_gap_in)) &&
+        Number(w78Pin.cmp.spatial_gap_in) > 0.5 &&
+        w78Pin.cmp.has_wall_clearance_delta === true &&
+        Number.isFinite(Number(w78Pin.cmp.min_wall_delta_in)) &&
+        Array.isArray(w78Pin.cmp.ghost_pose_in) &&
+        w78Pin.cmp.ghost_pose_in.length === 3 &&
+        w78Pin.cmp.ghost_pose_in.every((n) => typeof n === 'number' && Number.isFinite(n)) &&
+        Number(w78Pin.cmp.trail_point_count || 0) >= 2 &&
+        w78Pin.st.reference_ghost_pinned === true &&
+        w78Pin.st.reference_ghost_visible === true &&
+        w78Pin.st.overlay_flags &&
+        w78Pin.st.overlay_flags.reference_ghost === true,
+      `Pass 3: Wave 78 reference ghost pin & live split-delta comparison failed: ${JSON.stringify({
+        visBefore: w78Pin && w78Pin.visBefore,
+        pinRes: w78Pin && w78Pin.pinRes,
+        cmp: w78Pin && w78Pin.cmp,
+      })}`
+    );
+    // Scroll the World & Run drawer so the Reference Ghost Comparison & Split-Delta card header & readout are visible
+    await waitFrames(page, 200);
+    await page.mouse.move(1060, 420);
+    await page.mouse.wheel(0, 680);
+    await waitFrames(page, 300);
+    const refGhostShot = await captureAndVerify(page, opts.shotsDir, '12-reference-ghost-compare.png');
+    assert(!refGhostShot.buf.equals(tier1ArenaShot.buf), 'Pass 3: Wave 78 reference ghost comparison shot must differ from default');
+
+    // Wave 81b: verify cross-seed scenario_mismatch warning & replay scrubbing with reference ghost + clean live exit
+    const w78EdgeChecks = await page.evaluate(() => {
+      window.__ARENA_SIM__.setWorld('world-ccw-line-sq-adv-align', 102);
+      const misCmp = window.__ARENA_SIM__.getReferenceGhostComparison();
+      window.__ARENA_SIM__.setWorld('world-ccw-line-sq-adv-align', 100);
+      const legJson = JSON.stringify({
+        schema: 'arena-sim/replay/1',
+        meta: { world_id: 'world-ccw-line-sq-adv-align', seed: 100, controller_mode: 'classical', chassis_id: 'round_8_5in' },
+        frames: [
+          { time_s: 0.0, pose_in: [19.5, 39.0, 0.0], phase: 'WAIT_START', laps: 0, score_total: 0, wall_contact: false },
+          { time_s: 0.5, pose_in: [32.0, 28.0, -0.4], phase: 'ENTER', laps: 0, score_total: 35, wall_contact: true },
+          { time_s: 1.0, pose_in: [50.0, 12.0, 0.0], phase: 'LAP', laps: 1, score_total: 110, wall_contact: false },
+        ],
+      });
+      window.__ARENA_SIM__.importReplayJson(legJson);
+      window.__ARENA_SIM__.scrubReplayIndex(1);
+      const scrubCmp = window.__ARENA_SIM__.getReferenceGhostComparison();
+      window.__ARENA_SIM__.setReplayActive(false);
+      const afterExitCmp = window.__ARENA_SIM__.getReferenceGhostComparison();
+      return { misCmp, scrubCmp, afterExitCmp };
+    });
+    assert(
+      w78EdgeChecks &&
+        w78EdgeChecks.misCmp &&
+        w78EdgeChecks.misCmp.scenario_mismatch === true &&
+        w78EdgeChecks.misCmp.seed_mismatch === true &&
+        w78EdgeChecks.scrubCmp &&
+        w78EdgeChecks.scrubCmp.has_wall_clearance_delta === false &&
+        Number(w78EdgeChecks.scrubCmp.cur_wall_contacts) === 1 &&
+        w78EdgeChecks.afterExitCmp &&
+        Number(w78EdgeChecks.afterExitCmp.cur_wall_contacts) === 0,
+      `Pass 3: Wave 81b reference ghost mismatch / replay-scrub / live-restore check failed: ${JSON.stringify(w78EdgeChecks)}`
+    );
+
+    const w78Cleanup = await page.evaluate(() => {
+      window.__ARENA_SIM__.setMinimapEnabled(false);
+      const hideRes = window.__ARENA_SIM__.setReferenceGhostVisible(false);
+      const showRes = window.__ARENA_SIM__.setReferenceGhostVisible(true);
+      const clearRes = window.__ARENA_SIM__.clearReferenceGhost();
+      const stAfter = window.__ARENA_SIM__.getState() || {};
+      return { hideRes, showRes, clearRes, stAfter };
+    });
+    assert(
+      w78Cleanup &&
+        w78Cleanup.hideRes &&
+        w78Cleanup.hideRes.ok === true &&
+        w78Cleanup.hideRes.reference_ghost_visible === false &&
+        w78Cleanup.hideRes.reference_ghost_pinned === true &&
+        w78Cleanup.showRes &&
+        w78Cleanup.showRes.ok === true &&
+        w78Cleanup.showRes.reference_ghost_visible === true &&
+        w78Cleanup.clearRes &&
+        w78Cleanup.clearRes.ok === true &&
+        w78Cleanup.stAfter.reference_ghost_pinned === false &&
+        w78Cleanup.stAfter.reference_ghost_visible === false,
+      `Pass 3: Wave 78 reference ghost toggle/clear cleanup failed: ${JSON.stringify(w78Cleanup)}`
+    );
+
+    // Wave 70/74/79: Configurable In-Browser CEM Presets, Strict Held-Out Eval Guard, Multi-Seed Snapshots & Duels
+    const cemGuards = await page.evaluate(() => {
+      window.__ARENA_SIM__.setActiveDrawer('save_rl');
+      const st0 = window.__ARENA_SIM__.getBrowserCemState() || {};
+      const badPreset = window.__ARENA_SIM__.startBrowserCemPreset('unknown_preset_xyz', 42);
+      const badEval100 = window.__ARENA_SIM__.startBrowserCemTrain(1, 3, [100], 42);
+      const badEval119 = window.__ARENA_SIM__.startBrowserCemTrain(1, 3, [0, 119], 42);
+      const badEval5th = window.__ARENA_SIM__.startBrowserCemTrain(1, 3, [0, 1, 2, 3, 100], 42);
+      const multiPreset = window.__ARENA_SIM__.startBrowserCemPreset('multi_seed_gen', 42);
+      const multiState = window.__ARENA_SIM__.getBrowserCemState() || {};
+      window.__ARENA_SIM__.cancelBrowserCemTrain();
+      return { st0, badPreset, badEval100, badEval119, badEval5th, multiPreset, multiState };
+    });
+    assert(
+      cemGuards &&
+        Array.isArray(cemGuards.st0.available_presets) &&
+        cemGuards.st0.available_presets.length >= 3 &&
+        cemGuards.badPreset &&
+        cemGuards.badPreset.ok === false &&
+        cemGuards.badEval100 &&
+        cemGuards.badEval100.ok === false &&
+        cemGuards.badEval119 &&
+        cemGuards.badEval119.ok === false &&
+        cemGuards.badEval5th &&
+        cemGuards.badEval5th.ok === false &&
+        cemGuards.multiPreset &&
+        cemGuards.multiPreset.ok === true &&
+        cemGuards.multiState.preset_id === 'multi_seed_gen' &&
+        Array.isArray(cemGuards.multiState.train_seeds) &&
+        cemGuards.multiState.train_seeds.join(',') === '0,1,2,3',
+      `Pass 3: Wave 79 CEM preset/eval-seed guard check failed: ${JSON.stringify(cemGuards)}`
+    );
+
+    // Snapshot #1: multi-seed generalization loop across disjoint train seeds [0, 1] (1 gen x 3 pop = 6 evals, SwiftShader-safe;
+    // full 4-seed [0,1,2,3] preset is already verified via startBrowserCemPreset above and completed natively in test_custom_rl_policy_import.gd)
+    const cemStart1 = await page.evaluate(() => window.__ARENA_SIM__.startBrowserCemTrain(1, 3, [0, 1], 77));
+    assert(cemStart1 && cemStart1.ok === true, `Pass 3: Wave 79 multi-seed startBrowserCemTrain #1 failed: ${JSON.stringify(cemStart1)}`);
+    let cemState1 = null;
+    await waitFrames(page, 250);
+    const cemDeadline1 = Date.now() + 180000;
+    while (Date.now() < cemDeadline1) {
+      cemState1 = await page.evaluate(() => window.__ARENA_SIM__.stepBrowserCemBudget(1600));
+      if (cemState1 && !cemState1.active && cemState1.finished === true) {
+        break;
+      }
+      await page.waitForTimeout(20);
+    }
+    assert(
+      cemState1 &&
+        cemState1.finished === true &&
+        cemState1.has_policy === true &&
+        Array.isArray(cemState1.train_seeds) &&
+        cemState1.train_seeds.join(',') === '0,1',
+      `Pass 3: Wave 79 multi-seed CEM trainer #1 did not finish cleanly: ${JSON.stringify(cemState1)}`
+    );
+
+    // Snapshot #2: 2-gen x 3-pop on [0] so the live CEM curve chart displays a 2-generation progression
+    const cemStart = await page.evaluate(() => window.__ARENA_SIM__.startBrowserCemTrain(2, 3, [0], 42));
+    assert(cemStart && cemStart.ok === true, `Pass 3: Wave 70/79 startBrowserCemTrain #2 failed: ${JSON.stringify(cemStart)}`);
     let cemState = null;
-    // Allow natural _process() frame-budgeted stepping first, then assist via stepBrowserCemBudget so
-    // software-WebGL (SwiftShader) CI runners never time out while still exercising full 2-gen WASM CEM.
-    await waitFrames(page, 400);
-    const cemDeadline = Date.now() + 120000;
+    const cemDeadline = Date.now() + 180000;
     while (Date.now() < cemDeadline) {
-      cemState = await page.evaluate(() => window.__ARENA_SIM__.stepBrowserCemBudget(300));
+      cemState = await page.evaluate(() => window.__ARENA_SIM__.stepBrowserCemBudget(1600));
       if (cemState && !cemState.active && cemState.finished === true) {
         break;
       }
-      await page.waitForTimeout(100);
+      await page.waitForTimeout(20);
     }
     assert(
       cemState &&
@@ -1982,8 +2229,68 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         Number(cemState.best_score || 0) > 100 &&
         Array.isArray(cemState.history) &&
         cemState.history.length === 2,
-      `Pass 3: Wave 70 browser CEM trainer did not finish cleanly: ${JSON.stringify(cemState)}`
+      `Pass 3: Wave 70/79 browser CEM trainer #2 did not finish cleanly: ${JSON.stringify(cemState)}`
     );
+
+    const cemSnapsCheck = await page.evaluate(() => {
+      const snaps = window.__ARENA_SIM__.listBrowserCemSnapshots() || [];
+      const id0 = snaps.length >= 1 ? String(snaps[0].policy_id || '') : '';
+      const id1 = snaps.length >= 2 ? String(snaps[1].policy_id || '') : '';
+      const sel0 = id0 ? window.__ARENA_SIM__.selectBrowserCemSnapshot(id0, true) : null;
+      const modeAfter0 = (window.__ARENA_SIM__.getState() || {}).custom_policy_meta || {};
+      const sel1 = id1 ? window.__ARENA_SIM__.selectBrowserCemSnapshot(id1, true) : null;
+      const badOverlap = (id0 && id1) ? window.__ARENA_SIM__.duelBrowserCemSnapshots(id0, id1, [1, 100], 'nominal') : null;
+      return { snaps, id0, id1, sel0, modeAfter0, sel1, badOverlap };
+    });
+    assert(
+      cemSnapsCheck &&
+        Array.isArray(cemSnapsCheck.snaps) &&
+        cemSnapsCheck.snaps.length >= 2 &&
+        cemSnapsCheck.id0 &&
+        cemSnapsCheck.id1 &&
+        cemSnapsCheck.id0 !== cemSnapsCheck.id1 &&
+        cemSnapsCheck.sel0 &&
+        cemSnapsCheck.sel0.ok === true &&
+        cemSnapsCheck.modeAfter0.policy_id === cemSnapsCheck.id0 &&
+        cemSnapsCheck.sel1 &&
+        cemSnapsCheck.sel1.ok === true &&
+        cemSnapsCheck.badOverlap &&
+        cemSnapsCheck.badOverlap.ok === false,
+      `Pass 3: Wave 79 in-session CEM policy snapshots switch/guard failed: ${JSON.stringify({
+        count: cemSnapsCheck && cemSnapsCheck.snaps && cemSnapsCheck.snaps.length,
+        id0: cemSnapsCheck && cemSnapsCheck.id0,
+        id1: cemSnapsCheck && cemSnapsCheck.id1,
+        badOverlap: cemSnapsCheck && cemSnapsCheck.badOverlap,
+      })}`
+    );
+
+    // Wave 79: Held-out paired-CRN snapshot-vs-snapshot duel on unseen seeds [100, 101]
+    const snapDuelStart = await page.evaluate(
+      ({ a, b }) => window.__ARENA_SIM__.duelBrowserCemSnapshots(a, b, [100, 101], 'nominal'),
+      { a: cemSnapsCheck.id0, b: cemSnapsCheck.id1 }
+    );
+    assert(snapDuelStart && snapDuelStart.ok === true, `Pass 3: Wave 79 duelBrowserCemSnapshots failed: ${JSON.stringify(snapDuelStart)}`);
+    let snapDuelState = null;
+    const snapDuelDeadline = Date.now() + 90000;
+    while (Date.now() < snapDuelDeadline) {
+      await page.evaluate(() => window.__ARENA_SIM__.stepBatchSweepBudget(1400));
+      snapDuelState = await page.evaluate(() => window.__ARENA_SIM__.getBatchDuelState());
+      if (snapDuelState && !snapDuelState.active && Number(snapDuelState.completed_pairs || 0) >= 2) {
+        break;
+      }
+      await page.waitForTimeout(25);
+    }
+    assert(
+      snapDuelState &&
+        snapDuelState.active === false &&
+        Number(snapDuelState.completed_pairs || 0) === 2 &&
+        Array.isArray(snapDuelState.pairs) &&
+        snapDuelState.pairs.length === 2 &&
+        Number(snapDuelState.pairs[0].seed) === 100 &&
+        Number(snapDuelState.pairs[1].seed) === 101,
+      `Pass 3: Wave 79 snapshot-vs-snapshot duel did not complete cleanly: ${JSON.stringify(snapDuelState)}`
+    );
+
     const cemLoaded = await page.evaluate(() => {
       const polJson = String(window.__ARENA_SIM__.exportBrowserCemPolicyJson() || '');
       const loadRes = window.__ARENA_SIM__.loadBrowserCemPolicy();
@@ -2008,7 +2315,7 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         cemLoaded.loadRes.ok === true &&
         cemLoaded.mode === 'custom_rl_policy' &&
         cemLoaded.insp.is_rl_active === true,
-      `Pass 3: Wave 70 loadBrowserCemPolicy / inspector check failed: ${JSON.stringify({
+      `Pass 3: Wave 70/79 loadBrowserCemPolicy / inspector check failed: ${JSON.stringify({
         loadRes: cemLoaded.loadRes,
         mode: cemLoaded.mode,
         inspActive: cemLoaded.insp && cemLoaded.insp.is_rl_active,
@@ -2022,7 +2329,7 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       })}`
     );
 
-    // Wave 74: Held-out paired-CRN A/B eval duel (Browser CEM vs Classical on unseen seeds 100-101)
+    // Wave 74/79: Held-out paired-CRN A/B eval duel (Browser CEM vs Classical on unseen seeds 100-101) with per-seed readout
     const cemDuelStart = await page.evaluate(() =>
       window.__ARENA_SIM__.duelBrowserCemVsClassical([100, 101], 'nominal')
     );
@@ -2030,17 +2337,17 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       cemDuelStart &&
         cemDuelStart.ok === true &&
         String(cemDuelStart.policy_id || '').includes('browser_cem_'),
-      `Pass 3: Wave 74 duelBrowserCemVsClassical failed: ${JSON.stringify(cemDuelStart)}`
+      `Pass 3: Wave 74/79 duelBrowserCemVsClassical failed: ${JSON.stringify(cemDuelStart)}`
     );
     let cemDuelState = null;
     const cemDuelDeadline = Date.now() + 90000;
     while (Date.now() < cemDuelDeadline) {
-      await page.evaluate(() => window.__ARENA_SIM__.stepBatchSweepBudget(350));
+      await page.evaluate(() => window.__ARENA_SIM__.stepBatchSweepBudget(1400));
       cemDuelState = await page.evaluate(() => window.__ARENA_SIM__.getBatchDuelState());
       if (cemDuelState && !cemDuelState.active && Number(cemDuelState.completed_pairs || 0) >= 2) {
         break;
       }
-      await page.waitForTimeout(80);
+      await page.waitForTimeout(25);
     }
     assert(
       cemDuelState &&
@@ -2048,18 +2355,24 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         cemDuelState.controller_a === 'classical' &&
         cemDuelState.controller_b === 'custom_rl_policy' &&
         Number(cemDuelState.completed_pairs || 0) === 2 &&
+        Array.isArray(cemDuelState.pairs) &&
+        cemDuelState.pairs.length === 2 &&
         Number(cemDuelState.wins_b || 0) + Number(cemDuelState.ties || 0) + Number(cemDuelState.losses_b || 0) === 2,
-      `Pass 3: Wave 74 held-out Browser CEM vs Classical duel did not complete cleanly: ${JSON.stringify(cemDuelState)}`
+      `Pass 3: Wave 74/79 held-out Browser CEM vs Classical duel did not complete cleanly: ${JSON.stringify(cemDuelState)}`
     );
     await page.evaluate(() => {
       window.__ARENA_SIM__.setOverlayFlags({ ekf_ghost: true, planned_path: true, driven_trail: true });
       window.__ARENA_SIM__.stepTicks(100);
     });
-    await waitFrames(page, 350);
+    // Scroll Save & RL drawer slightly so preset selector, CEM curve, per-seed duel readout & snapshot controls are all visible
+    await waitFrames(page, 200);
+    await page.mouse.move(1060, 480);
+    await page.mouse.wheel(0, 210);
+    await waitFrames(page, 300);
     const cemTrainerShot = await captureAndVerify(page, opts.shotsDir, '10-browser-rl-trainer.png');
-    assert(!cemTrainerShot.buf.equals(rlInspectorShot.buf), 'Pass 3: Wave 74 browser RL trainer + fitness curve shot must differ from Wave 59 RL inspector shot');
+    assert(!cemTrainerShot.buf.equals(rlInspectorShot.buf), 'Pass 3: Wave 74/79 browser RL trainer + fitness curve shot must differ from Wave 59 RL inspector shot');
 
-    // Wave 75: Live 2D Parametric CAD Deck Blueprint preview in Assembly & BOM tab + dynamic refresh
+    // Wave 75/80: Live 2D Parametric CAD Deck Blueprint preview, click-to-measure, physical footprint overlays & tolerance checks
     const bpRound = await page.evaluate(() => {
       window.__ARENA_SIM__.setActiveDrawer('assembly');
       window.__ARENA_SIM__.setOrbitViewpoint('overview');
@@ -2072,24 +2385,32 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         bpRound.all_checks_pass === true &&
         Number(bpRound.calibration_bar_mm || 0) === 100 &&
         Number(bpRound.hole_count || 0) >= 12 &&
+        bpRound.measure_mode === false &&
+        bpRound.show_wheel_sweep === true &&
+        bpRound.show_motor_bodies === false &&
+        bpRound.show_sizing_box === false &&
+        bpRound.tolerance_checks &&
+        bpRound.tolerance_checks.overall_status === 'PASS' &&
+        Number(bpRound.tolerance_checks.motor_gap_mm || 0) >= 8.0 &&
+        Number(bpRound.tolerance_checks.sizing_box_margin_mm || 0) >= 0.0 &&
         String(bpRound.synthetic_notice || '').includes('SYNTHETIC'),
-      `Pass 3: Wave 75 round_8_5in blueprint summary invalid: ${JSON.stringify(bpRound)}`
+      `Pass 3: Wave 75/80 round_8_5in blueprint summary invalid: ${JSON.stringify(bpRound)}`
     );
-    await waitFrames(page, 350);
-    const blueprintShot = await captureAndVerify(page, opts.shotsDir, '11-deck-blueprint.png');
-    assert(!blueprintShot.buf.equals(cemTrainerShot.buf), 'Pass 3: Wave 75 2D deck blueprint shot must differ from RL trainer shot');
 
     // Wave 75 real browser pointer interaction: hover E-stop hole, click-select, toggle grid on empty canvas, and wheel scroll passthrough
+    await waitFrames(page, 250);
     const bpLayout = await page.evaluate(() => window.__ARENA_SIM__.getDeckBlueprintSummary());
     assert(
       bpLayout &&
         Array.isArray(bpLayout.sample_hole_global_pos) &&
         bpLayout.sample_hole_global_pos.length === 2 &&
+        Array.isArray(bpLayout.sample_hole_b_global_pos) &&
+        bpLayout.sample_hole_b_global_pos.length === 2 &&
         Array.isArray(bpLayout.canvas_global_rect) &&
         bpLayout.canvas_global_rect.length === 4 &&
         Array.isArray(bpLayout.viewport_size) &&
         bpLayout.viewport_size.length === 2,
-      `Pass 3: Wave 75 blueprint interaction geometry missing: ${JSON.stringify(bpLayout)}`
+      `Pass 3: Wave 75/80 blueprint interaction geometry missing: ${JSON.stringify(bpLayout)}`
     );
     const cBoxBp = await page.locator('canvas').boundingBox();
     assert(cBoxBp && cBoxBp.width > 100 && cBoxBp.height > 100, 'Pass 3: canvas bounding box missing for blueprint interaction');
@@ -2121,12 +2442,119 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass 3: Wave 75 real browser empty-canvas click did not toggle grid off: ${JSON.stringify(bpGridOff)}`
     );
     await page.mouse.click(emptyCvCssX, emptyCvCssY);
-    await page.mouse.wheel(0, 180);
     await waitFrames(page, 150);
     const bpGridOn = await page.evaluate(() => window.__ARENA_SIM__.getDeckBlueprintSummary());
     assert(
       bpGridOn && bpGridOn.show_grid === true,
       `Pass 3: Wave 75 real browser second click did not restore grid on: ${JSON.stringify(bpGridOn)}`
+    );
+
+    // Wave 80 real browser click-to-measure (hole A -> hole B) + physical footprint overlays (wheel sweep, motor bodies, 254 mm sizing box)
+    const bpOptsOn = await page.evaluate(() =>
+      window.__ARENA_SIM__.setDeckBlueprintOptions({
+        measure_mode: true,
+        show_wheel_sweep: true,
+        show_motor_bodies: true,
+        show_sizing_box: true,
+      })
+    );
+    assert(
+      bpOptsOn &&
+        bpOptsOn.ok === true &&
+        bpOptsOn.summary &&
+        bpOptsOn.summary.measure_mode === true &&
+        bpOptsOn.summary.show_motor_bodies === true &&
+        bpOptsOn.summary.show_sizing_box === true,
+      `Pass 3: Wave 80 setDeckBlueprintOptions failed: ${JSON.stringify(bpOptsOn)}`
+    );
+    await waitFrames(page, 200);
+    const bpLayoutMeas = await page.evaluate(() => window.__ARENA_SIM__.getDeckBlueprintSummary());
+    const sxMeas = cBoxBp.width / Math.max(1, Number(bpLayoutMeas.viewport_size[0]));
+    const syMeas = cBoxBp.height / Math.max(1, Number(bpLayoutMeas.viewport_size[1]));
+    const measACssX = cBoxBp.x + Number(bpLayoutMeas.sample_hole_global_pos[0]) * sxMeas;
+    const measACssY = cBoxBp.y + Number(bpLayoutMeas.sample_hole_global_pos[1]) * syMeas;
+    const measBCssX = cBoxBp.x + Number(bpLayoutMeas.sample_hole_b_global_pos[0]) * sxMeas;
+    const measBCssY = cBoxBp.y + Number(bpLayoutMeas.sample_hole_b_global_pos[1]) * syMeas;
+    // Wave 81b: real-mouse point-to-point (empty canvas) must measure without toggling grid
+    const pt1CssX = cBoxBp.x + (Number(bpLayoutMeas.canvas_global_rect[0]) + 16) * sxMeas;
+    const pt1CssY = cBoxBp.y + (Number(bpLayoutMeas.canvas_global_rect[1]) + 26) * syMeas;
+    const pt2CssX = cBoxBp.x + (Number(bpLayoutMeas.canvas_global_rect[0]) + Number(bpLayoutMeas.canvas_global_rect[2]) - 16) * sxMeas;
+    const pt2CssY = pt1CssY;
+    await page.mouse.click(pt1CssX, pt1CssY);
+    await waitFrames(page, 100);
+    await page.mouse.click(pt2CssX, pt2CssY);
+    await waitFrames(page, 160);
+    const bpPtMeasured = await page.evaluate(() => window.__ARENA_SIM__.getDeckBlueprintSummary());
+    assert(
+      bpPtMeasured &&
+        bpPtMeasured.show_grid === true &&
+        bpPtMeasured.measurement &&
+        bpPtMeasured.measurement.active === true &&
+        bpPtMeasured.measurement.kind === 'point_to_point' &&
+        Number(bpPtMeasured.measurement.center_dist_mm) > 20.0,
+      `Pass 3: Wave 81b real-mouse point-to-point measurement failed: ${JSON.stringify(bpPtMeasured && bpPtMeasured.measurement)}`
+    );
+    // Same-hole double-click guard + real-mouse hole-to-hole measurement
+    await page.mouse.click(measACssX, measACssY);
+    await waitFrames(page, 120);
+    await page.mouse.click(measACssX, measACssY);
+    await waitFrames(page, 120);
+    const bpSameHole = await page.evaluate(() => window.__ARENA_SIM__.getDeckBlueprintSummary());
+    assert(
+      bpSameHole && bpSameHole.measurement && bpSameHole.measurement.active === false && bpSameHole.measurement.has_a === true,
+      `Pass 3: Wave 81b same-hole double-click guard failed: ${JSON.stringify(bpSameHole && bpSameHole.measurement)}`
+    );
+    await page.mouse.move(measBCssX, measBCssY);
+    await waitFrames(page, 120);
+    await page.mouse.click(measBCssX, measBCssY);
+    await waitFrames(page, 250);
+    const bpMeasured = await page.evaluate(() => window.__ARENA_SIM__.getDeckBlueprintSummary());
+    assert(
+      bpMeasured &&
+        bpMeasured.measurement &&
+        bpMeasured.measurement.active === true &&
+        bpMeasured.measurement.kind === 'hole_to_hole' &&
+        Number(bpMeasured.measurement.hole_a_index) === Number(bpLayoutMeas.sample_hole_index) &&
+        Number(bpMeasured.measurement.hole_b_index) === Number(bpLayoutMeas.sample_hole_b_index) &&
+        Number(bpMeasured.measurement.center_dist_mm) > 5.0 &&
+        bpMeasured.measurement.has_ligament === true &&
+        Number(bpMeasured.measurement.ligament_mm) < Number(bpMeasured.measurement.center_dist_mm),
+      `Pass 3: Wave 80 real browser click-to-measure failed: ${JSON.stringify(bpMeasured && bpMeasured.measurement)}`
+    );
+    const blueprintShot = await captureAndVerify(page, opts.shotsDir, '11-deck-blueprint.png');
+    assert(!blueprintShot.buf.equals(cemTrainerShot.buf), 'Pass 3: Wave 75/80 2D deck blueprint shot must differ from RL trainer shot');
+    // Verify wheel scroll passthrough over the blueprint canvas without breaking interactive state
+    await page.mouse.move(measBCssX, measBCssY);
+    await page.mouse.wheel(0, 180);
+    await waitFrames(page, 120);
+
+    const bpMeasApi = await page.evaluate(() => {
+      const clr = window.__ARENA_SIM__.clearDeckBlueprintMeasurement();
+      const apiM = window.__ARENA_SIM__.measureDeckBlueprintHoles(0, 1);
+      window.__ARENA_SIM__.clearDeckBlueprintMeasurement();
+      const rst = window.__ARENA_SIM__.setDeckBlueprintOptions({
+        measure_mode: false,
+        show_wheel_sweep: true,
+        show_motor_bodies: false,
+        show_sizing_box: false,
+      });
+      return { clr, apiM, rst };
+    });
+    assert(
+      bpMeasApi &&
+        bpMeasApi.clr &&
+        bpMeasApi.clr.ok === true &&
+        bpMeasApi.apiM &&
+        bpMeasApi.apiM.ok === true &&
+        bpMeasApi.apiM.measurement &&
+        bpMeasApi.apiM.measurement.active === true &&
+        bpMeasApi.rst &&
+        bpMeasApi.rst.ok === true &&
+        bpMeasApi.rst.summary &&
+        bpMeasApi.rst.summary.measure_mode === false &&
+        bpMeasApi.rst.summary.show_motor_bodies === false &&
+        bpMeasApi.rst.summary.show_sizing_box === false,
+      `Pass 3: Wave 80 blueprint measurement bridge API / restore failed: ${JSON.stringify(bpMeasApi)}`
     );
 
     // Wave 73 legacy replay JSON (without ekf_pose_in) + ekf_ghost toggle during replay + Exit Live restoration
@@ -2292,6 +2720,23 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         compactPitWall: compactPitShot.stats,
         rlInspector: rlInspectorShot.stats,
         replayTimeline: replayTimelineShot.stats,
+        browserRlTrainer: cemTrainerShot.stats,
+        deckBlueprint: blueprintShot.stats,
+        referenceGhostCompare: refGhostShot.stats,
+      },
+      waves78to80: {
+        referenceGhostLabel: w78Pin.cmp.label,
+        referenceGhostTrailPoints: w78Pin.cmp.trail_point_count,
+        referenceGhostScoreDelta: w78Pin.cmp.score_delta,
+        referenceGhostMinWallDeltaIn: w78Pin.cmp.min_wall_delta_in,
+        cemPresetCount: cemGuards.st0.available_presets.length,
+        cemSnapshotCount: cemSnapsCheck.snaps.length,
+        cemSnapshotDuelPairs: snapDuelState.completed_pairs,
+        cemVsClassicalPairs: cemDuelState.completed_pairs,
+        blueprintMeasureKind: bpMeasured.measurement.kind,
+        blueprintCenterDistMm: bpMeasured.measurement.center_dist_mm,
+        blueprintLigamentMm: bpMeasured.measurement.ligament_mm,
+        blueprintToleranceStatus: bpRound.tolerance_checks.overall_status,
       },
       waves47to55: {
         compactChassis: w47to50Setup.stC.robot_config.chassis_id,

@@ -77,6 +77,9 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     replayIndex: 0,
     replaySpeed: 1.0,
     replaySummary: {},
+    referenceGhostPinned: false,
+    referenceGhostVisible: false,
+    referenceGhostComparison: {},
     hardwareNoiseProfile: "nominal",
     hardwareNoiseRealized: {},
     softContactSlotReady: true,
@@ -167,6 +170,10 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     setReplaySpeed: function(speed) { return this._call("setReplaySpeed", [speed]); },
     exportReplayJson: function() { return this._call("exportReplayJson", []); },
     importReplayJson: function(text) { return this._call("importReplayJson", [String(text || "")]); },
+    pinReferenceGhost: function(label) { return this._call("pinReferenceGhost", [label === undefined ? "" : String(label)]); },
+    clearReferenceGhost: function() { return this._call("clearReferenceGhost", []); },
+    setReferenceGhostVisible: function(enabled) { return this._call("setReferenceGhostVisible", [Boolean(enabled)]); },
+    getReferenceGhostComparison: function() { return this._call("getReferenceGhostComparison", []); },
     setHardwareNoiseProfile: function(profileId) { return this._call("setHardwareNoiseProfile", [profileId]); },
     importCaliperBenchJson: function(text) { return this._call("importCaliperBenchJson", [text]); },
     exportCaliperBenchJson: function() { return this._call("exportCaliperBenchJson", []); },
@@ -180,6 +187,9 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     exportDeckDxf: function() { return this._call("exportDeckDxf", []); },
     exportDeckFitReportJson: function() { return this._call("exportDeckFitReportJson", []); },
     getDeckBlueprintSummary: function() { return this._call("getDeckBlueprintSummary", []); },
+    setDeckBlueprintOptions: function(optsObj) { return this._call("setDeckBlueprintOptions", [optsObj || {}]); },
+    measureDeckBlueprintHoles: function(idxA, idxB) { return this._call("measureDeckBlueprintHoles", [Number(idxA), Number(idxB)]); },
+    clearDeckBlueprintMeasurement: function() { return this._call("clearDeckBlueprintMeasurement", []); },
     exportFabricationZipBase64: function() { return this._call("exportFabricationZipBase64", []); },
     exportMissionLogJsonl: function() { return this._call("exportMissionLogJsonl", []); },
     importMissionLogJsonl: function(jsonlText) { return this._call("importMissionLogJsonl", [jsonlText === undefined ? "" : String(jsonlText)]); },
@@ -201,6 +211,24 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         popSize === undefined ? 8 : Number(popSize),
         trainSeeds === undefined ? null : trainSeeds,
         masterSeed === undefined ? 42 : Number(masterSeed)
+      ]);
+    },
+    startBrowserCemPreset: function(presetId, masterSeed) {
+      return this._call("startBrowserCemPreset", [
+        presetId === undefined ? "quick_demo" : String(presetId),
+        masterSeed === undefined ? 42 : Number(masterSeed)
+      ]);
+    },
+    listBrowserCemSnapshots: function() { return this._call("listBrowserCemSnapshots", []); },
+    selectBrowserCemSnapshot: function(policyId, loadLive) {
+      return this._call("selectBrowserCemSnapshot", [String(policyId || ""), loadLive === undefined ? true : Boolean(loadLive)]);
+    },
+    duelBrowserCemSnapshots: function(policyIdA, policyIdB, seeds, noiseProfile) {
+      return this._call("duelBrowserCemSnapshots", [
+        String(policyIdA || ""),
+        String(policyIdB || ""),
+        seeds === undefined ? null : seeds,
+        noiseProfile === undefined ? "" : String(noiseProfile)
       ]);
     },
     cancelBrowserCemTrain: function() { return this._call("cancelBrowserCemTrain", []); },
@@ -249,6 +277,11 @@ var _replay_speed: float = 1.0
 var _replay_play_time_s: float = 0.0
 var _replay_was_paused: bool = false
 var _replay_live_snapshot: Dictionary = {}
+var _live_replay_backup: MatchReplay = null
+var _imported_replay_meta: Dictionary = {}
+var _reference_ghost: Dictionary = {}
+var _reference_ghost_visible: bool = false
+var _last_completed_ghost: Dictionary = {}
 var _hardware_noise_profile: String = "nominal"
 var _hardware_noise_realized: Dictionary = {}
 var _active_preset: String = "run_match"
@@ -290,8 +323,11 @@ const BATCH_SWEEP_DT_S: float = 0.05
 const BATCH_SWEEP_TICKS_PER_FRAME: int = 120
 const BATCH_SWEEP_MAX_TICKS_PER_SEED: int = 3700
 const CEM_TRAIN_TICKS_PER_FRAME: int = 120
+const MAX_CEM_SNAPSHOTS: int = 8
 
 var _cem_trainer: BrowserCemTrainer = BrowserCemTrainer.new()
+var _cem_snapshots: Array[Dictionary] = []
+var _selected_cem_snapshot_id: String = ""
 
 var _batch_active: bool = false
 var _batch_seeds: Array[int] = []
@@ -316,6 +352,9 @@ var _batch_contact_points: Array[Dictionary] = []
 var _batch_is_duel: bool = false
 var _batch_ctrl_b: String = ""
 var _batch_duel_source_policy_id: String = ""
+var _batch_duel_source_policy_id_a: String = ""
+var _batch_duel_policy_json_a: String = ""
+var _batch_duel_policy_json_b: String = ""
 var _batch_side_b: bool = false
 var _batch_results_b: Array[Dictionary] = []
 
@@ -510,6 +549,38 @@ func get_deck_blueprint_summary() -> Dictionary:
 	return summary
 
 
+func set_deck_blueprint_options(opts: Dictionary) -> Dictionary:
+	if hud != null:
+		var bp := hud.get_deck_blueprint_panel()
+		if bp != null:
+			bp.update_from_config(_robot_cfg)
+			var summary := bp.set_blueprint_options(opts)
+			_push_js_bridge_state()
+			return {"ok": true, "summary": summary}
+	return {"ok": false, "error": "DeckBlueprintPanel unavailable"}
+
+
+func measure_deck_blueprint_holes(idx_a: int, idx_b: int) -> Dictionary:
+	if hud != null:
+		var bp := hud.get_deck_blueprint_panel()
+		if bp != null:
+			bp.update_from_config(_robot_cfg)
+			var res := bp.measure_holes(idx_a, idx_b)
+			_push_js_bridge_state()
+			return res
+	return {"ok": false, "error": "DeckBlueprintPanel unavailable"}
+
+
+func clear_deck_blueprint_measurement() -> Dictionary:
+	if hud != null:
+		var bp := hud.get_deck_blueprint_panel()
+		if bp != null:
+			bp.clear_measurement()
+			_push_js_bridge_state()
+			return {"ok": true, "summary": bp.get_blueprint_summary()}
+	return {"ok": false, "error": "DeckBlueprintPanel unavailable"}
+
+
 func get_robot_config_sha256() -> String:
 	if _robot_cfg == null:
 		return ""
@@ -647,6 +718,9 @@ func get_diagnostics() -> Dictionary:
 		"replay_markers": _replay.get_timeline_markers() if (_replay_active and _replay != null) else [],
 		"replay_phase_spans": _replay.get_phase_spans() if (_replay_active and _replay != null) else [],
 		"replay_frame": _summarize_replay_frame(_replay.get_frame(_replay_index)) if (_replay_active and _replay != null and _replay.get_frame_count() > 0) else {},
+		"reference_ghost_pinned": not _reference_ghost.is_empty(),
+		"reference_ghost_visible": _reference_ghost_visible,
+		"reference_ghost_comparison": get_reference_ghost_comparison(),
 		"hardware_noise_profile": _hardware_noise_profile,
 		"hardware_noise_realized": _hardware_noise_realized.duplicate(true),
 		"sensed_vehicle_count": (_last_mission_out.get("sensed_vehicles", []) as Array).size() if (_last_mission_out.get("sensed_vehicles", []) is Array) else 0,
@@ -654,6 +728,8 @@ func get_diagnostics() -> Dictionary:
 		"batch_sweep": get_batch_sweep_state(),
 		"batch_duel": get_batch_duel_state(),
 		"browser_cem": get_browser_cem_state(),
+		"browser_cem_snapshots": list_browser_cem_snapshots(),
+		"selected_cem_snapshot_id": _selected_cem_snapshot_id,
 		"policy_inspection": _mission.get_policy_inspection() if _mission != null else {},
 		"clearance_margins": _last_mission_out.get("clearance_margins", _mission.get_clearance_margins() if _mission != null else {}),
 	}
@@ -1250,8 +1326,12 @@ func set_overlay_flags(flags: Dictionary) -> Dictionary:
 		_sizing_box_visible = bool(flags["sizing_box"])
 		if robot_rig != null:
 			robot_rig.set_sizing_box_visible(_sizing_box_visible)
+	if flags.has("reference_ghost"):
+		_reference_ghost_visible = bool(flags["reference_ghost"]) and not _reference_ghost.is_empty()
 	if sensor_overlay != null:
 		sensor_overlay.set_flags(flags)
+		if flags.has("reference_ghost") and _reference_ghost.is_empty():
+			sensor_overlay.set_flag("reference_ghost", false)
 	_refresh_overlays_and_hud(true)
 	return {"ok": true, "overlay_flags": get_overlay_flags()}
 
@@ -1532,6 +1612,22 @@ func _build_minimap_data() -> Dictionary:
 			var pin: Dictionary = raw_pins[i]
 			var pv: Vector2 = pin.get("pos", Vector2.ZERO) as Vector2
 			pins_arr.append({"x": snappedf(pv.x, 0.1), "y": snappedf(pv.y, 0.1), "kind": str(pin.get("kind", "vehicle"))})
+	var ref_ghost_trail_arr: Array = []
+	var ref_ghost_pose_arr: Array = []
+	var ref_ghost_rad_in: float = 4.25
+	if _reference_ghost_visible and not _reference_ghost.is_empty():
+		var rg_pts: PackedVector2Array = _reference_ghost.get("trail_points", PackedVector2Array()) as PackedVector2Array
+		var rg_step := maxi(1, int(ceilf(float(rg_pts.size()) / 64.0)))
+		for i in range(0, rg_pts.size(), rg_step):
+			ref_ghost_trail_arr.append([snappedf(rg_pts[i].x, 0.1), snappedf(rg_pts[i].y, 0.1)])
+		var active_t_mm := _replay_play_time_s if _replay_active else _sim_time_s
+		var matched_mm := MatchReplay.sample_ghost_at_time(_reference_ghost, active_t_mm)
+		if matched_mm.has("pose_in") and matched_mm["pose_in"] is Vector3:
+			var gp_mm: Vector3 = matched_mm["pose_in"] as Vector3
+			ref_ghost_pose_arr = [snappedf(gp_mm.x, 0.1), snappedf(gp_mm.y, 0.1), snappedf(gp_mm.z, 0.01)]
+		var rg_ch := str(_reference_ghost.get("chassis_id", ""))
+		var rg_w_def := 8.5 if rg_ch.contains("8_5") else 10.0
+		ref_ghost_rad_in = 0.5 * float(_reference_ghost.get("chassis_width_in", rg_w_def))
 	var sc_d: Dictionary = _last_mission_out.get("score_breakdown", {}) as Dictionary
 	return {
 		"robot_pose": [snappedf(pose_v.x, 0.1), snappedf(pose_v.y, 0.1), snappedf(pose_v.z, 0.01)],
@@ -1548,6 +1644,9 @@ func _build_minimap_data() -> Dictionary:
 		"planned_path": plan_arr,
 		"driven_trail": trail_arr,
 		"ekf_trail": ekf_trail_arr,
+		"reference_ghost_trail": ref_ghost_trail_arr,
+		"reference_ghost_pose": ref_ghost_pose_arr,
+		"reference_ghost_radius_in": snappedf(ref_ghost_rad_in, 0.02),
 		"contact_pins": pins_arr,
 	}
 
@@ -1555,14 +1654,18 @@ func _build_minimap_data() -> Dictionary:
 func export_replay_json() -> String:
 	if _replay == null:
 		return "{}"
+	var cm_exp: Dictionary = _last_mission_out.get("clearance_margins", {}) as Dictionary
 	var meta := {
 		"world_id": _world.world_id if _world != null else "world-ccw-line-sq-adv-align",
 		"seed": _world.seed if _world != null else 100,
 		"obstacle_preset": _obstacle_preset,
 		"controller_mode": _controller_mode,
 		"chassis_id": _robot_cfg.chassis_id if _robot_cfg != null else "square_10in",
+		"chassis_width_in": snappedf(_robot_cfg.chassis_width_in, 0.01) if _robot_cfg != null else 10.0,
 		"track_mm": snappedf(_robot_cfg.track_mm, 0.1) if _robot_cfg != null else 190.0,
 		"hardware_noise_profile": _hardware_noise_profile,
+		"min_wall_clearance_in": float(cm_exp.get("min_wall_in", -1.0)),
+		"min_veh_clearance_in": float(cm_exp.get("min_veh_in", -1.0)),
 	}
 	return JSON.stringify(_to_json_safe(_replay.export_replay_dict(meta)), "\t")
 
@@ -1576,9 +1679,16 @@ func import_replay_json(json_text: String) -> Dictionary:
 	var jp := JSON.new()
 	if jp.parse(cleaned) != OK or not (jp.data is Dictionary):
 		return {"ok": false, "error": "Invalid replay JSON at line %d: %s" % [jp.get_error_line(), jp.get_error_message()]}
-	var res := _replay.import_replay_dict(jp.data as Dictionary)
+	var imported_rep := MatchReplay.new()
+	var res := imported_rep.import_replay_dict(jp.data as Dictionary)
 	if not bool(res.get("ok", false)):
 		return res
+	if _live_replay_backup == null and _imported_replay_meta.is_empty():
+		_live_replay_backup = _replay
+	_replay = imported_rep
+	var imp_meta: Dictionary = (res.get("meta", {}) as Dictionary).duplicate(true) if (res.get("meta", null) is Dictionary) else {}
+	imp_meta["source"] = "replay"
+	_imported_replay_meta = imp_meta
 	var act_res := set_replay_active(true)
 	if bool(act_res.get("ok", false)):
 		scrub_replay_index(0)
@@ -1587,6 +1697,175 @@ func import_replay_json(json_text: String) -> Dictionary:
 		var sm: Dictionary = res.get("summary", {}) as Dictionary
 		hud.show_toast("Loaded replay (%d frames, %.1fs)." % [int(sm.get("frame_count", 0)), float(sm.get("duration_s", 0.0))], false)
 	return res
+
+
+func _build_current_replay_ghost_dict(source_tag: String, custom_label: String = "") -> Dictionary:
+	if _replay == null or _replay.get_frame_count() < 2:
+		return {}
+	var meta: Dictionary = {}
+	if not _imported_replay_meta.is_empty() and (_replay_active or source_tag in ["replay", "mission_log"]):
+		meta = _imported_replay_meta.duplicate(true)
+		meta["source"] = str(meta.get("source", source_tag))
+	else:
+		var cm_cur: Dictionary = _last_mission_out.get("clearance_margins", {}) as Dictionary
+		var sc_cur: Dictionary = _last_mission_out.get("score_breakdown", {}) as Dictionary
+		var w_laps := 0
+		var v_laps := 0
+		for wc_v in (sc_cur.get("wall_contacts", [0, 0, 0]) as Array):
+			if int(wc_v) > 0:
+				w_laps += 1
+		for vc_v in (sc_cur.get("vehicle_contacts", [0, 0, 0]) as Array):
+			if int(vc_v) > 0:
+				v_laps += 1
+		var rsum := _replay.get_summary()
+		var w_cnt := maxi(w_laps, int(rsum.get("wall_event_count", 0)))
+		var v_cnt := maxi(v_laps, int(rsum.get("vehicle_event_count", 0)))
+		meta = {
+			"source": source_tag,
+			"world_id": _world.world_id if _world != null else "world-ccw-line-sq-adv-align",
+			"seed": _world.seed if _world != null else 100,
+			"obstacle_preset": _obstacle_preset,
+			"controller_mode": _controller_mode,
+			"chassis_id": _robot_cfg.chassis_id if _robot_cfg != null else "square_10in",
+			"chassis_width_in": snappedf(_robot_cfg.chassis_width_in, 0.01) if _robot_cfg != null else 10.0,
+			"hardware_noise_profile": _hardware_noise_profile,
+			"score_total": int(sc_cur.get("total_pts", 0)),
+			"final_phase": str(_last_mission_out.get("phase", "")),
+			"laps": int(_last_mission_out.get("laps", 0)),
+			"wall_contacts": w_cnt,
+			"vehicle_contacts": v_cnt,
+			"min_wall_clearance_in": float(cm_cur.get("min_wall_in", -1.0)),
+			"min_veh_clearance_in": float(cm_cur.get("min_veh_in", -1.0)),
+		}
+	if not custom_label.strip_edges().is_empty():
+		meta["label"] = custom_label.strip_edges()
+	return _replay.build_reference_ghost_snapshot(meta, 1.0)
+
+
+func pin_reference_ghost(label: String = "") -> Dictionary:
+	var src := "replay" if _replay_active else ("completed" if str(_last_mission_out.get("phase", "")) in ["DONE", "STOPPED"] else "live")
+	var snap := _build_current_replay_ghost_dict(src, label)
+	if snap.is_empty() and not _last_completed_ghost.is_empty():
+		snap = _last_completed_ghost.duplicate(true)
+		if not label.strip_edges().is_empty():
+			snap["label"] = label.strip_edges()
+	if snap.is_empty():
+		return {"ok": false, "error": "No recorded or imported trajectory available to pin yet — run or import a match first"}
+	_reference_ghost = snap
+	_reference_ghost_visible = true
+	if sensor_overlay != null:
+		sensor_overlay.set_flag("reference_ghost", true)
+	_refresh_overlays_and_hud(true)
+	if hud != null and not _headless_stepping:
+		hud.show_toast("Pinned reference ghost: %s" % str(_reference_ghost.get("label", "Reference")), false)
+	return {
+		"ok": true,
+		"label": str(_reference_ghost.get("label", "")),
+		"comparison": get_reference_ghost_comparison(),
+	}
+
+
+func clear_reference_ghost() -> Dictionary:
+	_reference_ghost.clear()
+	_reference_ghost_visible = false
+	if sensor_overlay != null:
+		sensor_overlay.set_flag("reference_ghost", false)
+		sensor_overlay.clear_reference_ghost()
+	_refresh_overlays_and_hud(true)
+	if hud != null and not _headless_stepping:
+		hud.show_toast("Cleared reference ghost comparison overlay.", false)
+	return {"ok": true, "reference_ghost_pinned": false, "reference_ghost_visible": false}
+
+
+func set_reference_ghost_visible(enabled: bool) -> Dictionary:
+	if enabled and _reference_ghost.is_empty():
+		_reference_ghost_visible = false
+		if sensor_overlay != null:
+			sensor_overlay.set_flag("reference_ghost", false)
+		_refresh_overlays_and_hud(true)
+		return {"ok": false, "error": "No reference ghost pinned yet — pin a completed or imported run first", "reference_ghost_visible": false}
+	_reference_ghost_visible = enabled and not _reference_ghost.is_empty()
+	if sensor_overlay != null:
+		sensor_overlay.set_flag("reference_ghost", _reference_ghost_visible)
+	_refresh_overlays_and_hud(true)
+	return {
+		"ok": true,
+		"reference_ghost_pinned": not _reference_ghost.is_empty(),
+		"reference_ghost_visible": _reference_ghost_visible,
+		"comparison": get_reference_ghost_comparison(),
+	}
+
+
+func get_reference_ghost_comparison() -> Dictionary:
+	if _reference_ghost.is_empty():
+		return {
+			"pinned": false,
+			"visible": false,
+			"label": "",
+		}
+	var cur_dict: Dictionary = {}
+	if _replay_active and _replay != null and _replay.get_frame_count() > 0:
+		var fr := _replay.get_frame(_replay_index)
+		var rsum := _replay.get_summary()
+		var wc_up := 0
+		var vc_up := 0
+		for ev in _replay.get_contact_events():
+			if int(ev.get("frame_idx", 0)) <= _replay_index:
+				if str(ev.get("kind", "")) == "gray_wall":
+					wc_up += 1
+				elif str(ev.get("kind", "")) == "vehicle":
+					vc_up += 1
+		var mw_r := float(_imported_replay_meta.get("min_wall_clearance_in", -1.0)) if not _imported_replay_meta.is_empty() else float((_last_mission_out.get("clearance_margins", {}) as Dictionary).get("min_wall_in", -1.0))
+		var mv_r := float(_imported_replay_meta.get("min_veh_clearance_in", -1.0)) if not _imported_replay_meta.is_empty() else float((_last_mission_out.get("clearance_margins", {}) as Dictionary).get("min_veh_in", -1.0))
+		var cur_w_id := str(_imported_replay_meta.get("world_id", "")) if not _imported_replay_meta.is_empty() else (_world.world_id if _world != null else "")
+		var cur_seed_v := int(_imported_replay_meta.get("seed", _world.seed if _world != null else 100)) if (not _imported_replay_meta.is_empty() and _imported_replay_meta.has("seed")) else (_world.seed if _world != null else 100)
+		var cur_obs_v := str(_imported_replay_meta.get("obstacle_preset", "")) if not _imported_replay_meta.is_empty() else _obstacle_preset
+		var cur_ch_v := str(_imported_replay_meta.get("chassis_id", "")) if not _imported_replay_meta.is_empty() else (_robot_cfg.chassis_id if _robot_cfg != null else "square_10in")
+		var cur_ctrl_v := str(_imported_replay_meta.get("controller_mode", "")) if not _imported_replay_meta.is_empty() else _controller_mode
+		cur_dict = {
+			"sim_time_s": float(fr.get("time_s", _replay_play_time_s)),
+			"score_total": int(fr.get("score_total", 0)),
+			"phase": str(fr.get("phase", "")),
+			"pose_in": fr.get("pose_in", Vector3.ZERO),
+			"wall_contacts": wc_up if _replay_index < _replay.get_frame_count() - 1 else int(rsum.get("wall_event_count", wc_up)),
+			"vehicle_contacts": vc_up if _replay_index < _replay.get_frame_count() - 1 else int(rsum.get("vehicle_event_count", vc_up)),
+			"min_wall_clearance_in": mw_r,
+			"min_veh_clearance_in": mv_r,
+			"world_id": cur_w_id,
+			"seed": cur_seed_v,
+			"obstacle_preset": cur_obs_v,
+			"chassis_id": cur_ch_v,
+			"controller_mode": cur_ctrl_v,
+		}
+	else:
+		var sc: Dictionary = _last_mission_out.get("score_breakdown", {}) as Dictionary
+		var cm: Dictionary = _last_mission_out.get("clearance_margins", {}) as Dictionary
+		var rsum_l := _replay.get_summary() if (_replay != null and _imported_replay_meta.is_empty()) else {}
+		var w_laps := 0
+		var v_laps := 0
+		for wc_v in (sc.get("wall_contacts", [0, 0, 0]) as Array):
+			if int(wc_v) > 0:
+				w_laps += 1
+		for vc_v in (sc.get("vehicle_contacts", [0, 0, 0]) as Array):
+			if int(vc_v) > 0:
+				v_laps += 1
+		var pose_cur: Vector3 = robot_rig.get_pose_in() if (robot_rig != null and is_instance_valid(robot_rig)) else (_last_mission_out.get("pose_in", Vector3.ZERO) as Vector3)
+		cur_dict = {
+			"sim_time_s": _sim_time_s,
+			"score_total": int(sc.get("total_pts", 0)),
+			"phase": str(_last_mission_out.get("phase", "WAIT_START")),
+			"pose_in": pose_cur,
+			"wall_contacts": maxi(w_laps, int(rsum_l.get("wall_event_count", 0))),
+			"vehicle_contacts": maxi(v_laps, int(rsum_l.get("vehicle_event_count", 0))),
+			"min_wall_clearance_in": float(cm.get("min_wall_in", -1.0)),
+			"min_veh_clearance_in": float(cm.get("min_veh_in", -1.0)),
+			"world_id": _world.world_id if _world != null else "",
+			"seed": _world.seed if _world != null else 100,
+			"obstacle_preset": _obstacle_preset,
+			"chassis_id": _robot_cfg.chassis_id if _robot_cfg != null else "square_10in",
+			"controller_mode": _controller_mode,
+		}
+	return MatchReplay.compute_split_delta(_reference_ghost, cur_dict, _reference_ghost_visible)
 
 
 func set_replay_active(enabled: bool) -> Dictionary:
@@ -1624,6 +1903,10 @@ func set_replay_active(enabled: bool) -> Dictionary:
 
 	_replay_active = false
 	_replay_playing = false
+	if _live_replay_backup != null:
+		_replay = _live_replay_backup
+		_live_replay_backup = null
+	_imported_replay_meta.clear()
 	_restore_replay_live_snapshot()
 	_replay_live_snapshot.clear()
 	var target_paused := _replay_was_paused
@@ -1825,9 +2108,22 @@ func export_mission_log_jsonl() -> String:
 func import_mission_log_jsonl(jsonl_text: String) -> Dictionary:
 	if _replay == null:
 		return {"ok": false, "error": "Replay recorder unavailable"}
-	var res := _replay.import_mission_log_jsonl(jsonl_text, _robot_cfg, _world)
+	var imported_rep := MatchReplay.new()
+	var res := imported_rep.import_mission_log_jsonl(jsonl_text, _robot_cfg, _world)
 	if not bool(res.get("ok", false)):
 		return res
+	if _live_replay_backup == null and _imported_replay_meta.is_empty():
+		_live_replay_backup = _replay
+	_replay = imported_rep
+	_imported_replay_meta = {
+		"source": "mission_log",
+		"world_id": _world.world_id if _world != null else "",
+		"seed": _world.seed if _world != null else 100,
+		"obstacle_preset": _obstacle_preset,
+		"controller_mode": "mission_log_ekf",
+		"chassis_id": _robot_cfg.chassis_id if _robot_cfg != null else "square_10in",
+		"chassis_width_in": snappedf(_robot_cfg.chassis_width_in, 0.01) if _robot_cfg != null else 10.0,
+	}
 	var act_res := set_replay_active(true)
 	if bool(act_res.get("ok", false)):
 		scrub_replay_index(0)
@@ -2458,6 +2754,8 @@ func _rebuild_simulation_state(
 		_replay_index = 0
 		_replay_play_time_s = 0.0
 		_replay_live_snapshot.clear()
+		_live_replay_backup = null
+		_imported_replay_meta.clear()
 		if _replay != null:
 			_replay.clear()
 		_sim_time_s = 0.0
@@ -2602,6 +2900,18 @@ func _update_overlays() -> void:
 	snap["layout"] = _layout
 	var warnings := build_mode.get_clearance_warnings() if build_mode != null else []
 	var surf_y := arena_builder.get_arena_surface_y() if arena_builder != null else ArenaBuilder.ARENA_SURFACE_Y
+	if _reference_ghost_visible and not _reference_ghost.is_empty():
+		var active_t_ov := _replay_play_time_s if _replay_active else _sim_time_s
+		var matched_ov := MatchReplay.sample_ghost_at_time(_reference_ghost, active_t_ov)
+		var g_pose: Variant = matched_ov.get("pose_in", null)
+		var rg_ch_ov := str(_reference_ghost.get("chassis_id", ""))
+		var rg_w_ov := 8.5 if rg_ch_ov.contains("8_5") else 10.0
+		var g_rad := 0.5 * float(_reference_ghost.get("chassis_width_in", rg_w_ov))
+		sensor_overlay.set_reference_ghost_trail(
+			_reference_ghost.get("trail_points", PackedVector2Array()) as PackedVector2Array,
+			g_pose,
+			g_rad
+		)
 	sensor_overlay.update_overlays(snap, _last_mission_out, warnings, _world, surf_y)
 
 
@@ -2849,6 +3159,9 @@ func _maybe_record_run_history() -> void:
 	_run_history.append(rec)
 	if _run_history.size() > MAX_RUN_HISTORY:
 		_run_history.remove_at(0)
+	var cached_g := _build_current_replay_ghost_dict("completed", "")
+	if not cached_g.is_empty():
+		_last_completed_ghost = cached_g
 	if hud != null and not _headless_stepping:
 		var pts_i := int(rec["total_pts"])
 		var t_s := float(rec["sim_time_s"])
@@ -3039,6 +3352,9 @@ func start_batch_sweep(
 	_batch_is_duel = false
 	_batch_ctrl_b = ""
 	_batch_duel_source_policy_id = ""
+	_batch_duel_source_policy_id_a = ""
+	_batch_duel_policy_json_a = ""
+	_batch_duel_policy_json_b = ""
 	_batch_side_b = false
 	_batch_worker_mc = null
 	_batch_active = true
@@ -3055,7 +3371,11 @@ func start_batch_duel(
 	ctrl_b: String = "rl_compact_8_5_policy",
 	seeds_raw: Variant = null,
 	noise_profile_id: String = "",
-	label: String = ""
+	label: String = "",
+	policy_json_a: String = "",
+	policy_json_b: String = "",
+	source_policy_id_a: String = "",
+	source_policy_id_b: String = ""
 ) -> Dictionary:
 	if _catalog == null or _world == null or _robot_cfg == null:
 		return {"ok": false, "error": "Simulator not initialized yet"}
@@ -3106,7 +3426,10 @@ func start_batch_duel(
 	_batch_obstacle_preset = _world.obstacle_preset
 	_batch_controller_mode = eff_a
 	_batch_ctrl_b = eff_b
-	_batch_duel_source_policy_id = ""
+	_batch_duel_source_policy_id = source_policy_id_b
+	_batch_duel_source_policy_id_a = source_policy_id_a
+	_batch_duel_policy_json_a = policy_json_a
+	_batch_duel_policy_json_b = policy_json_b
 	_batch_is_duel = true
 	_batch_side_b = false
 	_batch_chassis_id = _robot_cfg.chassis_id
@@ -3153,11 +3476,19 @@ func _prepare_next_batch_seed() -> void:
 	var hw_realized := HardwareNoiseProfile.sample_realization(_batch_noise_profile, cur_seed)
 	var active_ctrl := _batch_ctrl_b if (_batch_is_duel and _batch_side_b) else _batch_controller_mode
 	var mc := MissionController.new()
-	if active_ctrl == "custom_rl_policy" and _mission != null and _mission.has_custom_policy():
-		mc._custom_policy_weights = _mission._custom_policy_weights.duplicate()
-		mc._custom_policy_arch = _mission._custom_policy_arch
-		mc._custom_policy_hidden_dim = _mission._custom_policy_hidden_dim
-		mc._custom_policy_meta = _mission._custom_policy_meta.duplicate(true)
+	if active_ctrl == "custom_rl_policy":
+		var snap_json := ""
+		if _batch_is_duel and not _batch_side_b and not _batch_duel_policy_json_a.is_empty():
+			snap_json = _batch_duel_policy_json_a
+		elif _batch_is_duel and _batch_side_b and not _batch_duel_policy_json_b.is_empty():
+			snap_json = _batch_duel_policy_json_b
+		if not snap_json.is_empty():
+			mc.load_custom_policy_json(snap_json)
+		elif _mission != null and _mission.has_custom_policy():
+			mc._custom_policy_weights = _mission._custom_policy_weights.duplicate()
+			mc._custom_policy_arch = _mission._custom_policy_arch
+			mc._custom_policy_hidden_dim = _mission._custom_policy_hidden_dim
+			mc._custom_policy_meta = _mission._custom_policy_meta.duplicate(true)
 	mc.reset(w, _batch_cfg_snapshot, lay, {
 		"controller_mode": active_ctrl,
 		"physical_exchange": _physical_exchange,
@@ -3240,6 +3571,8 @@ func step_batch_sweep_budget(max_ticks: int = BATCH_SWEEP_TICKS_PER_FRAME) -> Di
 			_prepare_next_batch_seed()
 
 	if finished_any:
+		if not _batch_active and _batch_is_duel:
+			_record_cem_snapshot_duel_result()
 		if sensor_overlay != null:
 			sensor_overlay.set_batch_heatmap_points(_batch_contact_points)
 		_hud_dirty = true
@@ -3492,6 +3825,7 @@ func get_batch_duel_state() -> Dictionary:
 		"controller_a": _batch_controller_mode if _batch_is_duel else "",
 		"controller_b": _batch_ctrl_b if _batch_is_duel else "",
 		"source_policy_id": _batch_duel_source_policy_id if _batch_is_duel else "",
+		"source_policy_id_a": _batch_duel_source_policy_id_a if _batch_is_duel else "",
 		"completed_pairs": comp_pairs,
 		"total_pairs": total_pairs,
 		"progress_frac": (float(done_runs) / float(total_runs)) if total_runs > 0 else 0.0,
@@ -3575,21 +3909,28 @@ func start_browser_cem_train(
 	generations: int = 4,
 	pop_size: int = 8,
 	train_seeds: Variant = null,
-	master_seed: int = 42
+	master_seed: int = 42,
+	preset_id: String = ""
 ) -> Dictionary:
 	if _cem_trainer == null:
 		_cem_trainer = BrowserCemTrainer.new()
-	var seeds_opt: Variant = train_seeds if (train_seeds is Array and not (train_seeds as Array).is_empty()) else [0, 1]
-	var res := _cem_trainer.start(_catalog, _world, _robot_cfg, {
+	var opts: Dictionary = {
 		"generations": generations,
 		"pop_size": pop_size,
-		"train_seeds": seeds_opt,
 		"master_seed": master_seed,
 		"physical_exchange": _physical_exchange,
 		"robot_config_sha256": get_robot_config_sha256(),
-	})
+	}
+	if train_seeds is Array and not (train_seeds as Array).is_empty():
+		opts["train_seeds"] = train_seeds
+	elif preset_id.strip_edges().is_empty():
+		opts["train_seeds"] = [0, 1]
+	if not preset_id.strip_edges().is_empty():
+		opts["preset_id"] = preset_id.strip_edges()
+	var res := _cem_trainer.start(_catalog, _world, _robot_cfg, opts)
 	if bool(res.get("ok", false)):
 		_batch_duel_source_policy_id = ""
+		_batch_duel_source_policy_id_a = ""
 	_hud_dirty = true
 	if hud != null:
 		hud.refresh_from_diagnostics(get_diagnostics())
@@ -3597,9 +3938,255 @@ func start_browser_cem_train(
 	return res
 
 
+func start_browser_cem_preset(
+	preset_id: String = "quick_demo",
+	master_seed: int = 42
+) -> Dictionary:
+	var pdef := BrowserCemTrainer.get_preset(preset_id)
+	if pdef.is_empty():
+		return {"ok": false, "error": "Unknown browser CEM preset '%s' (expected quick_demo, multi_seed_gen, or deep_generalize)" % preset_id}
+	return start_browser_cem_train(
+		int(pdef.get("generations", 4)),
+		int(pdef.get("pop_size", 8)),
+		(pdef.get("train_seeds", [0, 1]) as Array).duplicate(),
+		master_seed,
+		str(pdef.get("id", preset_id))
+	)
+
+
+func _find_cem_snapshot_idx(policy_id: String) -> int:
+	var target := policy_id.strip_edges()
+	for i in range(_cem_snapshots.size()):
+		if str(_cem_snapshots[i].get("policy_id", "")) == target:
+			return i
+	return -1
+
+
+func _store_current_cem_snapshot() -> Dictionary:
+	if _cem_trainer == null or not _cem_trainer.has_policy():
+		return {}
+	var st := _cem_trainer.get_state()
+	var hist: Array = st.get("history", []) as Array
+	if hist.is_empty():
+		return {}
+	var pjson := _cem_trainer.export_policy_json()
+	if pjson.is_empty():
+		return {}
+	var pid := str(st.get("policy_id", ""))
+	if pid.is_empty():
+		return {}
+	var entry := {
+		"policy_id": pid,
+		"preset_id": str(st.get("preset_id", "custom")),
+		"preset_label": str(st.get("preset_label", "Custom")),
+		"world_id": str(st.get("world_id", "")),
+		"chassis_id": str(st.get("chassis_id", "")),
+		"train_seeds": (st.get("train_seeds", [0, 1]) as Array).duplicate(),
+		"generations": int(st.get("generations", 0)),
+		"pop_size": int(st.get("pop_size", 0)),
+		"master_seed": int(st.get("master_seed", 42)),
+		"best_score": float(st.get("best_score", 0.0)),
+		"best_fitness": float(st.get("best_fitness", 0.0)),
+		"best_done_rate": float(st.get("best_done_rate", 0.0)),
+		"policy_json": pjson,
+		"eval_summary": {},
+	}
+	var existing_i := _find_cem_snapshot_idx(pid)
+	if existing_i >= 0:
+		entry["eval_summary"] = (_cem_snapshots[existing_i].get("eval_summary", {}) as Dictionary).duplicate(true)
+		_cem_snapshots[existing_i] = entry
+	else:
+		_cem_snapshots.append(entry)
+		while _cem_snapshots.size() > MAX_CEM_SNAPSHOTS:
+			_cem_snapshots.remove_at(0)
+	_selected_cem_snapshot_id = pid
+	return entry
+
+
+func _record_cem_snapshot_duel_result() -> void:
+	if _batch_duel_source_policy_id.is_empty():
+		return
+	var idx := _find_cem_snapshot_idx(_batch_duel_source_policy_id)
+	if idx < 0:
+		return
+	var d := get_batch_duel_state()
+	if int(d.get("completed_pairs", 0)) <= 0:
+		return
+	var opp := _batch_duel_source_policy_id_a if not _batch_duel_source_policy_id_a.is_empty() else str(d.get("controller_a", "classical"))
+	_cem_snapshots[idx]["eval_summary"] = {
+		"opponent": opp,
+		"completed_pairs": int(d.get("completed_pairs", 0)),
+		"mean_a": float(d.get("mean_a", 0.0)),
+		"mean_b": float(d.get("mean_b", 0.0)),
+		"delta_mean": float(d.get("delta_mean", 0.0)),
+		"wins_b": int(d.get("wins_b", 0)),
+		"ties": int(d.get("ties", 0)),
+		"losses_b": int(d.get("losses_b", 0)),
+		"pairs": (d.get("pairs", []) as Array).duplicate(true),
+	}
+
+
+func list_browser_cem_snapshots() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var cur_world := _world.world_id if _world != null else ""
+	var cur_chassis := _robot_cfg.chassis_id if _robot_cfg != null else ""
+	for snap in _cem_snapshots:
+		var pid := str(snap.get("policy_id", ""))
+		var snap_w := str(snap.get("world_id", ""))
+		var snap_c := str(snap.get("chassis_id", ""))
+		out.append({
+			"policy_id": pid,
+			"selected": pid == _selected_cem_snapshot_id,
+			"preset_id": str(snap.get("preset_id", "custom")),
+			"preset_label": str(snap.get("preset_label", "Custom")),
+			"world_id": snap_w,
+			"chassis_id": snap_c,
+			"world_mismatch": (not snap_w.is_empty()) and (not cur_world.is_empty()) and (snap_w != cur_world),
+			"chassis_mismatch": (not snap_c.is_empty()) and (not cur_chassis.is_empty()) and (snap_c != cur_chassis),
+			"train_seeds": (snap.get("train_seeds", []) as Array).duplicate(),
+			"generations": int(snap.get("generations", 0)),
+			"pop_size": int(snap.get("pop_size", 0)),
+			"master_seed": int(snap.get("master_seed", 42)),
+			"best_score": float(snap.get("best_score", 0.0)),
+			"best_fitness": float(snap.get("best_fitness", 0.0)),
+			"best_done_rate": float(snap.get("best_done_rate", 0.0)),
+			"eval_summary": (snap.get("eval_summary", {}) as Dictionary).duplicate(true),
+		})
+	return out
+
+
+func select_browser_cem_snapshot(policy_id: String, load_live: bool = true) -> Dictionary:
+	var idx := _find_cem_snapshot_idx(policy_id)
+	if idx < 0:
+		return {"ok": false, "error": "Unknown browser CEM snapshot '%s'" % policy_id}
+	var snap: Dictionary = _cem_snapshots[idx]
+	_selected_cem_snapshot_id = str(snap.get("policy_id", ""))
+	var snap_w := str(snap.get("world_id", ""))
+	var snap_c := str(snap.get("chassis_id", ""))
+	var cur_w := _world.world_id if _world != null else ""
+	var cur_c := _robot_cfg.chassis_id if _robot_cfg != null else ""
+	var w_mis := (not snap_w.is_empty()) and (not cur_w.is_empty()) and (snap_w != cur_w)
+	var c_mis := (not snap_c.is_empty()) and (not cur_c.is_empty()) and (snap_c != cur_c)
+	var load_res := {"ok": true, "policy_id": _selected_cem_snapshot_id}
+	if load_live:
+		load_res = import_rl_policy_json(str(snap.get("policy_json", "")))
+		if not bool(load_res.get("ok", false)):
+			return load_res
+		if hud != null and not _headless_stepping:
+			var mis_note := ""
+			if c_mis or w_mis:
+				mis_note = " [note: trained on %s / %s]" % [snap_c, snap_w]
+			hud.show_toast("Switched live RL policy to snapshot %s (synthetic 20 Hz CEM).%s" % [_selected_cem_snapshot_id, mis_note], false)
+	else:
+		_hud_dirty = true
+		if hud != null:
+			hud.refresh_from_diagnostics(get_diagnostics())
+		_push_js_bridge_state()
+	return {
+		"ok": true,
+		"policy_id": _selected_cem_snapshot_id,
+		"loaded_live": load_live,
+		"world_mismatch": w_mis,
+		"chassis_mismatch": c_mis,
+		"snapshots": list_browser_cem_snapshots(),
+	}
+
+
+func _parse_disjoint_eval_seeds(seeds_raw: Variant, blocked_seeds: Array) -> Dictionary:
+	var eval_seeds: Array[int] = []
+	if seeds_raw is Array:
+		for sv in (seeds_raw as Array):
+			if _is_finite_num(sv):
+				var si := clampi(int(roundf(float(sv))), 0, 999999)
+				if si in blocked_seeds:
+					return {"ok": false, "error": "Held-out eval seed %d overlaps browser CEM train seeds; use unseen seeds (100-104)" % si}
+				if not (si in eval_seeds) and eval_seeds.size() < BATCH_SWEEP_MAX_SEEDS:
+					eval_seeds.append(si)
+	elif seeds_raw is String and not str(seeds_raw).strip_edges().is_empty():
+		for tok in str(seeds_raw).split(",", false):
+			var clean := tok.strip_edges()
+			if clean.is_valid_int():
+				var si := clampi(int(clean), 0, 999999)
+				if si in blocked_seeds:
+					return {"ok": false, "error": "Held-out eval seed %d overlaps browser CEM train seeds; use unseen seeds (100-104)" % si}
+				if not (si in eval_seeds) and eval_seeds.size() < BATCH_SWEEP_MAX_SEEDS:
+					eval_seeds.append(si)
+	if eval_seeds.is_empty():
+		eval_seeds = [100, 101, 102, 103, 104]
+	return {"ok": true, "seeds": eval_seeds}
+
+
+func duel_browser_cem_snapshots(
+	policy_id_a: String,
+	policy_id_b: String,
+	seeds_raw: Variant = null,
+	noise_profile_id: String = ""
+) -> Dictionary:
+	if _cem_trainer != null and _cem_trainer.is_active():
+		return {"ok": false, "error": "Browser CEM training is still running — wait for completion or cancel first"}
+	var idx_a := _find_cem_snapshot_idx(policy_id_a)
+	var idx_b := _find_cem_snapshot_idx(policy_id_b)
+	if idx_a < 0:
+		return {"ok": false, "error": "Unknown snapshot A '%s'" % policy_id_a}
+	if idx_b < 0:
+		return {"ok": false, "error": "Unknown snapshot B '%s'" % policy_id_b}
+	if idx_a == idx_b:
+		return {"ok": false, "error": "Choose two distinct browser CEM policy snapshots to compare"}
+	var clean_noise := noise_profile_id.strip_edges()
+	if not clean_noise.is_empty() and not HardwareNoiseProfile.is_valid_profile(clean_noise):
+		return {"ok": false, "error": "Unknown hardware noise profile '%s'" % clean_noise}
+	var snap_a: Dictionary = _cem_snapshots[idx_a]
+	var snap_b: Dictionary = _cem_snapshots[idx_b]
+	var blocked: Array = []
+	for sv in (snap_a.get("train_seeds", []) as Array):
+		blocked.append(int(sv))
+	for sv in (snap_b.get("train_seeds", []) as Array):
+		if not (int(sv) in blocked):
+			blocked.append(int(sv))
+	var parsed := _parse_disjoint_eval_seeds(seeds_raw, blocked)
+	if not bool(parsed.get("ok", false)):
+		return parsed
+	var eval_seeds: Array[int] = parsed["seeds"] as Array[int]
+	var pid_a := str(snap_a.get("policy_id", ""))
+	var pid_b := str(snap_b.get("policy_id", ""))
+	var cur_w := _world.world_id if _world != null else ""
+	var cur_c := _robot_cfg.chassis_id if _robot_cfg != null else ""
+	var w_mis := (
+		(not str(snap_a.get("world_id", "")).is_empty() and str(snap_a.get("world_id", "")) != cur_w)
+		or (not str(snap_b.get("world_id", "")).is_empty() and str(snap_b.get("world_id", "")) != cur_w)
+	)
+	var c_mis := (
+		(not str(snap_a.get("chassis_id", "")).is_empty() and str(snap_a.get("chassis_id", "")) != cur_c)
+		or (not str(snap_b.get("chassis_id", "")).is_empty() and str(snap_b.get("chassis_id", "")) != cur_c)
+	)
+	_selected_cem_snapshot_id = pid_b
+	var duel_res := start_batch_duel(
+		"custom_rl_policy",
+		"custom_rl_policy",
+		eval_seeds,
+		clean_noise,
+		"Snapshot Duel: %s vs %s (Held-Out)" % [pid_a, pid_b],
+		str(snap_a.get("policy_json", "")),
+		str(snap_b.get("policy_json", "")),
+		pid_a,
+		pid_b
+	)
+	if bool(duel_res.get("ok", false)):
+		duel_res["policy_id_a"] = pid_a
+		duel_res["policy_id_b"] = pid_b
+		duel_res["eval_seeds"] = eval_seeds.duplicate()
+		duel_res["world_mismatch"] = w_mis
+		duel_res["chassis_mismatch"] = c_mis
+		duel_res["state"] = get_batch_duel_state()
+		if hud != null and not _headless_stepping:
+			hud.show_toast("Started paired-CRN snapshot duel: %s vs %s on unseen seeds %s (20 Hz synthetic)." % [pid_a, pid_b, str(eval_seeds)], false)
+	return duel_res
+
+
 func cancel_browser_cem_train() -> Dictionary:
 	if _cem_trainer != null:
 		_cem_trainer.cancel()
+		_store_current_cem_snapshot()
 	_hud_dirty = true
 	if hud != null:
 		hud.refresh_from_diagnostics(get_diagnostics())
@@ -3612,15 +4199,18 @@ func step_browser_cem_budget(max_ticks: int = CEM_TRAIN_TICKS_PER_FRAME) -> Dict
 		return get_browser_cem_state()
 	var step_res := _cem_trainer.step_budget(max_ticks)
 	if bool(step_res.get("changed", false)):
+		var st_d: Dictionary = step_res.get("state", {}) as Dictionary
+		if bool(st_d.get("finished", false)):
+			_store_current_cem_snapshot()
 		_hud_dirty = true
 		if hud != null:
 			hud.refresh_from_diagnostics(get_diagnostics())
-			var st_d: Dictionary = step_res.get("state", {}) as Dictionary
 			if bool(st_d.get("finished", false)) and not _headless_stepping:
 				hud.show_toast(
-					"Browser CEM finished (%d gen): Best %.1f/390 — click Load Trained Policy to test live." % [
+					"Browser CEM finished (%d gen): Best %.1f/390 — saved snapshot (%d total)." % [
 						int(st_d.get("generations", 0)),
 						float(st_d.get("best_score", 0.0)),
+						_cem_snapshots.size(),
 					],
 					false
 				)
@@ -3630,20 +4220,29 @@ func step_browser_cem_budget(max_ticks: int = CEM_TRAIN_TICKS_PER_FRAME) -> Dict
 
 func get_browser_cem_state() -> Dictionary:
 	if _cem_trainer == null:
-		return {"active": false, "finished": false, "has_policy": false}
+		return {"active": false, "finished": false, "has_policy": false, "available_presets": BrowserCemTrainer.list_presets()}
 	return _cem_trainer.get_state()
 
 
 func export_browser_cem_policy_json() -> String:
+	var idx := _find_cem_snapshot_idx(_selected_cem_snapshot_id)
+	if idx >= 0:
+		return str(_cem_snapshots[idx].get("policy_json", ""))
 	if _cem_trainer == null or not _cem_trainer.has_policy():
 		return ""
 	return _cem_trainer.export_policy_json()
 
 
 func load_browser_cem_policy() -> Dictionary:
-	if _cem_trainer == null or not _cem_trainer.has_policy():
+	var idx := _find_cem_snapshot_idx(_selected_cem_snapshot_id)
+	var json_txt := ""
+	if idx >= 0:
+		json_txt = str(_cem_snapshots[idx].get("policy_json", ""))
+	elif _cem_trainer != null and _cem_trainer.has_policy():
+		_store_current_cem_snapshot()
+		json_txt = _cem_trainer.export_policy_json()
+	if json_txt.is_empty():
 		return {"ok": false, "error": "No trained browser CEM policy available yet"}
-	var json_txt := _cem_trainer.export_policy_json()
 	var res := import_rl_policy_json(json_txt)
 	if bool(res.get("ok", false)) and hud != null and not _headless_stepping:
 		hud.show_toast("Loaded browser-trained CEM policy (%s) into live 3D Jolt & RL Inspector." % str(res.get("policy_id", "browser_cem")), false)
@@ -3654,65 +4253,58 @@ func duel_browser_cem_vs_classical(
 	seeds_raw: Variant = null,
 	noise_profile_id: String = ""
 ) -> Dictionary:
-	if _cem_trainer == null or not _cem_trainer.has_policy():
-		return {"ok": false, "error": "No trained browser CEM policy available yet — train a policy first"}
-	if _cem_trainer.is_active():
+	if _cem_trainer != null and _cem_trainer.is_active():
 		return {"ok": false, "error": "Browser CEM training is still running — wait for completion or cancel first"}
-	var cem_st := _cem_trainer.get_state()
-	var cem_hist: Array = cem_st.get("history", []) as Array
-	if cem_hist.is_empty():
-		return {"ok": false, "error": "No completed browser CEM generation yet — let at least 1 generation finish"}
+	var snap_idx := _find_cem_snapshot_idx(_selected_cem_snapshot_id)
+	var train_seeds_arr: Array = []
+	var policy_json := ""
+	var pid := ""
+	if snap_idx >= 0:
+		var sn: Dictionary = _cem_snapshots[snap_idx]
+		train_seeds_arr = sn.get("train_seeds", []) as Array
+		policy_json = str(sn.get("policy_json", ""))
+		pid = str(sn.get("policy_id", ""))
+	else:
+		if _cem_trainer == null or not _cem_trainer.has_policy():
+			return {"ok": false, "error": "No trained browser CEM policy available yet — train a policy first"}
+		var cem_st := _cem_trainer.get_state()
+		var cem_hist: Array = cem_st.get("history", []) as Array
+		if cem_hist.is_empty():
+			return {"ok": false, "error": "No completed browser CEM generation yet — let at least 1 generation finish"}
+		_store_current_cem_snapshot()
+		train_seeds_arr = cem_st.get("train_seeds", []) as Array
+		policy_json = _cem_trainer.export_policy_json()
+		pid = str(cem_st.get("policy_id", ""))
+
 	var clean_noise := noise_profile_id.strip_edges()
 	if not clean_noise.is_empty() and not HardwareNoiseProfile.is_valid_profile(clean_noise):
 		return {"ok": false, "error": "Unknown hardware noise profile '%s'" % clean_noise}
-	var train_seeds_arr: Array = (cem_st.get("train_seeds", []) as Array)
-	var eval_seeds: Array[int] = []
-	if seeds_raw is Array:
-		for sv in (seeds_raw as Array):
-			if _is_finite_num(sv):
-				var si := clampi(int(roundf(float(sv))), 0, 999999)
-				if si in train_seeds_arr:
-					return {"ok": false, "error": "Held-out eval seed %d overlaps browser CEM train seeds; use unseen seeds (100-104)" % si}
-				if not (si in eval_seeds):
-					eval_seeds.append(si)
-					if eval_seeds.size() >= BATCH_SWEEP_MAX_SEEDS:
-						break
-	elif seeds_raw is String and not str(seeds_raw).strip_edges().is_empty():
-		for tok in str(seeds_raw).split(",", false):
-			var clean := tok.strip_edges()
-			if clean.is_valid_int():
-				var si := clampi(int(clean), 0, 999999)
-				if si in train_seeds_arr:
-					return {"ok": false, "error": "Held-out eval seed %d overlaps browser CEM train seeds; use unseen seeds (100-104)" % si}
-				if not (si in eval_seeds):
-					eval_seeds.append(si)
-					if eval_seeds.size() >= BATCH_SWEEP_MAX_SEEDS:
-						break
-	if eval_seeds.is_empty():
-		eval_seeds = [100, 101, 102, 103, 104]
+	var parsed := _parse_disjoint_eval_seeds(seeds_raw, train_seeds_arr)
+	if not bool(parsed.get("ok", false)):
+		return parsed
+	var eval_seeds: Array[int] = parsed["seeds"] as Array[int]
 
-	var load_res := load_browser_cem_policy()
+	var load_res := import_rl_policy_json(policy_json)
 	if not bool(load_res.get("ok", false)):
 		return load_res
+	var resolved_pid := str(load_res.get("policy_id", pid))
 	var duel_res := start_batch_duel(
 		"classical",
 		"custom_rl_policy",
 		eval_seeds,
 		clean_noise,
-		"Browser CEM vs Classical (Held-Out Eval)"
+		"Browser CEM vs Classical (Held-Out Eval)",
+		"",
+		policy_json,
+		"",
+		resolved_pid
 	)
 	if bool(duel_res.get("ok", false)):
-		var pid := str(load_res.get("policy_id", ""))
-		_batch_duel_source_policy_id = pid
-		duel_res["policy_id"] = pid
+		duel_res["policy_id"] = resolved_pid
 		duel_res["eval_seeds"] = eval_seeds.duplicate()
 		duel_res["state"] = get_batch_duel_state()
-		_hud_dirty = true
-		if hud != null:
-			hud.refresh_from_diagnostics(get_diagnostics())
-			if not _headless_stepping:
-				hud.show_toast("Started held-out paired-CRN A/B duel: Classical vs Browser CEM on unseen eval seeds %s." % str(eval_seeds), false)
-		_push_js_bridge_state()
+		if hud != null and not _headless_stepping:
+			hud.show_toast("Started held-out paired-CRN A/B duel: Classical vs Browser CEM on unseen eval seeds %s." % str(eval_seeds), false)
 	return duel_res
 
 
@@ -3785,12 +4377,17 @@ func _build_js_bridge_state() -> Dictionary:
 		"replaySpeed": float(d.get("replay_speed", 1.0)),
 		"replaySummary": d.get("replay_summary", {}),
 		"replayMarkers": d.get("replay_markers", []),
+		"referenceGhostPinned": bool(d.get("reference_ghost_pinned", false)),
+		"referenceGhostVisible": bool(d.get("reference_ghost_visible", false)),
+		"referenceGhostComparison": d.get("reference_ghost_comparison", {}),
 		"hardwareNoiseProfile": str(d.get("hardware_noise_profile", "nominal")),
 		"hardwareNoiseRealized": d.get("hardware_noise_realized", {}),
 		"robotState": d.get("robot_state", {}),
 		"batchSweep": d.get("batch_sweep", {}),
 		"batchDuel": d.get("batch_duel", {}),
 		"browserCem": d.get("browser_cem", {}),
+		"browserCemSnapshots": d.get("browser_cem_snapshots", []),
+		"selectedCemSnapshotId": str(d.get("selected_cem_snapshot_id", "")),
 		"policyInspection": d.get("policy_inspection", {}),
 		"clearanceMargins": d.get("clearance_margins", {}),
 		"softContactSlotReady": bool(d.get("soft_contact_slot_ready", false)),
@@ -3986,6 +4583,14 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_replay_json()
 		"importReplayJson":
 			result = import_replay_json(_arg_str(args, 0, ""))
+		"pinReferenceGhost":
+			result = pin_reference_ghost(_arg_str(args, 0, ""))
+		"clearReferenceGhost":
+			result = clear_reference_ghost()
+		"setReferenceGhostVisible":
+			result = set_reference_ghost_visible(_arg_bool(args, 0, false))
+		"getReferenceGhostComparison":
+			result = get_reference_ghost_comparison()
 		"setHardwareNoiseProfile":
 			result = set_hardware_noise_profile(_arg_str(args, 0, "nominal"))
 		"importCaliperBenchJson":
@@ -4012,6 +4617,16 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_deck_fit_report_json()
 		"getDeckBlueprintSummary":
 			result = get_deck_blueprint_summary()
+		"setDeckBlueprintOptions":
+			var bpo: Variant = _parse_dict_arg(args[0] if args.size() > 0 else {})
+			if bpo == null:
+				result = {"ok": false, "error": "Blueprint options must be a JSON object or Dictionary"}
+			else:
+				result = set_deck_blueprint_options(bpo as Dictionary)
+		"measureDeckBlueprintHoles":
+			result = measure_deck_blueprint_holes(_arg_int(args, 0, -1), _arg_int(args, 1, -1))
+		"clearDeckBlueprintMeasurement":
+			result = clear_deck_blueprint_measurement()
 		"exportFabricationZipBase64":
 			result = export_fabrication_zip_base64()
 		"exportMissionLogJsonl":
@@ -4058,6 +4673,25 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 				_arg_int(args, 1, 8),
 				args[2] if args.size() > 2 else null,
 				_arg_int(args, 3, 42)
+			)
+		"startBrowserCemPreset":
+			result = start_browser_cem_preset(
+				_arg_str(args, 0, "quick_demo"),
+				_arg_int(args, 1, 42)
+			)
+		"listBrowserCemSnapshots":
+			result = list_browser_cem_snapshots()
+		"selectBrowserCemSnapshot":
+			result = select_browser_cem_snapshot(
+				_arg_str(args, 0, ""),
+				_arg_bool(args, 1, true)
+			)
+		"duelBrowserCemSnapshots":
+			result = duel_browser_cem_snapshots(
+				_arg_str(args, 0, ""),
+				_arg_str(args, 1, ""),
+				args[2] if args.size() > 2 else null,
+				_arg_str(args, 3, "")
 			)
 		"cancelBrowserCemTrain":
 			result = cancel_browser_cem_train()
