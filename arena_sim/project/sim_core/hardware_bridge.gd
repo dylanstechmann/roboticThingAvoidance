@@ -542,9 +542,11 @@ static func build_deck_geometry(cfg: RobotConfig) -> Dictionary:
 	var estop_y := minf(half_w - 52.0, 48.0)
 	raw_holes.append({"x": estop_x, "y": estop_y, "d": 16.2, "kind": "estop", "label": "E-Stop Bore"})
 
-	# Ligament validation matching export_compact_deck.py
+	# Ligament & physical tolerance validation matching export_compact_deck.py
 	var holes: Array[Dictionary] = []
 	var min_lig := 999.0
+	var min_edge_lig := 999.0
+	var min_hole_lig := 999.0
 	for h in raw_holes:
 		var hp := Vector2(float(h["x"]), float(h["y"]))
 		var hr := 0.5 * float(h["d"])
@@ -554,17 +556,71 @@ static func build_deck_geometry(cfg: RobotConfig) -> Dictionary:
 		if edge_d < 2.5:
 			continue
 		var overlap := false
+		var local_min_hole := 999.0
 		for prev in holes:
 			var pp := Vector2(float(prev["x"]), float(prev["y"]))
 			var lig := hp.distance_to(pp) - hr - 0.5 * float(prev["d"])
 			if lig < 2.0:
 				overlap = true
 				break
-			min_lig = minf(min_lig, lig)
+			local_min_hole = minf(local_min_hole, lig)
 		if overlap:
 			continue
+		min_edge_lig = minf(min_edge_lig, edge_d)
+		if local_min_hole < 998.0:
+			min_hole_lig = minf(min_hole_lig, local_min_hole)
+			min_lig = minf(min_lig, local_min_hole)
 		min_lig = minf(min_lig, edge_d)
 		holes.append(h)
+
+	# Physical motor body envelopes inboard of wheel hubs (Pololu 37D etc.)
+	var motor_d := c.motor_d_mm
+	var motor_l := c.motor_l_mm
+	var motor_bodies: Array[Dictionary] = []
+	for side_s: float in [-1.0, 1.0]:
+		var y_outer := side_s * (half_track - c.hub_offset_mm)
+		var y_inner := side_s * (half_track - c.hub_offset_mm - motor_l)
+		motor_bodies.append({
+			"side": "left" if side_s > 0.0 else "right",
+			"x0": -0.5 * motor_d,
+			"x1": 0.5 * motor_d,
+			"y0": minf(y_outer, y_inner),
+			"y1": maxf(y_outer, y_inner),
+			"d_mm": motor_d,
+			"l_mm": motor_l,
+		})
+
+	var wheel_slot_radial_clr := maxf(0.0, wheel_slot_half_l - 0.5 * c.wheel_diameter_mm) if has_wheel_slots else maxf(0.0, half_track - 0.5 * c.wheel_width_mm - half_w)
+	var wheel_slot_lat_clr := maxf(0.0, half_track - 0.5 * c.wheel_width_mm - wheel_slot_inner_y) if has_wheel_slots else maxf(0.0, half_track - 0.5 * c.wheel_width_mm - half_w)
+	var wheel_slot_min_clr := minf(wheel_slot_radial_clr, wheel_slot_lat_clr) if has_wheel_slots else wheel_slot_lat_clr
+	var motor_gap_mm := float(gates.get("motor_gap_mm", c.track_mm - 2.0 * c.hub_offset_mm - 2.0 * motor_l))
+	var sizing_margin_mm := 254.0 - maxf(width_mm, length_mm)
+	var edge_ok := (min_edge_lig >= 2.5 - 1e-6) if min_edge_lig < 998.0 else true
+	var hole_ok := (min_hole_lig >= 2.0 - 1e-6) if min_hole_lig < 998.0 else true
+	var slot_ok := (wheel_slot_min_clr >= 2.0 - 1e-6) if has_wheel_slots else true
+	var gap_ok := bool(gates.get("motor_gap_pass", motor_gap_mm >= 8.0))
+	var box_ok := bool(gates.get("sizing_box_pass", sizing_margin_mm >= -1e-6))
+	var tol_all_pass := edge_ok and hole_ok and slot_ok and gap_ok and box_ok
+	var tolerance_checks := {
+		"edge_ligament_mm": snappedf(min_edge_lig, 0.01) if min_edge_lig < 998.0 else -1.0,
+		"edge_ligament_min_mm": 2.5,
+		"edge_ligament_pass": edge_ok,
+		"hole_ligament_mm": snappedf(min_hole_lig, 0.01) if min_hole_lig < 998.0 else -1.0,
+		"hole_ligament_min_mm": 2.0,
+		"hole_ligament_pass": hole_ok,
+		"wheel_slot_clearance_mm": snappedf(wheel_slot_min_clr, 0.01),
+		"wheel_slot_radial_mm": snappedf(wheel_slot_radial_clr, 0.01),
+		"wheel_slot_lateral_mm": snappedf(wheel_slot_lat_clr, 0.01),
+		"wheel_slot_pass": slot_ok,
+		"motor_gap_mm": snappedf(motor_gap_mm, 0.01),
+		"motor_gap_min_mm": 8.0,
+		"motor_gap_pass": gap_ok,
+		"sizing_box_mm": 254.0,
+		"sizing_box_margin_mm": snappedf(sizing_margin_mm, 0.01),
+		"sizing_box_pass": box_ok,
+		"overall_status": "PASS" if tol_all_pass else "WARN",
+		"all_pass": tol_all_pass,
+	}
 
 	return {
 		"config": c,
@@ -577,6 +633,10 @@ static func build_deck_geometry(cfg: RobotConfig) -> Dictionary:
 		"half_w": half_w,
 		"half_l": half_l,
 		"min_ligament_mm": min_lig,
+		"min_edge_ligament_mm": min_edge_lig,
+		"min_hole_ligament_mm": min_hole_lig,
+		"motor_bodies": motor_bodies,
+		"tolerance_checks": tolerance_checks,
 		"is_round": is_round,
 		"has_wheel_slots": has_wheel_slots,
 		"wheel_slot_half_l": wheel_slot_half_l,

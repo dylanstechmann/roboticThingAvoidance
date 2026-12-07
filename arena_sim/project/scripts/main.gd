@@ -187,6 +187,9 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     exportDeckDxf: function() { return this._call("exportDeckDxf", []); },
     exportDeckFitReportJson: function() { return this._call("exportDeckFitReportJson", []); },
     getDeckBlueprintSummary: function() { return this._call("getDeckBlueprintSummary", []); },
+    setDeckBlueprintOptions: function(optsObj) { return this._call("setDeckBlueprintOptions", [optsObj || {}]); },
+    measureDeckBlueprintHoles: function(idxA, idxB) { return this._call("measureDeckBlueprintHoles", [Number(idxA), Number(idxB)]); },
+    clearDeckBlueprintMeasurement: function() { return this._call("clearDeckBlueprintMeasurement", []); },
     exportFabricationZipBase64: function() { return this._call("exportFabricationZipBase64", []); },
     exportMissionLogJsonl: function() { return this._call("exportMissionLogJsonl", []); },
     importMissionLogJsonl: function(jsonlText) { return this._call("importMissionLogJsonl", [jsonlText === undefined ? "" : String(jsonlText)]); },
@@ -543,6 +546,38 @@ func get_deck_blueprint_summary() -> Dictionary:
 	var summary := tmp_bp.get_blueprint_summary()
 	tmp_bp.free()
 	return summary
+
+
+func set_deck_blueprint_options(opts: Dictionary) -> Dictionary:
+	if hud != null:
+		var bp := hud.get_deck_blueprint_panel()
+		if bp != null:
+			bp.update_from_config(_robot_cfg)
+			var summary := bp.set_blueprint_options(opts)
+			_push_js_bridge_state()
+			return {"ok": true, "summary": summary}
+	return {"ok": false, "error": "DeckBlueprintPanel unavailable"}
+
+
+func measure_deck_blueprint_holes(idx_a: int, idx_b: int) -> Dictionary:
+	if hud != null:
+		var bp := hud.get_deck_blueprint_panel()
+		if bp != null:
+			bp.update_from_config(_robot_cfg)
+			var res := bp.measure_holes(idx_a, idx_b)
+			_push_js_bridge_state()
+			return res
+	return {"ok": false, "error": "DeckBlueprintPanel unavailable"}
+
+
+func clear_deck_blueprint_measurement() -> Dictionary:
+	if hud != null:
+		var bp := hud.get_deck_blueprint_panel()
+		if bp != null:
+			bp.clear_measurement()
+			_push_js_bridge_state()
+			return {"ok": true, "summary": bp.get_blueprint_summary()}
+	return {"ok": false, "error": "DeckBlueprintPanel unavailable"}
 
 
 func get_robot_config_sha256() -> String:
@@ -4519,6 +4554,16 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_deck_fit_report_json()
 		"getDeckBlueprintSummary":
 			result = get_deck_blueprint_summary()
+		"setDeckBlueprintOptions":
+			var bpo: Variant = _parse_dict_arg(args[0] if args.size() > 0 else {})
+			if bpo == null:
+				result = {"ok": false, "error": "Blueprint options must be a JSON object or Dictionary"}
+			else:
+				result = set_deck_blueprint_options(bpo as Dictionary)
+		"measureDeckBlueprintHoles":
+			result = measure_deck_blueprint_holes(_arg_int(args, 0, -1), _arg_int(args, 1, -1))
+		"clearDeckBlueprintMeasurement":
+			result = clear_deck_blueprint_measurement()
 		"exportFabricationZipBase64":
 			result = export_fabrication_zip_base64()
 		"exportMissionLogJsonl":

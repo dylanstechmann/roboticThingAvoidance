@@ -11,7 +11,10 @@ extends Control
 ## Zero child nodes, zero extra viewports; MOUSE_FILTER_PASS preserves drawer scroll.
 
 const CALIBRATION_BAR_MM := 100.0
+const SIZING_BOX_MM := 254.0
 const SYNTHETIC_NOTICE := "SYNTHETIC / UNMEASURED CAD TEMPLATE — verify with calipers before cutting."
+
+signal blueprint_state_changed()
 
 const COL_BG := Color(0.035, 0.058, 0.098, 0.98)
 const COL_PANEL := Color(0.058, 0.090, 0.142, 0.96)
@@ -22,6 +25,10 @@ const COL_DECK_FILL := Color(0.10, 0.20, 0.32, 0.78)
 const COL_DECK_STROKE := Color(0.18, 0.86, 0.98, 0.98)
 const COL_WHEEL_FILL := Color(0.14, 0.56, 0.72, 0.22)
 const COL_WHEEL_STROKE := Color(0.24, 0.78, 0.96, 0.65)
+const COL_SWEEP_STROKE := Color(0.24, 0.78, 0.96, 0.42)
+const COL_MOTOR_FILL := Color(0.38, 0.62, 0.96, 0.22)
+const COL_MOTOR_STROKE := Color(0.45, 0.72, 1.0, 0.84)
+const COL_MEASURE := Color(1.0, 0.84, 0.20, 0.98)
 const COL_INTAKE_STROKE := Color(0.961, 0.620, 0.043, 0.72)
 const COL_TEXT := Color(0.90, 0.94, 0.98, 0.96)
 const COL_MUTED := Color(0.58, 0.68, 0.80, 0.90)
@@ -51,6 +58,14 @@ var _geom: Dictionary = {}
 var _fit: Dictionary = {}
 var _config_sig: String = ""
 var _show_grid: bool = true
+var _measure_mode: bool = false
+var _show_wheel_sweep: bool = true
+var _show_motor_bodies: bool = false
+var _show_sizing_box: bool = false
+var _meas_a: Dictionary = {}
+var _meas_b: Dictionary = {}
+var _hover_canvas_mm: Vector2 = Vector2.ZERO
+var _hover_in_canvas: bool = false
 var _hovered_hole_idx: int = -1
 var _selected_hole_idx: int = -1
 var _last_center_px: Vector2 = Vector2.ZERO
@@ -60,40 +75,63 @@ var _last_canvas_rect: Rect2 = Rect2()
 
 func _init() -> void:
 	name = "DeckBlueprintPanel"
-	custom_minimum_size = Vector2(220.0, 242.0)
+	custom_minimum_size = Vector2(220.0, 268.0)
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mouse_filter = Control.MOUSE_FILTER_PASS
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_MOUSE_EXIT and _hovered_hole_idx >= 0:
+	if what == NOTIFICATION_MOUSE_EXIT:
+		var dirty := _hovered_hole_idx >= 0 or _hover_in_canvas
 		_hovered_hole_idx = -1
-		queue_redraw()
+		_hover_in_canvas = false
+		if dirty:
+			queue_redraw()
 
 
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		var m := event as InputEventMouseMotion
 		var hit := _hit_test_hole(m.position)
-		if hit != _hovered_hole_idx:
-			_hovered_hole_idx = hit
+		var in_cv := _last_canvas_rect.size.x > 0.0 and _last_canvas_rect.has_point(m.position)
+		var changed := hit != _hovered_hole_idx or in_cv != _hover_in_canvas
+		_hovered_hole_idx = hit
+		_hover_in_canvas = in_cv
+		if in_cv and _last_scale_px_per_mm > 1e-4:
+			_hover_canvas_mm = _px_to_mm(m.position)
+			if _measure_mode and not _meas_a.is_empty() and _meas_b.is_empty():
+				changed = true
+		if changed:
 			queue_redraw()
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
 			var hit := _hit_test_hole(mb.position)
-			if hit >= 0:
+			if _measure_mode and _last_canvas_rect.size.x > 0.0 and _last_canvas_rect.has_point(mb.position):
+				var anchor := _make_measure_anchor(hit, mb.position)
+				if _meas_a.is_empty() or not _meas_b.is_empty():
+					_meas_a = anchor
+					_meas_b = {}
+				else:
+					_meas_b = anchor
+				queue_redraw()
+				blueprint_state_changed.emit()
+				accept_event()
+			elif hit >= 0:
 				_selected_hole_idx = -1 if (_selected_hole_idx == hit) else hit
 				queue_redraw()
+				blueprint_state_changed.emit()
 				accept_event()
 			elif _last_canvas_rect.size.x > 0.0 and _last_canvas_rect.has_point(mb.position):
 				_selected_hole_idx = -1
 				_show_grid = not _show_grid
 				queue_redraw()
+				blueprint_state_changed.emit()
 				accept_event()
 			elif _selected_hole_idx >= 0:
 				_selected_hole_idx = -1
 				queue_redraw()
+				blueprint_state_changed.emit()
 
 
 func update_from_config(cfg: RobotConfig) -> void:
@@ -123,6 +161,8 @@ func update_from_config(cfg: RobotConfig) -> void:
 	_fit = HardwareBridge.build_deck_fit_report_dict(c)
 	_hovered_hole_idx = -1
 	_selected_hole_idx = -1
+	_meas_a.clear()
+	_meas_b.clear()
 	queue_redraw()
 
 
@@ -138,6 +178,144 @@ func update_from_dict(rc: Dictionary, catalog: ArenaCatalog = null) -> void:
 func set_show_grid(enabled: bool) -> void:
 	_show_grid = enabled
 	queue_redraw()
+
+
+func set_blueprint_options(opts: Dictionary) -> Dictionary:
+	if opts.has("measure_mode"):
+		_measure_mode = bool(opts["measure_mode"])
+	if opts.has("show_grid"):
+		_show_grid = bool(opts["show_grid"])
+	if opts.has("show_wheel_sweep"):
+		_show_wheel_sweep = bool(opts["show_wheel_sweep"])
+	if opts.has("show_motor_bodies"):
+		_show_motor_bodies = bool(opts["show_motor_bodies"])
+	if opts.has("show_sizing_box"):
+		_show_sizing_box = bool(opts["show_sizing_box"])
+	queue_redraw()
+	blueprint_state_changed.emit()
+	return get_blueprint_summary()
+
+
+func clear_measurement() -> void:
+	_meas_a.clear()
+	_meas_b.clear()
+	queue_redraw()
+	blueprint_state_changed.emit()
+
+
+func measure_holes(idx_a: int, idx_b: int) -> Dictionary:
+	if _geom.is_empty():
+		update_from_config(RobotConfig.default_config(null))
+	var holes_arr: Array = _geom.get("holes", []) as Array
+	if idx_a < 0 or idx_a >= holes_arr.size() or idx_b < 0 or idx_b >= holes_arr.size():
+		return {"ok": false, "error": "Hole indices (%d, %d) out of range (0..%d)" % [idx_a, idx_b, holes_arr.size() - 1]}
+	if idx_a == idx_b:
+		return {"ok": false, "error": "Choose two distinct holes to measure distance and ligament"}
+	var ha: Dictionary = holes_arr[idx_a] as Dictionary
+	var hb: Dictionary = holes_arr[idx_b] as Dictionary
+	_meas_a = {
+		"x_mm": float(ha.get("x", 0.0)),
+		"y_mm": float(ha.get("y", 0.0)),
+		"hole_idx": idx_a,
+		"hole_r_mm": 0.5 * float(ha.get("d", 3.0)),
+		"label": str(ha.get("label", ha.get("kind", "Hole A"))),
+	}
+	_meas_b = {
+		"x_mm": float(hb.get("x", 0.0)),
+		"y_mm": float(hb.get("y", 0.0)),
+		"hole_idx": idx_b,
+		"hole_r_mm": 0.5 * float(hb.get("d", 3.0)),
+		"label": str(hb.get("label", hb.get("kind", "Hole B"))),
+	}
+	_measure_mode = true
+	queue_redraw()
+	blueprint_state_changed.emit()
+	return {"ok": true, "measurement": get_measurement()}
+
+
+func measure_points_mm(pt_a: Vector2, pt_b: Vector2) -> Dictionary:
+	if not (is_finite(pt_a.x) and is_finite(pt_a.y) and is_finite(pt_b.x) and is_finite(pt_b.y)):
+		return {"ok": false, "error": "Measurement points must be finite"}
+	_meas_a = {"x_mm": pt_a.x, "y_mm": pt_a.y, "hole_idx": -1, "hole_r_mm": 0.0, "label": "Pt A"}
+	_meas_b = {"x_mm": pt_b.x, "y_mm": pt_b.y, "hole_idx": -1, "hole_r_mm": 0.0, "label": "Pt B"}
+	_measure_mode = true
+	queue_redraw()
+	blueprint_state_changed.emit()
+	return {"ok": true, "measurement": get_measurement()}
+
+
+func _make_measure_anchor(hole_idx: int, pos_px: Vector2) -> Dictionary:
+	var holes_arr: Array = _geom.get("holes", []) as Array
+	if hole_idx >= 0 and hole_idx < holes_arr.size():
+		var hd: Dictionary = holes_arr[hole_idx] as Dictionary
+		return {
+			"x_mm": float(hd.get("x", 0.0)),
+			"y_mm": float(hd.get("y", 0.0)),
+			"hole_idx": hole_idx,
+			"hole_r_mm": 0.5 * float(hd.get("d", 3.0)),
+			"label": str(hd.get("label", hd.get("kind", "Hole"))),
+		}
+	var pt := _px_to_mm(pos_px)
+	return {
+		"x_mm": snappedf(pt.x, 0.1),
+		"y_mm": snappedf(pt.y, 0.1),
+		"hole_idx": -1,
+		"hole_r_mm": 0.0,
+		"label": "Pt",
+	}
+
+
+func get_measurement() -> Dictionary:
+	if _meas_a.is_empty():
+		return {"active": false, "has_a": false, "has_b": false}
+	var ax := float(_meas_a.get("x_mm", 0.0))
+	var ay := float(_meas_a.get("y_mm", 0.0))
+	var ha := int(_meas_a.get("hole_idx", -1))
+	var ra := float(_meas_a.get("hole_r_mm", 0.0))
+	if _meas_b.is_empty():
+		return {
+			"active": false,
+			"has_a": true,
+			"has_b": false,
+			"a_mm": [snappedf(ax, 0.1), snappedf(ay, 0.1)],
+			"hole_a_index": ha,
+			"label_a": str(_meas_a.get("label", "A")),
+		}
+	var bx := float(_meas_b.get("x_mm", 0.0))
+	var by := float(_meas_b.get("y_mm", 0.0))
+	var hb := int(_meas_b.get("hole_idx", -1))
+	var rb := float(_meas_b.get("hole_r_mm", 0.0))
+	var dx := bx - ax
+	var dy := by - ay
+	var dist := Vector2(dx, dy).length()
+	var has_lig := ha >= 0 or hb >= 0
+	var lig := maxf(0.0, dist - ra - rb) if has_lig else dist
+	var kind := "hole_to_hole" if (ha >= 0 and hb >= 0) else ("hole_to_point" if has_lig else "point_to_point")
+	return {
+		"active": true,
+		"has_a": true,
+		"has_b": true,
+		"kind": kind,
+		"a_mm": [snappedf(ax, 0.1), snappedf(ay, 0.1)],
+		"b_mm": [snappedf(bx, 0.1), snappedf(by, 0.1)],
+		"hole_a_index": ha,
+		"hole_b_index": hb,
+		"label_a": str(_meas_a.get("label", "A")),
+		"label_b": str(_meas_b.get("label", "B")),
+		"dx_mm": snappedf(dx, 0.1),
+		"dy_mm": snappedf(dy, 0.1),
+		"center_dist_mm": snappedf(dist, 0.1),
+		"has_ligament": has_lig,
+		"ligament_mm": snappedf(lig, 0.1),
+	}
+
+
+func _px_to_mm(pos_px: Vector2) -> Vector2:
+	var s := maxf(1e-4, _last_scale_px_per_mm)
+	return Vector2(
+		(pos_px.x - _last_center_px.x) / s,
+		(_last_center_px.y - pos_px.y) / s
+	)
 
 
 func get_blueprint_summary() -> Dictionary:
@@ -163,12 +341,26 @@ func get_blueprint_summary() -> Dictionary:
 	var vp_sz := get_viewport_rect().size if is_inside_tree() else Vector2(1280.0, 720.0)
 	var canvas_g := Rect2(g_rect.position + _last_canvas_rect.position, _last_canvas_rect.size)
 	var sample_idx := estop_idx if estop_idx >= 0 else (0 if not holes_arr.is_empty() else -1)
+	var sample_b_idx := -1
+	for i in range(holes_arr.size()):
+		if i != sample_idx:
+			var hk := str((holes_arr[i] as Dictionary).get("kind", ""))
+			if hk == "motor" or sample_b_idx < 0:
+				sample_b_idx = i
+				if hk == "motor":
+					break
 	var sample_hole_global := []
+	var sample_hole_b_global := []
 	if sample_idx >= 0 and _last_scale_px_per_mm > 1e-4 and _last_canvas_rect.size.x > 0.0:
 		var sh_d: Dictionary = holes_arr[sample_idx] as Dictionary
 		var sh_px := g_rect.position + _mm_to_px(Vector2(float(sh_d.get("x", 0.0)), float(sh_d.get("y", 0.0))))
 		sample_hole_global = [snappedf(sh_px.x, 0.1), snappedf(sh_px.y, 0.1)]
+	if sample_b_idx >= 0 and _last_scale_px_per_mm > 1e-4 and _last_canvas_rect.size.x > 0.0:
+		var shb_d: Dictionary = holes_arr[sample_b_idx] as Dictionary
+		var shb_px := g_rect.position + _mm_to_px(Vector2(float(shb_d.get("x", 0.0)), float(shb_d.get("y", 0.0))))
+		sample_hole_b_global = [snappedf(shb_px.x, 0.1), snappedf(shb_px.y, 0.1)]
 	var riser_mm := float(stack_d.get("caster_riser_mm", 0.0))
+	var tol_checks: Dictionary = (_geom.get("tolerance_checks", {}) as Dictionary).duplicate(true) if (_geom.get("tolerance_checks", null) is Dictionary) else {}
 	return {
 		"chassis_id": str(_fit.get("chassis_id", c.chassis_id if c != null else "")),
 		"chassis_shape": str(_fit.get("chassis_shape", c.chassis_shape if c != null else "")),
@@ -194,6 +386,12 @@ func get_blueprint_summary() -> Dictionary:
 		"hovered_hole_index": _hovered_hole_idx,
 		"selected_hole_index": _selected_hole_idx,
 		"show_grid": _show_grid,
+		"measure_mode": _measure_mode,
+		"show_wheel_sweep": _show_wheel_sweep,
+		"show_motor_bodies": _show_motor_bodies,
+		"show_sizing_box": _show_sizing_box,
+		"measurement": get_measurement(),
+		"tolerance_checks": tol_checks,
 		"canvas_global_rect": [
 			snappedf(canvas_g.position.x, 0.1),
 			snappedf(canvas_g.position.y, 0.1),
@@ -203,6 +401,8 @@ func get_blueprint_summary() -> Dictionary:
 		"viewport_size": [snappedf(vp_sz.x, 0.1), snappedf(vp_sz.y, 0.1)],
 		"sample_hole_index": sample_idx,
 		"sample_hole_global_pos": sample_hole_global,
+		"sample_hole_b_index": sample_b_idx,
+		"sample_hole_b_global_pos": sample_hole_b_global,
 		"synthetic_notice": SYNTHETIC_NOTICE,
 	}
 
@@ -273,7 +473,7 @@ func _draw() -> void:
 		draw_rect(brect, bcol, false, 1.0)
 		draw_string(font, Vector2(brect.position.x + 2.0, 13.0), "FIT PASS" if all_pass else "FIT WARN", HORIZONTAL_ALIGNMENT_CENTER, badge_w - 4.0, 8, bcol)
 
-	var footer_h := 46.0
+	var footer_h := 56.0
 	var legend_h := 14.0
 	var canvas_rect := Rect2(
 		Vector2(5.0, hdr_h + 4.0),
@@ -288,8 +488,10 @@ func _draw() -> void:
 	var track_mm := float(lat_d.get("track_mm", 190.0))
 	var wheel_w_mm := c.wheel_width_mm if c != null else 13.5
 	var wheel_d_mm := float(stack_d.get("wheel_diameter_mm", 80.0))
-	var span_x_mm := maxf(length_mm, wheel_d_mm) + 34.0
-	var span_y_mm := maxf(width_mm, track_mm + wheel_w_mm) + 46.0
+	var ref_x_mm := maxf(length_mm, SIZING_BOX_MM) if _show_sizing_box else length_mm
+	var ref_y_mm := maxf(width_mm, SIZING_BOX_MM) if _show_sizing_box else width_mm
+	var span_x_mm := maxf(ref_x_mm, wheel_d_mm + 10.0) + 34.0
+	var span_y_mm := maxf(ref_y_mm, track_mm + wheel_w_mm + 6.0) + 46.0
 
 	var avail_w := maxf(40.0, canvas_rect.size.x - 16.0)
 	var avail_h := maxf(40.0, canvas_rect.size.y - 26.0)
@@ -321,18 +523,44 @@ func _draw() -> void:
 	draw_dashed_line(Vector2(cl_x0, _last_center_px.y), Vector2(cl_x1, _last_center_px.y), COL_CENTERLINE, 1.0, 4.0)
 	draw_dashed_line(Vector2(_last_center_px.x, cl_y0), Vector2(_last_center_px.x, cl_y1), COL_CENTERLINE, 1.0, 4.0)
 
-	# Live drive wheel footprints at ±track/2 (shows wheel cutout alignment)
-	var half_track := 0.5 * track_mm
-	var half_wd := 0.5 * wheel_d_mm
-	var half_ww := 0.5 * wheel_w_mm
-	for side_sign: float in [-1.0, 1.0]:
-		var wy_top: float = side_sign * half_track + half_ww
-		var wy_bot: float = side_sign * half_track - half_ww
-		var w_tl := _mm_to_px(Vector2(-half_wd, wy_top))
-		var w_br := _mm_to_px(Vector2(half_wd, wy_bot))
-		var w_rect := Rect2(w_tl, w_br - w_tl)
-		draw_rect(w_rect, COL_WHEEL_FILL, true)
-		draw_rect(w_rect, COL_WHEEL_STROKE, false, 1.0)
+	# Optional 254 mm (10.0 in) competition sizing-box boundary overlay
+	if _show_sizing_box:
+		var box_ok_ov := bool(gates.get("sizing_box_pass", true))
+		var sb_col := Color(COL_PASS.r, COL_PASS.g, COL_PASS.b, 0.85) if box_ok_ov else Color(COL_FAIL.r, COL_FAIL.g, COL_FAIL.b, 0.92)
+		var hb_mm := 0.5 * SIZING_BOX_MM
+		var s_tl := _mm_to_px(Vector2(-hb_mm, hb_mm))
+		var s_tr := _mm_to_px(Vector2(hb_mm, hb_mm))
+		var s_br := _mm_to_px(Vector2(hb_mm, -hb_mm))
+		var s_bl := _mm_to_px(Vector2(-hb_mm, -hb_mm))
+		draw_dashed_line(s_tl, s_tr, sb_col, 1.3, 5.0)
+		draw_dashed_line(s_tr, s_br, sb_col, 1.3, 5.0)
+		draw_dashed_line(s_br, s_bl, sb_col, 1.3, 5.0)
+		draw_dashed_line(s_bl, s_tl, sb_col, 1.3, 5.0)
+		if font != null:
+			draw_string(font, Vector2(s_tl.x + 3.0, maxf(canvas_rect.position.y + 20.0, s_tl.y + 9.0)), "254mm BOX", HORIZONTAL_ALIGNMENT_LEFT, 70.0, 8, sb_col)
+
+	# Live drive wheel footprints & sweep clearance envelopes at ±track/2
+	if _show_wheel_sweep:
+		var half_track := 0.5 * track_mm
+		var half_wd := 0.5 * wheel_d_mm
+		var half_ww := 0.5 * wheel_w_mm
+		for side_sign: float in [-1.0, 1.0]:
+			var wy_top: float = side_sign * half_track + half_ww
+			var wy_bot: float = side_sign * half_track - half_ww
+			var w_tl := _mm_to_px(Vector2(-half_wd, wy_top))
+			var w_br := _mm_to_px(Vector2(half_wd, wy_bot))
+			var w_rect := Rect2(w_tl, w_br - w_tl)
+			draw_rect(w_rect, COL_WHEEL_FILL, true)
+			draw_rect(w_rect, COL_WHEEL_STROKE, false, 1.0)
+			# Wheel sweep + slot clearance envelope (+5 mm radial, +3 mm lateral)
+			var sw_tl := _mm_to_px(Vector2(-(half_wd + 5.0), wy_top + 3.0))
+			var sw_tr := _mm_to_px(Vector2(half_wd + 5.0, wy_top + 3.0))
+			var sw_br := _mm_to_px(Vector2(half_wd + 5.0, wy_bot - 3.0))
+			var sw_bl := _mm_to_px(Vector2(-(half_wd + 5.0), wy_bot - 3.0))
+			draw_dashed_line(sw_tl, sw_tr, COL_SWEEP_STROKE, 1.0, 3.0)
+			draw_dashed_line(sw_tr, sw_br, COL_SWEEP_STROKE, 1.0, 3.0)
+			draw_dashed_line(sw_br, sw_bl, COL_SWEEP_STROKE, 1.0, 3.0)
+			draw_dashed_line(sw_bl, sw_tl, COL_SWEEP_STROKE, 1.0, 3.0)
 
 	# Front recessed-intake pocket cutout guide (when pickup mechanism enabled)
 	if bool(_geom.get("has_pickup", false)):
@@ -374,6 +602,31 @@ func _draw() -> void:
 			closed.append(poly_px[0])
 			draw_polyline(closed, COL_DECK_STROKE, 1.6, true)
 
+	# Optional physical gearmotor body envelopes & inboard motor-gap caliper
+	if _show_motor_bodies:
+		var m_bodies: Array = _geom.get("motor_bodies", []) as Array
+		var gap_pass_m := bool(gates.get("motor_gap_pass", false))
+		var m_fill := COL_MOTOR_FILL if gap_pass_m else Color(COL_FAIL.r, COL_FAIL.g, COL_FAIL.b, 0.25)
+		var m_stroke := COL_MOTOR_STROKE if gap_pass_m else COL_FAIL
+		for mb_v in m_bodies:
+			if mb_v is Dictionary:
+				var mbd: Dictionary = mb_v as Dictionary
+				var m_tl := _mm_to_px(Vector2(float(mbd.get("x0", -18.5)), float(mbd.get("y1", 30.0))))
+				var m_br := _mm_to_px(Vector2(float(mbd.get("x1", 18.5)), float(mbd.get("y0", 5.0))))
+				var m_rect := Rect2(m_tl, m_br - m_tl)
+				draw_rect(m_rect, m_fill, true)
+				draw_rect(m_rect, m_stroke, false, 1.2)
+		var gap_v := float(lat_d.get("motor_gap_mm", 0.0))
+		var g_col := COL_PASS if gap_pass_m else COL_FAIL
+		var g_half := 0.5 * absf(gap_v)
+		var gp0 := _mm_to_px(Vector2(0.0, g_half))
+		var gp1 := _mm_to_px(Vector2(0.0, -g_half))
+		draw_line(gp0, gp1, g_col, 1.6)
+		draw_line(gp0 - Vector2(4.0, 0.0), gp0 + Vector2(4.0, 0.0), g_col, 1.2)
+		draw_line(gp1 - Vector2(4.0, 0.0), gp1 + Vector2(4.0, 0.0), g_col, 1.2)
+		if font != null:
+			draw_string(font, Vector2(_last_center_px.x + 6.0, _last_center_px.y + 3.0), "Gap %.1fmm" % gap_v, HORIZONTAL_ALIGNMENT_LEFT, 68.0, 8, g_col)
+
 	# Color-coded mounting & E-stop holes
 	var holes_arr: Array = _geom.get("holes", []) as Array
 	var active_hole := _hovered_hole_idx if _hovered_hole_idx >= 0 else _selected_hole_idx
@@ -393,6 +646,38 @@ func _draw() -> void:
 		draw_line(hp - Vector2(0.0, ch), hp + Vector2(0.0, ch), Color(hcol.r, hcol.g, hcol.b, 0.60), 0.8)
 		if i == active_hole:
 			draw_arc(hp, r_px + 4.2, 0.0, TAU, 20, Color(1.0, 1.0, 1.0, 0.95), 1.4, true)
+
+	# Wave 80: Interactive click-to-measure dimension line & ligament callout (mm)
+	if not _meas_a.is_empty():
+		var a_mm := Vector2(float(_meas_a.get("x_mm", 0.0)), float(_meas_a.get("y_mm", 0.0)))
+		var a_px := _mm_to_px(a_mm)
+		draw_arc(a_px, 5.0, 0.0, TAU, 16, COL_MEASURE, 1.5, true)
+		var has_end := not _meas_b.is_empty()
+		var b_mm := Vector2(float(_meas_b.get("x_mm", 0.0)), float(_meas_b.get("y_mm", 0.0))) if has_end else _hover_canvas_mm
+		if has_end or (_measure_mode and _hover_in_canvas):
+			var b_px := _mm_to_px(b_mm)
+			if has_end:
+				draw_line(a_px, b_px, COL_MEASURE, 1.7, true)
+				draw_arc(b_px, 5.0, 0.0, TAU, 16, COL_MEASURE, 1.5, true)
+			else:
+				draw_dashed_line(a_px, b_px, Color(COL_MEASURE.r, COL_MEASURE.g, COL_MEASURE.b, 0.72), 1.2, 4.0)
+			if font != null:
+				var d_mm := a_mm.distance_to(b_mm)
+				var pill_txt := "%.1f mm" % d_mm
+				if has_end:
+					var md := get_measurement()
+					if bool(md.get("has_ligament", false)):
+						pill_txt = "D %.1f | Lig %.1f mm" % [float(md.get("center_dist_mm", 0.0)), float(md.get("ligament_mm", 0.0))]
+					else:
+						pill_txt = "D %.1f mm (dx %.1f, dy %.1f)" % [d_mm, absf(b_mm.x - a_mm.x), absf(b_mm.y - a_mm.y)]
+				var mid_px := 0.5 * (a_px + b_px)
+				var pw := clampf(float(pill_txt.length()) * 5.2 + 10.0, 56.0, canvas_rect.size.x - 10.0)
+				var px_l := clampf(mid_px.x - 0.5 * pw, canvas_rect.position.x + 4.0, canvas_rect.end.x - pw - 4.0)
+				var py_t := clampf(mid_px.y - 16.0, canvas_rect.position.y + 14.0, canvas_rect.end.y - 26.0)
+				var prect := Rect2(Vector2(px_l, py_t), Vector2(pw, 13.0))
+				draw_rect(prect, Color(0.03, 0.05, 0.09, 0.92), true)
+				draw_rect(prect, COL_MEASURE, false, 1.0)
+				draw_string(font, Vector2(prect.position.x + 2.0, prect.position.y + 10.0), pill_txt, HORIZONTAL_ALIGNMENT_CENTER, pw - 4.0, 8, COL_MEASURE)
 
 	# Forward direction indicator (+X FWD)
 	if font != null:
@@ -418,9 +703,21 @@ func _draw() -> void:
 		else:
 			draw_string(font, Vector2(bar_x0, bar_y - 5.5), bar_lbl, HORIZONTAL_ALIGNMENT_CENTER, maxf(36.0, bar_px), 8, COL_TEXT)
 
-	# Interactive hover / selection callout in top-left of canvas
+	# Interactive hover / selection / measure callout in top-left of canvas
 	if font != null:
-		if active_hole >= 0 and active_hole < holes_arr.size():
+		var m_cur := get_measurement()
+		if bool(m_cur.get("active", false)):
+			var m_txt := "Meas %s->%s: %.1fmm%s" % [
+				str(m_cur.get("label_a", "A")),
+				str(m_cur.get("label_b", "B")),
+				float(m_cur.get("center_dist_mm", 0.0)),
+				(" (Lig %.1fmm)" % float(m_cur.get("ligament_mm", 0.0))) if bool(m_cur.get("has_ligament", false)) else "",
+			]
+			draw_string(font, Vector2(canvas_rect.position.x + 5.0, canvas_rect.position.y + 11.0), m_txt, HORIZONTAL_ALIGNMENT_LEFT, canvas_rect.size.x - 10.0, 8, COL_MEASURE)
+		elif _measure_mode:
+			var m_hint := "MEASURE: click 2nd hole/point..." if bool(m_cur.get("has_a", false)) else "MEASURE: click 2 holes or points (mm)"
+			draw_string(font, Vector2(canvas_rect.position.x + 5.0, canvas_rect.position.y + 11.0), m_hint, HORIZONTAL_ALIGNMENT_LEFT, canvas_rect.size.x - 10.0, 8, COL_MEASURE)
+		elif active_hole >= 0 and active_hole < holes_arr.size():
 			var sh: Dictionary = holes_arr[active_hole] as Dictionary
 			var sk := str(sh.get("kind", "motor"))
 			var scol: Color = HOLE_COLORS.get(sk, COL_TEXT) as Color
@@ -463,6 +760,12 @@ func _draw() -> void:
 		var min_lig := float(_geom.get("min_ligament_mm", 0.0))
 		var lig_ok := min_lig >= 4.0 - 1e-6
 
+		var tol: Dictionary = _geom.get("tolerance_checks", {}) as Dictionary if (_geom.get("tolerance_checks", null) is Dictionary) else {}
+		var edge_lig := float(tol.get("edge_ligament_mm", min_lig))
+		var hole_lig := float(tol.get("hole_ligament_mm", min_lig))
+		var slot_clr := float(tol.get("wheel_slot_clearance_mm", 0.0))
+		var tol_stat := str(tol.get("overall_status", "PASS" if all_pass else "WARN"))
+
 		var line1 := "Deck %.1fx%.1fx%.1fmm · Track %.1fmm · Riser %.2fmm%s" % [
 			float(deck_d.get("width_mm", width_mm)),
 			float(deck_d.get("length_mm", length_mm)),
@@ -471,15 +774,16 @@ func _draw() -> void:
 			riser_mm,
 			"" if riser_ok else " (LOW)",
 		]
-		var line2 := "Gap %.1fmm (%s) · Min Lig %.1fmm (%s) · 10in:%s · %d holes" % [
+		var line2 := "Tol[%s]: Edge %.1f · Hole %.1f · Slot %.1f · Gap %.1f(%s) · 10\":%s" % [
+			tol_stat,
+			edge_lig,
+			hole_lig,
+			slot_clr,
 			gap_mm,
 			"OK" if gap_ok else "LOW",
-			min_lig,
-			"OK" if lig_ok else "LOW",
 			"PASS" if box_ok else "FAIL",
-			holes_arr.size(),
 		]
 		var fw := frect.size.x - 10.0
 		draw_string(font, Vector2(frect.position.x + 5.0, frect.position.y + 12.0), line1, HORIZONTAL_ALIGNMENT_LEFT, fw, 9, COL_TEXT if riser_ok else COL_WARN)
-		draw_string(font, Vector2(frect.position.x + 5.0, frect.position.y + 25.0), line2, HORIZONTAL_ALIGNMENT_LEFT, fw, 9, COL_PASS if all_pass else COL_WARN)
-		draw_string(font, Vector2(frect.position.x + 5.0, frect.position.y + 38.0), SYNTHETIC_NOTICE, HORIZONTAL_ALIGNMENT_LEFT, fw, 8, Color(COL_WARN.r, COL_WARN.g, COL_WARN.b, 0.86))
+		draw_string(font, Vector2(frect.position.x + 5.0, frect.position.y + 26.0), line2, HORIZONTAL_ALIGNMENT_LEFT, fw, 8, COL_PASS if (all_pass and tol_stat == "PASS") else COL_WARN)
+		draw_string(font, Vector2(frect.position.x + 5.0, frect.position.y + 41.0), SYNTHETIC_NOTICE, HORIZONTAL_ALIGNMENT_LEFT, fw, 8, Color(COL_WARN.r, COL_WARN.g, COL_WARN.b, 0.86))

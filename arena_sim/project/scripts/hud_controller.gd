@@ -315,6 +315,12 @@ var _lbl_exploded_val: Label = null
 var _btn_exploded_play: Button = null
 var _chk_assembly_sizing_box: CheckBox = null
 var _deck_blueprint_panel: DeckBlueprintPanel = null
+var _btn_bp_measure: Button = null
+var _btn_bp_wheel_sweep: Button = null
+var _btn_bp_motor_bodies: Button = null
+var _btn_bp_sizing_box: Button = null
+var _btn_bp_clear_meas: Button = null
+var _lbl_bp_tolerance: Label = null
 var _lbl_bom_table: RichTextLabel = null
 var _caliper_checks: Array[CheckBox] = []
 
@@ -1986,8 +1992,72 @@ func _build_assembly_tab(parent: Control) -> void:
 	anim_card.add_child(_chk_assembly_sizing_box)
 
 	var bp_card := _make_section_card(page, "Live 2D Parametric CAD Deck Blueprint")
+	var bp_bar := HFlowContainer.new()
+	bp_bar.name = "DeckBlueprintToolbar"
+	bp_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bp_bar.add_theme_constant_override("h_separation", 4)
+	bp_bar.add_theme_constant_override("v_separation", 4)
+	bp_card.add_child(bp_bar)
+
+	_btn_bp_measure = _make_chip_button("Measure (mm)", "BlueprintMeasureBtn", COL_AMBER, false)
+	_btn_bp_measure.tooltip_text = "Click two holes or points on the 2D blueprint to measure center distance and edge-to-edge ligament in mm"
+	_btn_bp_measure.pressed.connect(func() -> void:
+		if _deck_blueprint_panel != null:
+			var cur := bool(_deck_blueprint_panel.get_blueprint_summary().get("measure_mode", false))
+			_deck_blueprint_panel.set_blueprint_options({"measure_mode": not cur})
+			_sync_blueprint_toolbar_state()
+	)
+	bp_bar.add_child(_btn_bp_measure)
+
+	_btn_bp_wheel_sweep = _make_chip_button("Wheel Sweep", "BlueprintWheelSweepBtn", COL_CYAN, true)
+	_btn_bp_wheel_sweep.tooltip_text = "Toggle drive wheel footprint & clearance slot sweep envelope overlay"
+	_btn_bp_wheel_sweep.pressed.connect(func() -> void:
+		if _deck_blueprint_panel != null:
+			var cur := bool(_deck_blueprint_panel.get_blueprint_summary().get("show_wheel_sweep", true))
+			_deck_blueprint_panel.set_blueprint_options({"show_wheel_sweep": not cur})
+			_sync_blueprint_toolbar_state()
+	)
+	bp_bar.add_child(_btn_bp_wheel_sweep)
+
+	_btn_bp_motor_bodies = _make_chip_button("Motor Bodies", "BlueprintMotorBodiesBtn", COL_CYAN, false)
+	_btn_bp_motor_bodies.tooltip_text = "Toggle physical gearmotor body envelopes & inboard motor-gap caliper"
+	_btn_bp_motor_bodies.pressed.connect(func() -> void:
+		if _deck_blueprint_panel != null:
+			var cur := bool(_deck_blueprint_panel.get_blueprint_summary().get("show_motor_bodies", false))
+			_deck_blueprint_panel.set_blueprint_options({"show_motor_bodies": not cur})
+			_sync_blueprint_toolbar_state()
+	)
+	bp_bar.add_child(_btn_bp_motor_bodies)
+
+	_btn_bp_sizing_box = _make_chip_button("254mm Box", "BlueprintSizingBoxBtn", COL_EMERALD, false)
+	_btn_bp_sizing_box.tooltip_text = "Toggle 254.0 mm (10.0 in) competition sizing-box boundary overlay"
+	_btn_bp_sizing_box.pressed.connect(func() -> void:
+		if _deck_blueprint_panel != null:
+			var cur := bool(_deck_blueprint_panel.get_blueprint_summary().get("show_sizing_box", false))
+			_deck_blueprint_panel.set_blueprint_options({"show_sizing_box": not cur})
+			_sync_blueprint_toolbar_state()
+	)
+	bp_bar.add_child(_btn_bp_sizing_box)
+
+	_btn_bp_clear_meas = _make_chip_button("Clear Meas", "BlueprintClearMeasBtn", COL_BORDER, false)
+	_btn_bp_clear_meas.disabled = true
+	_btn_bp_clear_meas.pressed.connect(func() -> void:
+		if _deck_blueprint_panel != null:
+			_deck_blueprint_panel.clear_measurement()
+			_sync_blueprint_toolbar_state()
+	)
+	bp_bar.add_child(_btn_bp_clear_meas)
+
 	_deck_blueprint_panel = DeckBlueprintPanel.new()
+	_deck_blueprint_panel.blueprint_state_changed.connect(_sync_blueprint_toolbar_state)
 	bp_card.add_child(_deck_blueprint_panel)
+
+	_lbl_bp_tolerance = _make_label("Tolerances: — (SYNTHETIC / UNMEASURED CAD TEMPLATE)", COL_MUTED, 10)
+	_lbl_bp_tolerance.name = "BlueprintToleranceLabel"
+	_lbl_bp_tolerance.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_lbl_bp_tolerance.custom_minimum_size = Vector2(40.0, 0.0)
+	_lbl_bp_tolerance.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bp_card.add_child(_lbl_bp_tolerance)
 
 	var bom_card := _make_section_card(page, "Open-Source Parametric BOM & Part Dimensions (Zero Vendor CAD)")
 	_lbl_bom_table = _make_rich_label("BomTableLabel", 230.0)
@@ -3981,6 +4051,7 @@ func _refresh_assembly_tab(diag: Dictionary) -> void:
 			_deck_blueprint_panel.update_from_config(_main.call("get_robot_config") as RobotConfig)
 		elif not rc.is_empty():
 			_deck_blueprint_panel.update_from_dict(rc, _catalog)
+		_sync_blueprint_toolbar_state()
 	if _lbl_bom_table != null and not rc.is_empty():
 		var w_mm := float(rc.get("chassis_width_in", 10.0)) * 25.4
 		var l_mm := float(rc.get("chassis_length_in", 10.0)) * 25.4
@@ -4025,6 +4096,52 @@ func _refresh_assembly_tab(diag: Dictionary) -> void:
 			"PASS" if bool(gates.get("motor_gap_pass", false)) else "FAIL",
 			"PASS" if bool(gates.get("sizing_box_pass", true)) else "FAIL",
 		]
+
+
+func _sync_blueprint_toolbar_state() -> void:
+	if _deck_blueprint_panel == null:
+		return
+	var bp := _deck_blueprint_panel.get_blueprint_summary()
+	var m_on := bool(bp.get("measure_mode", false))
+	var ws_on := bool(bp.get("show_wheel_sweep", true))
+	var mb_on := bool(bp.get("show_motor_bodies", false))
+	var sb_on := bool(bp.get("show_sizing_box", false))
+	var meas: Dictionary = bp.get("measurement", {}) as Dictionary if (bp.get("measurement", null) is Dictionary) else {}
+	var tol: Dictionary = bp.get("tolerance_checks", {}) as Dictionary if (bp.get("tolerance_checks", null) is Dictionary) else {}
+	if _btn_bp_measure != null:
+		_btn_bp_measure.text = "Measure: ON" if m_on else "Measure (mm)"
+		_style_chip_button(_btn_bp_measure, COL_AMBER if m_on else COL_BORDER, m_on)
+	if _btn_bp_wheel_sweep != null:
+		_style_chip_button(_btn_bp_wheel_sweep, COL_CYAN if ws_on else COL_BORDER, ws_on)
+	if _btn_bp_motor_bodies != null:
+		_style_chip_button(_btn_bp_motor_bodies, COL_CYAN if mb_on else COL_BORDER, mb_on)
+	if _btn_bp_sizing_box != null:
+		_style_chip_button(_btn_bp_sizing_box, COL_EMERALD if sb_on else COL_BORDER, sb_on)
+	if _btn_bp_clear_meas != null:
+		_btn_bp_clear_meas.disabled = not bool(meas.get("has_a", false))
+	if _lbl_bp_tolerance != null:
+		var meas_prefix := ""
+		if bool(meas.get("active", false)):
+			var lig_part := (" · Lig %.1fmm" % float(meas.get("ligament_mm", 0.0))) if bool(meas.get("has_ligament", false)) else ""
+			meas_prefix = "Meas %s->%s: %.1fmm%s (dx %.1f, dy %.1f) | " % [
+				str(meas.get("label_a", "A")),
+				str(meas.get("label_b", "B")),
+				float(meas.get("center_dist_mm", 0.0)),
+				lig_part,
+				absf(float(meas.get("dx_mm", 0.0))),
+				absf(float(meas.get("dy_mm", 0.0))),
+			]
+		var tol_stat := str(tol.get("overall_status", "PASS"))
+		_lbl_bp_tolerance.text = "%sTol %s: Edge %.1fmm | Hole %.1fmm | Slot %.1fmm | Gap %.1fmm | Box Margin %+.1fmm (synthetic template)" % [
+			meas_prefix,
+			tol_stat,
+			float(tol.get("edge_ligament_mm", 0.0)),
+			float(tol.get("hole_ligament_mm", 0.0)),
+			float(tol.get("wheel_slot_clearance_mm", 0.0)),
+			float(tol.get("motor_gap_mm", 0.0)),
+			float(tol.get("sizing_box_margin_mm", 0.0)),
+		]
+		_lbl_bp_tolerance.add_theme_color_override("font_color", COL_EMERALD if tol_stat == "PASS" else COL_AMBER)
 
 
 func _refresh_build_tab(diag: Dictionary) -> void:

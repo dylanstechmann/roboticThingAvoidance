@@ -1193,6 +1193,62 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 		bp_panel._notification(Control.NOTIFICATION_MOUSE_EXIT)
 		t.assert_eq(int(bp_panel.get_blueprint_summary().get("hovered_hole_index", -2)), -1, "Wave 75: NOTIFICATION_MOUSE_EXIT clears hovered hole")
 
+		# Wave 80: Interactive 2D Blueprint Click-to-Measure, Physical-Footprint Overlays & Tolerance Summary
+		main.apply_robot_patch({"chassis_id": "round_8_5in", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0, "wheel_id": "80mm_rubber", "hub_offset_mm": 21.1})
+		await t.tree.process_frame
+		bp_panel.queue_redraw()
+		await t.tree.process_frame
+		var bp_80_init: Dictionary = main.invoke_bridge_method("getDeckBlueprintSummary", []) as Dictionary
+		var tol_80: Dictionary = bp_80_init.get("tolerance_checks", {}) as Dictionary
+		t.assert_eq(str(tol_80.get("overall_status", "")), "PASS", "Wave 80: round_8_5in @ 202mm passes all blueprint tolerance checks")
+		t.assert_gt(float(tol_80.get("edge_ligament_mm", 0.0)), 2.5, "Wave 80: tolerance summary tracks hole-to-edge ligament > 2.5 mm")
+		t.assert_gt(float(tol_80.get("hole_ligament_mm", 0.0)), 2.0, "Wave 80: tolerance summary tracks hole-to-hole ligament > 2.0 mm")
+		t.assert_gt(float(tol_80.get("sizing_box_margin_mm", 0.0)), 30.0, "Wave 80: 8.5 in round deck has > 30 mm margin inside 254 mm box")
+		# Toggle physical-footprint overlays & measure mode via JS bridge
+		var opts_80: Dictionary = main.invoke_bridge_method("setDeckBlueprintOptions", [{"measure_mode": true, "show_motor_bodies": true, "show_sizing_box": true, "show_wheel_sweep": true}]) as Dictionary
+		t.assert_true(bool(opts_80.get("ok", false)), "Wave 80: setDeckBlueprintOptions toggles physical envelopes & measure mode")
+		var bp_80_opt: Dictionary = opts_80.get("summary", {}) as Dictionary
+		t.assert_true(bool(bp_80_opt.get("measure_mode", false)), "Wave 80: measure_mode active")
+		t.assert_true(bool(bp_80_opt.get("show_motor_bodies", false)), "Wave 80: motor bodies envelope active")
+		t.assert_true(bool(bp_80_opt.get("show_sizing_box", false)), "Wave 80: 254 mm sizing-box boundary active")
+		# Real _gui_input click-to-measure across two distinct holes
+		bp_panel.queue_redraw()
+		await t.tree.process_frame
+		var idx_a80 := int(bp_panel.get_blueprint_summary().get("sample_hole_index", -1))
+		var idx_b80 := int(bp_panel.get_blueprint_summary().get("sample_hole_b_index", -1))
+		t.assert_true(idx_a80 >= 0 and idx_b80 >= 0 and idx_a80 != idx_b80, "Wave 80: blueprint provides two distinct sample holes for click-to-measure")
+		var ev_m1 := InputEventMouseButton.new()
+		ev_m1.button_index = MOUSE_BUTTON_LEFT
+		ev_m1.pressed = true
+		ev_m1.position = bp_panel.get_hole_local_position(idx_a80)
+		bp_panel._gui_input(ev_m1)
+		var ev_m2 := InputEventMouseButton.new()
+		ev_m2.button_index = MOUSE_BUTTON_LEFT
+		ev_m2.pressed = true
+		ev_m2.position = bp_panel.get_hole_local_position(idx_b80)
+		bp_panel._gui_input(ev_m2)
+		var meas_80: Dictionary = bp_panel.get_blueprint_summary().get("measurement", {}) as Dictionary
+		t.assert_true(bool(meas_80.get("active", false)), "Wave 80: clicking two holes in measure mode activates measurement callout")
+		t.assert_eq(str(meas_80.get("kind", "")), "hole_to_hole", "Wave 80: click-to-measure snaps both endpoints to holes (hole_to_hole)")
+		t.assert_gt(float(meas_80.get("center_dist_mm", 0.0)), 10.0, "Wave 80: hole-to-hole center distance > 10 mm")
+		t.assert_lt(float(meas_80.get("ligament_mm", 999.0)), float(meas_80.get("center_dist_mm", 0.0)), "Wave 80: edge-to-edge ligament subtracts both hole radii")
+		# Programmatic point-to-point & invalid hole rejection + clear
+		var p2p_80 := bp_panel.measure_points_mm(Vector2(-30.0, 0.0), Vector2(30.0, 80.0))
+		t.assert_true(bool(p2p_80.get("ok", false)), "Wave 80: point-to-point measurement succeeds")
+		t.assert_near(float((p2p_80.get("measurement", {}) as Dictionary).get("center_dist_mm", 0.0)), 100.0, 0.2, "Wave 80: 60-80-100 mm point-to-point distance exact")
+		var bad_mh: Dictionary = main.invoke_bridge_method("measureDeckBlueprintHoles", [0, 0]) as Dictionary
+		t.assert_false(bool(bad_mh.get("ok", true)), "Wave 80: measureDeckBlueprintHoles rejects identical hole indices")
+		var ok_mh: Dictionary = main.invoke_bridge_method("measureDeckBlueprintHoles", [idx_a80, idx_b80]) as Dictionary
+		t.assert_true(bool(ok_mh.get("ok", false)), "Wave 80: measureDeckBlueprintHoles succeeds via bridge")
+		var tol_lbl_80 := hud.find_child("BlueprintToleranceLabel", true, false) as Label
+		t.assert_not_null(tol_lbl_80, "Wave 80: BlueprintToleranceLabel mounted in Assembly & BOM")
+		if tol_lbl_80 != null:
+			t.assert_contains(tol_lbl_80.text, "Tol PASS", "Wave 80: tolerance label summarizes PASS status")
+			t.assert_contains(tol_lbl_80.text, "synthetic", "Wave 80: tolerance label preserves honest synthetic template disclaimer")
+		var clr_m80: Dictionary = main.invoke_bridge_method("clearDeckBlueprintMeasurement", []) as Dictionary
+		t.assert_true(bool(clr_m80.get("ok", false)) and not bool(((clr_m80.get("summary", {}) as Dictionary).get("measurement", {}) as Dictionary).get("active", true)), "Wave 80: clearDeckBlueprintMeasurement clears active dimension line")
+		main.invoke_bridge_method("setDeckBlueprintOptions", [{"measure_mode": false, "show_motor_bodies": false, "show_sizing_box": false, "show_wheel_sweep": true}])
+
 		# Wave 73 replay EKF consistency: minimap/diagnostics/set_overlay_flags stay synced to active replay frame and restore on exit
 		main.set_active_drawer("")
 		main.set_minimap_enabled(true)
@@ -1916,12 +1972,28 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 				t.assert_true(tr.size.x >= 44.0 and tr.size.y >= 44.0, "%dx%d touch button '%s' >= 44x44 logical px (got %.1fx%.1f)" % [int(port_sz.x), int(port_sz.y), tbtn_name, tr.size.x, tr.size.y])
 
 		# Opening SideDrawer hides bottom touch controls on narrow portrait viewports so there is zero collision
-		mob_hud.set_active_drawer("soft_contact")
-		await t.tree.process_frame
-		t.assert_false(mob_hud.is_touch_controls_visible(), "%dx%d touch controls hidden while SideDrawer is open" % [int(port_sz.x), int(port_sz.y)])
-		if side_drawer != null:
-			var sd_p_rect := side_drawer.get_global_rect()
-			t.assert_true(sd_p_rect.position.x >= 0.0 and sd_p_rect.end.x <= port_sz.x + 0.5, "%dx%d SideDrawer fits horizontally" % [int(port_sz.x), int(port_sz.y)])
+		for p_did in ["soft_contact", "assembly"]:
+			mob_hud.set_active_drawer(p_did)
+			await t.tree.process_frame
+			await t.tree.process_frame
+			t.assert_false(mob_hud.is_touch_controls_visible(), "%dx%d touch controls hidden while SideDrawer '%s' is open" % [int(port_sz.x), int(port_sz.y), p_did])
+			if side_drawer != null:
+				var sd_p_rect := side_drawer.get_global_rect()
+				t.assert_true(sd_p_rect.position.x >= 0.0 and sd_p_rect.end.x <= port_sz.x + 0.5, "%dx%d SideDrawer '%s' fits horizontally" % [int(port_sz.x), int(port_sz.y), p_did])
+				var p_stack: Array[Node] = [side_drawer]
+				var p_max_end := sd_p_rect.position.x
+				while not p_stack.is_empty():
+					var p_cur: Node = p_stack.pop_back()
+					if p_cur is Control and p_cur != side_drawer and (p_cur as Control).is_visible_in_tree():
+						var p_cr := (p_cur as Control).get_global_rect()
+						if p_cr.size.x > 0.0:
+							p_max_end = maxf(p_max_end, p_cr.end.x)
+					for p_ch in p_cur.get_children():
+						p_stack.append(p_ch)
+				t.assert_true(
+					p_max_end <= sd_p_rect.end.x + 1.0,
+					"%dx%d SideDrawer '%s' zero horizontal overflow (max_end=%.1f <= %.1f)" % [int(port_sz.x), int(port_sz.y), p_did, p_max_end, sd_p_rect.end.x]
+				)
 		mob_hud.set_active_drawer("")
 		await t.tree.process_frame
 		t.assert_true(mob_hud.is_touch_controls_visible(), "%dx%d touch controls restore after closing SideDrawer" % [int(port_sz.x), int(port_sz.y)])
