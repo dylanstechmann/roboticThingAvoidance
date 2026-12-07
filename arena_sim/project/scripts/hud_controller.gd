@@ -356,6 +356,13 @@ var _last_synced_soft_mu_sig: String = ""
 var _json_text_edit: TextEdit = null
 var _lbl_custom_policy_meta: Label = null
 var _rl_inspector_panel: RlInspectorPanel = null
+var _cem_preset_opt: OptionButton = null
+var _cem_preset_ids: Array[String] = []
+var _cem_snapshot_opt: OptionButton = null
+var _cem_snapshot_ids: Array[String] = []
+var _cem_snap_load_btn: Button = null
+var _cem_snap_duel_btn: Button = null
+var _cem_snapshots_lbl: Label = null
 var _cem_train_btn: Button = null
 var _cem_load_btn: Button = null
 var _cem_duel_btn: Button = null
@@ -2341,18 +2348,43 @@ func _build_save_rl_tab(parent: Control) -> void:
 	_rl_inspector_panel = RlInspectorPanel.new()
 	rl_insp_card.add_child(_rl_inspector_panel)
 
-	# Wave 70: Live In-Browser CEM RL Policy Trainer (20 Hz Fast-Kinematics Surrogate)
-	var cem_card := _make_section_card(page, "In-Browser RL Policy Trainer (20 Hz CEM · Disjoint Seeds 0-1)")
+	# Wave 70 + 79: Live In-Browser CEM RL Policy Trainer (Synthetic 20 Hz Surrogate, Presets & Snapshots)
+	var cem_card := _make_section_card(page, "In-Browser RL Trainer (Synthetic 20 Hz CEM · Disjoint Seeds 0-3)")
+	var preset_row := HBoxContainer.new()
+	preset_row.add_theme_constant_override("separation", 6)
+	cem_card.add_child(preset_row)
+	preset_row.add_child(_make_label("Preset:", COL_MUTED, 11))
+	_cem_preset_opt = OptionButton.new()
+	_cem_preset_opt.name = "BrowserCemPresetOption"
+	_cem_preset_opt.custom_minimum_size = Vector2(60.0, 0.0)
+	_cem_preset_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cem_preset_opt.fit_to_longest_item = false
+	_cem_preset_opt.clip_text = true
+	_cem_preset_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_cem_preset_opt.focus_mode = Control.FOCUS_NONE
+	_cem_preset_opt.add_theme_font_size_override("font_size", 11)
+	_cem_preset_ids.clear()
+	for pdef in BrowserCemTrainer.list_presets():
+		var pid_c := str(pdef.get("id", "quick_demo"))
+		_cem_preset_ids.append(pid_c)
+		_cem_preset_opt.add_item(str(pdef.get("label", pid_c)))
+	_cem_preset_opt.select(0)
+	preset_row.add_child(_cem_preset_opt)
+
 	var cem_btn_row := HFlowContainer.new()
 	cem_btn_row.add_theme_constant_override("h_separation", 6)
 	cem_btn_row.add_theme_constant_override("v_separation", 4)
 	cem_card.add_child(cem_btn_row)
 
-	_cem_train_btn = _make_chip_button("Train Custom RL (4 Gen)", "BrowserCemTrainBtn", COL_EMERALD, false)
-	_cem_train_btn.tooltip_text = "Evolve a 38-weight ego-symmetric rl-policy/1 live in-browser over disjoint train seeds [0, 1] (4 gen x 8 pop, non-blocking 20 Hz surrogate)"
+	_cem_train_btn = _make_chip_button("Train Custom RL", "BrowserCemTrainBtn", COL_EMERALD, false)
+	_cem_train_btn.tooltip_text = "Evolve a 38-weight ego-symmetric rl-policy/1 live in-browser using the selected synthetic 20 Hz preset (strictly disjoint train seeds 0-3; eval 100-119 held out)"
 	_cem_train_btn.pressed.connect(func() -> void:
-		_call_main("start_browser_cem_train", [4, 8, [0, 1], 42])
-		show_toast("Started in-browser 20 Hz CEM RL training (4 gen x 8 pop, disjoint seeds 0-1).", false)
+		var p_idx := _cem_preset_opt.selected if _cem_preset_opt != null else 0
+		var sel_pid := _cem_preset_ids[clampi(p_idx, 0, maxi(0, _cem_preset_ids.size() - 1))] if not _cem_preset_ids.is_empty() else "quick_demo"
+		var snaps_arr: Variant = _last_diag.get("browser_cem_snapshots", [])
+		var m_seed := 42 + ((snaps_arr as Array).size() if (snaps_arr is Array) else 0)
+		_call_main("start_browser_cem_preset", [sel_pid, m_seed])
+		show_toast("Started synthetic 20 Hz CEM preset '%s' (master seed %d)." % [sel_pid, m_seed], false)
 	)
 	cem_btn_row.add_child(_cem_train_btn)
 
@@ -2418,6 +2450,65 @@ func _build_save_rl_tab(parent: Control) -> void:
 	_cem_duel_lbl.custom_minimum_size = Vector2(40.0, 0.0)
 	_cem_duel_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	cem_card.add_child(_cem_duel_lbl)
+
+	# Wave 79: In-Session Browser-Trained Policy Snapshot Switcher & Head-to-Head Compare
+	var snap_row := HBoxContainer.new()
+	snap_row.add_theme_constant_override("separation", 6)
+	cem_card.add_child(snap_row)
+	snap_row.add_child(_make_label("Snapshots:", COL_MUTED, 11))
+	_cem_snapshot_opt = OptionButton.new()
+	_cem_snapshot_opt.name = "BrowserCemSnapshotOption"
+	_cem_snapshot_opt.custom_minimum_size = Vector2(60.0, 0.0)
+	_cem_snapshot_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cem_snapshot_opt.fit_to_longest_item = false
+	_cem_snapshot_opt.clip_text = true
+	_cem_snapshot_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_cem_snapshot_opt.focus_mode = Control.FOCUS_NONE
+	_cem_snapshot_opt.add_theme_font_size_override("font_size", 11)
+	_cem_snapshot_opt.disabled = true
+	_cem_snapshot_opt.add_item("(no snapshots yet)")
+	_cem_snapshot_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= _cem_snapshot_ids.size():
+			return
+		_call_main("select_browser_cem_snapshot", [_cem_snapshot_ids[idx], false])
+	)
+	snap_row.add_child(_cem_snapshot_opt)
+
+	var snap_btn_row := HFlowContainer.new()
+	snap_btn_row.add_theme_constant_override("h_separation", 6)
+	snap_btn_row.add_theme_constant_override("v_separation", 4)
+	cem_card.add_child(snap_btn_row)
+
+	_cem_snap_load_btn = _make_chip_button("Load Snap", "BrowserCemSnapLoadBtn", COL_CYAN, false)
+	_cem_snap_load_btn.disabled = true
+	_cem_snap_load_btn.tooltip_text = "Load selected in-session browser CEM snapshot into live 3D Jolt & RL Inspector"
+	_cem_snap_load_btn.pressed.connect(func() -> void:
+		var idx := _cem_snapshot_opt.selected if _cem_snapshot_opt != null else -1
+		if idx >= 0 and idx < _cem_snapshot_ids.size():
+			_call_main("select_browser_cem_snapshot", [_cem_snapshot_ids[idx], true])
+	)
+	snap_btn_row.add_child(_cem_snap_load_btn)
+
+	_cem_snap_duel_btn = _make_chip_button("Compare 2 Snapshots", "BrowserCemSnapCompareBtn", COL_AMBER, false)
+	_cem_snap_duel_btn.disabled = true
+	_cem_snap_duel_btn.tooltip_text = "Run held-out paired-CRN A/B duel (seeds 100-104) comparing two browser-trained snapshots"
+	_cem_snap_duel_btn.pressed.connect(func() -> void:
+		if _cem_snapshot_ids.size() >= 2:
+			var id_b := _cem_snapshot_ids[_cem_snapshot_ids.size() - 1]
+			var id_a := _cem_snapshot_ids[_cem_snapshot_ids.size() - 2]
+			var sel_i := _cem_snapshot_opt.selected if _cem_snapshot_opt != null else -1
+			if sel_i >= 0 and sel_i < _cem_snapshot_ids.size() and _cem_snapshot_ids[sel_i] != id_b:
+				id_a = _cem_snapshot_ids[sel_i]
+			_call_main("duel_browser_cem_snapshots", [id_a, id_b, [100, 101, 102, 103, 104], ""])
+	)
+	snap_btn_row.add_child(_cem_snap_duel_btn)
+
+	_cem_snapshots_lbl = _make_label("Session snapshots (synthetic 20 Hz): train 1+ presets to switch or duel policies in-browser.", COL_MUTED, 10)
+	_cem_snapshots_lbl.name = "BrowserCemSnapshotsLabel"
+	_cem_snapshots_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_cem_snapshots_lbl.custom_minimum_size = Vector2(40.0, 0.0)
+	_cem_snapshots_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cem_card.add_child(_cem_snapshots_lbl)
 
 	var act_card := _make_section_card(page, "Save Scenario, Custom RL Policy & Telemetry")
 	var btn_row := HFlowContainer.new()
@@ -4297,29 +4388,45 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 			_cem_chart_panel.update_trainer_state(bc)
 		if _cem_duel_lbl != null:
 			var bc_pid := str(bc.get("policy_id", ""))
+			var sel_snap_id := str(diag.get("selected_cem_snapshot_id", ""))
+			var active_cem_pid := sel_snap_id if not sel_snap_id.is_empty() else bc_pid
 			var bd_src_pid := str(bd.get("source_policy_id", ""))
+			var bd_src_pid_a := str(bd.get("source_policy_id_a", ""))
 			var is_cem_duel := (
 				bool(bd.get("is_duel", false))
 				and str(bd.get("controller_b", "")) == "custom_rl_policy"
 				and not bd_src_pid.is_empty()
-				and bd_src_pid == bc_pid
+				and (bd_src_pid == bc_pid or bd_src_pid == active_cem_pid)
 			)
 			if is_cem_duel and bd_act:
-				_cem_duel_lbl.text = "Held-Out Duel (Classical vs Browser CEM): %d/%d unseen pairs complete..." % [
+				var vs_tag := "Snap A vs Snap B" if not bd_src_pid_a.is_empty() else "Classical vs Browser CEM"
+				_cem_duel_lbl.text = "Held-Out Duel (%s, 20 Hz): %d/%d unseen pairs complete..." % [
+					vs_tag,
 					int(bd.get("completed_pairs", 0)),
 					int(bd.get("total_pairs", 5)),
 				]
 				_cem_duel_lbl.add_theme_color_override("font_color", COL_CYAN)
 			elif is_cem_duel and int(bd.get("completed_pairs", 0)) > 0:
 				var d_mean := float(bd.get("delta_mean", 0.0))
-				_cem_duel_lbl.text = "Held-Out Eval (%d seeds): Cls %.1f vs CEM %.1f (Δ %+.1f · W/T/L %d/%d/%d)" % [
+				var pair_tokens: PackedStringArray = PackedStringArray()
+				for p_item in (bd.get("pairs", []) as Array):
+					if p_item is Dictionary:
+						var pd: Dictionary = p_item as Dictionary
+						pair_tokens.append("%d:%d/%d" % [int(pd.get("seed", 0)), int(pd.get("pts_a", 0)), int(pd.get("pts_b", 0))])
+				var per_seed_str := (" | Seeds(A/B): " + " · ".join(pair_tokens)) if not pair_tokens.is_empty() else ""
+				var lbl_a := "SnapA" if not bd_src_pid_a.is_empty() else "Cls"
+				var lbl_b := "SnapB" if not bd_src_pid_a.is_empty() else "CEM"
+				_cem_duel_lbl.text = "Held-Out Eval (%d seeds) [20 Hz]: %s %.1f vs %s %.1f (Δ %+.1f · W/T/L %d/%d/%d)%s" % [
 					int(bd.get("completed_pairs", 0)),
+					lbl_a,
 					float(bd.get("mean_a", 0.0)),
+					lbl_b,
 					float(bd.get("mean_b", 0.0)),
 					d_mean,
 					int(bd.get("wins_b", 0)),
 					int(bd.get("ties", 0)),
 					int(bd.get("losses_b", 0)),
+					per_seed_str,
 				]
 				_cem_duel_lbl.add_theme_color_override("font_color", COL_EMERALD if d_mean >= 0.0 else COL_AMBER)
 			elif bc_has and bc_has_gen:
@@ -4328,6 +4435,53 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 			else:
 				_cem_duel_lbl.text = "Held-out A/B eval (100-104): train first to duel vs Classical."
 				_cem_duel_lbl.add_theme_color_override("font_color", COL_MUTED)
+		if _cem_snapshot_opt != null:
+			var raw_snaps: Variant = diag.get("browser_cem_snapshots", [])
+			var snaps: Array = (raw_snaps as Array) if (raw_snaps is Array) else []
+			var sel_id := str(diag.get("selected_cem_snapshot_id", ""))
+			var new_ids: Array[String] = []
+			for sn_v in snaps:
+				if sn_v is Dictionary:
+					new_ids.append(str((sn_v as Dictionary).get("policy_id", "")))
+			if new_ids != _cem_snapshot_ids or (_cem_snapshot_opt.item_count == 0):
+				_cem_snapshot_ids = new_ids
+				_cem_snapshot_opt.clear()
+				if snaps.is_empty():
+					_cem_snapshot_opt.add_item("(no snapshots yet)")
+				else:
+					for sn_v in snaps:
+						if sn_v is Dictionary:
+							var sn: Dictionary = sn_v as Dictionary
+							var ev_s: Dictionary = sn.get("eval_summary", {}) as Dictionary
+							var ev_tag := (" · eval %.0f" % float(ev_s.get("mean_b", 0.0))) if int(ev_s.get("completed_pairs", 0)) > 0 else ""
+							_cem_snapshot_opt.add_item("%s (%.0f%s)" % [str(sn.get("preset_id", "cem")), float(sn.get("best_score", 0.0)), ev_tag])
+			_cem_snapshot_opt.disabled = snaps.is_empty() or bc_act
+			var sel_idx := _cem_snapshot_ids.find(sel_id)
+			if sel_idx >= 0 and sel_idx < _cem_snapshot_opt.item_count:
+				_cem_snapshot_opt.select(sel_idx)
+			if _cem_snap_load_btn != null:
+				_cem_snap_load_btn.disabled = snaps.is_empty() or bc_act
+			if _cem_snap_duel_btn != null:
+				_cem_snap_duel_btn.disabled = snaps.size() < 2 or bc_act or bd_act or bs_active
+			if _cem_snapshots_lbl != null:
+				if snaps.is_empty():
+					_cem_snapshots_lbl.text = "Session snapshots (synthetic 20 Hz): train 1+ presets to switch or duel policies in-browser."
+				else:
+					var lines_sn: PackedStringArray = PackedStringArray()
+					for sn_v in snaps:
+						if sn_v is Dictionary:
+							var sn: Dictionary = sn_v as Dictionary
+							var mark := "*" if str(sn.get("policy_id", "")) == sel_id else " "
+							var ev_d: Dictionary = sn.get("eval_summary", {}) as Dictionary
+							var ev_txt := (" | eval %.1f (Δ%+.1f)" % [float(ev_d.get("mean_b", 0.0)), float(ev_d.get("delta_mean", 0.0))]) if int(ev_d.get("completed_pairs", 0)) > 0 else ""
+							lines_sn.append("%s%s [%s] train=%.0f%s" % [
+								mark,
+								str(sn.get("preset_id", "cem")),
+								str(sn.get("train_seeds", [])),
+								float(sn.get("best_score", 0.0)),
+								ev_txt,
+							])
+					_cem_snapshots_lbl.text = "Snapshots (%d, 20 Hz synthetic): %s" % [snaps.size(), " ; ".join(lines_sn)]
 	if _lbl_custom_policy_meta == null:
 		return
 	var loaded := bool(diag.get("custom_policy_loaded", false))

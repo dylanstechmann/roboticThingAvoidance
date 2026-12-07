@@ -210,6 +210,24 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         masterSeed === undefined ? 42 : Number(masterSeed)
       ]);
     },
+    startBrowserCemPreset: function(presetId, masterSeed) {
+      return this._call("startBrowserCemPreset", [
+        presetId === undefined ? "quick_demo" : String(presetId),
+        masterSeed === undefined ? 42 : Number(masterSeed)
+      ]);
+    },
+    listBrowserCemSnapshots: function() { return this._call("listBrowserCemSnapshots", []); },
+    selectBrowserCemSnapshot: function(policyId, loadLive) {
+      return this._call("selectBrowserCemSnapshot", [String(policyId || ""), loadLive === undefined ? true : Boolean(loadLive)]);
+    },
+    duelBrowserCemSnapshots: function(policyIdA, policyIdB, seeds, noiseProfile) {
+      return this._call("duelBrowserCemSnapshots", [
+        String(policyIdA || ""),
+        String(policyIdB || ""),
+        seeds === undefined ? null : seeds,
+        noiseProfile === undefined ? "" : String(noiseProfile)
+      ]);
+    },
     cancelBrowserCemTrain: function() { return this._call("cancelBrowserCemTrain", []); },
     stepBrowserCemBudget: function(maxTicks) { return this._call("stepBrowserCemBudget", [maxTicks === undefined ? 120 : Number(maxTicks)]); },
     getBrowserCemState: function() { return this._call("getBrowserCemState", []); },
@@ -301,8 +319,11 @@ const BATCH_SWEEP_DT_S: float = 0.05
 const BATCH_SWEEP_TICKS_PER_FRAME: int = 120
 const BATCH_SWEEP_MAX_TICKS_PER_SEED: int = 3700
 const CEM_TRAIN_TICKS_PER_FRAME: int = 120
+const MAX_CEM_SNAPSHOTS: int = 8
 
 var _cem_trainer: BrowserCemTrainer = BrowserCemTrainer.new()
+var _cem_snapshots: Array[Dictionary] = []
+var _selected_cem_snapshot_id: String = ""
 
 var _batch_active: bool = false
 var _batch_seeds: Array[int] = []
@@ -327,6 +348,9 @@ var _batch_contact_points: Array[Dictionary] = []
 var _batch_is_duel: bool = false
 var _batch_ctrl_b: String = ""
 var _batch_duel_source_policy_id: String = ""
+var _batch_duel_source_policy_id_a: String = ""
+var _batch_duel_policy_json_a: String = ""
+var _batch_duel_policy_json_b: String = ""
 var _batch_side_b: bool = false
 var _batch_results_b: Array[Dictionary] = []
 
@@ -668,6 +692,8 @@ func get_diagnostics() -> Dictionary:
 		"batch_sweep": get_batch_sweep_state(),
 		"batch_duel": get_batch_duel_state(),
 		"browser_cem": get_browser_cem_state(),
+		"browser_cem_snapshots": list_browser_cem_snapshots(),
+		"selected_cem_snapshot_id": _selected_cem_snapshot_id,
 		"policy_inspection": _mission.get_policy_inspection() if _mission != null else {},
 		"clearance_margins": _last_mission_out.get("clearance_margins", _mission.get_clearance_margins() if _mission != null else {}),
 	}
@@ -3251,6 +3277,9 @@ func start_batch_sweep(
 	_batch_is_duel = false
 	_batch_ctrl_b = ""
 	_batch_duel_source_policy_id = ""
+	_batch_duel_source_policy_id_a = ""
+	_batch_duel_policy_json_a = ""
+	_batch_duel_policy_json_b = ""
 	_batch_side_b = false
 	_batch_worker_mc = null
 	_batch_active = true
@@ -3319,6 +3348,9 @@ func start_batch_duel(
 	_batch_controller_mode = eff_a
 	_batch_ctrl_b = eff_b
 	_batch_duel_source_policy_id = ""
+	_batch_duel_source_policy_id_a = ""
+	_batch_duel_policy_json_a = ""
+	_batch_duel_policy_json_b = ""
 	_batch_is_duel = true
 	_batch_side_b = false
 	_batch_chassis_id = _robot_cfg.chassis_id
@@ -3365,11 +3397,19 @@ func _prepare_next_batch_seed() -> void:
 	var hw_realized := HardwareNoiseProfile.sample_realization(_batch_noise_profile, cur_seed)
 	var active_ctrl := _batch_ctrl_b if (_batch_is_duel and _batch_side_b) else _batch_controller_mode
 	var mc := MissionController.new()
-	if active_ctrl == "custom_rl_policy" and _mission != null and _mission.has_custom_policy():
-		mc._custom_policy_weights = _mission._custom_policy_weights.duplicate()
-		mc._custom_policy_arch = _mission._custom_policy_arch
-		mc._custom_policy_hidden_dim = _mission._custom_policy_hidden_dim
-		mc._custom_policy_meta = _mission._custom_policy_meta.duplicate(true)
+	if active_ctrl == "custom_rl_policy":
+		var snap_json := ""
+		if _batch_is_duel and not _batch_side_b and not _batch_duel_policy_json_a.is_empty():
+			snap_json = _batch_duel_policy_json_a
+		elif _batch_is_duel and _batch_side_b and not _batch_duel_policy_json_b.is_empty():
+			snap_json = _batch_duel_policy_json_b
+		if not snap_json.is_empty():
+			mc.load_custom_policy_json(snap_json)
+		elif _mission != null and _mission.has_custom_policy():
+			mc._custom_policy_weights = _mission._custom_policy_weights.duplicate()
+			mc._custom_policy_arch = _mission._custom_policy_arch
+			mc._custom_policy_hidden_dim = _mission._custom_policy_hidden_dim
+			mc._custom_policy_meta = _mission._custom_policy_meta.duplicate(true)
 	mc.reset(w, _batch_cfg_snapshot, lay, {
 		"controller_mode": active_ctrl,
 		"physical_exchange": _physical_exchange,
@@ -3452,6 +3492,8 @@ func step_batch_sweep_budget(max_ticks: int = BATCH_SWEEP_TICKS_PER_FRAME) -> Di
 			_prepare_next_batch_seed()
 
 	if finished_any:
+		if not _batch_active and _batch_is_duel:
+			_record_cem_snapshot_duel_result()
 		if sensor_overlay != null:
 			sensor_overlay.set_batch_heatmap_points(_batch_contact_points)
 		_hud_dirty = true
@@ -3704,6 +3746,7 @@ func get_batch_duel_state() -> Dictionary:
 		"controller_a": _batch_controller_mode if _batch_is_duel else "",
 		"controller_b": _batch_ctrl_b if _batch_is_duel else "",
 		"source_policy_id": _batch_duel_source_policy_id if _batch_is_duel else "",
+		"source_policy_id_a": _batch_duel_source_policy_id_a if _batch_is_duel else "",
 		"completed_pairs": comp_pairs,
 		"total_pairs": total_pairs,
 		"progress_frac": (float(done_runs) / float(total_runs)) if total_runs > 0 else 0.0,
@@ -3787,21 +3830,28 @@ func start_browser_cem_train(
 	generations: int = 4,
 	pop_size: int = 8,
 	train_seeds: Variant = null,
-	master_seed: int = 42
+	master_seed: int = 42,
+	preset_id: String = ""
 ) -> Dictionary:
 	if _cem_trainer == null:
 		_cem_trainer = BrowserCemTrainer.new()
-	var seeds_opt: Variant = train_seeds if (train_seeds is Array and not (train_seeds as Array).is_empty()) else [0, 1]
-	var res := _cem_trainer.start(_catalog, _world, _robot_cfg, {
+	var opts: Dictionary = {
 		"generations": generations,
 		"pop_size": pop_size,
-		"train_seeds": seeds_opt,
 		"master_seed": master_seed,
 		"physical_exchange": _physical_exchange,
 		"robot_config_sha256": get_robot_config_sha256(),
-	})
+	}
+	if train_seeds is Array and not (train_seeds as Array).is_empty():
+		opts["train_seeds"] = train_seeds
+	elif preset_id.strip_edges().is_empty():
+		opts["train_seeds"] = [0, 1]
+	if not preset_id.strip_edges().is_empty():
+		opts["preset_id"] = preset_id.strip_edges()
+	var res := _cem_trainer.start(_catalog, _world, _robot_cfg, opts)
 	if bool(res.get("ok", false)):
 		_batch_duel_source_policy_id = ""
+		_batch_duel_source_policy_id_a = ""
 	_hud_dirty = true
 	if hud != null:
 		hud.refresh_from_diagnostics(get_diagnostics())
@@ -3809,9 +3859,234 @@ func start_browser_cem_train(
 	return res
 
 
+func start_browser_cem_preset(
+	preset_id: String = "quick_demo",
+	master_seed: int = 42
+) -> Dictionary:
+	var pdef := BrowserCemTrainer.get_preset(preset_id)
+	if pdef.is_empty():
+		return {"ok": false, "error": "Unknown browser CEM preset '%s' (expected quick_demo, multi_seed_gen, or deep_generalize)" % preset_id}
+	return start_browser_cem_train(
+		int(pdef.get("generations", 4)),
+		int(pdef.get("pop_size", 8)),
+		(pdef.get("train_seeds", [0, 1]) as Array).duplicate(),
+		master_seed,
+		str(pdef.get("id", preset_id))
+	)
+
+
+func _find_cem_snapshot_idx(policy_id: String) -> int:
+	var target := policy_id.strip_edges()
+	for i in range(_cem_snapshots.size()):
+		if str(_cem_snapshots[i].get("policy_id", "")) == target:
+			return i
+	return -1
+
+
+func _store_current_cem_snapshot() -> Dictionary:
+	if _cem_trainer == null or not _cem_trainer.has_policy():
+		return {}
+	var st := _cem_trainer.get_state()
+	var hist: Array = st.get("history", []) as Array
+	if hist.is_empty():
+		return {}
+	var pjson := _cem_trainer.export_policy_json()
+	if pjson.is_empty():
+		return {}
+	var pid := str(st.get("policy_id", ""))
+	if pid.is_empty():
+		return {}
+	var entry := {
+		"policy_id": pid,
+		"preset_id": str(st.get("preset_id", "custom")),
+		"preset_label": str(st.get("preset_label", "Custom")),
+		"world_id": str(st.get("world_id", "")),
+		"chassis_id": str(st.get("chassis_id", "")),
+		"train_seeds": (st.get("train_seeds", [0, 1]) as Array).duplicate(),
+		"generations": int(st.get("generations", 0)),
+		"pop_size": int(st.get("pop_size", 0)),
+		"master_seed": int(st.get("master_seed", 42)),
+		"best_score": float(st.get("best_score", 0.0)),
+		"best_fitness": float(st.get("best_fitness", 0.0)),
+		"best_done_rate": float(st.get("best_done_rate", 0.0)),
+		"policy_json": pjson,
+		"eval_summary": {},
+	}
+	var existing_i := _find_cem_snapshot_idx(pid)
+	if existing_i >= 0:
+		entry["eval_summary"] = (_cem_snapshots[existing_i].get("eval_summary", {}) as Dictionary).duplicate(true)
+		_cem_snapshots[existing_i] = entry
+	else:
+		_cem_snapshots.append(entry)
+		while _cem_snapshots.size() > MAX_CEM_SNAPSHOTS:
+			_cem_snapshots.remove_at(0)
+	_selected_cem_snapshot_id = pid
+	return entry
+
+
+func _record_cem_snapshot_duel_result() -> void:
+	if _batch_duel_source_policy_id.is_empty():
+		return
+	var idx := _find_cem_snapshot_idx(_batch_duel_source_policy_id)
+	if idx < 0:
+		return
+	var d := get_batch_duel_state()
+	if int(d.get("completed_pairs", 0)) <= 0:
+		return
+	var opp := _batch_duel_source_policy_id_a if not _batch_duel_source_policy_id_a.is_empty() else str(d.get("controller_a", "classical"))
+	_cem_snapshots[idx]["eval_summary"] = {
+		"opponent": opp,
+		"completed_pairs": int(d.get("completed_pairs", 0)),
+		"mean_a": float(d.get("mean_a", 0.0)),
+		"mean_b": float(d.get("mean_b", 0.0)),
+		"delta_mean": float(d.get("delta_mean", 0.0)),
+		"wins_b": int(d.get("wins_b", 0)),
+		"ties": int(d.get("ties", 0)),
+		"losses_b": int(d.get("losses_b", 0)),
+		"pairs": (d.get("pairs", []) as Array).duplicate(true),
+	}
+
+
+func list_browser_cem_snapshots() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for snap in _cem_snapshots:
+		var pid := str(snap.get("policy_id", ""))
+		out.append({
+			"policy_id": pid,
+			"selected": pid == _selected_cem_snapshot_id,
+			"preset_id": str(snap.get("preset_id", "custom")),
+			"preset_label": str(snap.get("preset_label", "Custom")),
+			"world_id": str(snap.get("world_id", "")),
+			"chassis_id": str(snap.get("chassis_id", "")),
+			"train_seeds": (snap.get("train_seeds", []) as Array).duplicate(),
+			"generations": int(snap.get("generations", 0)),
+			"pop_size": int(snap.get("pop_size", 0)),
+			"master_seed": int(snap.get("master_seed", 42)),
+			"best_score": float(snap.get("best_score", 0.0)),
+			"best_fitness": float(snap.get("best_fitness", 0.0)),
+			"best_done_rate": float(snap.get("best_done_rate", 0.0)),
+			"eval_summary": (snap.get("eval_summary", {}) as Dictionary).duplicate(true),
+		})
+	return out
+
+
+func select_browser_cem_snapshot(policy_id: String, load_live: bool = true) -> Dictionary:
+	var idx := _find_cem_snapshot_idx(policy_id)
+	if idx < 0:
+		return {"ok": false, "error": "Unknown browser CEM snapshot '%s'" % policy_id}
+	var snap: Dictionary = _cem_snapshots[idx]
+	_selected_cem_snapshot_id = str(snap.get("policy_id", ""))
+	var load_res := {"ok": true, "policy_id": _selected_cem_snapshot_id}
+	if load_live:
+		load_res = import_rl_policy_json(str(snap.get("policy_json", "")))
+		if not bool(load_res.get("ok", false)):
+			return load_res
+		if hud != null and not _headless_stepping:
+			hud.show_toast("Switched live RL policy to snapshot %s (synthetic 20 Hz CEM)." % _selected_cem_snapshot_id, false)
+	else:
+		_hud_dirty = true
+		if hud != null:
+			hud.refresh_from_diagnostics(get_diagnostics())
+		_push_js_bridge_state()
+	return {
+		"ok": true,
+		"policy_id": _selected_cem_snapshot_id,
+		"loaded_live": load_live,
+		"snapshots": list_browser_cem_snapshots(),
+	}
+
+
+func _parse_disjoint_eval_seeds(seeds_raw: Variant, blocked_seeds: Array) -> Dictionary:
+	var eval_seeds: Array[int] = []
+	if seeds_raw is Array:
+		for sv in (seeds_raw as Array):
+			if _is_finite_num(sv):
+				var si := clampi(int(roundf(float(sv))), 0, 999999)
+				if si in blocked_seeds:
+					return {"ok": false, "error": "Held-out eval seed %d overlaps browser CEM train seeds; use unseen seeds (100-104)" % si}
+				if not (si in eval_seeds):
+					eval_seeds.append(si)
+					if eval_seeds.size() >= BATCH_SWEEP_MAX_SEEDS:
+						break
+	elif seeds_raw is String and not str(seeds_raw).strip_edges().is_empty():
+		for tok in str(seeds_raw).split(",", false):
+			var clean := tok.strip_edges()
+			if clean.is_valid_int():
+				var si := clampi(int(clean), 0, 999999)
+				if si in blocked_seeds:
+					return {"ok": false, "error": "Held-out eval seed %d overlaps browser CEM train seeds; use unseen seeds (100-104)" % si}
+				if not (si in eval_seeds):
+					eval_seeds.append(si)
+					if eval_seeds.size() >= BATCH_SWEEP_MAX_SEEDS:
+						break
+	if eval_seeds.is_empty():
+		eval_seeds = [100, 101, 102, 103, 104]
+	return {"ok": true, "seeds": eval_seeds}
+
+
+func duel_browser_cem_snapshots(
+	policy_id_a: String,
+	policy_id_b: String,
+	seeds_raw: Variant = null,
+	noise_profile_id: String = ""
+) -> Dictionary:
+	var idx_a := _find_cem_snapshot_idx(policy_id_a)
+	var idx_b := _find_cem_snapshot_idx(policy_id_b)
+	if idx_a < 0:
+		return {"ok": false, "error": "Unknown snapshot A '%s'" % policy_id_a}
+	if idx_b < 0:
+		return {"ok": false, "error": "Unknown snapshot B '%s'" % policy_id_b}
+	if idx_a == idx_b:
+		return {"ok": false, "error": "Choose two distinct browser CEM policy snapshots to compare"}
+	var clean_noise := noise_profile_id.strip_edges()
+	if not clean_noise.is_empty() and not HardwareNoiseProfile.is_valid_profile(clean_noise):
+		return {"ok": false, "error": "Unknown hardware noise profile '%s'" % clean_noise}
+	var snap_a: Dictionary = _cem_snapshots[idx_a]
+	var snap_b: Dictionary = _cem_snapshots[idx_b]
+	var blocked: Array = []
+	for sv in (snap_a.get("train_seeds", []) as Array):
+		blocked.append(int(sv))
+	for sv in (snap_b.get("train_seeds", []) as Array):
+		if not (int(sv) in blocked):
+			blocked.append(int(sv))
+	var parsed := _parse_disjoint_eval_seeds(seeds_raw, blocked)
+	if not bool(parsed.get("ok", false)):
+		return parsed
+	var eval_seeds: Array[int] = parsed["seeds"] as Array[int]
+	var pid_a := str(snap_a.get("policy_id", ""))
+	var pid_b := str(snap_b.get("policy_id", ""))
+	_selected_cem_snapshot_id = pid_b
+	var duel_res := start_batch_duel(
+		"custom_rl_policy",
+		"custom_rl_policy",
+		eval_seeds,
+		clean_noise,
+		"Snapshot Duel: %s vs %s (Held-Out)" % [pid_a, pid_b]
+	)
+	if bool(duel_res.get("ok", false)):
+		_batch_duel_source_policy_id_a = pid_a
+		_batch_duel_source_policy_id = pid_b
+		_batch_duel_policy_json_a = str(snap_a.get("policy_json", ""))
+		_batch_duel_policy_json_b = str(snap_b.get("policy_json", ""))
+		_batch_worker_mc = null
+		_prepare_next_batch_seed()
+		duel_res["policy_id_a"] = pid_a
+		duel_res["policy_id_b"] = pid_b
+		duel_res["eval_seeds"] = eval_seeds.duplicate()
+		duel_res["state"] = get_batch_duel_state()
+		_hud_dirty = true
+		if hud != null:
+			hud.refresh_from_diagnostics(get_diagnostics())
+			if not _headless_stepping:
+				hud.show_toast("Started paired-CRN snapshot duel: %s vs %s on unseen seeds %s (20 Hz synthetic)." % [pid_a, pid_b, str(eval_seeds)], false)
+		_push_js_bridge_state()
+	return duel_res
+
+
 func cancel_browser_cem_train() -> Dictionary:
 	if _cem_trainer != null:
 		_cem_trainer.cancel()
+		_store_current_cem_snapshot()
 	_hud_dirty = true
 	if hud != null:
 		hud.refresh_from_diagnostics(get_diagnostics())
@@ -3824,15 +4099,18 @@ func step_browser_cem_budget(max_ticks: int = CEM_TRAIN_TICKS_PER_FRAME) -> Dict
 		return get_browser_cem_state()
 	var step_res := _cem_trainer.step_budget(max_ticks)
 	if bool(step_res.get("changed", false)):
+		var st_d: Dictionary = step_res.get("state", {}) as Dictionary
+		if bool(st_d.get("finished", false)):
+			_store_current_cem_snapshot()
 		_hud_dirty = true
 		if hud != null:
 			hud.refresh_from_diagnostics(get_diagnostics())
-			var st_d: Dictionary = step_res.get("state", {}) as Dictionary
 			if bool(st_d.get("finished", false)) and not _headless_stepping:
 				hud.show_toast(
-					"Browser CEM finished (%d gen): Best %.1f/390 — click Load Trained Policy to test live." % [
+					"Browser CEM finished (%d gen): Best %.1f/390 — saved snapshot (%d total)." % [
 						int(st_d.get("generations", 0)),
 						float(st_d.get("best_score", 0.0)),
+						_cem_snapshots.size(),
 					],
 					false
 				)
@@ -3842,20 +4120,29 @@ func step_browser_cem_budget(max_ticks: int = CEM_TRAIN_TICKS_PER_FRAME) -> Dict
 
 func get_browser_cem_state() -> Dictionary:
 	if _cem_trainer == null:
-		return {"active": false, "finished": false, "has_policy": false}
+		return {"active": false, "finished": false, "has_policy": false, "available_presets": BrowserCemTrainer.list_presets()}
 	return _cem_trainer.get_state()
 
 
 func export_browser_cem_policy_json() -> String:
+	var idx := _find_cem_snapshot_idx(_selected_cem_snapshot_id)
+	if idx >= 0:
+		return str(_cem_snapshots[idx].get("policy_json", ""))
 	if _cem_trainer == null or not _cem_trainer.has_policy():
 		return ""
 	return _cem_trainer.export_policy_json()
 
 
 func load_browser_cem_policy() -> Dictionary:
-	if _cem_trainer == null or not _cem_trainer.has_policy():
+	var idx := _find_cem_snapshot_idx(_selected_cem_snapshot_id)
+	var json_txt := ""
+	if idx >= 0:
+		json_txt = str(_cem_snapshots[idx].get("policy_json", ""))
+	elif _cem_trainer != null and _cem_trainer.has_policy():
+		_store_current_cem_snapshot()
+		json_txt = _cem_trainer.export_policy_json()
+	if json_txt.is_empty():
 		return {"ok": false, "error": "No trained browser CEM policy available yet"}
-	var json_txt := _cem_trainer.export_policy_json()
 	var res := import_rl_policy_json(json_txt)
 	if bool(res.get("ok", false)) and hud != null and not _headless_stepping:
 		hud.show_toast("Loaded browser-trained CEM policy (%s) into live 3D Jolt & RL Inspector." % str(res.get("policy_id", "browser_cem")), false)
@@ -3866,44 +4153,38 @@ func duel_browser_cem_vs_classical(
 	seeds_raw: Variant = null,
 	noise_profile_id: String = ""
 ) -> Dictionary:
-	if _cem_trainer == null or not _cem_trainer.has_policy():
-		return {"ok": false, "error": "No trained browser CEM policy available yet — train a policy first"}
-	if _cem_trainer.is_active():
+	if _cem_trainer != null and _cem_trainer.is_active():
 		return {"ok": false, "error": "Browser CEM training is still running — wait for completion or cancel first"}
-	var cem_st := _cem_trainer.get_state()
-	var cem_hist: Array = cem_st.get("history", []) as Array
-	if cem_hist.is_empty():
-		return {"ok": false, "error": "No completed browser CEM generation yet — let at least 1 generation finish"}
+	var snap_idx := _find_cem_snapshot_idx(_selected_cem_snapshot_id)
+	var train_seeds_arr: Array = []
+	var policy_json := ""
+	var pid := ""
+	if snap_idx >= 0:
+		var sn: Dictionary = _cem_snapshots[snap_idx]
+		train_seeds_arr = sn.get("train_seeds", []) as Array
+		policy_json = str(sn.get("policy_json", ""))
+		pid = str(sn.get("policy_id", ""))
+	else:
+		if _cem_trainer == null or not _cem_trainer.has_policy():
+			return {"ok": false, "error": "No trained browser CEM policy available yet — train a policy first"}
+		var cem_st := _cem_trainer.get_state()
+		var cem_hist: Array = cem_st.get("history", []) as Array
+		if cem_hist.is_empty():
+			return {"ok": false, "error": "No completed browser CEM generation yet — let at least 1 generation finish"}
+		_store_current_cem_snapshot()
+		train_seeds_arr = cem_st.get("train_seeds", []) as Array
+		policy_json = _cem_trainer.export_policy_json()
+		pid = str(cem_st.get("policy_id", ""))
+
 	var clean_noise := noise_profile_id.strip_edges()
 	if not clean_noise.is_empty() and not HardwareNoiseProfile.is_valid_profile(clean_noise):
 		return {"ok": false, "error": "Unknown hardware noise profile '%s'" % clean_noise}
-	var train_seeds_arr: Array = (cem_st.get("train_seeds", []) as Array)
-	var eval_seeds: Array[int] = []
-	if seeds_raw is Array:
-		for sv in (seeds_raw as Array):
-			if _is_finite_num(sv):
-				var si := clampi(int(roundf(float(sv))), 0, 999999)
-				if si in train_seeds_arr:
-					return {"ok": false, "error": "Held-out eval seed %d overlaps browser CEM train seeds; use unseen seeds (100-104)" % si}
-				if not (si in eval_seeds):
-					eval_seeds.append(si)
-					if eval_seeds.size() >= BATCH_SWEEP_MAX_SEEDS:
-						break
-	elif seeds_raw is String and not str(seeds_raw).strip_edges().is_empty():
-		for tok in str(seeds_raw).split(",", false):
-			var clean := tok.strip_edges()
-			if clean.is_valid_int():
-				var si := clampi(int(clean), 0, 999999)
-				if si in train_seeds_arr:
-					return {"ok": false, "error": "Held-out eval seed %d overlaps browser CEM train seeds; use unseen seeds (100-104)" % si}
-				if not (si in eval_seeds):
-					eval_seeds.append(si)
-					if eval_seeds.size() >= BATCH_SWEEP_MAX_SEEDS:
-						break
-	if eval_seeds.is_empty():
-		eval_seeds = [100, 101, 102, 103, 104]
+	var parsed := _parse_disjoint_eval_seeds(seeds_raw, train_seeds_arr)
+	if not bool(parsed.get("ok", false)):
+		return parsed
+	var eval_seeds: Array[int] = parsed["seeds"] as Array[int]
 
-	var load_res := load_browser_cem_policy()
+	var load_res := import_rl_policy_json(policy_json)
 	if not bool(load_res.get("ok", false)):
 		return load_res
 	var duel_res := start_batch_duel(
@@ -3914,9 +4195,10 @@ func duel_browser_cem_vs_classical(
 		"Browser CEM vs Classical (Held-Out Eval)"
 	)
 	if bool(duel_res.get("ok", false)):
-		var pid := str(load_res.get("policy_id", ""))
-		_batch_duel_source_policy_id = pid
-		duel_res["policy_id"] = pid
+		var resolved_pid := str(load_res.get("policy_id", pid))
+		_batch_duel_source_policy_id = resolved_pid
+		_batch_duel_policy_json_b = policy_json
+		duel_res["policy_id"] = resolved_pid
 		duel_res["eval_seeds"] = eval_seeds.duplicate()
 		duel_res["state"] = get_batch_duel_state()
 		_hud_dirty = true
@@ -4006,6 +4288,8 @@ func _build_js_bridge_state() -> Dictionary:
 		"batchSweep": d.get("batch_sweep", {}),
 		"batchDuel": d.get("batch_duel", {}),
 		"browserCem": d.get("browser_cem", {}),
+		"browserCemSnapshots": d.get("browser_cem_snapshots", []),
+		"selectedCemSnapshotId": str(d.get("selected_cem_snapshot_id", "")),
 		"policyInspection": d.get("policy_inspection", {}),
 		"clearanceMargins": d.get("clearance_margins", {}),
 		"softContactSlotReady": bool(d.get("soft_contact_slot_ready", false)),
@@ -4281,6 +4565,25 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 				_arg_int(args, 1, 8),
 				args[2] if args.size() > 2 else null,
 				_arg_int(args, 3, 42)
+			)
+		"startBrowserCemPreset":
+			result = start_browser_cem_preset(
+				_arg_str(args, 0, "quick_demo"),
+				_arg_int(args, 1, 42)
+			)
+		"listBrowserCemSnapshots":
+			result = list_browser_cem_snapshots()
+		"selectBrowserCemSnapshot":
+			result = select_browser_cem_snapshot(
+				_arg_str(args, 0, ""),
+				_arg_bool(args, 1, true)
+			)
+		"duelBrowserCemSnapshots":
+			result = duel_browser_cem_snapshots(
+				_arg_str(args, 0, ""),
+				_arg_str(args, 1, ""),
+				args[2] if args.size() > 2 else null,
+				_arg_str(args, 3, "")
 			)
 		"cancelBrowserCemTrain":
 			result = cancel_browser_cem_train()

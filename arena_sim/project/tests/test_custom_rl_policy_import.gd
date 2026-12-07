@@ -405,12 +405,78 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 		t.assert_not_null(duel_lbl, "Wave 74: BrowserCemDuelStatusLabel present in Save & RL trainer card")
 		if duel_lbl != null:
 			t.assert_contains(duel_lbl.text, "Held-Out Eval (2 seeds)", "Wave 74: trainer card renders held-out duel result inline")
+			t.assert_contains(duel_lbl.text, "100:", "Wave 79: held-out duel readout renders per-seed score for seed 100")
+			t.assert_contains(duel_lbl.text, "101:", "Wave 79: held-out duel readout renders per-seed score for seed 101")
+			t.assert_contains(duel_lbl.text, "20 Hz", "Wave 79: held-out duel readout carries honest synthetic 20 Hz label")
 		# Starting a non-CEM batch duel must NOT be mislabeled as a Browser CEM duel
 		main.start_batch_duel("classical", "custom_rl_policy", [100], "nominal", "External Custom RL Duel")
 		main.cancel_batch_sweep()
 		hud_node.refresh_from_diagnostics(main.get_diagnostics())
 		if duel_lbl != null:
 			t.assert_contains(duel_lbl.text, "ready", "Wave 74: external custom_rl_policy duel does not hijack BrowserCemDuelStatusLabel")
+
+	# 10. Wave 79: Configurable CEM Training Presets, Strict Held-Out Seed Rejection & In-Session Policy Snapshots
+	var presets_79: Array = BrowserCemTrainer.list_presets()
+	t.assert_true(presets_79.size() >= 3, "Wave 79: BrowserCemTrainer exposes >= 3 selectable presets")
+	var ms_preset := BrowserCemTrainer.get_preset("multi_seed_gen")
+	t.assert_eq((ms_preset.get("train_seeds", []) as Array), [0, 1, 2, 3], "Wave 79: multi_seed_gen uses disjoint training seeds [0, 1, 2, 3]")
+	var bad_preset_res: Dictionary = main.invoke_bridge_method("startBrowserCemPreset", ["nonexistent_preset", 42]) as Dictionary
+	t.assert_false(bool(bad_preset_res.get("ok", true)), "Wave 79: startBrowserCemPreset rejects unknown preset id")
+	var bad_seed_hi: Dictionary = main.start_browser_cem_train(1, 3, [119], 42)
+	t.assert_false(bool(bad_seed_hi.get("ok", true)), "Wave 79: strictly rejects held-out eval seed 119")
+	var bad_seed_neg: Dictionary = main.start_browser_cem_train(1, 3, [-1], 42)
+	t.assert_false(bool(bad_seed_neg.get("ok", true)), "Wave 79: strictly rejects negative train seed -1")
+
+	# Train a second distinct in-session snapshot (disjoint seeds [0, 1, 2, 3], master_seed=77)
+	var snap2_start: Dictionary = main.start_browser_cem_train(1, 3, [0, 1, 2, 3], 77, "multi_seed_gen")
+	t.assert_true(bool(snap2_start.get("ok", false)), "Wave 79: multi-seed generalization training [0,1,2,3] starts cleanly")
+	var snap2_st: Dictionary = main.get_browser_cem_state()
+	t.assert_eq(str(snap2_st.get("preset_id", "")), "multi_seed_gen", "Wave 79: trainer state exposes preset_id='multi_seed_gen'")
+	t.assert_eq((snap2_st.get("train_seeds", []) as Array), [0, 1, 2, 3], "Wave 79: trainer state preserves all 4 disjoint train seeds")
+	var g2_iters := 0
+	while bool(snap2_st.get("active", false)) and g2_iters < 400:
+		snap2_st = main.step_browser_cem_budget(300)
+		g2_iters += 1
+	t.assert_true(bool(snap2_st.get("finished", false)), "Wave 79: multi-seed CEM run finishes within budget")
+
+	var snaps_79: Array = main.invoke_bridge_method("listBrowserCemSnapshots", []) as Array
+	t.assert_true(snaps_79.size() >= 2, "Wave 79: in-session snapshot store captures >= 2 distinct browser-trained policies")
+	if snaps_79.size() >= 2:
+		var id_a := str((snaps_79[0] as Dictionary).get("policy_id", ""))
+		var id_b := str((snaps_79[1] as Dictionary).get("policy_id", ""))
+		t.assert_ne(id_a, id_b, "Wave 79: stored policy snapshots have distinct policy_ids")
+		var sw_res: Dictionary = main.invoke_bridge_method("selectBrowserCemSnapshot", [id_a, true]) as Dictionary
+		t.assert_true(bool(sw_res.get("ok", false)), "Wave 79: selectBrowserCemSnapshot switches active live policy without leaving browser")
+		t.assert_eq(str(main.get_diagnostics().get("selected_cem_snapshot_id", "")), id_a, "Wave 79: diagnostics reflects switched snapshot id")
+		# Snapshot vs snapshot held-out duel must strictly reject overlapping train seed 3
+		var bad_sd: Dictionary = main.invoke_bridge_method("duelBrowserCemSnapshots", [id_a, id_b, [3, 100], "nominal"]) as Dictionary
+		t.assert_false(bool(bad_sd.get("ok", true)), "Wave 79: snapshot duel rejects eval seed 3 overlapping snapshot B train seeds [0..3]")
+		var same_sd: Dictionary = main.invoke_bridge_method("duelBrowserCemSnapshots", [id_a, id_a, [100], "nominal"]) as Dictionary
+		t.assert_false(bool(same_sd.get("ok", true)), "Wave 79: snapshot duel rejects comparing identical snapshot against itself")
+		var ok_sd: Dictionary = main.invoke_bridge_method("duelBrowserCemSnapshots", [id_a, id_b, [100, 101], "nominal"]) as Dictionary
+		t.assert_true(bool(ok_sd.get("ok", false)), "Wave 79: duelBrowserCemSnapshots launches paired-CRN A/B snapshot comparison cleanly")
+		for _sdk in range(160):
+			var sdst: Dictionary = main.invoke_bridge_method("stepBatchSweepBudget", [250]) as Dictionary
+			if not bool(sdst.get("active", false)):
+				break
+		var sd_done: Dictionary = main.invoke_bridge_method("getBatchDuelState", []) as Dictionary
+		t.assert_eq(int(sd_done.get("completed_pairs", 0)), 2, "Wave 79: snapshot vs snapshot duel completed 2 held-out seeds")
+		t.assert_eq(str(sd_done.get("source_policy_id_a", "")), id_a, "Wave 79: duel state attributes snapshot A policy_id")
+		t.assert_eq(str(sd_done.get("source_policy_id", "")), id_b, "Wave 79: duel state attributes snapshot B policy_id")
+		if hud_node != null:
+			hud_node.refresh_from_diagnostics(main.get_diagnostics())
+			var preset_opt := hud_node.find_child("BrowserCemPresetOption", true, false) as OptionButton
+			var snap_opt := hud_node.find_child("BrowserCemSnapshotOption", true, false) as OptionButton
+			var snap_cmp_btn := hud_node.find_child("BrowserCemSnapCompareBtn", true, false) as Button
+			var duel_lbl_79 := hud_node.find_child("BrowserCemDuelStatusLabel", true, false) as Label
+			t.assert_not_null(preset_opt, "Wave 79: BrowserCemPresetOption present in Save & RL")
+			t.assert_not_null(snap_opt, "Wave 79: BrowserCemSnapshotOption present in Save & RL")
+			t.assert_not_null(snap_cmp_btn, "Wave 79: BrowserCemSnapCompareBtn present in Save & RL")
+			if snap_cmp_btn != null:
+				t.assert_false(snap_cmp_btn.disabled, "Wave 79: BrowserCemSnapCompareBtn unlocks with >= 2 snapshots")
+			if duel_lbl_79 != null:
+				t.assert_contains(duel_lbl_79.text, "SnapA", "Wave 79: snapshot duel readout labels SnapA vs SnapB")
+				t.assert_contains(duel_lbl_79.text, "100:", "Wave 79: snapshot duel readout prints per-seed score for seed 100")
 
 
 func _resolve_uv_command() -> String:

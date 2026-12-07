@@ -75,7 +75,9 @@ func _build_caption(train_seeds: Array) -> String:
 	for s in train_seeds:
 		parts.append(str(int(s)))
 	var seed_str := ",".join(parts) if not parts.is_empty() else "0,1"
-	return "Synthetic 20 Hz browser CEM · train [%s] · eval 100-104 held out" % seed_str
+	var pid := str(_state.get("preset_id", ""))
+	var ptag := (" [%s]" % pid) if (not pid.is_empty() and pid != "custom") else ""
+	return "Synthetic 20 Hz browser CEM%s · train [%s] · eval 100-104 held out" % [ptag, seed_str]
 
 
 func _draw() -> void:
