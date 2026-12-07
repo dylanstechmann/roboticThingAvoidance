@@ -378,6 +378,111 @@ func _test_sensor_overlay_3d_five_layers(t: TestHarness) -> void:
 	overlay.update_overlays(onboard_state, mission_out, warnings, world, arena.get_arena_surface_y())
 	t.assert_gt(overlay.get_layer_vertex_count("camera_cone"), 0, "returning to orbit restores camera_cone frustum wireframe")
 
+	# Wave 73: Curvature-colored 3D planned route, periodic flow chevrons, and EKF ghost trail (live + replay)
+	var straight_pts := PackedVector2Array([Vector2(10.0, 12.0), Vector2(30.0, 12.0), Vector2(50.0, 12.0)])
+	var straight_curv := SensorOverlay3D.compute_path_segment_curvatures(straight_pts)
+	t.assert_eq(straight_curv.size(), 2, "Wave 73: straight path yields 2 curvature samples")
+	t.assert_near(float(straight_curv[0]), 0.0, 1e-4, "Wave 73: straight path segment has zero curvature severity")
+	var bend_pts := PackedVector2Array([
+		Vector2(44.0, 12.0),
+		Vector2(70.0, 12.0),
+		Vector2(80.0, 12.0),
+		Vector2(85.0, 18.0),
+		Vector2(85.0, 30.0),
+		Vector2(80.0, 36.0),
+		Vector2(44.0, 36.0),
+	])
+	var bend_curv := SensorOverlay3D.compute_path_segment_curvatures(bend_pts)
+	t.assert_eq(bend_curv.size(), bend_pts.size() - 1, "Wave 73: hairpin path yields N-1 curvature samples")
+	t.assert_gt(float(bend_curv[2]), 0.45, "Wave 73: hairpin apex segment registers high curvature severity")
+	t.assert_lt(float(bend_curv[0]), float(bend_curv[2]), "Wave 73: straight entry has lower curvature than hairpin apex")
+	var col_straight := SensorOverlay3D.curvature_to_color(0.0)
+	var col_hairpin := SensorOverlay3D.curvature_to_color(1.0)
+	t.assert_gt(col_straight.b, col_straight.r, "Wave 73: straightaway color is cyan-dominant")
+	t.assert_gt(col_hairpin.r, col_hairpin.b, "Wave 73: sharp hairpin color is coral/red-dominant")
+
+	var w73_mission := mission_out.duplicate(true)
+	w73_mission["planned_path_in"] = bend_pts
+	overlay.update_overlays(robot_state, w73_mission, [], world, arena.get_arena_surface_y())
+	t.assert_gt(overlay.get_planned_path_chevron_count(), 5, "Wave 73: planned_path emits periodic directional flow chevrons (%d)" % overlay.get_planned_path_chevron_count())
+	t.assert_gt(overlay.get_last_path_max_curvature(), 0.45, "Wave 73: planned_path tracks peak curvature severity")
+	var pp_mesh := overlay.get_layer_mesh("planned_path")
+	_assert_mesh_vertices_finite(t, pp_mesh, "planned_path_wave73")
+	var pp_arrays := pp_mesh.surface_get_arrays(0)
+	var pp_colors: PackedColorArray = pp_arrays[Mesh.ARRAY_COLOR] as PackedColorArray
+	var saw_cool := false
+	var saw_warm := false
+	for c in pp_colors:
+		if c.b > 0.8 and c.r < 0.5:
+			saw_cool = true
+		if c.r > 0.9 and c.b < 0.5:
+			saw_warm = true
+	t.assert_true(saw_cool and saw_warm, "Wave 73: planned_path vertex colors span cool straightaways and warm high-curvature turns")
+
+	overlay.clear_driven_trail()
+	overlay.record_trail_sample(Vector3(20.0, 39.0, 0.0), false, false, "ENTER", Vector3(20.2, 39.4, 0.0))
+	overlay.record_trail_sample(Vector3(26.0, 39.0, 0.0), false, false, "ENTER", Vector3(26.4, 39.6, 0.0))
+	overlay.record_trail_sample(Vector3(32.0, 39.0, 0.0), false, false, "LAP", Vector3(32.8, 39.8, 0.0))
+	t.assert_eq(overlay.get_trail_point_count(), 3, "Wave 73: ground-truth driven trail records 3 samples")
+	t.assert_eq(overlay.get_ekf_trail_point_count(), 3, "Wave 73: EKF ghost trail records 3 samples")
+	var st_ekf_off := robot_state.duplicate(true)
+	st_ekf_off["ekf_ghost_visible"] = false
+	st_ekf_off["replay_active"] = false
+	overlay.update_overlays(st_ekf_off, w73_mission, [], world, arena.get_arena_surface_y())
+	var v_gt_only := overlay.get_layer_vertex_count("driven_trail")
+	t.assert_gt(v_gt_only, 0, "Wave 73: ground-truth driven trail renders when EKF ghost & replay are off")
+
+	var st_ekf_on := robot_state.duplicate(true)
+	st_ekf_on["ekf_ghost_visible"] = true
+	st_ekf_on["replay_active"] = false
+	overlay.update_overlays(st_ekf_on, w73_mission, [], world, arena.get_arena_surface_y())
+	var v_with_ekf := overlay.get_layer_vertex_count("driven_trail")
+	t.assert_gt(v_with_ekf, v_gt_only, "Wave 73: enabling EKF ghost adds dashed EKF trail vertices (%d > %d)" % [v_with_ekf, v_gt_only])
+	_assert_mesh_vertices_finite(t, overlay.get_layer_mesh("driven_trail"), "driven_trail_ekf_wave73")
+
+	var st_replay_on := robot_state.duplicate(true)
+	st_replay_on["ekf_ghost_visible"] = false
+	st_replay_on["replay_active"] = true
+	overlay.update_overlays(st_replay_on, w73_mission, [], world, arena.get_arena_surface_y())
+	t.assert_eq(overlay.get_layer_vertex_count("driven_trail"), v_with_ekf, "Wave 73: replay_active also renders EKF ghost trail even when EKF ghost toggle is off")
+
+	# Wave 73: MatchReplay preserves ekf_pose_in across record/export/import and get_trails_up_to
+	var rep73 := MatchReplay.new()
+	rep73.record_sample(0.0, Vector3(20.0, 39.0, 0.0), Vector2.ZERO, 0.0, 0.0, false, "ENTER", 0, 10, 0.0, Transform3D.IDENTITY, Transform3D.IDENTITY, [] as Array[Transform3D], false, false, Vector3(20.3, 39.2, 0.0))
+	rep73.record_sample(0.10, Vector3(25.0, 39.0, 0.0), Vector2.ZERO, 0.0, 0.0, false, "LAP", 0, 10, 0.0, Transform3D.IDENTITY, Transform3D.IDENTITY, [] as Array[Transform3D], false, false, Vector3(25.6, 39.5, 0.0))
+	var rep73_dict := rep73.export_replay_dict({"test": true})
+	var rep73_imp := MatchReplay.new()
+	var imp73_res := rep73_imp.import_replay_dict(rep73_dict)
+	t.assert_true(bool(imp73_res.get("ok", false)), "Wave 73: MatchReplay round-trips ekf_pose_in cleanly")
+	var trails73 := rep73_imp.get_trails_up_to(1)
+	var gt73: PackedVector2Array = trails73.get("ground_truth", PackedVector2Array()) as PackedVector2Array
+	var ekf73: PackedVector2Array = trails73.get("ekf", PackedVector2Array()) as PackedVector2Array
+	t.assert_eq(gt73.size(), 2, "Wave 73: get_trails_up_to returns 2 ground-truth points")
+	t.assert_eq(ekf73.size(), 2, "Wave 73: get_trails_up_to returns 2 EKF ghost points")
+	t.assert_near(ekf73[1].x, 25.6, 1e-2, "Wave 73: imported replay preserves distinct EKF trail X coordinate")
+
+	# Wave 73 robustness: NaN-safe curvature, sparse long EKF dash span, legacy & malformed replay ekf_pose_in fallback
+	var nan_curv := SensorOverlay3D.compute_path_segment_curvatures(PackedVector2Array([Vector2(0.0, 0.0), Vector2(NAN, 5.0), Vector2(20.0, 0.0)]))
+	t.assert_eq(nan_curv.size(), 2, "Wave 73: NaN path still returns N-1 curvature entries")
+	t.assert_true(is_finite(float(nan_curv[0])) and is_finite(float(nan_curv[1])), "Wave 73: NaN path curvature safely returns finite zeroes")
+	overlay.set_trail_points(PackedVector2Array([Vector2(10.0, 12.0), Vector2(90.0, 12.0)]), PackedVector2Array([Vector2(10.0, 12.0), Vector2(90.0, 12.0)]))
+	overlay.update_overlays(st_ekf_on, w73_mission, [], world, arena.get_arena_surface_y())
+	t.assert_gt(overlay.get_layer_vertex_count("driven_trail"), 110, "Wave 73: 80 in sparse EKF segment dashes across full span without 64-step truncation")
+	var legacy_dict := rep73_dict.duplicate(true)
+	var leg_frames: Array = legacy_dict["frames"] as Array
+	(leg_frames[0] as Dictionary).erase("ekf_pose_in")
+	(leg_frames[1] as Dictionary)["ekf_pose_in"] = [null, "bad", 0.0]
+	var rep73_leg := MatchReplay.new()
+	var imp73_leg := rep73_leg.import_replay_dict(legacy_dict)
+	t.assert_true(bool(imp73_leg.get("ok", false)), "Wave 73: legacy/malformed ekf_pose_in replay imports cleanly without error")
+	var leg_trails := rep73_leg.get_trails_up_to(1)
+	var leg_ekf: PackedVector2Array = leg_trails.get("ekf", PackedVector2Array()) as PackedVector2Array
+	t.assert_eq(leg_ekf.size(), 2, "Wave 73: legacy/malformed ekf_pose_in falls back to pose_in trail")
+	t.assert_near(leg_ekf[1].x, 25.0, 1e-2, "Wave 73: malformed ekf_pose_in falls back to pose_in X=25.0 (not 0.0)")
+
+	overlay.clear_driven_trail()
+	t.assert_eq(overlay.get_ekf_trail_point_count(), 0, "Wave 73: clear_driven_trail resets EKF ghost trail")
+
 	var chevrons := arena.find_child("TrackDirectionChevrons", true, false) as MeshInstance3D
 	t.assert_not_null(chevrons, "ArenaBuilder builds TrackDirectionChevrons floor markings")
 	if chevrons != null:

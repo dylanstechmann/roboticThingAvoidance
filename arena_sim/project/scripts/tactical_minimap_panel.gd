@@ -149,6 +149,16 @@ func _draw() -> void:
 		if t_pts.size() >= 2:
 			draw_polyline(t_pts, COL_TRAIL, 1.5, true)
 
+	# Wave 73: EKF-estimated ghost trail polyline (violet) when EKF ghost or replay active
+	var ekf_trail_raw: Variant = _state.get("ekf_trail", [])
+	if ekf_trail_raw is Array and (ekf_trail_raw as Array).size() >= 2:
+		var e_pts := PackedVector2Array()
+		for item in (ekf_trail_raw as Array):
+			if item is Array and (item as Array).size() >= 2:
+				e_pts.append(_arena_to_px(float(item[0]), float(item[1]), map_rect))
+		if e_pts.size() >= 2:
+			draw_polyline(e_pts, Color(COL_EKF.r, COL_EKF.g, COL_EKF.b, 0.72), 1.2, true)
+
 	# Live plush obstacles
 	var obs_raw: Variant = _state.get("obstacles", [])
 	if obs_raw is Array:

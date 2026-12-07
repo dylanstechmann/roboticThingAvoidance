@@ -309,6 +309,7 @@ var _exploded_slider: HSlider = null
 var _lbl_exploded_val: Label = null
 var _btn_exploded_play: Button = null
 var _chk_assembly_sizing_box: CheckBox = null
+var _deck_blueprint_panel: DeckBlueprintPanel = null
 var _lbl_bom_table: RichTextLabel = null
 var _caliper_checks: Array[CheckBox] = []
 
@@ -352,11 +353,13 @@ var _lbl_custom_policy_meta: Label = null
 var _rl_inspector_panel: RlInspectorPanel = null
 var _cem_train_btn: Button = null
 var _cem_load_btn: Button = null
+var _cem_duel_btn: Button = null
 var _cem_export_btn: Button = null
 var _cem_cancel_btn: Button = null
 var _cem_progress: ProgressBar = null
 var _cem_status_lbl: Label = null
-var _cem_curve_lbl: RichTextLabel = null
+var _cem_chart_panel: CemFitnessChartPanel = null
+var _cem_duel_lbl: Label = null
 var _lbl_save_status: Label = null
 
 # Mobile Touch HUD controls
@@ -1940,6 +1943,10 @@ func _build_assembly_tab(parent: Control) -> void:
 	)
 	anim_card.add_child(_chk_assembly_sizing_box)
 
+	var bp_card := _make_section_card(page, "Live 2D Parametric CAD Deck Blueprint")
+	_deck_blueprint_panel = DeckBlueprintPanel.new()
+	bp_card.add_child(_deck_blueprint_panel)
+
 	var bom_card := _make_section_card(page, "Open-Source Parametric BOM & Part Dimensions (Zero Vendor CAD)")
 	_lbl_bom_table = _make_rich_label("BomTableLabel", 230.0)
 	bom_card.add_child(_lbl_bom_table)
@@ -2325,6 +2332,17 @@ func _build_save_rl_tab(parent: Control) -> void:
 	)
 	cem_btn_row.add_child(_cem_load_btn)
 
+	_cem_duel_btn = _make_chip_button("Duel vs Classical (100-104)", "BrowserCemDuelBtn", COL_AMBER, false)
+	_cem_duel_btn.disabled = true
+	_cem_duel_btn.tooltip_text = "Load the evolved browser CEM policy and run a held-out paired-CRN A/B duel vs Classical on unseen eval seeds 100-104 (20 Hz synthetic)"
+	_cem_duel_btn.pressed.connect(func() -> void:
+		if _main != null and _main.has_method("duel_browser_cem_vs_classical"):
+			var res: Variant = _main.call("duel_browser_cem_vs_classical", [100, 101, 102, 103, 104], "")
+			if res is Dictionary and not bool((res as Dictionary).get("ok", false)):
+				show_toast("Held-out duel failed: %s" % str((res as Dictionary).get("error", "not ready")), true)
+	)
+	cem_btn_row.add_child(_cem_duel_btn)
+
 	_cem_export_btn = _make_chip_button("Export Trained JSON", "BrowserCemExportBtn", COL_BORDER, false)
 	_cem_export_btn.disabled = true
 	_cem_export_btn.tooltip_text = "Download the evolved rl-policy/1 JSON (synthetic 20 Hz browser CEM)"
@@ -2356,9 +2374,15 @@ func _build_save_rl_tab(parent: Control) -> void:
 	_cem_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	cem_card.add_child(_cem_status_lbl)
 
-	_cem_curve_lbl = _make_rich_label("BrowserCemCurveLabel", 54.0)
-	_cem_curve_lbl.text = "20 Hz browser surrogate (synthetic — disjoint train seeds 0-1, eval held out on 100-119; not physical hardware)."
-	cem_card.add_child(_cem_curve_lbl)
+	_cem_chart_panel = CemFitnessChartPanel.new()
+	cem_card.add_child(_cem_chart_panel)
+
+	_cem_duel_lbl = _make_label("Held-out A/B eval (100-104): train first to duel vs Classical.", COL_MUTED, 11)
+	_cem_duel_lbl.name = "BrowserCemDuelStatusLabel"
+	_cem_duel_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_cem_duel_lbl.custom_minimum_size = Vector2(40.0, 0.0)
+	_cem_duel_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cem_card.add_child(_cem_duel_lbl)
 
 	var act_card := _make_section_card(page, "Save Scenario, Custom RL Policy & Telemetry")
 	var btn_row := HFlowContainer.new()
@@ -3772,6 +3796,11 @@ func _refresh_assembly_tab(diag: Dictionary) -> void:
 
 	var rc: Dictionary = diag.get("robot_config", {})
 	var gates: Dictionary = diag.get("gates", {})
+	if _deck_blueprint_panel != null:
+		if _main != null and _main.has_method("get_robot_config"):
+			_deck_blueprint_panel.update_from_config(_main.call("get_robot_config") as RobotConfig)
+		elif not rc.is_empty():
+			_deck_blueprint_panel.update_from_dict(rc, _catalog)
 	if _lbl_bom_table != null and not rc.is_empty():
 		var w_mm := float(rc.get("chassis_width_in", 10.0)) * 25.4
 		var l_mm := float(rc.get("chassis_length_in", 10.0)) * 25.4
@@ -4123,12 +4152,19 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 		var insp_raw: Variant = diag.get("policy_inspection", {})
 		if insp_raw is Dictionary:
 			_rl_inspector_panel.update_inspection(insp_raw as Dictionary)
-	if _cem_status_lbl != null and _cem_progress != null and _cem_curve_lbl != null:
+	if _cem_status_lbl != null and _cem_progress != null:
 		var bc_raw: Variant = diag.get("browser_cem", {})
 		var bc: Dictionary = (bc_raw as Dictionary) if (bc_raw is Dictionary) else {}
+		var bd_raw: Variant = diag.get("batch_duel", {})
+		var bd: Dictionary = (bd_raw as Dictionary) if (bd_raw is Dictionary) else {}
+		var bs_raw: Variant = diag.get("batch_sweep", {})
+		var bs_active := bool((bs_raw as Dictionary).get("active", false)) if (bs_raw is Dictionary) else false
 		var bc_act := bool(bc.get("active", false))
 		var bc_fin := bool(bc.get("finished", false))
 		var bc_has := bool(bc.get("has_policy", false))
+		var bc_hist_raw: Variant = bc.get("history", [])
+		var bc_has_gen := (bc_hist_raw is Array) and not (bc_hist_raw as Array).is_empty()
+		var bd_act := bool(bd.get("active", false))
 		_cem_progress.value = float(bc.get("progress_frac", 0.0)) * 100.0
 		if _cem_cancel_btn != null:
 			_cem_cancel_btn.visible = bc_act
@@ -4136,6 +4172,8 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 			_cem_train_btn.disabled = bc_act
 		if _cem_load_btn != null:
 			_cem_load_btn.disabled = not bc_has or bc_act
+		if _cem_duel_btn != null:
+			_cem_duel_btn.disabled = not bc_has or not bc_has_gen or bc_act or bd_act or bs_active
 		if _cem_export_btn != null:
 			_cem_export_btn.disabled = not bc_has or bc_act
 		if bc_act:
@@ -4166,19 +4204,41 @@ func _refresh_save_rl_tab(diag: Dictionary) -> void:
 		else:
 			_cem_status_lbl.text = "Idle — click Train Custom RL to evolve an ego-symmetric rl-policy/1 live in-browser."
 			_cem_status_lbl.add_theme_color_override("font_color", COL_MUTED)
-		var hist_arr: Array = bc.get("history", [])
-		if hist_arr.is_empty():
-			_cem_curve_lbl.text = "20 Hz browser surrogate (synthetic — disjoint train seeds 0-1, eval held out on 100-119; not physical hardware)."
-		else:
-			var g_parts: Array[String] = []
-			for h_v in hist_arr:
-				if h_v is Dictionary:
-					var hd := h_v as Dictionary
-					g_parts.append("G%d:%.0f(fit %.0f)" % [int(hd.get("generation", 0)) + 1, float(hd.get("best_score", 0.0)), float(hd.get("best_fitness", 0.0))])
-			_cem_curve_lbl.text = "Curve: %s\n20 Hz synthetic CEM (disjoint train %s; verify on 120 Hz Jolt eval 100-119)." % [
-				" -> ".join(g_parts),
-				str(bc.get("train_seeds", [0, 1])),
-			]
+		if _cem_chart_panel != null:
+			_cem_chart_panel.update_trainer_state(bc)
+		if _cem_duel_lbl != null:
+			var bc_pid := str(bc.get("policy_id", ""))
+			var bd_src_pid := str(bd.get("source_policy_id", ""))
+			var is_cem_duel := (
+				bool(bd.get("is_duel", false))
+				and str(bd.get("controller_b", "")) == "custom_rl_policy"
+				and not bd_src_pid.is_empty()
+				and bd_src_pid == bc_pid
+			)
+			if is_cem_duel and bd_act:
+				_cem_duel_lbl.text = "Held-Out Duel (Classical vs Browser CEM): %d/%d unseen pairs complete..." % [
+					int(bd.get("completed_pairs", 0)),
+					int(bd.get("total_pairs", 5)),
+				]
+				_cem_duel_lbl.add_theme_color_override("font_color", COL_CYAN)
+			elif is_cem_duel and int(bd.get("completed_pairs", 0)) > 0:
+				var d_mean := float(bd.get("delta_mean", 0.0))
+				_cem_duel_lbl.text = "Held-Out Eval (%d seeds): Cls %.1f vs CEM %.1f (Δ %+.1f · W/T/L %d/%d/%d)" % [
+					int(bd.get("completed_pairs", 0)),
+					float(bd.get("mean_a", 0.0)),
+					float(bd.get("mean_b", 0.0)),
+					d_mean,
+					int(bd.get("wins_b", 0)),
+					int(bd.get("ties", 0)),
+					int(bd.get("losses_b", 0)),
+				]
+				_cem_duel_lbl.add_theme_color_override("font_color", COL_EMERALD if d_mean >= 0.0 else COL_AMBER)
+			elif bc_has and bc_has_gen:
+				_cem_duel_lbl.text = "Held-out eval seeds 100-104 ready — click Duel vs Classical (100-104)."
+				_cem_duel_lbl.add_theme_color_override("font_color", COL_MUTED)
+			else:
+				_cem_duel_lbl.text = "Held-out A/B eval (100-104): train first to duel vs Classical."
+				_cem_duel_lbl.add_theme_color_override("font_color", COL_MUTED)
 	if _lbl_custom_policy_meta == null:
 		return
 	var loaded := bool(diag.get("custom_policy_loaded", false))
@@ -4546,6 +4606,14 @@ func _on_copy_batch_md_pressed() -> void:
 
 func get_rl_inspector_panel() -> RlInspectorPanel:
 	return _rl_inspector_panel
+
+
+func get_cem_fitness_chart_panel() -> CemFitnessChartPanel:
+	return _cem_chart_panel
+
+
+func get_deck_blueprint_panel() -> DeckBlueprintPanel:
+	return _deck_blueprint_panel
 
 
 func _on_copy_duel_md_pressed() -> void:

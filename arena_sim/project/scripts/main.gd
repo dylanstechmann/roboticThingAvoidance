@@ -68,6 +68,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     events: {},
     runHistory: [],
     drivenTrailPoints: 0,
+    ekfTrailPoints: 0,
+    plannedPathChevrons: 0,
     contactPinCount: 0,
     pipFpvEnabled: false,
     replayActive: false,
@@ -177,12 +179,14 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     exportScoopBracketStlBase64: function() { return this._call("exportScoopBracketStlBase64", []); },
     exportDeckDxf: function() { return this._call("exportDeckDxf", []); },
     exportDeckFitReportJson: function() { return this._call("exportDeckFitReportJson", []); },
+    getDeckBlueprintSummary: function() { return this._call("getDeckBlueprintSummary", []); },
     exportFabricationZipBase64: function() { return this._call("exportFabricationZipBase64", []); },
     exportMissionLogJsonl: function() { return this._call("exportMissionLogJsonl", []); },
     importMissionLogJsonl: function(jsonlText) { return this._call("importMissionLogJsonl", [jsonlText === undefined ? "" : String(jsonlText)]); },
     jumpReplayEvent: function(dir) { return this._call("jumpReplayEvent", [dir === undefined ? 1 : Number(dir)]); },
     startBatchSweep: function(seeds, noiseProfile, label) { return this._call("startBatchSweep", [seeds === undefined ? null : seeds, noiseProfile === undefined ? "" : String(noiseProfile), label === undefined ? "" : String(label)]); },
     cancelBatchSweep: function() { return this._call("cancelBatchSweep", []); },
+    stepBatchSweepBudget: function(maxTicks) { return this._call("stepBatchSweepBudget", [maxTicks === undefined ? 120 : Number(maxTicks)]); },
     getBatchSweepState: function() { return this._call("getBatchSweepState", []); },
     exportBatchSweepCsv: function() { return this._call("exportBatchSweepCsv", []); },
     exportBatchSweepMarkdown: function() { return this._call("exportBatchSweepMarkdown", []); },
@@ -203,6 +207,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     stepBrowserCemBudget: function(maxTicks) { return this._call("stepBrowserCemBudget", [maxTicks === undefined ? 120 : Number(maxTicks)]); },
     getBrowserCemState: function() { return this._call("getBrowserCemState", []); },
     loadBrowserCemPolicy: function() { return this._call("loadBrowserCemPolicy", []); },
+    duelBrowserCemVsClassical: function(seeds, noiseProfile) { return this._call("duelBrowserCemVsClassical", [seeds === undefined ? null : seeds, noiseProfile === undefined ? "" : String(noiseProfile)]); },
     exportBrowserCemPolicyJson: function() { return this._call("exportBrowserCemPolicyJson", []); }
   };
 })();
@@ -310,6 +315,7 @@ var _batch_results: Array[Dictionary] = []
 var _batch_contact_points: Array[Dictionary] = []
 var _batch_is_duel: bool = false
 var _batch_ctrl_b: String = ""
+var _batch_duel_source_policy_id: String = ""
 var _batch_side_b: bool = false
 var _batch_results_b: Array[Dictionary] = []
 
@@ -487,6 +493,23 @@ func get_sun_light() -> DirectionalLight3D:
 	return arena_builder.get_sun_light() if arena_builder != null else null
 
 
+func get_robot_config() -> RobotConfig:
+	return _robot_cfg
+
+
+func get_deck_blueprint_summary() -> Dictionary:
+	if hud != null:
+		var bp := hud.get_deck_blueprint_panel()
+		if bp != null:
+			bp.update_from_config(_robot_cfg)
+			return bp.get_blueprint_summary()
+	var tmp_bp := DeckBlueprintPanel.new()
+	tmp_bp.update_from_config(_robot_cfg)
+	var summary := tmp_bp.get_blueprint_summary()
+	tmp_bp.free()
+	return summary
+
+
 func get_robot_config_sha256() -> String:
 	if _robot_cfg == null:
 		return ""
@@ -504,10 +527,20 @@ func get_overlay_flags() -> Dictionary:
 	return flags
 
 
+func _get_active_ekf_pose_in(fallback: Vector3) -> Vector3:
+	if _replay_active and _replay != null and _replay.get_frame_count() > 0:
+		var fr := _replay.get_frame(_replay_index)
+		var rp: Variant = fr.get("ekf_pose_in", fr.get("pose_in", fallback))
+		if rp is Vector3:
+			return rp as Vector3
+	var live_v: Variant = _last_mission_out.get("ekf_pose_in", fallback)
+	return (live_v as Vector3) if (live_v is Vector3) else fallback
+
+
 func get_diagnostics() -> Dictionary:
 	var snap: Dictionary = robot_rig.get_state_snapshot() if robot_rig != null else {}
 	var pose_v: Vector3 = snap.get("pose_in", _last_mission_out.get("pose_in", Vector3.ZERO))
-	var ekf_v: Vector3 = _last_mission_out.get("ekf_pose_in", pose_v)
+	var ekf_v: Vector3 = _get_active_ekf_pose_in(pose_v)
 	var score_bd: Dictionary = _last_mission_out.get("score_breakdown", _mission.compute_score() if _mission != null else {})
 	var ekf_errs: Dictionary = _last_mission_out.get("ekf_errors", {})
 	var gates: Dictionary = _robot_cfg.evaluate_gates() if _robot_cfg != null else {}
@@ -600,6 +633,8 @@ func get_diagnostics() -> Dictionary:
 		"soft_contact_state": get_soft_contact_state(),
 		"run_history": _run_history.duplicate(true),
 		"driven_trail_points": sensor_overlay.get_trail_point_count() if sensor_overlay != null else 0,
+		"ekf_trail_points": sensor_overlay.get_ekf_trail_point_count() if sensor_overlay != null else 0,
+		"planned_path_chevrons": sensor_overlay.get_planned_path_chevron_count() if sensor_overlay != null else 0,
 		"contact_pin_count": sensor_overlay.get_contact_pin_count() if sensor_overlay != null else 0,
 		"pip_fpv_enabled": _pip_fpv_enabled,
 		"minimap_enabled": _minimap_enabled,
@@ -1209,8 +1244,8 @@ func set_overlay_flags(flags: Dictionary) -> Dictionary:
 	if flags.has("ekf_ghost"):
 		_ekf_ghost_visible = bool(flags["ekf_ghost"])
 		if robot_rig != null:
-			var ekf_v: Vector3 = _last_mission_out.get("ekf_pose_in", robot_rig.get_pose_in())
-			robot_rig.update_ekf_ghost(ekf_v, _ekf_ghost_visible)
+			var ekf_v: Vector3 = _get_active_ekf_pose_in(robot_rig.get_pose_in())
+			robot_rig.update_ekf_ghost(ekf_v, _ekf_ghost_visible or _replay_active)
 	if flags.has("sizing_box"):
 		_sizing_box_visible = bool(flags["sizing_box"])
 		if robot_rig != null:
@@ -1437,8 +1472,7 @@ func set_minimap_enabled(enabled: bool) -> Dictionary:
 
 func _build_minimap_data() -> Dictionary:
 	var pose_v: Vector3 = robot_rig.get_pose_in() if (robot_rig != null and is_instance_valid(robot_rig)) else Vector3.ZERO
-	var ekf_v: Variant = _last_mission_out.get("ekf_pose_in", pose_v)
-	var ekf_p: Vector3 = (ekf_v as Vector3) if (ekf_v is Vector3) else pose_v
+	var ekf_p: Vector3 = _get_active_ekf_pose_in(pose_v)
 	var obs_arr: Array[Dictionary] = []
 	if arena_builder != null:
 		for po in arena_builder.get_live_plush_obstacles():
@@ -1473,19 +1507,25 @@ func _build_minimap_data() -> Dictionary:
 					"w": snappedf(float(sd.get("width_in", 4.2)), 0.1),
 				})
 	var plan_arr: Array = []
-	var raw_plan: Variant = _last_mission_out.get("planned_path", PackedVector2Array())
+	var raw_plan: Variant = _last_mission_out.get("planned_path_in", _last_mission_out.get("planned_path", PackedVector2Array()))
 	if raw_plan is PackedVector2Array:
 		var pp: PackedVector2Array = raw_plan as PackedVector2Array
 		var p_step := maxi(1, int(ceilf(float(pp.size()) / 48.0)))
 		for i in range(0, pp.size(), p_step):
 			plan_arr.append([snappedf(pp[i].x, 0.1), snappedf(pp[i].y, 0.1)])
 	var trail_arr: Array = []
+	var ekf_trail_arr: Array = []
 	var pins_arr: Array[Dictionary] = []
 	if sensor_overlay != null:
 		var tp := sensor_overlay.get_trail_points()
 		var t_step := maxi(1, int(ceilf(float(tp.size()) / 64.0)))
 		for i in range(0, tp.size(), t_step):
 			trail_arr.append([snappedf(tp[i].x, 0.1), snappedf(tp[i].y, 0.1)])
+		if _ekf_ghost_visible or _replay_active:
+			var etp := sensor_overlay.get_ekf_trail_points()
+			var et_step := maxi(1, int(ceilf(float(etp.size()) / 64.0)))
+			for i in range(0, etp.size(), et_step):
+				ekf_trail_arr.append([snappedf(etp[i].x, 0.1), snappedf(etp[i].y, 0.1)])
 		var raw_pins := sensor_overlay.get_contact_pins()
 		var start_p := maxi(0, raw_pins.size() - 40)
 		for i in range(start_p, raw_pins.size()):
@@ -1507,6 +1547,7 @@ func _build_minimap_data() -> Dictionary:
 		"sensed_vehicles": sv_arr,
 		"planned_path": plan_arr,
 		"driven_trail": trail_arr,
+		"ekf_trail": ekf_trail_arr,
 		"contact_pins": pins_arr,
 	}
 
@@ -1827,6 +1868,10 @@ func _capture_replay_live_snapshot() -> void:
 			if pb != null and is_instance_valid(pb):
 				plush_xfs.append(pb.global_transform if pb.is_inside_tree() else pb.transform)
 		snap["plush_xfs"] = plush_xfs
+	if sensor_overlay != null:
+		snap["trail_points"] = sensor_overlay.get_trail_points().duplicate()
+		snap["ekf_trail_points"] = sensor_overlay.get_ekf_trail_points().duplicate()
+	snap["ekf_pose_in"] = _last_mission_out.get("ekf_pose_in", snap.get("pose_in", Vector3.ZERO))
 	_replay_live_snapshot = snap
 
 
@@ -1855,6 +1900,16 @@ func _restore_replay_live_snapshot() -> void:
 		for i in range(mini(pxfs.size(), bodies.size())):
 			if pxfs[i] is Transform3D:
 				_teleport_rigid_body(bodies[i], pxfs[i] as Transform3D)
+	if sensor_overlay != null and _replay_live_snapshot.has("trail_points"):
+		sensor_overlay.set_trail_points(
+			_replay_live_snapshot.get("trail_points", PackedVector2Array()) as PackedVector2Array,
+			_replay_live_snapshot.get("ekf_trail_points", PackedVector2Array()) as PackedVector2Array
+		)
+	if robot_rig != null and is_instance_valid(robot_rig):
+		robot_rig.update_ekf_ghost(
+			_replay_live_snapshot.get("ekf_pose_in", robot_rig.get_pose_in()) as Vector3,
+			_ekf_ghost_visible
+		)
 
 
 func _apply_replay_frame(idx: int) -> void:
@@ -1870,6 +1925,16 @@ func _apply_replay_frame(idx: int) -> void:
 			float(fr.get("lift_m", 0.0)),
 			float(fr.get("gate_open", 0.0)),
 			bool(fr.get("flag_up", false))
+		)
+		robot_rig.update_ekf_ghost(
+			fr.get("ekf_pose_in", fr.get("pose_in", Vector3.ZERO)) as Vector3,
+			_ekf_ghost_visible or _replay_active
+		)
+	if sensor_overlay != null:
+		var trails := _replay.get_trails_up_to(idx)
+		sensor_overlay.set_trail_points(
+			trails.get("ground_truth", PackedVector2Array()) as PackedVector2Array,
+			trails.get("ekf", PackedVector2Array()) as PackedVector2Array
 		)
 	if arena_builder != null:
 		var rxf: Variant = fr.get("red_xf", Transform3D.IDENTITY)
@@ -1892,7 +1957,8 @@ func _record_replay_sample(
 	gate_open: float,
 	flag_up: bool,
 	wall_contact: bool,
-	vehicle_contact: bool
+	vehicle_contact: bool,
+	ekf_pose_in: Variant = null
 ) -> void:
 	if _replay == null:
 		return
@@ -1910,6 +1976,7 @@ func _record_replay_sample(
 			if pb != null and is_instance_valid(pb):
 				plush_xfs.append(pb.global_transform if pb.is_inside_tree() else pb.transform)
 	var sc: Dictionary = _last_mission_out.get("score_breakdown", {}) as Dictionary
+	var eff_ekf: Vector3 = (ekf_pose_in as Vector3) if (ekf_pose_in is Vector3) else (_last_mission_out.get("ekf_pose_in", pose_in) as Vector3)
 	_replay.record_sample(
 		_sim_time_s,
 		pose_in,
@@ -1925,7 +1992,8 @@ func _record_replay_sample(
 		blue_xf,
 		plush_xfs,
 		wall_contact,
-		vehicle_contact
+		vehicle_contact,
+		eff_ekf
 	)
 
 
@@ -2193,7 +2261,8 @@ func step_headless_ticks(n: int) -> Dictionary:
 		_last_mission_out = _mission.step(step_state, FIXED_DT)
 		if sensor_overlay != null:
 			var sp_pose: Vector3 = _last_mission_out.get("pose_in", Vector3.ZERO)
-			sensor_overlay.record_trail_sample(sp_pose, false, false, str(_last_mission_out.get("phase", "")))
+			var sp_ekf: Vector3 = _last_mission_out.get("ekf_pose_in", sp_pose)
+			sensor_overlay.record_trail_sample(sp_pose, false, false, str(_last_mission_out.get("phase", "")), sp_ekf)
 		_record_replay_sample(
 			_last_mission_out.get("pose_in", Vector3.ZERO) as Vector3,
 			Vector2.ZERO,
@@ -2201,7 +2270,8 @@ func step_headless_ticks(n: int) -> Dictionary:
 			float(_last_mission_out.get("gate_target_open", 0.0)),
 			bool(_mission._flag_servo_up) if _mission != null else false,
 			false,
-			false
+			false,
+			_last_mission_out.get("ekf_pose_in", _last_mission_out.get("pose_in", Vector3.ZERO))
 		)
 		_maybe_record_run_history()
 
@@ -2340,12 +2410,14 @@ func _step_live_physics_tick(dt: float) -> void:
 			state_dict[tk] = teleop[tk]
 
 	_last_mission_out = _mission.step(state_dict, dt)
+	var live_ekf_pose: Vector3 = _last_mission_out.get("ekf_pose_in", state_dict["pose_in"]) as Vector3
 	if sensor_overlay != null:
 		sensor_overlay.record_trail_sample(
 			state_dict["pose_in"] as Vector3,
 			bool(state_dict["wall_contact"]),
 			bool(state_dict["vehicle_contact"]),
-			str(_last_mission_out.get("phase", ""))
+			str(_last_mission_out.get("phase", "")),
+			live_ekf_pose
 		)
 	_maybe_record_run_history()
 	robot_rig.apply_drive_command(
@@ -2369,7 +2441,8 @@ func _step_live_physics_tick(dt: float) -> void:
 		float(state_dict["gate_open"]),
 		bool(_mission._flag_servo_up) if _mission != null else false,
 		bool(state_dict["wall_contact"]),
-		bool(state_dict["vehicle_contact"])
+		bool(state_dict["vehicle_contact"]),
+		live_ekf_pose
 	)
 
 
@@ -2524,6 +2597,8 @@ func _update_overlays() -> void:
 	snap["has_camera"] = _robot_cfg.has_camera if _robot_cfg != null else true
 	snap["camera_mode"] = camera_rig.get_mode() if camera_rig != null else "orbit"
 	snap["controller_mode"] = _controller_mode
+	snap["ekf_ghost_visible"] = _ekf_ghost_visible
+	snap["replay_active"] = _replay_active
 	snap["layout"] = _layout
 	var warnings := build_mode.get_clearance_warnings() if build_mode != null else []
 	var surf_y := arena_builder.get_arena_surface_y() if arena_builder != null else ArenaBuilder.ARENA_SURFACE_Y
@@ -2963,6 +3038,7 @@ func start_batch_sweep(
 	_batch_contact_points.clear()
 	_batch_is_duel = false
 	_batch_ctrl_b = ""
+	_batch_duel_source_policy_id = ""
 	_batch_side_b = false
 	_batch_worker_mc = null
 	_batch_active = true
@@ -3030,6 +3106,7 @@ func start_batch_duel(
 	_batch_obstacle_preset = _world.obstacle_preset
 	_batch_controller_mode = eff_a
 	_batch_ctrl_b = eff_b
+	_batch_duel_source_policy_id = ""
 	_batch_is_duel = true
 	_batch_side_b = false
 	_batch_chassis_id = _robot_cfg.chassis_id
@@ -3414,6 +3491,7 @@ func get_batch_duel_state() -> Dictionary:
 		"noise_profile": _batch_noise_profile,
 		"controller_a": _batch_controller_mode if _batch_is_duel else "",
 		"controller_b": _batch_ctrl_b if _batch_is_duel else "",
+		"source_policy_id": _batch_duel_source_policy_id if _batch_is_duel else "",
 		"completed_pairs": comp_pairs,
 		"total_pairs": total_pairs,
 		"progress_frac": (float(done_runs) / float(total_runs)) if total_runs > 0 else 0.0,
@@ -3510,6 +3588,8 @@ func start_browser_cem_train(
 		"physical_exchange": _physical_exchange,
 		"robot_config_sha256": get_robot_config_sha256(),
 	})
+	if bool(res.get("ok", false)):
+		_batch_duel_source_policy_id = ""
 	_hud_dirty = true
 	if hud != null:
 		hud.refresh_from_diagnostics(get_diagnostics())
@@ -3570,6 +3650,72 @@ func load_browser_cem_policy() -> Dictionary:
 	return res
 
 
+func duel_browser_cem_vs_classical(
+	seeds_raw: Variant = null,
+	noise_profile_id: String = ""
+) -> Dictionary:
+	if _cem_trainer == null or not _cem_trainer.has_policy():
+		return {"ok": false, "error": "No trained browser CEM policy available yet — train a policy first"}
+	if _cem_trainer.is_active():
+		return {"ok": false, "error": "Browser CEM training is still running — wait for completion or cancel first"}
+	var cem_st := _cem_trainer.get_state()
+	var cem_hist: Array = cem_st.get("history", []) as Array
+	if cem_hist.is_empty():
+		return {"ok": false, "error": "No completed browser CEM generation yet — let at least 1 generation finish"}
+	var clean_noise := noise_profile_id.strip_edges()
+	if not clean_noise.is_empty() and not HardwareNoiseProfile.is_valid_profile(clean_noise):
+		return {"ok": false, "error": "Unknown hardware noise profile '%s'" % clean_noise}
+	var train_seeds_arr: Array = (cem_st.get("train_seeds", []) as Array)
+	var eval_seeds: Array[int] = []
+	if seeds_raw is Array:
+		for sv in (seeds_raw as Array):
+			if _is_finite_num(sv):
+				var si := clampi(int(roundf(float(sv))), 0, 999999)
+				if si in train_seeds_arr:
+					return {"ok": false, "error": "Held-out eval seed %d overlaps browser CEM train seeds; use unseen seeds (100-104)" % si}
+				if not (si in eval_seeds):
+					eval_seeds.append(si)
+					if eval_seeds.size() >= BATCH_SWEEP_MAX_SEEDS:
+						break
+	elif seeds_raw is String and not str(seeds_raw).strip_edges().is_empty():
+		for tok in str(seeds_raw).split(",", false):
+			var clean := tok.strip_edges()
+			if clean.is_valid_int():
+				var si := clampi(int(clean), 0, 999999)
+				if si in train_seeds_arr:
+					return {"ok": false, "error": "Held-out eval seed %d overlaps browser CEM train seeds; use unseen seeds (100-104)" % si}
+				if not (si in eval_seeds):
+					eval_seeds.append(si)
+					if eval_seeds.size() >= BATCH_SWEEP_MAX_SEEDS:
+						break
+	if eval_seeds.is_empty():
+		eval_seeds = [100, 101, 102, 103, 104]
+
+	var load_res := load_browser_cem_policy()
+	if not bool(load_res.get("ok", false)):
+		return load_res
+	var duel_res := start_batch_duel(
+		"classical",
+		"custom_rl_policy",
+		eval_seeds,
+		clean_noise,
+		"Browser CEM vs Classical (Held-Out Eval)"
+	)
+	if bool(duel_res.get("ok", false)):
+		var pid := str(load_res.get("policy_id", ""))
+		_batch_duel_source_policy_id = pid
+		duel_res["policy_id"] = pid
+		duel_res["eval_seeds"] = eval_seeds.duplicate()
+		duel_res["state"] = get_batch_duel_state()
+		_hud_dirty = true
+		if hud != null:
+			hud.refresh_from_diagnostics(get_diagnostics())
+			if not _headless_stepping:
+				hud.show_toast("Started held-out paired-CRN A/B duel: Classical vs Browser CEM on unseen eval seeds %s." % str(eval_seeds), false)
+		_push_js_bridge_state()
+	return duel_res
+
+
 # ==============================================================================
 # Web JS Bridge (window.__ARENA_SIM__)
 # ==============================================================================
@@ -3628,6 +3774,8 @@ func _build_js_bridge_state() -> Dictionary:
 		"events": d.get("events", {}),
 		"runHistory": d.get("run_history", []),
 		"drivenTrailPoints": int(d.get("driven_trail_points", 0)),
+		"ekfTrailPoints": int(d.get("ekf_trail_points", 0)),
+		"plannedPathChevrons": int(d.get("planned_path_chevrons", 0)),
 		"contactPinCount": int(d.get("contact_pin_count", 0)),
 		"pipFpvEnabled": bool(d.get("pip_fpv_enabled", false)),
 		"minimapEnabled": bool(d.get("minimap_enabled", false)),
@@ -3862,6 +4010,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = export_deck_dxf()
 		"exportDeckFitReportJson":
 			result = export_deck_fit_report_json()
+		"getDeckBlueprintSummary":
+			result = get_deck_blueprint_summary()
 		"exportFabricationZipBase64":
 			result = export_fabrication_zip_base64()
 		"exportMissionLogJsonl":
@@ -3878,6 +4028,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			)
 		"cancelBatchSweep":
 			result = cancel_batch_sweep()
+		"stepBatchSweepBudget":
+			result = step_batch_sweep_budget(_arg_int(args, 0, BATCH_SWEEP_TICKS_PER_FRAME))
 		"getBatchSweepState":
 			result = get_batch_sweep_state()
 		"exportBatchSweepCsv":
@@ -3915,6 +4067,11 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			result = get_browser_cem_state()
 		"loadBrowserCemPolicy":
 			result = load_browser_cem_policy()
+		"duelBrowserCemVsClassical":
+			result = duel_browser_cem_vs_classical(
+				args[0] if args.size() > 0 else null,
+				_arg_str(args, 1, "")
+			)
 		"exportBrowserCemPolicyJson":
 			result = export_browser_cem_policy_json()
 		_:

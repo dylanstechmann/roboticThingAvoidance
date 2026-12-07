@@ -2065,9 +2065,8 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 				else:
 					lane_y = _widest_interval_center(free_ivs)
 			elif is_round_chassis and robot_w < 9.5 and active_obs.size() >= 2:
-				# Multi-obstacle S-curve on compact round deck: keep >= 1.15 in obstacle cushion while
-				# staying close enough to corridor midline that staggered opposite-side S-curves clear
-				# both inner corners cleanly without excessive lateral throw.
+				# Multi-obstacle S-curve on compact round deck: keep generous obstacle cushion so
+				# diagonal lane transitions clear opposing obstacle corners cleanly.
 				var best_iv_r: Vector2 = free_ivs[0]
 				for iv_r in free_ivs:
 					if (iv_r.y - iv_r.x) > (best_iv_r.y - best_iv_r.x):
@@ -2086,6 +2085,7 @@ func _build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: 
 			"x_near": x_near,
 			"x_far": x_far,
 			"y": lane_y,
+			"poly": poly,
 		})
 
 	entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["sort_key"]) < float(b["sort_key"]))
@@ -2284,6 +2284,29 @@ static func _cosine_blend(t: float) -> float:
 	return 0.5 * (1.0 - cos(PI * u))
 
 
+static func _scurve_min_poly_clearance(
+	x0: float,
+	sign: float,
+	bl_s: float,
+	bl_e: float,
+	y_a: float,
+	y_b: float,
+	poly_a: PackedVector2Array,
+	poly_b: PackedVector2Array
+) -> float:
+	var min_c := INF
+	var span := maxf(1e-6, bl_e - bl_s)
+	for k in range(13):
+		var t := float(k) / 12.0
+		var d := bl_s + span * t
+		var x := x0 + sign * d
+		var y := y_a + (y_b - y_a) * _cosine_blend(t)
+		var ca := SensorSuite.circle_polygon_distance(x, y, 0.0, poly_a)
+		var cb := SensorSuite.circle_polygon_distance(x, y, 0.0, poly_b)
+		min_c = minf(min_c, minf(ca, cb))
+	return min_c
+
+
 static func _profile_straight(
 	x0: float,
 	x1: float,
@@ -2312,12 +2335,14 @@ static func _profile_straight(
 	for sp in spans:
 		var d_near := clampf((float(sp["x_near"]) - x0) * sign, 0.0, total)
 		var d_far := clampf((float(sp["x_far"]) - x0) * sign, d_near, total)
-		items.append({"near": d_near, "far": d_far, "y": float(sp["y"])})
+		var sp_poly: PackedVector2Array = sp.get("poly", PackedVector2Array()) if (sp.get("poly", null) is PackedVector2Array) else PackedVector2Array()
+		items.append({"near": d_near, "far": d_far, "y": float(sp["y"]), "poly": sp_poly})
 	items.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["near"]) < float(b["near"]))
 
 	var pieces: Array = []
 	var prev_d := 0.0
 	var prev_y := y_start
+	var prev_poly := PackedVector2Array()
 	var eff_y_end := y_end
 	if hold_end_dodge and not items.is_empty():
 		var first_y := float(items[0]["y"])
@@ -2332,6 +2357,7 @@ static func _profile_straight(
 		var near := float(it["near"])
 		var far := float(it["far"])
 		var target_y := float(it["y"])
+		var curr_poly: PackedVector2Array = it["poly"]
 		if (
 			hold_end_dodge
 			and absf(target_y - prev_y) > 1.5
@@ -2346,10 +2372,30 @@ static func _profile_straight(
 				if compact_round:
 					# Center S-curve symmetrically between opposing obstacles so a circular 8.5 in deck
 					# clears both inner corners equally instead of overshooting into the second obstacle.
-					# In zero-oracle sensed_recovery, lead slightly to compensate for EKF longitudinal lag.
-					var mid_d := 0.5 * (prev_d + near) - sensed_scurve_lead_in
-					bl_s = clampf(mid_d - 2.6, last_start + 1.0, prev_d)
-					bl_e = clampf(mid_d + 2.6, bl_s + 2.0, maxf(bl_s + 2.0, far - 1.0))
+					# When rotated polygons are available, refine (mid_d, half_w) against exact polygon
+					# clearance so rotated facing corners don't bias the AABB midpoint into a collision.
+					var geom_mid := 0.5 * (prev_d + near)
+					var best_mid := geom_mid
+					var best_hw := 2.6
+					if prev_poly.size() >= 3 and curr_poly.size() >= 3:
+						var base_s := clampf(geom_mid - 2.6, last_start + 1.0, prev_d)
+						var base_e := clampf(geom_mid + 2.6, base_s + 2.0, maxf(base_s + 2.0, far - 1.0))
+						var best_c := _scurve_min_poly_clearance(x0, sign, base_s, base_e, prev_y, target_y, prev_poly, curr_poly) + 0.05
+						for hw_cand in [2.6, 3.2]:
+							var hwf := float(hw_cand)
+							for sh_i in range(-8, 9):
+								var cmid := geom_mid + float(sh_i) * 0.25
+								var cs := clampf(cmid - hwf, last_start + 1.0, prev_d)
+								var ce := clampf(cmid + hwf, cs + 2.0, maxf(cs + 2.0, far - 1.0))
+								if ce <= far and cs >= last_start:
+									var cc := _scurve_min_poly_clearance(x0, sign, cs, ce, prev_y, target_y, prev_poly, curr_poly)
+									if cc > best_c + 0.01:
+										best_c = cc
+										best_mid = cmid
+										best_hw = hwf
+					var mid_d := best_mid - sensed_scurve_lead_in
+					bl_s = clampf(mid_d - best_hw, last_start + 1.0, prev_d)
+					bl_e = clampf(mid_d + best_hw, bl_s + 2.0, maxf(bl_s + 2.0, far - 1.0))
 				if bl_e <= far and bl_s >= last_start:
 					last_pc[1] = bl_s
 					pieces.append([bl_s, bl_e, prev_y, target_y])
@@ -2357,12 +2403,14 @@ static func _profile_straight(
 						pieces.append([bl_e, far, target_y, target_y])
 					prev_d = far
 					prev_y = target_y
+					prev_poly = curr_poly
 					continue
 		if near - prev_d < min_blend_in:
 			if far > prev_d:
 				pieces.append([prev_d, far, prev_y, target_y])
 			prev_d = far
 			prev_y = target_y
+			prev_poly = curr_poly
 			continue
 		var bl := minf(blend_in, near - prev_d)
 		var bl_start := near - bl
@@ -2374,6 +2422,7 @@ static func _profile_straight(
 			pieces.append([near, far, target_y, target_y])
 		prev_d = far
 		prev_y = target_y
+		prev_poly = curr_poly
 
 	if total > prev_d:
 		pieces.append([prev_d, total, prev_y, eff_y_end])
