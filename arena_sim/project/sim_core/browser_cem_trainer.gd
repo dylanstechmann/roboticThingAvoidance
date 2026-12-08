@@ -2,19 +2,24 @@ class_name BrowserCemTrainer
 extends RefCounted
 
 ## Non-blocking pure-GDScript Cross-Entropy Method (CEM) RL policy trainer
-## running on the 20 Hz fast-kinematics surrogate inside the browser/native app.
+## running on the fast-kinematics / 2.5D surrogate inside the browser/native app.
 ##
 ## Strictly enforces disjoint training seeds (0..99; default [0, 1]) separated
 ## from the held-out evaluation split (100..119) and emits standard rl-policy/1
-## JSON with honest synthetic/unmeasured hobby-project provenance.
+## (default 38-weight linear projected onto the 8-weight bilateral mirror-symmetric
+## subspace) or compact rl-policy/2 (18->4->2 tanh MLP) JSON with honest
+## synthetic/unmeasured hobby-project provenance.
 
 const OBS_LEN := MissionController.OBS_LEN
 const WEIGHT_COUNT := MissionController.POLICY_WEIGHT_COUNT
+const DEFAULT_MLP_HIDDEN_DIM := 4
 const STEP_DT_S := 0.05
 const MAX_EPISODE_TICKS := 2200
 const MAX_GENERATIONS := 20
 const MAX_POPULATION := 24
 const MAX_TRAIN_SEEDS := 4
+
+const NOISE_DR_PROFILES: Array[String] = ["nominal", "bench_conservative", "harsh_floor"]
 
 const PRESETS: Array[Dictionary] = [
 	{
@@ -24,6 +29,10 @@ const PRESETS: Array[Dictionary] = [
 		"generations": 4,
 		"pop_size": 8,
 		"train_seeds": [0, 1],
+		"arch": "linear",
+		"hidden_dim": 0,
+		"bidirectional": false,
+		"noise_dr": false,
 	},
 	{
 		"id": "multi_seed_gen",
@@ -32,6 +41,10 @@ const PRESETS: Array[Dictionary] = [
 		"generations": 5,
 		"pop_size": 10,
 		"train_seeds": [0, 1, 2, 3],
+		"arch": "linear",
+		"hidden_dim": 0,
+		"bidirectional": false,
+		"noise_dr": false,
 	},
 	{
 		"id": "deep_generalize",
@@ -40,11 +53,43 @@ const PRESETS: Array[Dictionary] = [
 		"generations": 8,
 		"pop_size": 12,
 		"train_seeds": [0, 1, 2, 3],
+		"arch": "linear",
+		"hidden_dim": 0,
+		"bidirectional": false,
+		"noise_dr": false,
+	},
+	{
+		"id": "bidir_robust",
+		"label": "Bidir + Noise DR (4 Gen x 8 · CCW+CW)",
+		"short_label": "Bidir+DR",
+		"generations": 4,
+		"pop_size": 8,
+		"train_seeds": [0, 1],
+		"arch": "linear",
+		"hidden_dim": 0,
+		"bidirectional": true,
+		"noise_dr": true,
+	},
+	{
+		"id": "mlp4_bidir",
+		"label": "Compact MLP 18->4->2 (4 Gen x 8 · CCW+CW)",
+		"short_label": "MLP4 Bidir",
+		"generations": 4,
+		"pop_size": 8,
+		"train_seeds": [0, 1],
+		"arch": "mlp",
+		"hidden_dim": 4,
+		"bidirectional": true,
+		"noise_dr": true,
 	},
 ]
 
-# Ego-centric feature indices (rotation/world-coordinate invariant for CCW+CW transfer):
-# 4:v, 5:w, 6:lx, 7:ly, 8:ang, 9:rem, 15:obs, 16:spd, 17:cd
+# Bilateral mirror-symmetric ego-centric subspace matching train_modular_rl.py:
+# - Even ego features contribute ONLY to v_cmd: 4:v, 6:lx, 15:obs, 17:cd (+ 18:bias_v)
+# - Odd ego features contribute ONLY to w_cmd: 5:w, 7:ly, 8:ang (with bias_w strictly 0.0)
+const V_EVEN_EGO_INDICES: Array[int] = [4, 6, 15, 17]
+const W_ODD_EGO_INDICES: Array[int] = [5, 7, 8]
+const MLP_EGO_FEATURE_INDICES: Array[int] = [4, 5, 6, 7, 8, 15, 17]
 const EGO_FEATURE_INDICES: Array[int] = [4, 5, 6, 7, 8, 9, 15, 16, 17]
 
 var _active: bool = false
@@ -53,6 +98,8 @@ var _cancelled: bool = false
 var _catalog: ArenaCatalog = null
 var _cfg_snapshot: RobotConfig = null
 var _world_id: String = "world-ccw-line-sq-adv-align"
+var _train_world_ids: Array[String] = ["world-ccw-line-sq-adv-align"]
+var _world_options: Dictionary = {}
 var _divider_variant: String = "cad_1x1"
 var _wall_thickness_in: float = 1.0
 var _obstacle_preset: String = "single_plush"
@@ -60,12 +107,22 @@ var _physical_exchange: bool = true
 var _robot_config_sha256: String = ""
 var _catalog_sha256: String = ""
 
+var _arch: String = "linear"
+var _hidden_dim: int = 0
+var _ego_symmetric: bool = true
+var _antithetic: bool = true
+var _bidirectional: bool = false
+var _noise_dr: bool = false
+var _noise_profiles: Array[String] = ["nominal"]
+
 var _generations: int = 4
 var _pop_size: int = 8
 var _train_seeds: Array[int] = [0, 1]
+var _eval_schedule: Array[Dictionary] = []
 var _master_seed: int = 42
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
+var _active_dims: Array[int] = []
 var _mu: Array[float] = []
 var _sigma: Array[float] = []
 var _population: Array = []
@@ -75,7 +132,7 @@ var _done_count: Array[int] = []
 
 var _cur_gen: int = 0
 var _cur_cand: int = 0
-var _cur_seed_idx: int = 0
+var _cur_eval_idx: int = 0
 var _worker_mc: MissionController = null
 var _worker_t: float = 0.0
 var _worker_ticks: int = 0
@@ -105,12 +162,29 @@ static func get_preset(preset_id: String) -> Dictionary:
 	return {}
 
 
+static func get_active_linear_dims() -> Array[int]:
+	var dims: Array[int] = []
+	for fi in V_EVEN_EGO_INDICES:
+		dims.append(fi)
+	dims.append(OBS_LEN)
+	for fi in W_ODD_EGO_INDICES:
+		dims.append(OBS_LEN + 1 + fi)
+	return dims
+
+
+func _expected_weight_count() -> int:
+	if _arch == "mlp":
+		return _hidden_dim * (OBS_LEN + 3) + 2
+	return WEIGHT_COUNT
+
+
 func is_active() -> bool:
 	return _active
 
 
 func has_policy() -> bool:
-	return _best_weights.size() == WEIGHT_COUNT
+	var expected := _expected_weight_count()
+	return expected > 0 and _best_weights.size() == expected
 
 
 func cancel() -> void:
@@ -136,6 +210,25 @@ func start(
 	var def_gens := int(preset_def.get("generations", 4)) if not preset_def.is_empty() else 4
 	var def_pop := int(preset_def.get("pop_size", 8)) if not preset_def.is_empty() else 8
 	var def_seeds: Array = (preset_def.get("train_seeds", [0, 1]) as Array) if not preset_def.is_empty() else [0, 1]
+	var def_arch := str(preset_def.get("arch", "linear")) if not preset_def.is_empty() else "linear"
+	var def_hdim := int(preset_def.get("hidden_dim", 0)) if not preset_def.is_empty() else 0
+	var def_bidir := bool(preset_def.get("bidirectional", false)) if not preset_def.is_empty() else false
+	var def_noise_dr := bool(preset_def.get("noise_dr", false)) if not preset_def.is_empty() else false
+
+	var req_arch := str(options.get("arch", def_arch)).strip_edges().to_lower()
+	if req_arch != "linear" and req_arch != "mlp":
+		return {"ok": false, "error": "Unsupported browser CEM arch '%s' (expected 'linear' or 'mlp')" % req_arch}
+	var req_hdim := 0
+	if req_arch == "mlp":
+		var raw_h: Variant = options.get("hidden_dim", def_hdim if def_hdim > 0 else DEFAULT_MLP_HIDDEN_DIM)
+		if not ((typeof(raw_h) == TYPE_INT or typeof(raw_h) == TYPE_FLOAT) and is_finite(float(raw_h))):
+			return {"ok": false, "error": "MLP hidden_dim must be a finite integer"}
+		req_hdim = int(roundf(float(raw_h)))
+		if req_hdim < MissionController.MLP_HIDDEN_MIN or req_hdim > MissionController.MLP_HIDDEN_MAX:
+			return {
+				"ok": false,
+				"error": "MLP hidden_dim %d out of supported range [%d, %d]" % [req_hdim, MissionController.MLP_HIDDEN_MIN, MissionController.MLP_HIDDEN_MAX],
+			}
 
 	var gens := clampi(int(options.get("generations", def_gens)), 1, MAX_GENERATIONS)
 	var pop := clampi(int(options.get("pop_size", def_pop)), 3, MAX_POPULATION)
@@ -160,12 +253,59 @@ func start(
 	if parsed_seeds.is_empty():
 		parsed_seeds = [0, 1]
 
+	var req_ego_sym := bool(options.get("ego_symmetric", true))
+	var req_antithetic := bool(options.get("antithetic", true))
+	var req_bidir := bool(options.get("bidirectional", def_bidir))
+	var req_noise_dr := bool(options.get("noise_dr", def_noise_dr))
+
+	var train_worlds: Array[String] = [world.world_id]
+	var raw_also: Variant = options.get("also_worlds", [])
+	if raw_also is Array:
+		for aw_v in (raw_also as Array):
+			var aw := str(aw_v).strip_edges()
+			if aw.is_empty():
+				continue
+			if not catalog.has_world(aw):
+				return {"ok": false, "error": "Unknown also_worlds entry '%s'" % aw}
+			if not (aw in train_worlds):
+				train_worlds.append(aw)
+	if req_bidir:
+		var counterpart := _counterpart_world_id(catalog, world.world_id)
+		if not counterpart.is_empty() and not (counterpart in train_worlds):
+			train_worlds.append(counterpart)
+		req_bidir = train_worlds.size() >= 2
+
+	var parsed_profiles: Array[String] = []
+	var raw_profs: Variant = options.get("noise_profiles", [])
+	if raw_profs is Array and not (raw_profs as Array).is_empty():
+		for np_v in (raw_profs as Array):
+			var np_s := str(np_v).strip_edges().to_lower()
+			if not HardwareNoiseProfile.is_valid_profile(np_s):
+				return {"ok": false, "error": "Unknown noise profile '%s' in noise_profiles" % str(np_v)}
+			if not (np_s in parsed_profiles):
+				parsed_profiles.append(np_s)
+	elif req_noise_dr:
+		for np_s in NOISE_DR_PROFILES:
+			parsed_profiles.append(np_s)
+	else:
+		parsed_profiles.append("nominal")
+	req_noise_dr = parsed_profiles.size() > 1 or (parsed_profiles.size() == 1 and parsed_profiles[0] != "nominal")
+
 	_preset_id = str(preset_def.get("id", "custom")) if not preset_def.is_empty() else "custom"
 	_preset_label = str(preset_def.get("label", "Custom (%d Gen x %d · %d seeds)" % [gens, pop, parsed_seeds.size()])) if not preset_def.is_empty() else ("Custom (%d Gen x %d · %d seeds)" % [gens, pop, parsed_seeds.size()])
 
 	_catalog = catalog
 	_cfg_snapshot = cfg.clone()
 	_world_id = world.world_id
+	_train_world_ids = train_worlds
+	_world_options = {
+		"pit_fixture_enabled": world.pit_fixture_enabled,
+		"tire_mass_g": world.tire_mass_g,
+		"tire_ground_mu": world.tire_ground_mu,
+		"g02_tolerance_in": world.g02_tolerance_in,
+		"quadrant_reading_mode": world.quadrant_reading_mode,
+		"apriltag_mount_variant": world.apriltag_mount_variant,
+	}
 	_divider_variant = world.divider_variant
 	_wall_thickness_in = world.wall_thickness_in
 	_obstacle_preset = world.obstacle_preset
@@ -173,9 +313,27 @@ func start(
 	_robot_config_sha256 = str(options.get("robot_config_sha256", ""))
 	_catalog_sha256 = catalog.get_catalog_sha256()
 
+	_arch = req_arch
+	_hidden_dim = req_hdim
+	_ego_symmetric = req_ego_sym
+	_antithetic = req_antithetic
+	_bidirectional = req_bidir
+	_noise_dr = req_noise_dr
+	_noise_profiles = parsed_profiles
+
 	_generations = gens
 	_pop_size = pop
 	_train_seeds = parsed_seeds
+	_eval_schedule.clear()
+	for wid in _train_world_ids:
+		for s in _train_seeds:
+			for np_id in _noise_profiles:
+				_eval_schedule.append({
+					"world_id": wid,
+					"seed": s,
+					"noise_profile": np_id,
+				})
+
 	_master_seed = mseed
 	_rng = RandomNumberGenerator.new()
 	_rng.seed = _master_seed
@@ -187,17 +345,42 @@ func start(
 	_best_done_rate = 0.0
 	_history.clear()
 	var ptag := _preset_id.replace("multi_seed_gen", "multi").replace("quick_demo", "quick").replace("deep_generalize", "deep")
-	_policy_id = "browser_cem_%s_%s_s%d_g%d" % [_cfg_snapshot.chassis_id, ptag, _master_seed, _generations]
+	var suffix := ""
+	if _arch == "mlp":
+		suffix += "_mlp%d" % _hidden_dim
+	if _bidirectional:
+		suffix += "_bidir"
+	if _noise_dr:
+		suffix += "_ndr"
+	_policy_id = "browser_cem_%s_%s_s%d_g%d%s" % [_cfg_snapshot.chassis_id, ptag, _master_seed, _generations, suffix]
 
 	_cur_gen = 0
 	_cur_cand = 0
-	_cur_seed_idx = 0
+	_cur_eval_idx = 0
 	_finished = false
 	_cancelled = false
 	_active = true
 	_sample_generation_population()
 	_prepare_current_episode()
 	return {"ok": true, "state": get_state()}
+
+
+static func _counterpart_world_id(catalog: ArenaCatalog, wid: String) -> String:
+	if catalog == null:
+		return ""
+	if wid.contains("-ccw-"):
+		var cw := wid.replace("-ccw-", "-cw-")
+		if catalog.has_world(cw):
+			return cw
+		if catalog.has_world("world-cw-line-sq-adv-align"):
+			return "world-cw-line-sq-adv-align"
+	elif wid.contains("-cw-"):
+		var ccw := wid.replace("-cw-", "-ccw-")
+		if catalog.has_world(ccw):
+			return ccw
+		if catalog.has_world("world-ccw-line-sq-adv-align"):
+			return "world-ccw-line-sq-adv-align"
+	return ""
 
 
 func step_budget(max_ticks: int = 120) -> Dictionary:
@@ -225,15 +408,16 @@ func step_budget(max_ticks: int = 120) -> Dictionary:
 
 
 func get_state() -> Dictionary:
-	var total_evals := _generations * _pop_size * _train_seeds.size()
+	var evals_per_cand := maxi(1, _eval_schedule.size())
+	var total_evals := _generations * _pop_size * evals_per_cand
 	var completed_evals := 0
 	if _finished:
 		completed_evals = total_evals
 	elif _active or _cancelled:
 		completed_evals = (
-			_cur_gen * _pop_size * _train_seeds.size()
-			+ _cur_cand * _train_seeds.size()
-			+ _cur_seed_idx
+			_cur_gen * _pop_size * evals_per_cand
+			+ _cur_cand * evals_per_cand
+			+ _cur_eval_idx
 		)
 	var prog := clampf(float(completed_evals) / float(maxi(1, total_evals)), 0.0, 1.0)
 	return {
@@ -242,6 +426,16 @@ func get_state() -> Dictionary:
 		"cancelled": _cancelled,
 		"has_policy": has_policy(),
 		"policy_id": _policy_id,
+		"schema": MissionController.RL_POLICY_V2_SCHEMA if _arch == "mlp" else MissionController.RL_POLICY_SCHEMA,
+		"arch": _arch,
+		"hidden_dim": _hidden_dim,
+		"ego_symmetric": _ego_symmetric,
+		"antithetic": _antithetic,
+		"bidirectional": _bidirectional,
+		"train_world_ids": _train_world_ids.duplicate(),
+		"noise_dr": _noise_dr,
+		"noise_profiles": _noise_profiles.duplicate(),
+		"active_weight_count": _active_dims.size(),
 		"preset_id": _preset_id,
 		"preset_label": _preset_label,
 		"available_presets": list_presets(),
@@ -272,24 +466,44 @@ func export_policy_dict() -> Dictionary:
 	var rounded_w: Array[float] = []
 	for w in _best_weights:
 		rounded_w.append(snappedf(float(w), 0.0001))
-	return {
-		"schema": MissionController.RL_POLICY_SCHEMA,
+	var schema_str := MissionController.RL_POLICY_V2_SCHEMA if _arch == "mlp" else MissionController.RL_POLICY_SCHEMA
+	var method_desc := (
+		("cross-entropy method (CEM, %s, 18->%d->2 tanh MLP" % ["antithetic" if _antithetic else "standard", _hidden_dim])
+		if _arch == "mlp"
+		else ("cross-entropy method (CEM, %s, mirror-symmetric %d-active / 38-weight linear" % ["antithetic" if _antithetic else "standard", _active_dims.size()])
+	)
+	if _bidirectional:
+		method_desc += ", CCW+CW bidir"
+	if _noise_dr:
+		method_desc += ", noise DR"
+	method_desc += ")"
+	var out := {
+		"schema": schema_str,
 		"policy_id": _policy_id,
 		"preset_id": _preset_id,
-		"label": "Browser CEM (%s, %s, %s, %d gen x %d pop, synthetic 20 Hz)" % [
+		"label": "Browser CEM (%s, %s, %s, %d gen x %d pop%s, synthetic 20 Hz)" % [
 			_cfg_snapshot.chassis_id if _cfg_snapshot != null else "robot",
 			_obstacle_preset,
 			_preset_id,
 			_generations,
 			_pop_size,
+			(", MLP-%d" % _hidden_dim) if _arch == "mlp" else "",
 		],
 		"world_id": _world_id,
 		"training_world_id": _world_id,
+		"training_world_ids": _train_world_ids.duplicate(),
 		"obstacle_preset": _obstacle_preset,
 		"catalog_sha256": _catalog_sha256,
 		"robot_config_sha256": _robot_config_sha256,
 		"obs_len": OBS_LEN,
-		"ego_symmetric": true,
+		"arch": _arch,
+		"weight_count": rounded_w.size(),
+		"active_weight_count": _active_dims.size(),
+		"ego_symmetric": _ego_symmetric,
+		"antithetic": _antithetic,
+		"bidirectional": _bidirectional,
+		"noise_dr": _noise_dr,
+		"noise_profiles": _noise_profiles.duplicate(),
 		"generations": _generations,
 		"population": _pop_size,
 		"master_seed": _master_seed,
@@ -303,10 +517,13 @@ func export_policy_dict() -> Dictionary:
 			"kind": "synthetic_browser_20hz_cem",
 			"project_framing": "AI-assisted digital simulation for personal hobby/learning project — not physically measured or competition-qualified hardware.",
 			"sim_backend": "godot_browser_20hz_fast_kinematics_surrogate",
-			"training_method": "cross-entropy method (CEM, ego-symmetric 38-weight linear)",
-			"sim_to_real_disclaimer": "Trained in-browser on 20 Hz fast-kinematics surrogate over disjoint train seeds (0-99); verify in 120 Hz 3D Jolt and physical bench trials before hardware use.",
+			"training_method": method_desc,
+			"sim_to_real_disclaimer": "Trained in-browser on fast-kinematics/2.5D surrogate over disjoint train seeds (0-99); verify in 120 Hz 3D Jolt and physical bench trials before hardware use.",
 		},
 	}
+	if _arch == "mlp":
+		out["hidden_dim"] = _hidden_dim
+	return out
 
 
 func export_policy_json() -> String:
@@ -317,54 +534,155 @@ func export_policy_json() -> String:
 
 
 func _init_prior_distribution() -> void:
+	var total_w := _expected_weight_count()
 	_mu.clear()
 	_sigma.clear()
-	_mu.resize(WEIGHT_COUNT)
-	_sigma.resize(WEIGHT_COUNT)
-	for i in range(WEIGHT_COUNT):
+	_active_dims.clear()
+	_mu.resize(total_w)
+	_sigma.resize(total_w)
+	for i in range(total_w):
 		_mu[i] = 0.0
 		_sigma[i] = 0.0
-	# Warm ego-centric pure-pursuit prior so even 3-4 browser generations learn smooth lap policies
+
+	if _arch == "mlp":
+		var w1_len := _hidden_dim * OBS_LEN
+		var b1_off := w1_len
+		var w2_off := b1_off + _hidden_dim
+		var b2_off := w2_off + 2 * _hidden_dim
+		# Warm pure-pursuit prior in 18 -> H -> 2 tanh MLP
+		_mu[0 * OBS_LEN + 6] = 0.60
+		_mu[0 * OBS_LEN + 15] = 0.25
+		_mu[0 * OBS_LEN + 17] = -0.25
+		_mu[b1_off + 0] = 0.20
+		_mu[w2_off + 0] = 1.60
+		_mu[1 * OBS_LEN + 5] = -0.15
+		_mu[1 * OBS_LEN + 7] = 0.70
+		_mu[1 * OBS_LEN + 8] = 1.30
+		_mu[w2_off + _hidden_dim + 1] = 1.80
+
+		for h in range(_hidden_dim):
+			var row := h * OBS_LEN
+			for i in range(OBS_LEN):
+				var w_idx := row + i
+				if i in MLP_EGO_FEATURE_INDICES:
+					_sigma[w_idx] = 0.35
+					_active_dims.append(w_idx)
+				elif not _ego_symmetric:
+					_sigma[w_idx] = 0.08
+					_active_dims.append(w_idx)
+		for h in range(_hidden_dim):
+			_sigma[b1_off + h] = 0.20
+			_active_dims.append(b1_off + h)
+		for k in range(2 * _hidden_dim):
+			_sigma[w2_off + k] = 0.35
+			_active_dims.append(w2_off + k)
+		_sigma[b2_off] = 0.20
+		_active_dims.append(b2_off)
+		if not _ego_symmetric:
+			_sigma[b2_off + 1] = 0.08
+			_active_dims.append(b2_off + 1)
+		return
+
+	# Linear rl-policy/1 warm ego-centric pure-pursuit prior
 	_mu[6] = 1.15      # lx -> v_cmd
 	_mu[15] = 0.35     # nearest obs -> v_cmd
 	_mu[17] = -0.35    # contact cooldown -> slow v_cmd
-	_mu[18] = 0.30     # bias_v
+	_mu[OBS_LEN] = 0.30     # bias_v
 	_mu[OBS_LEN + 1 + 5] = -0.20  # w damping -> w_cmd
 	_mu[OBS_LEN + 1 + 7] = 1.35   # ly -> w_cmd
 	_mu[OBS_LEN + 1 + 8] = 2.65   # ang -> w_cmd
 
-	for fi in EGO_FEATURE_INDICES:
-		_sigma[fi] = 0.35
-		_sigma[OBS_LEN + 1 + fi] = 0.45
-	_sigma[OBS_LEN] = 0.30          # bias_v
-	_sigma[2 * OBS_LEN + 1] = 0.08  # small bias_w exploration
+	if _ego_symmetric:
+		# Exact bilateral mirror-symmetric subspace (8 active dims, bias_w strictly 0.0):
+		# Even ego features -> v_cmd only; odd ego features -> w_cmd only
+		for fi in V_EVEN_EGO_INDICES:
+			_sigma[fi] = 0.35
+			_active_dims.append(fi)
+		_sigma[OBS_LEN] = 0.30
+		_active_dims.append(OBS_LEN)
+		for fi in W_ODD_EGO_INDICES:
+			var w_idx := OBS_LEN + 1 + fi
+			_sigma[w_idx] = 0.45
+			_active_dims.append(w_idx)
+	else:
+		for fi in EGO_FEATURE_INDICES:
+			_sigma[fi] = 0.35
+			_sigma[OBS_LEN + 1 + fi] = 0.45
+			_active_dims.append(fi)
+			_active_dims.append(OBS_LEN + 1 + fi)
+		_sigma[OBS_LEN] = 0.30
+		_sigma[2 * OBS_LEN + 1] = 0.08
+		_active_dims.append(OBS_LEN)
+		_active_dims.append(2 * OBS_LEN + 1)
 
 
 func _sample_generation_population() -> void:
+	var total_w := _expected_weight_count()
 	_population.clear()
 	_fitness_sum.clear()
 	_score_sum.clear()
 	_done_count.clear()
-	for c in range(_pop_size):
-		var w: Array[float] = []
-		w.resize(WEIGHT_COUNT)
-		if c == 0:
-			# Elitism slot: directly evaluate current best (or prior mean on Gen 0)
-			var base: Array[float] = _best_weights if (_best_weights.size() == WEIGHT_COUNT) else _mu
-			for i in range(WEIGHT_COUNT):
-				w[i] = base[i]
-		elif c == 1 and _cur_gen > 0:
-			# Evaluate updated distribution mean directly
-			for i in range(WEIGHT_COUNT):
-				w[i] = _mu[i]
-		else:
-			for i in range(WEIGHT_COUNT):
-				var sd := _sigma[i]
-				w[i] = clampf(_mu[i] + (_rng.randfn(0.0, sd) if sd > 0.0 else 0.0), -6.0, 6.0)
-		_population.append(w)
+	for _c in range(_pop_size):
 		_fitness_sum.append(0.0)
 		_score_sum.append(0.0)
 		_done_count.append(0)
+
+	# Slot 0: Elitism slot (current best or prior mean on Gen 0)
+	var base: Array[float] = _best_weights if (_best_weights.size() == total_w) else _mu
+	var elite_cand: Array[float] = []
+	elite_cand.resize(total_w)
+	for i in range(total_w):
+		elite_cand[i] = base[i]
+	_population.append(elite_cand)
+
+	var next_idx := 1
+	if _cur_gen > 0 and _pop_size >= 4:
+		# Slot 1: Evaluate updated distribution mean directly
+		var mean_cand: Array[float] = []
+		mean_cand.resize(total_w)
+		for i in range(total_w):
+			mean_cand[i] = _mu[i]
+		_population.append(mean_cand)
+		next_idx = 2
+
+	if _antithetic:
+		while next_idx + 1 < _pop_size:
+			var plus_w: Array[float] = []
+			var minus_w: Array[float] = []
+			plus_w.resize(total_w)
+			minus_w.resize(total_w)
+			for i in range(total_w):
+				plus_w[i] = _mu[i]
+				minus_w[i] = _mu[i]
+			for dim in _active_dims:
+				var sd := _sigma[dim]
+				var eps := _rng.randfn(0.0, sd) if sd > 0.0 else 0.0
+				plus_w[dim] = clampf(_mu[dim] + eps, -6.0, 6.0)
+				minus_w[dim] = clampf(_mu[dim] - eps, -6.0, 6.0)
+			_population.append(plus_w)
+			_population.append(minus_w)
+			next_idx += 2
+		if next_idx < _pop_size:
+			var tail_w: Array[float] = []
+			tail_w.resize(total_w)
+			for i in range(total_w):
+				tail_w[i] = _mu[i]
+			for dim in _active_dims:
+				var sd := _sigma[dim]
+				var eps := _rng.randfn(0.0, sd) if sd > 0.0 else 0.0
+				tail_w[dim] = clampf(_mu[dim] + eps, -6.0, 6.0)
+			_population.append(tail_w)
+	else:
+		for _c in range(next_idx, _pop_size):
+			var w: Array[float] = []
+			w.resize(total_w)
+			for i in range(total_w):
+				w[i] = _mu[i]
+			for dim in _active_dims:
+				var sd := _sigma[dim]
+				var eps := _rng.randfn(0.0, sd) if sd > 0.0 else 0.0
+				w[dim] = clampf(_mu[dim] + eps, -6.0, 6.0)
+			_population.append(w)
 
 
 func _prepare_current_episode() -> void:
@@ -373,31 +691,43 @@ func _prepare_current_episode() -> void:
 		_finished = true
 		_worker_mc = null
 		return
-	var cur_seed := _train_seeds[_cur_seed_idx]
+	var eval_item: Dictionary = _eval_schedule[_cur_eval_idx] if _cur_eval_idx < _eval_schedule.size() else {"world_id": _world_id, "seed": _train_seeds[0], "noise_profile": "nominal"}
+	var cur_world_id := str(eval_item.get("world_id", _world_id))
+	var cur_seed := int(eval_item.get("seed", 0))
+	var cur_noise_id := str(eval_item.get("noise_profile", "nominal"))
 	var w := RulesetWorld.build(
 		_catalog,
-		_world_id,
+		cur_world_id,
 		_divider_variant,
 		_wall_thickness_in,
 		cur_seed,
-		_obstacle_preset
+		_obstacle_preset,
+		_world_options
 	)
 	var lay := ArenaLayoutModel.from_world(w)
 	var mc := MissionController.new()
 	var cand_w: Array[float] = _population[_cur_cand]
 	mc._custom_policy_weights = cand_w.duplicate()
-	mc._custom_policy_arch = "linear"
-	mc._custom_policy_hidden_dim = 0
-	mc._custom_policy_meta = {"policy_id": _policy_id}
-	mc.reset(w, _cfg_snapshot, lay, {
+	mc._custom_policy_arch = _arch
+	mc._custom_policy_hidden_dim = _hidden_dim if _arch == "mlp" else 0
+	mc._custom_policy_meta = {
+		"policy_id": _policy_id,
+		"schema": MissionController.RL_POLICY_V2_SCHEMA if _arch == "mlp" else MissionController.RL_POLICY_SCHEMA,
+		"arch": _arch,
+		"hidden_dim": _hidden_dim if _arch == "mlp" else 0,
+	}
+	var reset_opts := {
 		"controller_mode": "custom_rl_policy",
 		"physical_exchange": _physical_exchange,
 		"contact_aware_lanes": true,
 		"pit_align_entry": true,
-		"sensor_noise": false,
+		"sensor_noise": cur_noise_id != "nominal",
 		"sensor_seed": cur_seed,
 		"catalog": _catalog,
-	})
+	}
+	if cur_noise_id != "nominal":
+		reset_opts["hardware_noise"] = HardwareNoiseProfile.sample_realization(cur_noise_id, cur_seed)
+	mc.reset(w, _cfg_snapshot, lay, reset_opts)
 	_worker_mc = mc
 	_worker_t = 0.0
 	_worker_ticks = 0
@@ -418,9 +748,9 @@ func _finish_current_episode(last_out: Dictionary) -> void:
 		_done_count[_cur_cand] += 1
 	_worker_mc = null
 
-	_cur_seed_idx += 1
-	if _cur_seed_idx >= _train_seeds.size():
-		_cur_seed_idx = 0
+	_cur_eval_idx += 1
+	if _cur_eval_idx >= maxi(1, _eval_schedule.size()):
+		_cur_eval_idx = 0
 		_cur_cand += 1
 		if _cur_cand >= _pop_size:
 			_finalize_generation()
@@ -435,14 +765,14 @@ func _finish_current_episode(last_out: Dictionary) -> void:
 
 
 func _finalize_generation() -> void:
-	var n_seeds := float(maxi(1, _train_seeds.size()))
+	var n_evals := float(maxi(1, _eval_schedule.size()))
 	var ranked: Array[Dictionary] = []
 	for c in range(_pop_size):
 		ranked.append({
 			"idx": c,
-			"fit": _fitness_sum[c] / n_seeds,
-			"score": _score_sum[c] / n_seeds,
-			"done_rate": float(_done_count[c]) / n_seeds,
+			"fit": _fitness_sum[c] / n_evals,
+			"score": _score_sum[c] / n_evals,
+			"done_rate": float(_done_count[c]) / n_evals,
 		})
 	ranked.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["fit"]) > float(b["fit"]))
 
@@ -464,15 +794,8 @@ func _finalize_generation() -> void:
 		elite_fit_sum += float(ranked[k]["fit"])
 	var mean_elite_fit := elite_fit_sum / float(elite_k)
 
-	# Update CEM distribution on active ego dimensions only
-	var active_dims: Array[int] = []
-	for fi in EGO_FEATURE_INDICES:
-		active_dims.append(fi)
-		active_dims.append(OBS_LEN + 1 + fi)
-	active_dims.append(OBS_LEN)
-	active_dims.append(2 * OBS_LEN + 1)
-
-	for dim in active_dims:
+	# Update CEM distribution on active subspace dimensions only
+	for dim in _active_dims:
 		var mean_d := 0.0
 		for k in range(elite_k):
 			var w_arr: Array[float] = _population[int(ranked[k]["idx"])]

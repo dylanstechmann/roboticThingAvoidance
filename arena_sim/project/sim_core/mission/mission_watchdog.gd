@@ -28,6 +28,9 @@ var stall_recoveries: int = 0
 var stall_spot: Vector2 = Vector2.ZERO
 var stall_spot_count: int = 0
 var tipped_t: float = 0.0
+var oracle_reads_count: int = 0
+var last_tilt_deg: float = 0.0
+var last_encoder_delta: Vector2 = Vector2.ZERO
 
 
 func reset(start_pose: Vector3, t_s: float = 0.0) -> void:
@@ -47,6 +50,9 @@ func reset(start_pose: Vector3, t_s: float = 0.0) -> void:
 	stall_spot = Vector2.ZERO
 	stall_spot_count = 0
 	tipped_t = 0.0
+	oracle_reads_count = 0
+	last_tilt_deg = 0.0
+	last_encoder_delta = Vector2.ZERO
 
 
 func reset_anchors(pose_in: Vector3, t_s: float) -> void:
@@ -90,13 +96,24 @@ func get_recovery_command(pose_in: Vector3, target_pt: Vector2, lift_target_m: f
 
 
 func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dictionary:
-	var pose_in: Vector3 = ctx.get("pose_in", ctx.get("odometry_pose_in", Vector3.ZERO)) as Vector3
+	var oracle_free := bool(ctx.get("oracle_free", false))
+	var pose_in: Vector3 = (ctx.get("odometry_pose_in", ctx.get("sensed_pose_in", Vector3.ZERO)) as Vector3) if oracle_free else (ctx.get("odometry_pose_in", ctx.get("pose_in", Vector3.ZERO)) as Vector3)
 	var pos := Vector2(pose_in.x, pose_in.y)
 	var t_s := float(ctx.get("t_s", 0.0))
 	var phase := str(ctx.get("phase", ""))
 	var has_live_obs := bool(ctx.get("has_live_obs", false))
 	var raw_obs: Variant = ctx.get("active_obstacles", [])
 	var active_obs: Array = (raw_obs as Array) if (raw_obs is Array) else []
+	if not oracle_free:
+		if active_obs.is_empty() and ctx.has("plush_obstacles_live") and (ctx["plush_obstacles_live"] is Array):
+			oracle_reads_count += 1
+			active_obs = ctx["plush_obstacles_live"] as Array
+		elif bool(ctx.get("active_obstacles_is_oracle", false)):
+			oracle_reads_count += 1
+	var has_enc := ctx.has("encoder_delta") and (ctx["encoder_delta"] is Vector2)
+	last_encoder_delta = (ctx["encoder_delta"] as Vector2) if has_enc else Vector2.ZERO
+	last_tilt_deg = float(ctx.get("tilt_deg", 0.0))
+	var tipped_warning := absf(last_tilt_deg) > TIPPED_TILT_DEG
 	var target_pt: Vector2 = ctx.get("target_pt", pos) as Vector2
 	var pit_align_entry := bool(ctx.get("pit_align_entry", false))
 	var has_pit_corner := ctx.has("pit_corner_pt")
@@ -123,6 +140,10 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 							"new_pit_stage": "",
 							"event_key": "",
 							"event_t": t_s,
+							"oracle_reads_count": oracle_reads_count,
+							"tilt_deg": last_tilt_deg,
+							"tipped_warning": tipped_warning,
+							"encoder_delta": last_encoder_delta,
 						}
 				else:
 					last_rev_stuck = false
@@ -154,6 +175,10 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 			"new_pit_stage": "",
 			"event_key": "",
 			"event_t": t_s,
+			"oracle_reads_count": oracle_reads_count,
+			"tilt_deg": last_tilt_deg,
+			"tipped_warning": tipped_warning,
+			"encoder_delta": last_encoder_delta,
 		}
 
 	if stall_spot_count > 0 and pos.distance_to(stall_spot) > STALL_SPOT_RADIUS_IN * 2.5:
@@ -189,6 +214,10 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 			"new_pit_stage": "",
 			"event_key": "",
 			"event_t": t_s,
+			"oracle_reads_count": oracle_reads_count,
+			"tilt_deg": last_tilt_deg,
+			"tipped_warning": tipped_warning,
+			"encoder_delta": last_encoder_delta,
 		}
 
 	if (t_s - stall_anchor_t) >= STALL_WINDOW_S or spin_stalled:
@@ -215,6 +244,10 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 				"new_pit_stage": "",
 				"event_key": event_key,
 				"event_t": t_s,
+				"oracle_reads_count": oracle_reads_count,
+				"tilt_deg": last_tilt_deg,
+				"tipped_warning": tipped_warning,
+				"encoder_delta": last_encoder_delta,
 			}
 
 		var new_pit_stage := ""
@@ -269,6 +302,10 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 			"new_pit_stage": new_pit_stage,
 			"event_key": event_key,
 			"event_t": t_s,
+			"oracle_reads_count": oracle_reads_count,
+			"tilt_deg": last_tilt_deg,
+			"tipped_warning": tipped_warning,
+			"encoder_delta": last_encoder_delta,
 		}
 
 	return {
@@ -283,4 +320,8 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 		"new_pit_stage": "",
 		"event_key": "",
 		"event_t": t_s,
+		"oracle_reads_count": oracle_reads_count,
+		"tilt_deg": last_tilt_deg,
+		"tipped_warning": tipped_warning,
+		"encoder_delta": last_encoder_delta,
 	}

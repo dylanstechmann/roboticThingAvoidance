@@ -42,6 +42,8 @@ var blue_tire_carried: bool = false
 var blue_acquired: bool = false
 var blue_source_location: String = "none"
 var blue_revoked: bool = false
+var oracle_reads_count: int = 0
+var referee_reads_count: int = 0
 
 
 func configure(p_world: RulesetWorld, p_cfg: RobotConfig, opts: Dictionary) -> void:
@@ -78,6 +80,8 @@ func reset_state(start_c: Vector2) -> void:
 	blue_acquired = false
 	blue_source_location = "none"
 	blue_revoked = false
+	oracle_reads_count = 0
+	referee_reads_count = 0
 
 
 func pit_corner_and_goal(phase_name: String) -> Array:
@@ -211,9 +215,20 @@ func pit_entry_command(pose_in: Vector3, lift: float, gate: float, phase_name: S
 	return {"cmd": {}, "pit_stage": pit_stage, "route_done": false}
 
 
+func _resolve_sensed_blue_target(ctx: Dictionary, box: Dictionary) -> Vector2:
+	var cam_read: Dictionary = ctx.get("cam_read", {}) as Dictionary
+	if cam_read.has("blue_tire_pos_in") and (cam_read["blue_tire_pos_in"] is Vector2):
+		return cam_read["blue_tire_pos_in"] as Vector2
+	if cam_read.has("blue_tire_est_in") and (cam_read["blue_tire_est_in"] is Vector2):
+		return cam_read["blue_tire_est_in"] as Vector2
+	var box_c: Vector2 = box.get("center_in", Vector2(7.0, 9.0))
+	return Vector2(float(box["x0"]) + 4.5, box_c.y - 2.0)
+
+
 func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 	var state: Dictionary = ctx.get("state", {}) as Dictionary
-	var pose_in: Vector3 = ctx.get("pose_in", ctx.get("sensed_pose_in", Vector3.ZERO)) as Vector3
+	var oracle_free := bool(ctx.get("oracle_free", false))
+	var pose_in: Vector3 = (ctx.get("sensed_pose_in", ctx.get("pose_in", Vector3.ZERO)) as Vector3) if oracle_free else (ctx.get("pose_in", ctx.get("sensed_pose_in", Vector3.ZERO)) as Vector3)
 	var lift_m := float(ctx.get("lift_m", 0.0))
 	var gate_open := float(ctx.get("gate_open", 0.0))
 	var t_s := float(ctx.get("t_s", 0.0))
@@ -227,13 +242,23 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 			out_events["exchange_done"] = t_s
 			exchange_subphase = "complete"
 			next_phase = "EXIT_PIT"
-		return {"next_phase": next_phase, "events": out_events}
+		return {"next_phase": next_phase, "events": out_events, "oracle_reads_count": oracle_reads_count}
 
 	subphase_t += dt
-	var live_tire := state.has("blue_tire_in_intake")
 	var box := world.get_pit_box(resolved_box) if world != null else {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0, "center_in": Vector2(7.0, 9.0)}
 	var box_c: Vector2 = box.get("center_in", Vector2(7.0, 9.0))
-	var blue_target: Vector2 = state.get("blue_tire_pos_in", Vector2(float(box["x0"]) + 4.5, box_c.y - 2.0))
+	var tine_touch := bool(ctx.get("tine_touch", state.get("tine_touch", false)))
+	var gate_touch := bool(ctx.get("gate_touch", state.get("gate_touch", false)))
+	var live_tire := false
+	var blue_target := Vector2.ZERO
+	if oracle_free:
+		live_tire = bool(ctx.get("live_physics", ctx.has("tine_touch") or state.has("tilt_deg")))
+		blue_target = _resolve_sensed_blue_target(ctx, box)
+	else:
+		live_tire = state.has("blue_tire_in_intake")
+		if state.has("blue_tire_pos_in"):
+			oracle_reads_count += 1
+		blue_target = state.get("blue_tire_pos_in", Vector2(float(box["x0"]) + 4.5, box_c.y - 2.0))
 
 	if exchange_subphase == "lower_lift":
 		if lift_m <= 0.008 or subphase_t >= 0.45:
@@ -246,12 +271,30 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 			subphase_t = 0.0
 	elif exchange_subphase == "back_off_red":
 		var backed_dist := Vector2(pose_in.x, pose_in.y).distance_to(exchange_drop_anchor_in)
-		if live_tire:
+		if oracle_free:
+			if live_tire:
+				var red_clear_sensed := ((not tine_touch) and (pose_in.x >= BLUE_STAGE_X_IN or backed_dist >= 3.6)) or subphase_t >= 1.35
+				if red_clear_sensed:
+					exchange_subphase = "stage_blue"
+					subphase_t = 0.0
+			else:
+				if backed_dist >= 2.5 or subphase_t >= 0.65:
+					red_tire_carried = false
+					red_dropped = true
+					var true_p: Vector3 = ctx.get("true_pose_in", pose_in) as Vector3
+					red_tire_last_pos_in = Vector2(true_p.x, true_p.y) if ctx.has("true_pose_in") else exchange_drop_anchor_in
+					evaluate_red_drop_credit(red_tire_last_pos_in, state)
+					exchange_subphase = "align_blue"
+					subphase_t = 0.0
+		elif live_tire:
 			var red_out := true
 			if cfg != null and cfg.chassis_length_in < 9.5 and state.has("red_tire_pos_in"):
+				oracle_reads_count += 1
 				var local_red := SensorSuite.to_local(pose_in, state["red_tire_pos_in"] as Vector2)
 				var pocket_off_r := minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * cfg.chassis_length_in - 1.732))
 				red_out = local_red.x > pocket_off_r + 1.9 or absf(local_red.y) > 2.2
+			if state.has("red_tire_carried"):
+				oracle_reads_count += 1
 			var red_clear := (not bool(state.get("red_tire_carried", false))) and (
 				(pose_in.x >= BLUE_STAGE_X_IN and red_out)
 				or (backed_dist >= 3.6 and red_out)
@@ -261,6 +304,8 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 				exchange_subphase = "stage_blue"
 				subphase_t = 0.0
 		else:
+			if state.has("red_tire_carried"):
+				oracle_reads_count += 1
 			var red_released := not bool(state["red_tire_carried"]) if state.has("red_tire_carried") else (backed_dist >= 2.5 or subphase_t >= 0.65)
 			if red_released:
 				if not state.has("red_tire_carried"):
@@ -283,28 +328,54 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 			subphase_t = 0.0
 	elif exchange_subphase == "align_blue":
 		var dist_to_blue := Vector2(pose_in.x, pose_in.y).distance_to(blue_target)
-		var in_intake := bool(state.get("blue_tire_in_intake", false))
-		if live_tire:
-			var local_blue := SensorSuite.to_local(pose_in, blue_target)
-			var pocket_off_in := FORK_POCKET_OFFSET_IN if cfg == null else minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * cfg.chassis_length_in - 1.732))
-			var settled_in_pocket := (subphase_t >= 2.15 and absf(local_blue.y) <= 0.30 and absf(sim_v_in_s) < 0.8)
-			var seated_tol_x := 0.30 if settled_in_pocket else 0.122
-			var pocket_seated := (not state.has("blue_tire_pos_in")) or (local_blue.x <= pocket_off_in + seated_tol_x and absf(local_blue.y) <= 1.35)
-			if in_intake and pocket_seated:
-				exchange_subphase = "close_gate"
-				subphase_t = 0.0
-			elif subphase_t >= 2.5:
-				if align_retries < 2:
-					align_retries += 1
-					exchange_subphase = "back_off_blue"
-				else:
-					exchange_result = "bailed out"
-					exchange_subphase = "back_off_blue_bail"
-				subphase_t = 0.0
+		if oracle_free:
+			if live_tire:
+				var local_blue_s := SensorSuite.to_local(pose_in, blue_target)
+				var pocket_off_s := FORK_POCKET_OFFSET_IN if cfg == null else minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * cfg.chassis_length_in - 1.732))
+				var settled_s := (subphase_t >= 2.15 and absf(local_blue_s.y) <= 0.30 and absf(sim_v_in_s) < 0.8)
+				var seated_tol_s := 0.30 if settled_s else 0.122
+				var pocket_seated_s := (local_blue_s.x <= pocket_off_s + seated_tol_s and absf(local_blue_s.y) <= 1.35)
+				if tine_touch and (not gate_touch) and (pocket_seated_s or settled_s):
+					exchange_subphase = "close_gate"
+					subphase_t = 0.0
+				elif subphase_t >= 2.5:
+					if align_retries < 2:
+						align_retries += 1
+						exchange_subphase = "back_off_blue"
+					else:
+						exchange_result = "bailed out"
+						exchange_subphase = "back_off_blue_bail"
+					subphase_t = 0.0
+			else:
+				if tine_touch or dist_to_blue <= 2.2 or subphase_t >= 2.5:
+					exchange_subphase = "close_gate"
+					subphase_t = 0.0
 		else:
-			if in_intake or dist_to_blue <= 2.2 or subphase_t >= 2.5:
-				exchange_subphase = "close_gate"
-				subphase_t = 0.0
+			oracle_reads_count += 1
+			var in_intake := bool(state.get("blue_tire_in_intake", false))
+			if live_tire:
+				var local_blue := SensorSuite.to_local(pose_in, blue_target)
+				var pocket_off_in := FORK_POCKET_OFFSET_IN if cfg == null else minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * cfg.chassis_length_in - 1.732))
+				var settled_in_pocket := (subphase_t >= 2.15 and absf(local_blue.y) <= 0.30 and absf(sim_v_in_s) < 0.8)
+				var seated_tol_x := 0.30 if settled_in_pocket else 0.122
+				if state.has("blue_tire_pos_in"):
+					oracle_reads_count += 1
+				var pocket_seated := (not state.has("blue_tire_pos_in")) or (local_blue.x <= pocket_off_in + seated_tol_x and absf(local_blue.y) <= 1.35)
+				if in_intake and pocket_seated:
+					exchange_subphase = "close_gate"
+					subphase_t = 0.0
+				elif subphase_t >= 2.5:
+					if align_retries < 2:
+						align_retries += 1
+						exchange_subphase = "back_off_blue"
+					else:
+						exchange_result = "bailed out"
+						exchange_subphase = "back_off_blue_bail"
+					subphase_t = 0.0
+			else:
+				if in_intake or dist_to_blue <= 2.2 or subphase_t >= 2.5:
+					exchange_subphase = "close_gate"
+					subphase_t = 0.0
 	elif exchange_subphase == "back_off_blue":
 		if subphase_t >= BLUE_BACKOFF_S:
 			exchange_subphase = "stage_blue" if live_tire else "align_blue"
@@ -322,46 +393,84 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 			exchange_subphase = "lift_blue"
 			subphase_t = 0.0
 	elif exchange_subphase == "lift_blue":
-		var already_carried := bool(state.get("blue_tire_carried", false))
-		if live_tire and not already_carried and float(state.get("tilt_deg", 0.0)) > EXCHANGE_TILT_ABORT_DEG:
-			exchange_result = "bailed out"
-			exchange_subphase = "back_off_blue_bail"
-			subphase_t = 0.0
-		elif lift_m >= 0.035 or subphase_t >= 0.50:
-			var acquired := bool(state.get("blue_tire_carried", exchange_success_sim))
-			if acquired:
-				blue_acquired = true
-				blue_tire_carried = true
-				blue_revoked = false
-				var src_box := int(state.get("blue_tire_source_box", resolved_box))
-				blue_source_location = "assigned_box" if src_box == resolved_box else ("other_box" if src_box > 0 else "other_area")
-				exchange_result = "done"
-				out_events["exchange_done"] = t_s
-				exchange_subphase = "complete"
-				next_phase = "EXIT_PIT"
-			elif exchange_attempt < max_exchange_attempts:
-				exchange_attempt += 1
-				exchange_subphase = "open_gate"
-				subphase_t = 0.0
-			else:
+		if oracle_free:
+			if live_tire and not tine_touch and float(state.get("tilt_deg", 0.0)) > EXCHANGE_TILT_ABORT_DEG:
 				exchange_result = "bailed out"
-				exchange_subphase = "bailed_out"
-				next_phase = "EXIT_PIT"
+				exchange_subphase = "back_off_blue_bail"
+				subphase_t = 0.0
+			elif lift_m >= 0.035 or subphase_t >= 0.50:
+				var sensed_acquired := tine_touch if (live_tire and ctx.has("tine_touch")) else exchange_success_sim
+				if sensed_acquired:
+					if not live_tire:
+						blue_acquired = true
+						blue_tire_carried = true
+						blue_revoked = false
+						blue_source_location = "assigned_box"
+					exchange_result = "done"
+					out_events["exchange_done"] = t_s
+					exchange_subphase = "complete"
+					next_phase = "EXIT_PIT"
+				elif exchange_attempt < max_exchange_attempts:
+					exchange_attempt += 1
+					exchange_subphase = "open_gate"
+					subphase_t = 0.0
+				else:
+					exchange_result = "bailed out"
+					exchange_subphase = "bailed_out"
+					next_phase = "EXIT_PIT"
+		else:
+			if state.has("blue_tire_carried"):
+				oracle_reads_count += 1
+			var already_carried := bool(state.get("blue_tire_carried", false))
+			if live_tire and not already_carried and float(state.get("tilt_deg", 0.0)) > EXCHANGE_TILT_ABORT_DEG:
+				exchange_result = "bailed out"
+				exchange_subphase = "back_off_blue_bail"
+				subphase_t = 0.0
+			elif lift_m >= 0.035 or subphase_t >= 0.50:
+				var acquired := bool(state.get("blue_tire_carried", exchange_success_sim))
+				if acquired:
+					blue_acquired = true
+					blue_tire_carried = true
+					blue_revoked = false
+					var src_box := int(state.get("blue_tire_source_box", resolved_box))
+					blue_source_location = "assigned_box" if src_box == resolved_box else ("other_box" if src_box > 0 else "other_area")
+					exchange_result = "done"
+					out_events["exchange_done"] = t_s
+					exchange_subphase = "complete"
+					next_phase = "EXIT_PIT"
+				elif exchange_attempt < max_exchange_attempts:
+					exchange_attempt += 1
+					exchange_subphase = "open_gate"
+					subphase_t = 0.0
+				else:
+					exchange_result = "bailed out"
+					exchange_subphase = "bailed_out"
+					next_phase = "EXIT_PIT"
 
 	if (t_s - exchange_started_s) >= EXCHANGE_BUDGET_S and next_phase == "EXCHANGE":
 		exchange_result = "bailed out"
 		exchange_subphase = "bailed_out"
 		next_phase = "EXIT_PIT"
 
-	return {"next_phase": next_phase, "events": out_events}
+	return {"next_phase": next_phase, "events": out_events, "oracle_reads_count": oracle_reads_count}
 
 
 func exchange_subphase_command(ctx: Dictionary) -> Dictionary:
 	var state: Dictionary = ctx.get("state", {}) as Dictionary
-	var pose_in: Vector3 = ctx.get("pose_in", ctx.get("sensed_pose_in", Vector3.ZERO)) as Vector3
+	var oracle_free := bool(ctx.get("oracle_free", false))
+	var pose_in: Vector3 = (ctx.get("sensed_pose_in", ctx.get("pose_in", Vector3.ZERO)) as Vector3) if oracle_free else (ctx.get("pose_in", ctx.get("sensed_pose_in", Vector3.ZERO)) as Vector3)
 	var box := world.get_pit_box(resolved_box) if world != null else {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0, "center_in": Vector2(7.0, 9.0)}
 	var box_c: Vector2 = box.get("center_in", Vector2(7.0, 9.0))
-	var blue_target: Vector2 = state.get("blue_tire_pos_in", Vector2(float(box["x0"]) + 4.5, box_c.y - 2.0))
+	var blue_target := Vector2.ZERO
+	var use_live_align := false
+	if oracle_free:
+		blue_target = _resolve_sensed_blue_target(ctx, box)
+		use_live_align = bool(ctx.get("live_physics", ctx.has("tine_touch") or state.has("tilt_deg")))
+	else:
+		if state.has("blue_tire_pos_in"):
+			oracle_reads_count += 1
+		blue_target = state.get("blue_tire_pos_in", Vector2(float(box["x0"]) + 4.5, box_c.y - 2.0))
+		use_live_align = state.has("blue_tire_in_intake")
 
 	if exchange_subphase == "lower_lift":
 		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.0, "gate_target_open": 0.0}
@@ -411,7 +520,7 @@ func exchange_subphase_command(ctx: Dictionary) -> Dictionary:
 			w_stage = signf(err_pi) * clampf(2.0 * absf(err_pi), 0.25, 0.75) if absf(err_pi) > 0.02 else 0.0
 		return {"v_cmd": v_stage, "w_cmd": w_stage, "lift_target_m": 0.004, "gate_target_open": 1.0}
 	if exchange_subphase == "align_blue":
-		if state.has("blue_tire_in_intake"):
+		if use_live_align:
 			var pocket_off_in := FORK_POCKET_OFFSET_IN if cfg == null else minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * cfg.chassis_length_in - 1.732))
 			var goal_x := maxf(5.4, blue_target.x + pocket_off_in - 0.35)
 			if pose_in.x <= goal_x - 0.2:
@@ -437,6 +546,7 @@ func update_physical_tires(state: Dictionary, pose_in: Vector3, laps: int, t_s: 
 		return
 
 	if state.has("red_tire_carried"):
+		referee_reads_count += 1
 		var red_now := bool(state["red_tire_carried"])
 		if not red_now and (red_tire_carried or red_dropped):
 			var was_dropped := red_dropped
@@ -448,6 +558,7 @@ func update_physical_tires(state: Dictionary, pose_in: Vector3, laps: int, t_s: 
 			evaluate_red_drop_credit(rpos, state)
 
 	if state.has("blue_tire_carried"):
+		referee_reads_count += 1
 		var blue_now := bool(state["blue_tire_carried"])
 		if blue_now and not blue_acquired and not blue_revoked:
 			blue_acquired = true

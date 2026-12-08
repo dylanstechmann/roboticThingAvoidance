@@ -35,6 +35,7 @@ RL_POLICY_SCHEMA = "rl-policy/1"
 RL_POLICY_V2_SCHEMA = "rl-policy/2"
 MLP_HIDDEN_MIN = 2
 MLP_HIDDEN_MAX = 64
+DEFAULT_MLP_HIDDEN_DIM = 4
 
 IN_TO_M = 0.0254
 M_TO_IN = 1.0 / 0.0254
@@ -1479,6 +1480,77 @@ def mlp_weight_count(hidden_dim: int) -> int:
     return hidden_dim * (OBS_LEN + 3) + 2
 
 
+def validate_policy_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Validate an rl-policy/1 or rl-policy/2 JSON payload matching MissionController.gd."""
+    if not isinstance(payload, dict):
+        raise ValidationError("Policy payload must be a JSON object")
+    schema = payload.get("schema")
+    if schema == RL_POLICY_SCHEMA:
+        arch = "linear"
+        hidden_dim = 0
+        expected_len = POLICY_WEIGHT_COUNT
+    elif schema == RL_POLICY_V2_SCHEMA:
+        arch = str(payload.get("arch", "mlp")).strip().lower()
+        if arch == "linear":
+            hidden_dim = 0
+            expected_len = POLICY_WEIGHT_COUNT
+        elif arch == "mlp":
+            raw_h = payload.get("hidden_dim", 0)
+            if not _is_valid_int_value(raw_h):
+                raise ValidationError(
+                    f"Policy 'hidden_dim' must be an integer in [{MLP_HIDDEN_MIN}, {MLP_HIDDEN_MAX}] (got {raw_h!r})"
+                )
+            hidden_dim = int(round(float(raw_h)))
+            if hidden_dim < MLP_HIDDEN_MIN or hidden_dim > MLP_HIDDEN_MAX:
+                raise ValidationError(
+                    f"Policy 'hidden_dim' must be in [{MLP_HIDDEN_MIN}, {MLP_HIDDEN_MAX}] (got {hidden_dim})"
+                )
+            expected_len = mlp_weight_count(hidden_dim)
+        else:
+            raise ValidationError(f"Unsupported rl-policy/2 arch {arch!r} (expected 'linear' or 'mlp')")
+    else:
+        raise ValidationError(
+            f"Unexpected policy schema {schema!r} (expected {RL_POLICY_SCHEMA!r} or {RL_POLICY_V2_SCHEMA!r})"
+        )
+
+    weights = payload.get("weights")
+    if not isinstance(weights, list):
+        raise ValidationError("Policy JSON missing 'weights' array")
+    if len(weights) != expected_len:
+        raise ValidationError(
+            f"Policy 'weights' must have {expected_len} entries (got {len(weights)})"
+        )
+    parsed_weights: list[float] = []
+    for idx, w in enumerate(weights):
+        if not _is_finite_number(w):
+            raise ValidationError(f"Policy weight at index {idx} must be a finite number")
+        parsed_weights.append(float(w))
+
+    return {
+        "schema": schema,
+        "arch": arch,
+        "hidden_dim": hidden_dim,
+        "weight_count": len(parsed_weights),
+        "weights": parsed_weights,
+    }
+
+
+def _counterpart_world_id(worlds: dict[str, Any], world_id: str) -> str:
+    if "-ccw-" in world_id:
+        cw = world_id.replace("-ccw-", "-cw-")
+        if cw in worlds:
+            return cw
+        if "world-cw-line-sq-adv-align" in worlds:
+            return "world-cw-line-sq-adv-align"
+    elif "-cw-" in world_id:
+        ccw = world_id.replace("-cw-", "-ccw-")
+        if ccw in worlds:
+            return ccw
+        if "world-ccw-line-sq-adv-align" in worlds:
+            return "world-ccw-line-sq-adv-align"
+    return ""
+
+
 def _robot_poly(
     x: float,
     y: float,
@@ -2026,9 +2098,10 @@ def train_cem(
     train_seeds: tuple[int, ...] = TRAIN_SEEDS,
     extra_world_ids: tuple[str, ...] = (),
     ego_symmetric: bool = False,
+    antithetic: bool = True,
     workers: int = 1,
     arch: str = "linear",
-    hidden_dim: int = 16,
+    hidden_dim: int = DEFAULT_MLP_HIDDEN_DIM,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, float]]:
     """Run deterministic domain-randomized CEM over train_seeds, then evaluate on EVAL_SEEDS."""
     gates = evaluate_robot_gates(robot_cfg)
@@ -2048,13 +2121,24 @@ def train_cem(
     eff_hidden = int(hidden_dim) if is_mlp else 0
     if is_mlp:
         n = mlp_weight_count(eff_hidden)
-        primary_weight_idxs: set[int] = set(range(n))
-        # Light L2 regularization on all MLP weights keeps outputs smooth and prevents saturation.
-        nuisance_weight_idxs = list(range(n))
+        w1_end = eff_hidden * OBS_LEN
+        b1_end = w1_end + eff_hidden
+        b2_w_idx = n - 1
+        if ego_symmetric:
+            mlp_ego_feats = {4, 5, 6, 7, 8, 15, 17}
+            primary_weight_idxs: set[int] = {
+                j for j in range(n)
+                if (j < w1_end and (j % OBS_LEN) in mlp_ego_feats)
+                or (w1_end <= j < b2_w_idx)
+            }
+        else:
+            primary_weight_idxs = set(range(n))
+        # Light L2 regularization on MLP weights keeps outputs smooth and prevents saturation.
+        nuisance_weight_idxs = list(primary_weight_idxs)
     else:
         # Zero-mean unbiased prior respecting differential-drive left/right symmetry:
-        # forward throttle explores even ego-frame features (v, lx, [remaining], nearest_obs, cooldown, bias);
-        # yaw rate explores odd ego-frame tracking features (w, ly, heading_err).
+        # forward throttle explores even ego-frame features (v, lx, nearest_obs, cooldown, bias_v);
+        # yaw rate explores odd ego-frame tracking features (w, ly, heading_err) with bias_w = 0.0.
         n = POLICY_WEIGHT_COUNT
         v_primary_idxs = {4, 6, 15, 17, OBS_LEN}
         w_primary_idxs = {5, 7, 8}
@@ -2084,10 +2168,12 @@ def train_cem(
     if is_mlp:
         w1_end = eff_hidden * OBS_LEN
         b1_end = w1_end + eff_hidden
-        ego_feat_idxs = {4, 5, 6, 7, 8, 9, 15, 17}
+        ego_feat_idxs = {4, 5, 6, 7, 8, 15, 17} if ego_symmetric else {4, 5, 6, 7, 8, 9, 15, 17}
         std = []
         for j in range(n):
-            if j < w1_end:
+            if ego_symmetric and j not in primary_weight_idxs:
+                std.append(0.0)
+            elif j < w1_end:
                 feat = j % OBS_LEN
                 std.append(0.45 if feat in ego_feat_idxs else 0.08)
             elif j < b1_end:
@@ -2125,14 +2211,18 @@ def train_cem(
         )
     try:
         for gen in range(generations):
-            # Antithetic (mirrored) Gaussian sampling keeps zero-mean unbiased while avoiding random sign lock-in.
             candidates = [best_weights]
-            for _ in range(pair_count):
-                eps = [rng.gauss(0.0, std[j]) if std[j] > 0.0 else 0.0 for j in range(n)]
-                candidates.append([mean[j] + eps[j] for j in range(n)])
-                candidates.append([mean[j] - eps[j] for j in range(n)])
-            if has_odd:
-                candidates.append([mean[j] + (rng.gauss(0.0, std[j]) if std[j] > 0.0 else 0.0) for j in range(n)])
+            if antithetic:
+                # Antithetic (mirrored) Gaussian sampling keeps zero-mean unbiased while avoiding random sign lock-in.
+                for _ in range(pair_count):
+                    eps = [rng.gauss(0.0, std[j]) if std[j] > 0.0 else 0.0 for j in range(n)]
+                    candidates.append([mean[j] + eps[j] for j in range(n)])
+                    candidates.append([mean[j] - eps[j] for j in range(n)])
+                if has_odd:
+                    candidates.append([mean[j] + (rng.gauss(0.0, std[j]) if std[j] > 0.0 else 0.0) for j in range(n)])
+            else:
+                for _ in range(population):
+                    candidates.append([mean[j] + (rng.gauss(0.0, std[j]) if std[j] > 0.0 else 0.0) for j in range(n)])
             if pool is not None:
                 scores = list(pool.map(_eval_candidate_worker, candidates))
                 scored = sorted(zip(scores, candidates), key=lambda item: -item[0])
@@ -2516,7 +2606,17 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--ego-symmetric",
         action="store_true",
-        help="Enforce strict differential-drive left/right mirror symmetry (9 active ego-frame weights, 0.0 on global/clock/asymmetric nuisance features).",
+        help="Enforce strict differential-drive left/right mirror symmetry (8 active ego-frame weights, bias_w = 0.0, 0.0 on global/clock/asymmetric nuisance features).",
+    )
+    parser.add_argument(
+        "--bidirectional",
+        action="store_true",
+        help="Automatically co-train & evaluate on both CCW and CW counterpart worlds.",
+    )
+    parser.add_argument(
+        "--no-antithetic",
+        action="store_true",
+        help="Disable antithetic (mean +/- eps) candidate pairing and sample independent Gaussian candidates.",
     )
     parser.add_argument(
         "--workers",
@@ -2533,8 +2633,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--hidden-dim",
         type=int,
-        default=16,
-        help="Hidden layer width H for --arch mlp (default: 16; ignored for --arch linear).",
+        default=DEFAULT_MLP_HIDDEN_DIM,
+        help=f"Hidden layer width H for --arch mlp (default: {DEFAULT_MLP_HIDDEN_DIM} for 18->4->2 tanh; ignored for --arch linear).",
     )
     parser.add_argument("--seed", type=int, default=DEFAULT_MASTER_SEED, help="Deterministic master training seed.")
     parser.add_argument("--emit-mjcf", default=None, help="Optional output path for parametric MuJoCo 4.1.0 XML.")
@@ -2594,6 +2694,10 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValidationError(f"Unknown --also-worlds id {w_tok!r}; available: {sorted(worlds.keys())}")
                 if w_tok != world_id and w_tok not in extra_world_ids:
                     extra_world_ids.append(w_tok)
+        if bool(args.bidirectional):
+            counterpart = _counterpart_world_id(worlds, world_id)
+            if counterpart and counterpart != world_id and counterpart not in extra_world_ids:
+                extra_world_ids.append(counterpart)
         all_world_ids = [world_id] + extra_world_ids
 
         config_path = pathlib.Path(args.config)
@@ -2603,6 +2707,7 @@ def main(argv: list[str] | None = None) -> int:
         hidden_dim = int(args.hidden_dim) if arch == "mlp" else 0
         if arch == "mlp" and not (MLP_HIDDEN_MIN <= hidden_dim <= MLP_HIDDEN_MAX):
             raise ValidationError(f"--hidden-dim must be in [{MLP_HIDDEN_MIN}, {MLP_HIDDEN_MAX}] (got {hidden_dim})")
+        antithetic = not bool(args.no_antithetic)
         weights, curve, eval_summary = train_cem(
             catalog,
             world_id,
@@ -2616,9 +2721,10 @@ def main(argv: list[str] | None = None) -> int:
             train_seeds=train_seeds,
             extra_world_ids=tuple(extra_world_ids),
             ego_symmetric=bool(args.ego_symmetric),
+            antithetic=antithetic,
             workers=int(args.workers),
             arch=arch,
-            hidden_dim=hidden_dim if arch == "mlp" else 16,
+            hidden_dim=hidden_dim if arch == "mlp" else DEFAULT_MLP_HIDDEN_DIM,
         )
 
         mjcf_xml = build_parametric_mjcf(robot_cfg) if args.emit_mjcf else None
@@ -2628,6 +2734,14 @@ def main(argv: list[str] | None = None) -> int:
         sym_tag = "_sym" if args.ego_symmetric else ""
         arch_tag = f"_mlp{hidden_dim}" if arch == "mlp" else ""
         policy_id = f"custom_cem_{robot_cfg['chassis_id']}_{robot_cfg['motor_id']}{preset_tag}{dir_tag}{sym_tag}{arch_tag}_{robot_config_sha256[:8]}"
+        if arch == "mlp":
+            active_weight_count = (
+                hidden_dim * 7 + hidden_dim + 2 * hidden_dim + 1
+                if args.ego_symmetric
+                else len(weights)
+            )
+        else:
+            active_weight_count = 8 if args.ego_symmetric else len(weights)
         policy_payload: dict[str, Any] = {
             "schema": RL_POLICY_V2_SCHEMA if arch == "mlp" else RL_POLICY_SCHEMA,
             "policy_id": policy_id,
@@ -2642,11 +2756,14 @@ def main(argv: list[str] | None = None) -> int:
             "training_world_id": world_id,
             "training_world_ids": all_world_ids,
             "ego_symmetric": bool(args.ego_symmetric),
+            "antithetic": antithetic,
+            "bidirectional": len(all_world_ids) >= 2,
             "obstacle_preset": obstacle_preset,
             "rigid_walls": rigid_walls,
             "max_steps": args.max_steps,
             "obs_len": OBS_LEN,
             "weight_count": len(weights),
+            "active_weight_count": active_weight_count,
             "weights": weights,
         }
         if arch == "mlp":
@@ -2700,6 +2817,7 @@ def main(argv: list[str] | None = None) -> int:
                 ),
             },
         })
+        validate_policy_payload(policy_payload)
         policy_text = json.dumps(policy_payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
         _assert_no_forbidden_tokens(policy_text, "policy JSON")
 

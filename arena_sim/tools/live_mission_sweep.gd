@@ -1,34 +1,94 @@
 extends SceneTree
 
-# Headless live-physics (Jolt 120 Hz) full-match sweep runner.
+# Lightweight headless live-physics (Jolt 120 Hz) sweep & E04 DOE runner.
+# Bypasses main.tscn/Main/HudController overhead while preserving exact 120 Hz
+# ArenaBuilder + RobotRig3D + MissionController Jolt physics parity.
+#
 # Usage (from repository root):
 #   GODOT_BIN="$(bash arena_sim/tools/install_godot.sh --print-bin)"
-#   "$GODOT_BIN" --headless --fixed-fps 120 --path ./arena_sim/project \
+#   "$GODOT_BIN" --headless --fixed-fps 10 --path ./arena_sim/project \
 #     --script "$(pwd)/arena_sim/tools/live_mission_sweep.gd" -- --seed=100 --world=world-ccw-line-sq-adv-align
 
+const FIXED_DT := 1.0 / 120.0
+const AUTO_FLAG_RAISE_S := 0.15
 const DRIVE_PHASES: Array[String] = ["ENTER", "LAP", "TO_PIT", "EXIT_PIT", "PARK"]
+const E04_CELLS: Array[Dictionary] = [
+	{"cell": "L9-1", "lat_mm": -12.7, "lon_mm": -12.7, "yaw_deg": -10.0, "repeats": [1, 2, 3, 4, 5]},
+	{"cell": "L9-2", "lat_mm": -12.7, "lon_mm": 0.0, "yaw_deg": 0.0, "repeats": [1, 2, 3, 4, 5]},
+	{"cell": "L9-3", "lat_mm": -12.7, "lon_mm": 12.7, "yaw_deg": 10.0, "repeats": [1, 2, 3, 4, 5]},
+	{"cell": "L9-4", "lat_mm": 0.0, "lon_mm": -12.7, "yaw_deg": 0.0, "repeats": [1, 2, 3, 4, 5]},
+	{"cell": "L9-5", "lat_mm": 0.0, "lon_mm": 0.0, "yaw_deg": 10.0, "repeats": [1, 2, 3, 4, 5]},
+	{"cell": "L9-6", "lat_mm": 0.0, "lon_mm": 12.7, "yaw_deg": -10.0, "repeats": [1, 2, 3, 4, 5]},
+	{"cell": "L9-7", "lat_mm": 12.7, "lon_mm": -12.7, "yaw_deg": 10.0, "repeats": [1, 2, 3, 4, 5]},
+	{"cell": "L9-8", "lat_mm": 12.7, "lon_mm": 0.0, "yaw_deg": -10.0, "repeats": [1, 2, 3, 4, 5]},
+	{"cell": "L9-9", "lat_mm": 12.7, "lon_mm": 12.7, "yaw_deg": 0.0, "repeats": [1, 2, 3, 4, 5]},
+	{"cell": "nominal", "lat_mm": 0.0, "lon_mm": 0.0, "yaw_deg": 0.0, "repeats": [6, 7, 8, 9, 10]},
+]
 
-var _main: Node = null
+var _sweep_root: Node3D = null
+var _catalog: ArenaCatalog = null
+var _asset_library: AssetLibrary = null
+var _world: RulesetWorld = null
+var _robot_cfg: RobotConfig = null
+var _layout: ArenaLayoutModel = null
+var _arena_builder: ArenaBuilder = null
+var _robot_rig: RobotRig3D = null
+var _mission: MissionController = null
+
+var _sim_time_s: float = 0.0
+var _sim_ticks: int = 0
+var _tire_contact_settle_ticks: int = 0
+var _last_mission_out: Dictionary = {}
+var _hardware_noise_realized: Dictionary = {}
+var _prev_flag_up: bool = false
+var _prev_parked: bool = false
+var _prev_victory_flag: bool = false
+var _physical_exchange: bool = true
+var _movable_plush: bool = true
+
 var _frames: int = 0
 var _seed: int = 100
+var _seeds_list: Array[int] = []
+var _seed_idx: int = 0
+var _need_apply_seed: bool = true
 var _world_id: String = "world-ccw-line-sq-adv-align"
 var _divider_variant: String = ""
 var _wall_thickness_in: float = -1.0
-var _controller_mode: String = ""
+var _controller_mode: String = "classical"
 var _chassis_id: String = ""
 var _mechanism_id: String = ""
 var _motor_id: String = ""
 var _wheel_id: String = ""
 var _sensor_suite_id: String = ""
 var _track_mm: float = -1.0
-var _obstacle_preset: String = ""
+var _obstacle_preset: String = "single_plush"
 var _policy_path: String = ""
-var _noise_profile: String = ""
+var _policy_json: String = ""
+var _noise_profile: String = "nominal"
 var _trace_contacts: bool = false
 var _trace_exchange: bool = false
 var _prev_exch_sub: String = ""
 var _prev_exch_phase: String = ""
 var _prev_blue_revoked: bool = false
+
+var _e04_doe: bool = false
+var _e04_concept: String = "fork_and_54mm_gate_rails_14mm"
+var _e04_pit_fixture: bool = true
+var _e04_tire_mass_g: float = 78.0
+var _e04_tire_mu: float = 0.65
+var _e04_trials: Array[Dictionary] = []
+var _e04_idx: int = 0
+var _e04_initialized: bool = false
+var _e04_phase: String = "settle"
+var _e04_phase_t: float = 0.0
+var _e04_trial_t: float = 0.0
+var _e04_nominal_tire_in: Vector2 = Vector2(5.5, 22.0)
+var _e04_approach_dir: Vector2 = Vector2(-1.0, 0.0)
+var _e04_robot_yaw: float = PI
+var _e04_acquired: bool = false
+var _e04_retained: bool = false
+var _e04_released: bool = false
+var _e04_bailout_clean: bool = false
 
 var _has_prev_sample: bool = false
 var _last_sample_pos: Vector2 = Vector2.ZERO
@@ -39,9 +99,19 @@ var _prev_vehicle_contact: bool = false
 
 
 func _initialize() -> void:
+	Engine.physics_ticks_per_second = 120
+	Engine.max_physics_steps_per_frame = 16
+	Engine.time_scale = 1.0
+
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--seed="):
 			_seed = int(arg.substr(7))
+		elif arg.begins_with("--seeds="):
+			var raw_seeds := arg.substr(8).strip_edges()
+			for tok in raw_seeds.split(","):
+				var clean := tok.strip_edges()
+				if not clean.is_empty():
+					_seeds_list.append(int(clean))
 		elif arg.begins_with("--world="):
 			_world_id = arg.substr(8).strip_edges()
 		elif arg.begins_with("--divider="):
@@ -72,74 +142,514 @@ func _initialize() -> void:
 			_trace_contacts = true
 		elif arg == "--trace-exchange":
 			_trace_exchange = true
-	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
-	if packed == null:
-		printerr("ERROR: failed to load res://scenes/main.tscn")
+		elif arg == "--e04-doe":
+			_e04_doe = true
+		elif arg.begins_with("--e04-concept="):
+			_e04_concept = arg.substr(14).strip_edges()
+		elif arg.begins_with("--e04-pit-fixture="):
+			var pv := arg.substr(18).strip_edges().to_lower()
+			_e04_pit_fixture = (pv == "true" or pv == "1" or pv == "yes")
+		elif arg.begins_with("--e04-tire-mass-g="):
+			_e04_tire_mass_g = float(arg.substr(18))
+		elif arg.begins_with("--e04-tire-mu="):
+			_e04_tire_mu = float(arg.substr(14))
+
+	if _seeds_list.is_empty():
+		_seeds_list.append(_seed)
+	_seed_idx = 0
+	_seed = _seeds_list[0]
+
+	if _e04_doe:
+		_build_e04_trials()
+
+	if not _policy_path.is_empty():
+		_policy_json = FileAccess.get_file_as_string(_policy_path)
+		if _policy_json.is_empty():
+			printerr("ERROR: failed to read policy file: %s" % _policy_path)
+			quit(1)
+			return
+
+	_catalog = ArenaCatalog.load_default()
+	if _catalog == null or not _catalog.is_valid():
+		printerr("ERROR: failed to load ArenaCatalog")
 		quit(1)
 		return
-	_main = packed.instantiate()
-	root.add_child(_main)
+
+	_asset_library = AssetLibrary.new()
+	_asset_library.set_visual_tier("tier0")
+	_mission = MissionController.new()
+
+	_sweep_root = Node3D.new()
+	_sweep_root.name = "SweepRoot"
+
+	_arena_builder = ArenaBuilder.new()
+	_arena_builder.name = "ArenaBuilder"
+	_arena_builder.auto_build_on_ready = false
+	_arena_builder.set_asset_library(_asset_library)
+	_sweep_root.add_child(_arena_builder)
+
+	_robot_rig = RobotRig3D.new()
+	_robot_rig.name = "RobotRig3D"
+	_robot_rig.auto_build_on_ready = false
+	_robot_rig.set_asset_library(_asset_library)
+	_sweep_root.add_child(_robot_rig)
+
+	root.add_child(_sweep_root)
 
 
-func _physics_process(_delta: float) -> bool:
-	if _main == null:
+func _build_e04_trials() -> void:
+	_e04_trials.clear()
+	for spec in E04_CELLS:
+		var reps: Array = spec["repeats"]
+		for rep in reps:
+			_e04_trials.append({
+				"cell": str(spec["cell"]),
+				"lat_mm": float(spec["lat_mm"]),
+				"lon_mm": float(spec["lon_mm"]),
+				"yaw_deg": float(spec["yaw_deg"]),
+				"repeat": int(rep),
+			})
+	_e04_idx = 0
+
+
+func _apply_sweep_config(seed_val: int, world_opts: Dictionary = {}) -> bool:
+	if not _catalog.has_world(_world_id):
+		printerr("ERROR: Unknown world_id '%s'" % _world_id)
 		return false
-	_frames += 1
-	if _frames == 2:
-		var res: Dictionary = _main.set_world(_world_id, _seed, _divider_variant, _wall_thickness_in, _obstacle_preset)
-		if not bool(res.get("ok", false)):
-			printerr("ERROR: set_world(%s, %d) failed: %s" % [_world_id, _seed, str(res.get("error", ""))])
+
+	var eff_div := _divider_variant if not _divider_variant.is_empty() else "cad_1x1"
+	var eff_wall := _wall_thickness_in if _wall_thickness_in > 0.0 else 1.0
+	var eff_preset := _obstacle_preset.strip_edges().to_lower()
+	if eff_preset.is_empty():
+		eff_preset = "single_plush"
+	if not (eff_preset in RulesetWorld.VALID_OBSTACLE_PRESETS):
+		printerr("ERROR: Unknown obstacle_preset '%s'" % eff_preset)
+		return false
+
+	var norm_noise := "nominal"
+	if not _noise_profile.is_empty():
+		if not HardwareNoiseProfile.is_valid_profile(_noise_profile):
+			printerr("ERROR: Unknown hardware noise profile '%s'" % _noise_profile)
+			return false
+		norm_noise = HardwareNoiseProfile.normalize_profile_id(_noise_profile)
+
+	var candidate_cfg := RobotConfig.default_config(_catalog)
+	var patch := {}
+	if not _chassis_id.is_empty():
+		patch["chassis_id"] = _chassis_id
+	if not _mechanism_id.is_empty():
+		patch["mechanism_id"] = _mechanism_id
+	if not _motor_id.is_empty():
+		patch["motor_id"] = _motor_id
+	if not _wheel_id.is_empty():
+		patch["wheel_id"] = _wheel_id
+	if not _sensor_suite_id.is_empty():
+		patch["sensor_suite_id"] = _sensor_suite_id
+	if _track_mm > 0.0:
+		patch["track_mm"] = _track_mm
+	if not patch.is_empty():
+		var pres := candidate_cfg.apply_patch(patch)
+		if not bool(pres.get("ok", false)):
+			printerr("ERROR: apply_patch(%s) failed: %s" % [str(patch), str(pres.get("error", ""))])
+			return false
+
+	var eff_ctrl := _controller_mode if not _controller_mode.is_empty() else "classical"
+	if not _policy_json.is_empty():
+		var lres := _mission.load_custom_policy_json(_policy_json)
+		if not bool(lres.get("ok", false)):
+			printerr("ERROR: load_custom_policy_json failed: %s" % str(lres.get("error", "")))
+			return false
+		eff_ctrl = "custom_rl_policy"
+	elif not (eff_ctrl in MissionController.VALID_MODES):
+		printerr("ERROR: Unknown controller mode '%s'" % eff_ctrl)
+		return false
+
+	var next_world := RulesetWorld.build(_catalog, _world_id, eff_div, eff_wall, seed_val, eff_preset, world_opts)
+	if next_world == null:
+		printerr("ERROR: Failed to build world '%s'" % _world_id)
+		return false
+
+	_world = next_world
+	_layout = ArenaLayoutModel.from_world(_world)
+	_robot_cfg = candidate_cfg
+	_controller_mode = eff_ctrl
+
+	_sim_time_s = 0.0
+	_sim_ticks = 0
+	_prev_flag_up = false
+	_prev_parked = false
+	_prev_victory_flag = false
+
+	var start_c := Vector2(19.479, 39.0)
+	if _world.start_box_in.has("center_in"):
+		start_c = _world.start_box_in["center_in"]
+	var spawn_pose := Vector3(start_c.x, start_c.y, 0.0)
+
+	_hardware_noise_realized = HardwareNoiseProfile.sample_realization(norm_noise, _world.seed)
+
+	_arena_builder.set_start_flag_up(false)
+	_arena_builder.rebuild_arena(_world, _layout, _movable_plush, _physical_exchange)
+	if not bool(_hardware_noise_realized.get("is_nominal", true)):
+		_arena_builder.apply_plush_noise(
+			float(_hardware_noise_realized.get("plush_mass_scale", 1.0)),
+			float(_hardware_noise_realized.get("plush_friction_scale", 1.0))
+		)
+	_tire_contact_settle_ticks = 4
+
+	_robot_rig.set_arena_refs(_arena_builder)
+	_robot_rig.set_hardware_noise(_hardware_noise_realized)
+	var surf_y := _arena_builder.get_arena_surface_y()
+	_robot_rig.rebuild_from_config(_robot_cfg, spawn_pose, surf_y)
+	_robot_rig.set_victory_flag_up(false)
+
+	if _physical_exchange:
+		_arena_builder.seat_red_tire_on_robot(_robot_rig)
+
+	_mission.reset(_world, _robot_cfg, _layout, {
+		"controller_mode": _controller_mode,
+		"physical_exchange": _physical_exchange,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": _catalog,
+		"hardware_noise": _hardware_noise_realized,
+	})
+	_last_mission_out = _mission.step({
+		"sim_time_s": 0.0,
+		"pose_in": spawn_pose,
+		"flag_up": false,
+	}, 0.0)
+
+	_reset_per_seed_tracking()
+	return true
+
+
+func _reset_per_seed_tracking() -> void:
+	_has_prev_sample = false
+	_last_sample_pos = Vector2.ZERO
+	_cur_still_s = 0.0
+	_longest_still_s = 0.0
+	_prev_wall_contact = false
+	_prev_vehicle_contact = false
+	_prev_exch_sub = ""
+	_prev_exch_phase = ""
+	_prev_blue_revoked = false
+
+
+func _teleport_rigid_body(body: RigidBody3D, xf: Transform3D) -> void:
+	if body == null or not is_instance_valid(body):
+		return
+	body.transform = xf
+	body.linear_velocity = Vector3.ZERO
+	body.angular_velocity = Vector3.ZERO
+	if body.is_inside_tree():
+		body.global_transform = xf
+		PhysicsServer3D.body_set_state(body.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, xf)
+		PhysicsServer3D.body_set_state(body.get_rid(), PhysicsServer3D.BODY_STATE_LINEAR_VELOCITY, Vector3.ZERO)
+		PhysicsServer3D.body_set_state(body.get_rid(), PhysicsServer3D.BODY_STATE_ANGULAR_VELOCITY, Vector3.ZERO)
+
+
+func _setup_e04_bench() -> bool:
+	var ok := _apply_sweep_config(100, {
+		"pit_fixture_enabled": _e04_pit_fixture,
+		"tire_mass_g": _e04_tire_mass_g,
+		"tire_ground_mu": _e04_tire_mu,
+	})
+	if not ok:
+		return false
+	var red_b: RigidBody3D = _arena_builder.get_red_tire()
+	if red_b != null and is_instance_valid(red_b):
+		var surf_y: float = _arena_builder.get_arena_surface_y()
+		var park_pos := ArenaBuilder.arena_in_to_world(90.0, 42.0, 1.0, surf_y)
+		_teleport_rigid_body(red_b, Transform3D(Basis.IDENTITY, park_pos))
+		red_b.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
+		red_b.freeze = true
+	var box: Dictionary = _world.get_pit_box(2) if _world != null else {"x0": 1.0, "y0": 18.0, "x1": 13.0, "y1": 30.0}
+	var box_cy := 0.5 * (float(box.get("y0", 18.0)) + float(box.get("y1", 30.0)))
+	_e04_nominal_tire_in = Vector2(float(box.get("x0", 1.0)) + 4.5, box_cy - 2.0)
+	_e04_initialized = true
+	_e04_idx = 0
+	_start_e04_trial()
+	return true
+
+
+func _e04_mech_id() -> String:
+	if not _mechanism_id.is_empty():
+		return _mechanism_id
+	if _robot_cfg != null:
+		return str(_robot_cfg.mechanism_id)
+	return "fork_and_54mm_gate"
+
+
+func _start_e04_trial() -> void:
+	var tr: Dictionary = _e04_trials[_e04_idx]
+	var cell := str(tr["cell"])
+	var lat_mm := float(tr["lat_mm"])
+	var lon_mm := float(tr["lon_mm"])
+	var yaw_deg := float(tr["yaw_deg"])
+	var rep := int(tr["repeat"])
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int((_e04_concept + ":" + cell + ":" + str(rep)).hash())
+	var j_lat_mm := rng.randf_range(-0.5, 0.5)
+	var j_lon_mm := rng.randf_range(-0.5, 0.5)
+	var j_yaw_deg := rng.randf_range(-0.3, 0.3)
+	var tire_spin := rng.randf_range(0.0, TAU)
+
+	var surf_y: float = _arena_builder.get_arena_surface_y()
+	var blue_z_m := (ArenaBuilder.RAIL_HEIGHT_M if _e04_pit_fixture else 0.0) + 0.5 * ArenaBuilder.TIRE_THICKNESS_M + 0.0004
+	var tire_x_in := _e04_nominal_tire_in.x + (lon_mm + j_lon_mm) / 25.4
+	var tire_y_in := _e04_nominal_tire_in.y + (lat_mm + j_lat_mm) / 25.4
+	var blue_b: RigidBody3D = _arena_builder.get_blue_tire()
+	if blue_b != null and is_instance_valid(blue_b):
+		blue_b.freeze = false
+		var b_pos := ArenaBuilder.arena_in_to_world(tire_x_in, tire_y_in, blue_z_m * ArenaBuilder.M_TO_IN, surf_y)
+		_teleport_rigid_body(blue_b, Transform3D(Basis(Vector3.UP, tire_spin), b_pos))
+
+	_e04_robot_yaw = SensorSuite.wrap_angle(PI + deg_to_rad(yaw_deg + j_yaw_deg))
+	_e04_approach_dir = Vector2(cos(_e04_robot_yaw), sin(_e04_robot_yaw))
+	var start_xy := _e04_nominal_tire_in - _e04_approach_dir * 6.5
+	var r_pos := ArenaBuilder.arena_in_to_world(start_xy.x, start_xy.y, 0.0, surf_y)
+	var r_xf := Transform3D(Basis(Vector3.UP, _e04_robot_yaw), r_pos)
+	_teleport_rigid_body(_robot_rig, r_xf)
+
+	var mech := _e04_mech_id()
+	var init_lift := RobotRig3D.FORK_CARRY_LIFT_M if mech == "bore_mandrel_fork" else (0.0 if mech == "beveled_wedge_roller_scoop" else 0.004)
+	var init_gate := 0.0 if mech == "bore_mandrel_fork" else (0.45 if mech == "beveled_wedge_roller_scoop" else 1.0)
+	_robot_rig._current_lift_m = init_lift
+	_robot_rig._current_gate_open = init_gate
+	_robot_rig._lift_stalled = false
+	_robot_rig._gate_stalled = false
+	_robot_rig._prev_duty_lr = Vector2.ZERO
+	_robot_rig._prev_v_m_s = 0.0
+	_robot_rig.apply_drive_command(0.0, 0.0, init_lift, init_gate, 0.0)
+	_robot_rig._sync_mechanism_transforms(true)
+
+	_e04_phase = "settle"
+	_e04_phase_t = 0.0
+	_e04_trial_t = 0.0
+	_e04_acquired = false
+	_e04_retained = false
+	_e04_released = false
+	_e04_bailout_clean = false
+
+
+func _step_e04_physics(delta: float) -> bool:
+	if not _e04_initialized:
+		if not _setup_e04_bench():
+			_cleanup_and_quit(1)
+		return false
+
+	var dt := FIXED_DT if is_equal_approx(delta, FIXED_DT) else clampf(delta, 1.0 / 240.0, 0.02)
+	_e04_phase_t += dt
+	_e04_trial_t += dt
+
+	var rig := _robot_rig
+	var blue_b: RigidBody3D = _arena_builder.get_blue_tire()
+	var surf_y: float = _arena_builder.get_arena_surface_y()
+	var mech := _e04_mech_id()
+	var init_lift := RobotRig3D.FORK_CARRY_LIFT_M if mech == "bore_mandrel_fork" else (0.0 if mech == "beveled_wedge_roller_scoop" else 0.004)
+	var init_gate := 0.0 if mech == "bore_mandrel_fork" else (0.45 if mech == "beveled_wedge_roller_scoop" else 1.0)
+	var pocket_off_in := rig._pocket_x_m() * ArenaBuilder.M_TO_IN
+
+	var v_cmd := 0.0
+	var w_cmd := 0.0
+	var lift_target := init_lift
+	var gate_target := init_gate
+
+	var blue_h_m := 0.0
+	var dist_pocket_m := 99.0
+	var blue_arena := Vector3.ZERO
+	if blue_b != null and is_instance_valid(blue_b):
+		var bp := blue_b.global_position
+		blue_h_m = bp.y - surf_y - 0.5 * ArenaBuilder.TIRE_THICKNESS_M
+		var pocket_pos := rig.get_tire_pocket_transform().origin
+		dist_pocket_m = Vector2(bp.x - pocket_pos.x, bp.z - pocket_pos.z).length()
+		blue_arena = ArenaBuilder.world_to_arena_in(bp, surf_y)
+
+	if _e04_phase == "settle":
+		if _e04_phase_t >= 0.08:
+			_e04_phase = "approach"
+			_e04_phase_t = 0.0
+	elif _e04_phase == "approach":
+		var pose := rig.get_pose_in()
+		var seat_extra_in := 0.0 if mech == "bore_mandrel_fork" else 0.30
+		var target_xy := _e04_nominal_tire_in - _e04_approach_dir * (pocket_off_in - seat_extra_in)
+		var remaining := (target_xy - Vector2(pose.x, pose.y)).dot(_e04_approach_dir)
+		var herr := SensorSuite.wrap_angle(_e04_robot_yaw - pose.z)
+		v_cmd = clampf(0.16 + 0.06 * remaining, 0.14, 0.28)
+		w_cmd = clampf(2.0 * herr, -0.5, 0.5)
+		if remaining <= 0.08 or _e04_phase_t >= 1.60:
+			_e04_phase = "capture"
+			_e04_phase_t = 0.0
+	elif _e04_phase == "capture":
+		v_cmd = 0.0
+		w_cmd = 0.0
+		if mech == "bore_mandrel_fork":
+			if _e04_phase_t < 0.38:
+				lift_target = 0.002
+				gate_target = 0.0
+			else:
+				lift_target = RobotRig3D.FORK_CARRY_LIFT_M
+				gate_target = 0.0
+		else:
+			if _e04_phase_t < 0.32:
+				lift_target = init_lift
+				gate_target = 0.0
+			else:
+				lift_target = RobotRig3D.FORK_CARRY_LIFT_M
+				gate_target = 0.0
+		if _e04_phase_t >= 0.80:
+			var lifted_min := 0.022 if _e04_pit_fixture else 0.012
+			_e04_acquired = (blue_h_m >= lifted_min) and (dist_pocket_m <= 0.052)
+			_e04_phase = "shake" if _e04_acquired else "bailout"
+			_e04_phase_t = 0.0
+	elif _e04_phase == "shake":
+		lift_target = RobotRig3D.FORK_CARRY_LIFT_M
+		gate_target = 0.0
+		if _e04_phase_t < 0.35:
+			v_cmd = 0.65
+		elif _e04_phase_t < 0.55:
+			v_cmd = 0.40
+			w_cmd = 0.85
+		elif _e04_phase_t < 0.75:
+			v_cmd = 0.40
+			w_cmd = -0.85
+		elif _e04_phase_t < 0.95:
+			v_cmd = -0.50
+		else:
+			v_cmd = 0.0
+		if _e04_phase_t >= 1.05:
+			var ret_min := 0.020 if _e04_pit_fixture else 0.010
+			_e04_retained = (blue_h_m >= ret_min) and (dist_pocket_m <= 0.060)
+			_e04_phase = "release"
+			_e04_phase_t = 0.0
+	elif _e04_phase == "release":
+		lift_target = 0.0
+		gate_target = 1.0
+		if _e04_phase_t < 0.50:
+			v_cmd = 0.0
+		else:
+			v_cmd = -0.35
+		if _e04_phase_t >= 1.15:
+			var box: Dictionary = _world.get_pit_box(2) if _world != null else {"x0": 1.0, "y0": 18.0, "x1": 13.0, "y1": 30.0}
+			var in_box := (
+				blue_arena.x >= float(box.get("x0", 1.0))
+				and blue_arena.x <= float(box.get("x1", 13.0))
+				and blue_arena.y >= float(box.get("y0", 18.0))
+				and blue_arena.y <= float(box.get("y1", 30.0))
+			)
+			var ground_max := (ArenaBuilder.RAIL_HEIGHT_M + 0.006) if _e04_pit_fixture else 0.006
+			_e04_released = in_box and (blue_h_m <= ground_max) and (dist_pocket_m >= 0.042)
+			_e04_phase = "bailout"
+			_e04_phase_t = 0.0
+	elif _e04_phase == "bailout":
+		v_cmd = 0.0
+		w_cmd = 0.0
+		lift_target = RobotRig3D.FORK_CARRY_LIFT_M
+		gate_target = 0.0
+		if _e04_phase_t >= 0.45:
+			_e04_bailout_clean = (
+				not rig._lift_stalled
+				and not rig._gate_stalled
+				and absf(rig._current_lift_m - RobotRig3D.FORK_CARRY_LIFT_M) < 0.008
+				and absf(rig._current_gate_open) < 0.08
+			)
+			var tr: Dictionary = _e04_trials[_e04_idx]
+			print(
+				"E04_RESULT concept=%s cell=%s lat_mm=%.1f lon_mm=%.1f yaw_deg=%.1f repeat=%d acquired=%s retained=%s released=%s bailout_clean=%s cycle_time_s=%.2f"
+				% [
+					_e04_concept,
+					str(tr["cell"]),
+					float(tr["lat_mm"]),
+					float(tr["lon_mm"]),
+					float(tr["yaw_deg"]),
+					int(tr["repeat"]),
+					"true" if _e04_acquired else "false",
+					"true" if _e04_retained else "false",
+					"true" if _e04_released else "false",
+					"true" if _e04_bailout_clean else "false",
+					_e04_trial_t,
+				]
+			)
+			_e04_idx += 1
+			if _e04_idx >= _e04_trials.size():
+				_cleanup_and_quit(0)
+				return false
+			_start_e04_trial()
+			return false
+
+	rig.apply_drive_command(v_cmd, w_cmd, lift_target, gate_target, dt)
+	return false
+
+
+func _physics_process(delta: float) -> bool:
+	if _sweep_root == null:
+		return false
+	if _e04_doe:
+		_frames += 1
+		return _step_e04_physics(delta)
+
+	if _need_apply_seed:
+		_need_apply_seed = false
+		_seed = _seeds_list[_seed_idx]
+		if not _apply_sweep_config(_seed):
 			_cleanup_and_quit(1)
 			return false
-		if not _policy_path.is_empty():
-			var ptxt := FileAccess.get_file_as_string(_policy_path)
-			var pres_rl: Dictionary = _main.import_rl_policy_json(ptxt)
-			if not bool(pres_rl.get("ok", false)):
-				printerr("ERROR: import_rl_policy_json(%s) failed: %s" % [_policy_path, str(pres_rl.get("error", ""))])
-				_cleanup_and_quit(1)
-				return false
-		elif not _controller_mode.is_empty():
-			var mres: Dictionary = _main.set_controller(_controller_mode)
-			if not bool(mres.get("ok", false)):
-				printerr("ERROR: set_controller(%s) failed: %s" % [_controller_mode, str(mres.get("error", ""))])
-				_cleanup_and_quit(1)
-				return false
-		var patch := {}
-		if not _chassis_id.is_empty():
-			patch["chassis_id"] = _chassis_id
-		if not _mechanism_id.is_empty():
-			patch["mechanism_id"] = _mechanism_id
-		if not _motor_id.is_empty():
-			patch["motor_id"] = _motor_id
-		if not _wheel_id.is_empty():
-			patch["wheel_id"] = _wheel_id
-		if not _sensor_suite_id.is_empty():
-			patch["sensor_suite_id"] = _sensor_suite_id
-		if _track_mm > 0.0:
-			patch["track_mm"] = _track_mm
-		if not patch.is_empty():
-			var pres: Dictionary = _main.apply_robot_patch(patch)
-			if not bool(pres.get("ok", false)):
-				printerr("ERROR: apply_robot_patch(%s) failed: %s" % [str(patch), str(pres.get("error", ""))])
-				_cleanup_and_quit(1)
-				return false
-		if not _noise_profile.is_empty():
-			var nres: Dictionary = _main.set_hardware_noise_profile(_noise_profile)
-			if not bool(nres.get("ok", false)):
-				printerr("ERROR: set_hardware_noise_profile(%s) failed: %s" % [_noise_profile, str(nres.get("error", ""))])
-				_cleanup_and_quit(1)
-				return false
-		_has_prev_sample = false
-		_cur_still_s = 0.0
-		_longest_still_s = 0.0
-		_prev_wall_contact = false
-		_prev_vehicle_contact = false
-		return false
-	if _frames < 3:
 		return false
 
-	var m = _main._mission
-	var snap: Dictionary = _main.robot_rig.get_state_snapshot()
+	_frames += 1
+	_sim_ticks += 1
+	_sim_time_s += FIXED_DT
+
+	var flag_up := (_sim_time_s >= AUTO_FLAG_RAISE_S)
+	if flag_up != _prev_flag_up:
+		_prev_flag_up = flag_up
+		_arena_builder.set_start_flag_up(flag_up)
+
+	var snap := _robot_rig.get_state_snapshot()
+	var state_dict := {
+		"pose_in": snap.get("pose_in", Vector3.ZERO),
+		"v_in_s": float(snap.get("v_in_s", 0.0)),
+		"w_rad_s": float(snap.get("w_rad_s", 0.0)),
+		"tilt_deg": float(snap.get("tilt_deg", 0.0)),
+		"lift_height_m": float(snap.get("lift_height_m", 0.0)),
+		"gate_open": float(snap.get("gate_open", 0.0)),
+		"wall_contact": bool(snap.get("wall_contact", false)),
+		"pit_wall_contact": bool(snap.get("pit_wall_contact", false)),
+		"vehicle_contact": bool(snap.get("vehicle_contact", false)),
+		"human_contact": bool(snap.get("human_contact", false)),
+		"red_tire_pos_in": snap.get("red_tire_pos_in", Vector2.ZERO),
+		"blue_tire_pos_in": snap.get("blue_tire_pos_in", Vector2.ZERO),
+		"blue_tire_in_intake": bool(snap.get("blue_tire_in_intake", false)),
+		"blue_tire_source_box": int(snap.get("blue_tire_source_box", 0)),
+		"sim_time_s": _sim_time_s,
+		"flag_up": flag_up,
+		"plush_obstacles_live": _arena_builder.get_live_plush_obstacles(),
+	}
+
+	if _tire_contact_settle_ticks > 0:
+		_tire_contact_settle_ticks -= 1
+	if _tire_contact_settle_ticks <= 0 and not (_mission._phase in ["WAIT_START", "SWITCH_HOLD"]):
+		state_dict["red_tire_carried"] = bool(snap.get("red_tire_carried", false))
+		state_dict["blue_tire_carried"] = bool(snap.get("blue_tire_carried", false))
+
+	_last_mission_out = _mission.step(state_dict, FIXED_DT)
+	_robot_rig.apply_drive_command(
+		float(_last_mission_out.get("v_cmd", 0.0)),
+		float(_last_mission_out.get("w_cmd", 0.0)),
+		float(_last_mission_out.get("lift_target_m", 0.0)),
+		float(_last_mission_out.get("gate_target_open", 0.0)),
+		FIXED_DT
+	)
+	var cur_vf := bool(_mission._flag_servo_up)
+	if cur_vf != _prev_victory_flag:
+		_prev_victory_flag = cur_vf
+		_robot_rig.set_victory_flag_up(cur_vf)
+	var cur_parked := bool(_mission._parked)
+	if cur_parked != _prev_parked:
+		_prev_parked = cur_parked
+		_arena_builder.set_active_pit_box_parked(cur_parked)
+
 	var pose: Vector3 = snap.get("pose_in", Vector3.ZERO)
 
 	if _trace_contacts:
@@ -148,26 +658,26 @@ func _physics_process(_delta: float) -> bool:
 		if cur_wc and not _prev_wall_contact:
 			print(
 				"HOTSPOT seed=%d kind=wall t=%.2f lap=%d phase=%s x=%.2f y=%.2f yaw_deg=%.1f"
-				% [_seed, float(_main._sim_time_s), int(m._laps), str(m._phase), pose.x, pose.y, rad_to_deg(pose.z)]
+				% [_seed, _sim_time_s, int(_mission._laps), str(_mission._phase), pose.x, pose.y, rad_to_deg(pose.z)]
 			)
 		if cur_vc and not _prev_vehicle_contact:
 			print(
 				"HOTSPOT seed=%d kind=vehicle t=%.2f lap=%d phase=%s x=%.2f y=%.2f yaw_deg=%.1f"
-				% [_seed, float(_main._sim_time_s), int(m._laps), str(m._phase), pose.x, pose.y, rad_to_deg(pose.z)]
+				% [_seed, _sim_time_s, int(_mission._laps), str(_mission._phase), pose.x, pose.y, rad_to_deg(pose.z)]
 			)
 		_prev_wall_contact = cur_wc
 		_prev_vehicle_contact = cur_vc
 
 	if _trace_exchange:
-		var cur_sub := str(m._exchange_subphase)
-		var cur_phase := str(m._phase)
-		var cur_rev := bool(m._blue_revoked)
-		if cur_phase == "EXCHANGE" and (cur_sub != _prev_exch_sub or _frames % 12 == 0):
+		var cur_sub := str(_mission._exchange_subphase)
+		var cur_phase := str(_mission._phase)
+		var cur_rev := bool(_mission._blue_revoked)
+		if cur_phase == "EXCHANGE" and (cur_sub != _prev_exch_sub or _sim_ticks % 12 == 0):
 			var bt: Vector2 = snap.get("blue_tire_pos_in", Vector2.ZERO)
 			var rt: Vector2 = snap.get("red_tire_pos_in", Vector2.ZERO)
 			var lb := SensorSuite.to_local(pose, bt)
 			var b_cols: Array[String] = []
-			var bt_node: RigidBody3D = _main.arena_builder.get_blue_tire() if _main.arena_builder != null else null
+			var bt_node: RigidBody3D = _arena_builder.get_blue_tire()
 			if bt_node != null and is_instance_valid(bt_node):
 				for cb in bt_node.get_colliding_bodies():
 					if is_instance_valid(cb):
@@ -176,7 +686,7 @@ func _physics_process(_delta: float) -> bool:
 				"EXCH seed=%d t=%.2f sub=%s pose=(%.2f,%.2f,%.1fdeg) bt=(%.2f,%.2f,h=%.3f) rt=(%.2f,%.2f) lb=(%.2f,%.2f) lift=%.3f gate=%.2f in=%s car=%s bcol=%s"
 				% [
 					_seed,
-					float(_main._sim_time_s),
+					_sim_time_s,
 					cur_sub,
 					pose.x,
 					pose.y,
@@ -200,7 +710,7 @@ func _physics_process(_delta: float) -> bool:
 				"BLUE_REVOKED seed=%d t=%.2f phase=%s pose=(%.2f,%.2f,%.1fdeg) b_h=%.3f b_c=%s"
 				% [
 					_seed,
-					float(_main._sim_time_s),
+					_sim_time_s,
 					cur_phase,
 					pose.x,
 					pose.y,
@@ -213,9 +723,9 @@ func _physics_process(_delta: float) -> bool:
 		_prev_exch_phase = cur_phase
 		_prev_blue_revoked = cur_rev
 
-	if _frames % 120 == 0:
+	if _sim_ticks % 120 == 0:
 		var pos := Vector2(pose.x, pose.y)
-		if m._phase in DRIVE_PHASES:
+		if _mission._phase in DRIVE_PHASES:
 			if _has_prev_sample:
 				if pos.distance_to(_last_sample_pos) < 1.0:
 					_cur_still_s += 1.0
@@ -229,37 +739,41 @@ func _physics_process(_delta: float) -> bool:
 			_cur_still_s = 0.0
 			_has_prev_sample = false
 
-	if m._phase in ["DONE", "STOPPED"] or _main._sim_time_s >= 185.0:
-		var sc: Dictionary = m.compute_score()
+	if _mission._phase in ["DONE", "STOPPED"] or _sim_time_s >= 185.0:
+		var sc: Dictionary = _mission.compute_score()
 		var park_ov_pct := int(roundf(float(sc.get("park_overlap_frac", 0.0)) * 100.0))
 		print(
 			"RESULT seed=%d t=%.1f phase=%s stop=%s laps=%d exch=%s parked=%s park_ov=%d%% recoveries=%d longest_still_s=%.1f lv=%d pts=%d/390 wc=%s vc=%s preset=%s"
 			% [
 				_seed,
-				float(_main._sim_time_s),
-				str(m._phase),
-				str(m._stop_reason),
-				int(m._laps),
-				str(m._exchange_result),
-				str(m._parked),
+				_sim_time_s,
+				str(_mission._phase),
+				str(_mission._stop_reason),
+				int(_mission._laps),
+				str(_mission._exchange_result),
+				str(_mission._parked),
 				park_ov_pct,
-				int(m._stall_recoveries),
+				int(_mission._stall_recoveries),
 				_longest_still_s,
-				int(m._line_violations),
+				int(_mission._line_violations),
 				int(sc.get("total_pts", 0)),
 				str(sc.get("wall_contacts", [])),
 				str(sc.get("vehicle_contacts", [])),
-				str(_main._world.obstacle_preset if _main._world != null else ""),
+				str(_world.obstacle_preset if _world != null else ""),
 			]
 		)
-		_cleanup_and_quit(0)
+		_seed_idx += 1
+		if _seed_idx >= _seeds_list.size():
+			_cleanup_and_quit(0)
+			return false
+		_need_apply_seed = true
 	return false
 
 
 func _cleanup_and_quit(code: int) -> void:
-	if _main != null and is_instance_valid(_main):
-		if _main.get_parent() != null:
-			_main.get_parent().remove_child(_main)
-		_main.free()
-		_main = null
+	if _sweep_root != null and is_instance_valid(_sweep_root):
+		if _sweep_root.get_parent() != null:
+			_sweep_root.get_parent().remove_child(_sweep_root)
+		_sweep_root.free()
+		_sweep_root = null
 	quit(code)

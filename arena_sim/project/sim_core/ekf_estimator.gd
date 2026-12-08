@@ -31,6 +31,10 @@ var _err_n: int = 0
 var _err_max_in: float = 0.0
 var _head_err_max_rad: float = 0.0
 
+var _cached_sig: Array = []
+var _cached_aabbs: Array[Dictionary] = []
+var _cached_poly_segs: Array[Dictionary] = []
+
 
 func _init(pos_sd: float = 0.5, heading_sd: float = 0.03, bias_sd: float = 0.02) -> void:
 	init_pose(Vector3.ZERO, pos_sd, heading_sd, bias_sd)
@@ -75,6 +79,13 @@ func get_pose_in() -> Vector3:
 
 func get_gyro_bias_rad_s() -> float:
 	return _x[3]
+
+
+func get_covariance_xy_trace() -> float:
+	if _P.size() < 2:
+		return 0.0
+	var tr := float(_P[0][0]) + float(_P[1][1])
+	return tr if is_finite(tr) else 0.0
 
 
 func predict(encoder_delta: Vector2, gyro_rad_s: float, dt: float) -> void:
@@ -160,42 +171,54 @@ func update_range_wall(
 	if not is_finite(ray_origin_local_in.x) or not is_finite(ray_origin_local_in.y):
 		range_rejected += 1
 		return false
-
-	var polys := SensorSuite.barriers_to_polygons(barriers_in)
-	if polys.is_empty():
+	if not is_finite(range_noise_in) or range_noise_in <= 0.0:
 		range_rejected += 1
 		return false
 
-	var base_pose := Vector3(_x[0], _x[1], _x[2])
-	var h0 := SensorSuite.ray_cast_polygons(
-		SensorSuite.to_world(base_pose, ray_origin_local_in),
-		base_pose.z + ray_angle_local,
-		polys,
-		max_range_in
+	var th := _x[2]
+	var c := cos(th)
+	var s := sin(th)
+	var p_ray := Vector2(
+		_x[0] + ray_origin_local_in.x * c - ray_origin_local_in.y * s,
+		_x[1] + ray_origin_local_in.x * s + ray_origin_local_in.y * c
 	)
+	var ray_ang := th + ray_angle_local
+	var hit := _ray_cast_barriers_cached(p_ray, ray_ang, barriers_in, max_range_in)
+	var h0 := float(hit.get("hit_dist", -1.0))
 	if h0 < 0.0:
 		range_rejected += 1
 		return false
 
-	var eps: Array[float] = [0.01, 0.01, 0.001, 0.001]
-	var H: Array[float] = [0.0, 0.0, 0.0, 0.0]
-	for i in range(3):
-		var xp: Array[float] = [_x[0], _x[1], _x[2]]
-		xp[i] += eps[i]
-		var p_pert := Vector3(xp[0], xp[1], xp[2])
-		var hp := SensorSuite.ray_cast_polygons(
-			SensorSuite.to_world(p_pert, ray_origin_local_in),
-			p_pert.z + ray_angle_local,
-			polys,
-			max_range_in
-		)
-		if hp < 0.0:
+	var n: Vector2 = hit["normal"]
+	var u := Vector2(cos(ray_ang), sin(ray_ang))
+	var denom := n.dot(u)
+	if absf(denom) < 1e-9 or denom >= 0.0:
+		range_rejected += 1
+		return false
+
+	# Reject corner-grazing discontinuities (e.g., ray skimming an exterior divider corner where
+	# a tiny perturbation jumps across the corner and can destabilize the EKF).
+	var p_hit := p_ray + h0 * u
+	var seg_a: Vector2 = hit["seg_a"]
+	var seg_b: Vector2 = hit["seg_b"]
+	if minf(p_hit.distance_to(seg_a), p_hit.distance_to(seg_b)) <= 0.011:
+		var hit_bi := int(hit.get("barrier_idx", -1))
+		if not _point_covered_by_other_aabb(p_hit, hit_bi):
 			range_rejected += 1
 			return false
-		H[i] = (hp - h0) / eps[i]
 
-	# Reject corner-grazing finite-difference discontinuities (a ray skipping past a divider/wall corner
-	# yields |H| >> 100 and can destabilize or teleport the EKF across the arena).
+	var p_perp := Vector2(
+		-ray_origin_local_in.y * c - ray_origin_local_in.x * s,
+		-ray_origin_local_in.y * s + ray_origin_local_in.x * c
+	)
+	var u_perp := Vector2(-u.y, u.x)
+	var H: Array[float] = [
+		-n.x / denom,
+		-n.y / denom,
+		(-n.dot(p_perp) - h0 * n.dot(u_perp)) / denom,
+		0.0,
+	]
+
 	if absf(H[0]) > 25.0 or absf(H[1]) > 25.0 or absf(H[2]) > 400.0:
 		range_rejected += 1
 		return false
@@ -206,6 +229,247 @@ func update_range_wall(
 	else:
 		range_rejected += 1
 	return ok
+
+
+func _barriers_match_cache(barriers_in: Array) -> bool:
+	if barriers_in.size() != _cached_sig.size():
+		return false
+	for i in range(barriers_in.size()):
+		var b: Variant = barriers_in[i]
+		var sig: Variant = _cached_sig[i]
+		if b is Dictionary and sig is Array and (sig as Array).size() == 5:
+			var bd := b as Dictionary
+			var sa := sig as Array
+			if float(bd.get("x0", 0.0)) != float(sa[0]) or float(bd.get("y0", 0.0)) != float(sa[1]) or float(bd.get("x1", 0.0)) != float(sa[2]) or float(bd.get("y1", 0.0)) != float(sa[3]) or float(bd.get("dyaw_rad", 0.0)) != float(sa[4]):
+				return false
+		elif b is PackedVector2Array and sig is PackedVector2Array:
+			if (b as PackedVector2Array) != (sig as PackedVector2Array):
+				return false
+		else:
+			return false
+	return true
+
+
+func _ensure_barrier_cache(barriers_in: Array) -> bool:
+	if barriers_in.is_empty():
+		_cached_sig.clear()
+		_cached_aabbs.clear()
+		_cached_poly_segs.clear()
+		return false
+	if _barriers_match_cache(barriers_in):
+		return not (_cached_aabbs.is_empty() and _cached_poly_segs.is_empty())
+
+	_cached_sig.clear()
+	_cached_aabbs.clear()
+	_cached_poly_segs.clear()
+	for idx in range(barriers_in.size()):
+		var b: Variant = barriers_in[idx]
+		if b is Dictionary:
+			var bd := b as Dictionary
+			var x0 := float(bd.get("x0", 0.0))
+			var y0 := float(bd.get("y0", 0.0))
+			var x1 := float(bd.get("x1", 0.0))
+			var y1 := float(bd.get("y1", 0.0))
+			var dyaw := float(bd.get("dyaw_rad", 0.0))
+			_cached_sig.append([x0, y0, x1, y1, dyaw])
+			var ax0 := minf(x0, x1)
+			var ax1 := maxf(x0, x1)
+			var ay0 := minf(y0, y1)
+			var ay1 := maxf(y0, y1)
+			if absf(dyaw) < 1e-12:
+				_cached_aabbs.append({
+					"idx": idx,
+					"x0": ax0,
+					"y0": ay0,
+					"x1": ax1,
+					"y1": ay1,
+				})
+			else:
+				var cx := 0.5 * (ax0 + ax1)
+				var cy := 0.5 * (ay0 + ay1)
+				var hl := 0.5 * (ax1 - ax0)
+				var hw := 0.5 * (ay1 - ay0)
+				var c := cos(dyaw)
+				var s := sin(dyaw)
+				var corners := [
+					Vector2(cx + c * hl - s * hw, cy + s * hl + c * hw),
+					Vector2(cx - c * hl - s * hw, cy - s * hl + c * hw),
+					Vector2(cx - c * hl + s * hw, cy - s * hl - c * hw),
+					Vector2(cx + c * hl + s * hw, cy + s * hl - c * hw),
+				]
+				_append_poly_segments(corners, idx)
+		elif b is PackedVector2Array:
+			var pv := b as PackedVector2Array
+			_cached_sig.append(pv.duplicate())
+			var corners_arr: Array = []
+			for pt in pv:
+				corners_arr.append(pt)
+			_append_poly_segments(corners_arr, idx)
+		else:
+			_cached_sig.append(null)
+	return not (_cached_aabbs.is_empty() and _cached_poly_segs.is_empty())
+
+
+func _append_poly_segments(pts: Array, barrier_idx: int) -> void:
+	var n := pts.size()
+	if n < 2:
+		return
+	for i in range(n):
+		var a: Vector2 = pts[i]
+		var b: Vector2 = pts[(i + 1) % n]
+		var edge := b - a
+		var elen := edge.length()
+		if elen <= 1e-12:
+			continue
+		var nrm := Vector2(edge.y / elen, -edge.x / elen)
+		_cached_poly_segs.append({
+			"idx": barrier_idx,
+			"a": a,
+			"b": b,
+			"n": nrm,
+		})
+
+
+func _point_covered_by_other_aabb(pt: Vector2, exclude_idx: int) -> bool:
+	for box in _cached_aabbs:
+		if int(box["idx"]) == exclude_idx:
+			continue
+		if pt.x >= float(box["x0"]) - 1e-4 and pt.x <= float(box["x1"]) + 1e-4 and pt.y >= float(box["y0"]) - 1e-4 and pt.y <= float(box["y1"]) + 1e-4:
+			return true
+	return false
+
+
+func _ray_cast_barriers_cached(
+	origin: Vector2,
+	angle_rad: float,
+	barriers_in: Array,
+	max_range_in: float
+) -> Dictionary:
+	if not is_finite(origin.x) or not is_finite(origin.y) or not is_finite(angle_rad):
+		return {"hit_dist": -1.0}
+	if not _ensure_barrier_cache(barriers_in):
+		return {"hit_dist": -1.0}
+
+	var u := Vector2(cos(angle_rad), sin(angle_rad))
+	var best_t := INF
+	var best_a := Vector2.ZERO
+	var best_b := Vector2.ZERO
+	var best_n := Vector2.ZERO
+	var best_idx := -1
+
+	for box in _cached_aabbs:
+		var ax0 := float(box["x0"])
+		var ay0 := float(box["y0"])
+		var ax1 := float(box["x1"])
+		var ay1 := float(box["y1"])
+
+		var tx_min := -INF
+		var tx_max := INF
+		var nx_enter := 0.0
+		var nx_exit := 0.0
+		if absf(u.x) < 1e-12:
+			if origin.x < ax0 or origin.x > ax1:
+				continue
+		else:
+			var inv_x := 1.0 / u.x
+			var t1 := (ax0 - origin.x) * inv_x
+			var t2 := (ax1 - origin.x) * inv_x
+			if t1 <= t2:
+				tx_min = t1
+				tx_max = t2
+				nx_enter = -1.0
+				nx_exit = 1.0
+			else:
+				tx_min = t2
+				tx_max = t1
+				nx_enter = 1.0
+				nx_exit = -1.0
+
+		var ty_min := -INF
+		var ty_max := INF
+		var ny_enter := 0.0
+		var ny_exit := 0.0
+		if absf(u.y) < 1e-12:
+			if origin.y < ay0 or origin.y > ay1:
+				continue
+		else:
+			var inv_y := 1.0 / u.y
+			var t1y := (ay0 - origin.y) * inv_y
+			var t2y := (ay1 - origin.y) * inv_y
+			if t1y <= t2y:
+				ty_min = t1y
+				ty_max = t2y
+				ny_enter = -1.0
+				ny_exit = 1.0
+			else:
+				ty_min = t2y
+				ty_max = t1y
+				ny_enter = 1.0
+				ny_exit = -1.0
+
+		var t_enter := maxf(tx_min, ty_min)
+		var t_exit := minf(tx_max, ty_max)
+		if t_exit < 0.0 or t_enter > t_exit:
+			continue
+
+		var t_hit := t_enter if t_enter >= 0.0 else t_exit
+		if t_hit < 0.0 or t_hit > max_range_in or t_hit >= best_t:
+			continue
+
+		best_t = t_hit
+		best_idx = int(box["idx"])
+		if t_enter >= 0.0:
+			if tx_min >= ty_min:
+				var xf := ax0 if nx_enter < 0.0 else ax1
+				best_a = Vector2(xf, ay0)
+				best_b = Vector2(xf, ay1)
+				best_n = Vector2(nx_enter, 0.0)
+			else:
+				var yf := ay0 if ny_enter < 0.0 else ay1
+				best_a = Vector2(ax0, yf)
+				best_b = Vector2(ax1, yf)
+				best_n = Vector2(0.0, ny_enter)
+		else:
+			if tx_max <= ty_max:
+				var xf_ex := ax1 if nx_exit > 0.0 else ax0
+				best_a = Vector2(xf_ex, ay0)
+				best_b = Vector2(xf_ex, ay1)
+				best_n = Vector2(-nx_exit, 0.0)
+			else:
+				var yf_ex := ay1 if ny_exit > 0.0 else ay0
+				best_a = Vector2(ax0, yf_ex)
+				best_b = Vector2(ax1, yf_ex)
+				best_n = Vector2(0.0, -ny_exit)
+
+	for seg in _cached_poly_segs:
+		var a: Vector2 = seg["a"]
+		var b: Vector2 = seg["b"]
+		var ex := b.x - a.x
+		var ey := b.y - a.y
+		var den := u.x * ey - u.y * ex
+		if absf(den) < 1e-12:
+			continue
+		var t := ((a.x - origin.x) * ey - (a.y - origin.y) * ex) / den
+		var u_seg := ((a.x - origin.x) * u.y - (a.y - origin.y) * u.x) / den
+		if t >= 0.0 and u_seg >= 0.0 and u_seg <= 1.0 and t <= max_range_in and t < best_t:
+			var nrm: Vector2 = seg["n"]
+			if nrm.dot(u) > 0.0:
+				nrm = -nrm
+			best_t = t
+			best_a = a
+			best_b = b
+			best_n = nrm
+			best_idx = int(seg["idx"])
+
+	if is_inf(best_t):
+		return {"hit_dist": -1.0}
+	return {
+		"hit_dist": best_t,
+		"seg_a": best_a,
+		"seg_b": best_b,
+		"normal": best_n,
+		"barrier_idx": best_idx,
+	}
 
 
 func update_line_crossing(

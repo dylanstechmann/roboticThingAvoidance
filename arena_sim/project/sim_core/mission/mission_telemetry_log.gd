@@ -309,6 +309,21 @@ static func evaluate_gm2_v3_score(params: Dictionary) -> Dictionary:
 	]
 	var pts_lost_wall := maxi(0, laps * 15 - wall_clean_pts)
 	var pts_lost_veh := maxi(0, laps * 25 - vehicle_clean_pts)
+	var g05_yellow := early_start or bool(params.get("g05_foul", false))
+	var c03_yellow := int(params.get("c03_yellow_cards", 1 if (line_viol >= 2 or bool(params.get("illegal_contact", false)) or bool(params.get("c03_foul", false))) else 0))
+	var yellow_cards := int(params.get("yellow_cards", (1 if g05_yellow else 0) + c03_yellow))
+	var explicit_red := bool(params.get("red_card", false)) or int(params.get("red_cards", 0)) > 0
+	var c03_red := h_abort or bool(params.get("c03_red_card", false)) or (yellow_cards >= 2)
+	var red_cards := int(params.get("red_cards", 1 if (explicit_red or c03_red) else 0))
+	var card_codes: Array[String] = []
+	if g05_yellow:
+		card_codes.append("G05_YELLOW")
+	if c03_yellow > 0:
+		card_codes.append("C03_YELLOW")
+	if red_cards > 0:
+		card_codes.append("C03_RED")
+	if explicit_red or (bool(params.get("enforce_red_card_zero", false)) and red_cards > 0):
+		total = 0
 
 	return {
 		"rule_set": "GM2-V3.1-2026-10-04",
@@ -339,30 +354,195 @@ static func evaluate_gm2_v3_score(params: Dictionary) -> Dictionary:
 		"line_violations": line_viol,
 		"blue_revoked": blue_revoked,
 		"human_abort": h_abort,
+		"yellow_cards": yellow_cards,
+		"red_cards": red_cards,
+		"g05_yellow_card": g05_yellow,
+		"c03_yellow_cards": c03_yellow,
+		"card_codes": card_codes,
 		"total_pts": total,
 	}
 
 
 func compute_qual_card_summary(match_results: Array) -> Dictionary:
-	var scores: Array[int] = []
-	var yellow_cards := 0
-	var red_cards := 0
+	return build_qual_card_summary(match_results)
+
+
+static func build_qual_card_summary(match_results: Array) -> Dictionary:
+	var valid_matches: Array[Dictionary] = []
 	for m in match_results:
-		if not (m is Dictionary):
-			continue
-		var md: Dictionary = m
-		scores.append(int(md.get("total_pts", 0)))
-		yellow_cards += int(md.get("yellow_cards", 0))
-		red_cards += int(md.get("red_cards", 0))
-	scores.sort()
-	scores.reverse()
+		if m is Dictionary:
+			valid_matches.append(m as Dictionary)
+
+	var total_yellow := 0
+	var total_red := 0
+	var g05_yellow_total := 0
+	var c03_yellow_total := 0
+	var c03_red_total := 0
+	var card_events: Array[Dictionary] = []
+	var qual_sets: Array[Dictionary] = []
+
+	var set_idx := 0
+	var pos := 0
+	while pos < valid_matches.size():
+		var set_end := mini(pos + 3, valid_matches.size())
+		var set_scores: Array[int] = []
+		var set_yellow := 0
+		var set_red := 0
+		for mi in range(pos, set_end):
+			var md: Dictionary = valid_matches[mi]
+			var raw_pts := int(md.get("total_pts", md.get("score", 0)))
+			var m_g05 := bool(md.get("g05_yellow_card", md.get("early_start", false))) or bool(md.get("g05_foul", false))
+			var line_v := int(md.get("line_violations", 0))
+			var m_c03_y := int(md.get("c03_yellow_cards", 1 if (line_v >= 2 or bool(md.get("illegal_contact", false)) or bool(md.get("c03_foul", false))) else 0))
+			var explicit_y := md.has("yellow_cards")
+			var m_yellow := int(md["yellow_cards"]) if explicit_y else ((1 if m_g05 else 0) + m_c03_y)
+			var explicit_r := md.has("red_cards") or md.has("red_card")
+			var m_red := int(md.get("red_cards", 1 if bool(md.get("red_card", false)) else 0))
+			if not explicit_r and (bool(md.get("human_abort", false)) or bool(md.get("c03_red_card", false))):
+				m_red = maxi(m_red, 1)
+
+			if m_g05:
+				g05_yellow_total += 1
+				card_events.append({"match_index": mi, "set_index": set_idx, "rule": "G05", "card": "yellow", "reason": "early_start"})
+			if m_c03_y > 0:
+				c03_yellow_total += m_c03_y
+				card_events.append({"match_index": mi, "set_index": set_idx, "rule": "C03", "card": "yellow", "reason": "boundary_or_contact_foul"})
+			if explicit_y and not m_g05 and m_c03_y == 0 and m_yellow > 0:
+				c03_yellow_total += m_yellow
+				card_events.append({"match_index": mi, "set_index": set_idx, "rule": "C03", "card": "yellow", "reason": "explicit_yellow_card"})
+
+			set_yellow += m_yellow
+			total_yellow += m_yellow
+
+			var escalated_red := false
+			if m_red == 0 and m_yellow > 0 and set_yellow >= 2:
+				# GM1 C03: second Yellow Card escalates to a Red Card
+				m_red = 1
+				escalated_red = true
+			if m_red > 0:
+				set_red += m_red
+				total_red += m_red
+				c03_red_total += m_red
+				card_events.append({
+					"match_index": mi,
+					"set_index": set_idx,
+					"rule": "C03",
+					"card": "red",
+					"reason": "second_yellow_escalation" if escalated_red else "red_card_foul",
+				})
+
+			var eff_pts := 0 if m_red > 0 else raw_pts
+			set_scores.append(eff_pts)
+
+		var sorted_scores := set_scores.duplicate()
+		sorted_scores.sort()
+		sorted_scores.reverse()
+		var b1 := int(sorted_scores[0]) if sorted_scores.size() >= 1 else 0
+		var b2 := int(sorted_scores[1]) if sorted_scores.size() >= 2 else 0
+		var b3 := int(sorted_scores[2]) if sorted_scores.size() >= 3 else 0
+		qual_sets.append({
+			"set_index": set_idx,
+			"match_count": set_scores.size(),
+			"match_scores": set_scores,
+			"best_score": b1,
+			"second_score": b2,
+			"third_score": b3,
+			"tiebreak_tuple": [b1, b2, b3],
+			"yellow_cards": set_yellow,
+			"red_cards": set_red,
+		})
+		set_idx += 1
+		pos = set_end
+
+	if qual_sets.is_empty():
+		return {
+			"rule_ref": "GM1-V3-4.7.1",
+			"match_count": 0,
+			"set_count": 0,
+			"best_score": 0,
+			"second_score": 0,
+			"third_score": 0,
+			"tiebreak_tuple": [0, 0, 0],
+			"yellow_cards": 0,
+			"red_cards": 0,
+			"g05_yellow_cards": 0,
+			"c03_yellow_cards": 0,
+			"c03_red_cards": 0,
+			"card_events": card_events,
+			"qualification_sets": qual_sets,
+		}
+
+	var ranked_sets := rank_qual_cards(qual_sets)
+	var top_set: Dictionary = ranked_sets[0] as Dictionary
 	return {
-		"match_count": scores.size(),
-		"best_score": scores[0] if scores.size() >= 1 else 0,
-		"second_score": scores[1] if scores.size() >= 2 else 0,
-		"third_score": scores[2] if scores.size() >= 3 else 0,
-		"yellow_cards": yellow_cards,
-		"red_cards": red_cards,
+		"rule_ref": "GM1-V3-4.7.1",
+		"match_count": valid_matches.size(),
+		"set_count": qual_sets.size(),
+		"best_score": int(top_set.get("best_score", 0)),
+		"second_score": int(top_set.get("second_score", 0)),
+		"third_score": int(top_set.get("third_score", 0)),
+		"tiebreak_tuple": top_set.get("tiebreak_tuple", [0, 0, 0]),
+		"yellow_cards": total_yellow,
+		"red_cards": total_red,
+		"g05_yellow_cards": g05_yellow_total,
+		"c03_yellow_cards": c03_yellow_total,
+		"c03_red_cards": c03_red_total,
+		"card_events": card_events,
+		"qualification_sets": qual_sets,
+	}
+
+
+static func compare_qual_cards(a: Dictionary, b: Dictionary) -> bool:
+	var a1 := int(a.get("best_score", 0))
+	var b1 := int(b.get("best_score", 0))
+	if a1 != b1:
+		return a1 > b1
+	var a2 := int(a.get("second_score", 0))
+	var b2 := int(b.get("second_score", 0))
+	if a2 != b2:
+		return a2 > b2
+	var a3 := int(a.get("third_score", 0))
+	var b3 := int(b.get("third_score", 0))
+	if a3 != b3:
+		return a3 > b3
+	var ar := int(a.get("red_cards", 0))
+	var br := int(b.get("red_cards", 0))
+	if ar != br:
+		return ar < br
+	return int(a.get("yellow_cards", 0)) < int(b.get("yellow_cards", 0))
+
+
+static func rank_qual_cards(cards: Array) -> Array:
+	var out: Array = []
+	for c in cards:
+		if c is Dictionary:
+			out.append((c as Dictionary).duplicate(true))
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return compare_qual_cards(a, b)
+	)
+	return out
+
+
+static func build_zero_oracle_audit(
+	controller_mode: String,
+	planner: Variant = null,
+	exchange_sm: Variant = null,
+	watchdog: Variant = null,
+	sensor_pipeline: String = "ekf_tof_vmap_cam"
+) -> Dictionary:
+	var p_reads := int(planner.oracle_reads_count) if (planner != null and planner is Object and "oracle_reads_count" in planner) else 0
+	var e_reads := int(exchange_sm.oracle_reads_count) if (exchange_sm != null and exchange_sm is Object and "oracle_reads_count" in exchange_sm) else 0
+	var w_reads := int(watchdog.oracle_reads_count) if (watchdog != null and watchdog is Object and "oracle_reads_count" in watchdog) else 0
+	var total_reads := p_reads + e_reads + w_reads
+	var is_sensed := controller_mode == "sensed_recovery"
+	return {
+		"active": is_sensed,
+		"controller_oracle_free": is_sensed and total_reads == 0,
+		"sensor_pipeline": sensor_pipeline,
+		"oracle_reads_count": total_reads,
+		"planner_oracle_reads": p_reads,
+		"exchange_oracle_reads": e_reads,
+		"watchdog_oracle_reads": w_reads,
 	}
 
 
