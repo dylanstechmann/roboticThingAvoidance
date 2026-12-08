@@ -923,13 +923,28 @@ func _draw() -> void:
 					else:
 						pill_txt = "D %.1f mm (dx %.1f, dy %.1f)" % [d_mm, absf(b_mm.x - a_mm.x), absf(b_mm.y - a_mm.y)]
 				var mid_px := 0.5 * (a_px + b_px)
-				var pw := clampf(float(pill_txt.length()) * 5.2 + 10.0, 56.0, canvas_rect.size.x - 10.0)
+				var pw := clampf(float(pill_txt.length()) * 5.2 + 12.0, 56.0, canvas_rect.size.x - 10.0)
+				var ph := 13.5
 				var px_l := clampf(mid_px.x - 0.5 * pw, canvas_rect.position.x + 4.0, canvas_rect.end.x - pw - 4.0)
-				var py_t := clampf(mid_px.y - 16.0, canvas_rect.position.y + 14.0, canvas_rect.end.y - 26.0)
-				var prect := Rect2(Vector2(px_l, py_t), Vector2(pw, 13.0))
-				draw_rect(prect, Color(0.03, 0.05, 0.09, 0.92), true)
+				var py_t := clampf(mid_px.y - 18.0, canvas_rect.position.y + 15.0, canvas_rect.end.y - 28.0)
+				# Avoid overlapping center motor Gap label and bottom-right 254mm BOX badge
+				var gap_avoid := Rect2(Vector2(_last_center_px.x - 10.0, _last_center_px.y - 10.0), Vector2(90.0, 20.0))
+				var box_avoid := Rect2(Vector2(canvas_rect.end.x - 74.0, canvas_rect.end.y - 26.0), Vector2(72.0, 24.0))
+				var cand := Rect2(Vector2(px_l, py_t), Vector2(pw, ph))
+				if (_view_mode == "top" and _show_motor_bodies and cand.intersects(gap_avoid)) or (_show_sizing_box and cand.intersects(box_avoid)):
+					var up_y := clampf(_last_center_px.y - 29.0, canvas_rect.position.y + 15.0, canvas_rect.end.y - 28.0)
+					var up_rect := Rect2(Vector2(px_l, up_y), Vector2(pw, ph))
+					if not (_show_sizing_box and up_rect.intersects(box_avoid)):
+						py_t = up_y
+					else:
+						py_t = clampf(_last_center_px.y + 14.0, canvas_rect.position.y + 15.0, canvas_rect.end.y - 28.0)
+						px_l = clampf(canvas_rect.position.x + 6.0, canvas_rect.position.x + 4.0, canvas_rect.end.x - pw - 74.0)
+				var prect := Rect2(Vector2(px_l, py_t), Vector2(pw, ph))
+				if prect.get_center().distance_to(mid_px) > 14.0:
+					draw_dashed_line(mid_px, Vector2(clampf(mid_px.x, prect.position.x + 4.0, prect.end.x - 4.0), prect.end.y if prect.end.y < mid_px.y else prect.position.y), Color(COL_MEASURE.r, COL_MEASURE.g, COL_MEASURE.b, 0.55), 0.9, 3.0)
+				draw_rect(prect, Color(0.03, 0.05, 0.09, 0.94), true)
 				draw_rect(prect, COL_MEASURE, false, 1.0)
-				draw_string(font, Vector2(prect.position.x + 2.0, prect.position.y + 10.0), pill_txt, HORIZONTAL_ALIGNMENT_CENTER, pw - 4.0, 8, COL_MEASURE)
+				draw_string(font, Vector2(prect.position.x + 2.0, prect.position.y + 10.2), pill_txt, HORIZONTAL_ALIGNMENT_CENTER, pw - 4.0, 8, COL_MEASURE)
 
 	# Forward direction indicator (+X FWD in Top/Side, +Y LEFT in Axle)
 	if font != null:

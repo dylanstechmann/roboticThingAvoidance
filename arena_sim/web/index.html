@@ -279,6 +279,10 @@
       opacity: 0.92;
     }
 
+    #runtime-mode-pill.faded {
+      opacity: 0;
+    }
+
     @media (max-width: 1080px) {
       #runtime-mode-pill {
         display: none;
@@ -606,16 +610,33 @@
           }
         },
 
-        resetBench(benchId) {
+        resetBench(benchId, robotParamsJson) {
           const cleanId = String(benchId == null ? activeBenchId : benchId).trim();
           if (!mujocoWorker || mujocoWorkerFailed) {
             return Boolean(this.available && !mujocoWorkerFailed);
           }
+          let parsedParams = null;
+          if (robotParamsJson && typeof robotParamsJson === 'object' && !Array.isArray(robotParamsJson)) {
+            parsedParams = robotParamsJson;
+          } else if (typeof robotParamsJson === 'string' && robotParamsJson.trim().length > 0) {
+            try {
+              const p = JSON.parse(robotParamsJson);
+              if (p && typeof p === 'object' && !Array.isArray(p)) {
+                parsedParams = p;
+              }
+            } catch (_) {
+              parsedParams = null;
+            }
+          }
           try {
-            mujocoWorker.postMessage({
+            const payload = {
               type: 'resetBench',
               benchId: cleanId,
-            });
+            };
+            if (parsedParams) {
+              payload.robotParams = parsedParams;
+            }
+            mujocoWorker.postMessage(payload);
             return true;
           } catch (err) {
             this._handleWorkerFailure(err && err.message ? err.message : String(err));
@@ -869,6 +890,10 @@
           }
         }, 300);
         runtimePillEl.classList.add('visible');
+        setTimeout(() => {
+          runtimePillEl.classList.remove('visible');
+          runtimePillEl.classList.add('faded');
+        }, 3200);
       }
 
       async function main() {

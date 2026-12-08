@@ -111,6 +111,21 @@ static func format_caliper_bench_json(
 			"width_in": snappedf(oy, 0.05),
 		},
 	}
+	if c.has_asymmetric_motor_calibration():
+		var lr_exp := _resolve_lr_motor_cal(c, {})
+		payload["motor_calibration"] = {
+			"schema": MOTOR_CALIBRATION_SCHEMA,
+			"left": {
+				"k_rpm_per_duty": lr_exp["k_rpm_per_duty_l"],
+				"deadband_duty": lr_exp["deadband_duty_l"],
+				"tau_s": lr_exp["tau_s_l"],
+			},
+			"right": {
+				"k_rpm_per_duty": lr_exp["k_rpm_per_duty_r"],
+				"deadband_duty": lr_exp["deadband_duty_r"],
+				"tau_s": lr_exp["tau_s_r"],
+			},
+		}
 	return JSON.stringify(payload, "  ")
 
 
@@ -350,6 +365,10 @@ static func _parse_motor_calibration_payload(payload: Variant) -> Dictionary:
 			bus_v_sum += float(sd["bus_voltage_v"])
 			bus_v_cnt += 1
 
+	var fallback_side: Dictionary = sides.values()[0] as Dictionary
+	var left_cal: Dictionary = (sides.get("left", fallback_side) as Dictionary).duplicate(true)
+	var right_cal: Dictionary = (sides.get("right", fallback_side) as Dictionary).duplicate(true)
+
 	var mean_eff := clampf(eff_sum / float(maxi(1, eff_cnt)), 10.0, 5000.0)
 	var patch: Dictionary = {
 		"motor_id": "custom",
@@ -358,9 +377,14 @@ static func _parse_motor_calibration_payload(payload: Variant) -> Dictionary:
 	if bus_v_cnt > 0:
 		patch["source_voltage_v"] = snappedf(bus_v_sum / float(bus_v_cnt), 0.05)
 
-	var fallback_side: Dictionary = sides.values()[0] as Dictionary
-	var left_cal: Dictionary = (sides.get("left", fallback_side) as Dictionary).duplicate(true)
-	var right_cal: Dictionary = (sides.get("right", fallback_side) as Dictionary).duplicate(true)
+	var lr_cfg_patch: Dictionary = {
+		"k_rpm_per_duty_l": snappedf(float(left_cal["k_rpm_per_duty"]), 0.001),
+		"k_rpm_per_duty_r": snappedf(float(right_cal["k_rpm_per_duty"]), 0.001),
+		"deadband_duty_l": snappedf(float(left_cal["deadband_duty"]), 0.0001),
+		"deadband_duty_r": snappedf(float(right_cal["deadband_duty"]), 0.0001),
+		"tau_s_l": snappedf(float(left_cal["tau_s"]), 0.0001) if left_cal["tau_s"] != null else 0.0,
+		"tau_s_r": snappedf(float(right_cal["tau_s"]), 0.0001) if right_cal["tau_s"] != null else 0.0,
+	}
 
 	var hw_patch: Dictionary = {
 		"is_nominal": false,
@@ -389,6 +413,7 @@ static func _parse_motor_calibration_payload(payload: Variant) -> Dictionary:
 		"rms_residual_rpm_l": left_cal["rms_residual_rpm"],
 		"rms_residual_rpm_r": right_cal["rms_residual_rpm"],
 		"hardware_noise_patch": hw_patch,
+		"robot_config_patch": lr_cfg_patch,
 	}
 
 	var summary := ""
@@ -431,6 +456,25 @@ static func _resolve_lr_motor_cal(cfg: RobotConfig, motor_cal: Dictionary) -> Di
 	var tau_r: Variant = null
 	var rms_l: Variant = null
 	var rms_r: Variant = null
+
+	if c.k_rpm_per_duty_l > 0.0:
+		k_l = c.k_rpm_per_duty_l
+		has_cal = true
+	if c.k_rpm_per_duty_r > 0.0:
+		k_r = c.k_rpm_per_duty_r
+		has_cal = true
+	if absf(c.deadband_duty_l) > 1e-9:
+		db_l = c.deadband_duty_l
+		has_cal = true
+	if absf(c.deadband_duty_r) > 1e-9:
+		db_r = c.deadband_duty_r
+		has_cal = true
+	if c.tau_s_l > 0.0:
+		tau_l = c.tau_s_l
+		has_cal = true
+	if c.tau_s_r > 0.0:
+		tau_r = c.tau_s_r
+		has_cal = true
 
 	if src.has("left") and (src["left"] is Dictionary):
 		var ld := src["left"] as Dictionary
@@ -1834,7 +1878,8 @@ static func _smooth_route_pts(route_pts: PackedVector2Array, span_in: float = 4.
 static func build_rt10_route_bytes(
 	route_pts: PackedVector2Array,
 	step_in: float = 0.5,
-	cruise_speed_in_s: float = 12.0
+	cruise_speed_in_s: float = 12.0,
+	cfg: RobotConfig = null
 ) -> PackedByteArray:
 	var req_step := clampf(step_in, 0.05, 10.0) if is_finite(step_in) else 0.5
 	var v_top := clampf(cruise_speed_in_s, 1.5, 60.0) if is_finite(cruise_speed_in_s) else 12.0
@@ -1885,6 +1930,22 @@ static func build_rt10_route_bytes(
 	var accel_in_s2 := 23.6
 	var brake_in_s2 := 39.4
 	var least_grip := 0.2
+	if cfg != null:
+		var fw_p := build_firmware_params_v1(cfg)
+		var fw_k: Dictionary = fw_p.get("constants", {}) as Dictionary
+		var gates := cfg.evaluate_gates()
+		half_track_in = maxf(1.0, (cfg.track_mm * 0.5) * 0.001 * RobotConfig.M_TO_IN)
+		var cfg_v_max_in_s := float(gates.get("max_wheel_speed_m_s", 0.0)) * RobotConfig.USABLE_SPEED_FRACTION * RobotConfig.M_TO_IN
+		if is_finite(cfg_v_max_in_s) and cfg_v_max_in_s > 1.5:
+			v_top = minf(v_top, cfg_v_max_in_s)
+		var cfg_w_max := (float(gates.get("max_wheel_speed_m_s", 0.0)) * RobotConfig.USABLE_SPEED_FRACTION) / maxf(0.03, cfg.track_mm * 0.5 * 0.001)
+		if is_finite(cfg_w_max) and cfg_w_max > 0.5:
+			yaw_rate_rad_s = clampf(cfg_w_max, 1.0, 6.0)
+		var lat_g_in_s2 := cfg.surface_mu * cfg.driven_weight_fraction * RobotConfig.USABLE_LATERAL_FRACTION * RobotConfig.G_MPS2 * RobotConfig.M_TO_IN
+		lateral_in_s2 = clampf(lat_g_in_s2, 12.0, 120.0)
+		accel_in_s2 = maxf(6.0, float(fw_k.get("MAX_ACCEL_M_S2", 0.6)) * RobotConfig.M_TO_IN)
+		brake_in_s2 = maxf(10.0, float(fw_k.get("MAX_BRAKE_M_S2", 1.0)) * RobotConfig.M_TO_IN)
+		yaw_accel_rad_s2 = clampf(float(fw_k.get("MAX_YAW_ACCEL_RAD_S2", 4.5)), 1.5, 8.0)
 
 	var spd: Array[float] = []
 	spd.resize(count)
@@ -2067,11 +2128,18 @@ static func build_pico2_flash_bundle_zip_bytes(
 			mc_routes = r_v as Dictionary
 
 	var build_for_box := func(box_id: int) -> Dictionary:
+		var sm := MissionExchangeSm.new()
+		sm.configure(w, c, {
+			"physical_exchange": true,
+			"pit_align_entry": pit_align,
+			"attempt_exchange": c.has_pickup,
+			"resolved_box": box_id,
+		})
 		var rp := MissionRoutePlanner.new()
 		rp.set_callbacks(
 			func(pts: PackedVector2Array) -> MissionController.RoutePath:
 				return MissionController.RoutePath.new(pts),
-			Callable()
+			Callable(sm, "pit_corner_and_goal")
 		)
 		rp.configure(w, c, layout, {
 			"controller_mode": ctrl_mode,
@@ -2096,8 +2164,8 @@ static func build_pico2_flash_bundle_zip_bytes(
 		lap_pts = box1_routes["LAP"].pts
 
 	var entries: Array[Dictionary] = [
-		{"name": "routes/enter.rt", "bytes": build_rt10_route_bytes(enter_pts, 0.5, cruise_in_s)},
-		{"name": "routes/lap.rt", "bytes": build_rt10_route_bytes(lap_pts, 0.5, cruise_in_s)},
+		{"name": "routes/enter.rt", "bytes": build_rt10_route_bytes(enter_pts, 0.5, cruise_in_s, c)},
+		{"name": "routes/lap.rt", "bytes": build_rt10_route_bytes(lap_pts, 0.5, cruise_in_s, c)},
 	]
 
 	for box_id in [1, 2, 3]:
@@ -2108,8 +2176,8 @@ static func build_pico2_flash_bundle_zip_bytes(
 			to_pts = _smooth_route_pts(broutes["TO_PIT"].pts, 4.0, 2, 0.5)
 		if broutes.has("EXIT_PIT") and broutes["EXIT_PIT"] != null:
 			exit_pts = _smooth_route_pts(broutes["EXIT_PIT"].pts, 4.0, 2, 0.5)
-		entries.append({"name": "routes/to_pit_%d.rt" % box_id, "bytes": build_rt10_route_bytes(to_pts, 0.5, minf(8.0, cruise_in_s))})
-		entries.append({"name": "routes/exit_pit_%d.rt" % box_id, "bytes": build_rt10_route_bytes(exit_pts, 0.5, minf(8.0, cruise_in_s))})
+		entries.append({"name": "routes/to_pit_%d.rt" % box_id, "bytes": build_rt10_route_bytes(to_pts, 0.5, minf(8.0, cruise_in_s), c)})
+		entries.append({"name": "routes/exit_pit_%d.rt" % box_id, "bytes": build_rt10_route_bytes(exit_pts, 0.5, minf(8.0, cruise_in_s), c)})
 
 	entries.append({"name": "field_tables_sim_export.py", "bytes": format_pico2_field_tables_py(w, c).to_utf8_buffer()})
 	entries.append({"name": "config_sim_export.py", "bytes": format_pico2_config_py(c, noise_profile_id, cat_sha).to_utf8_buffer()})
@@ -2212,12 +2280,28 @@ static func run_virtual_e02_e03_bench(cfg: RobotConfig, opts: Dictionary = {}) -
 	var scale_r := float(hw_noise.get("motor_scale_r", 1.0)) if use_noise else 1.0
 	var k_rpm_l := float(hw_noise.get("k_rpm_per_duty_l", 0.0))
 	var k_rpm_r := float(hw_noise.get("k_rpm_per_duty_r", 0.0))
+	if k_rpm_l <= 0.0 and c.k_rpm_per_duty_l > 0.0:
+		k_rpm_l = c.k_rpm_per_duty_l
+	if k_rpm_r <= 0.0 and c.k_rpm_per_duty_r > 0.0:
+		k_rpm_r = c.k_rpm_per_duty_r
 	var eff_k_l := k_rpm_l if k_rpm_l > 0.0 else (c.motor_no_load_rpm * maxf(0.1, scale_l))
 	var eff_k_r := k_rpm_r if k_rpm_r > 0.0 else (c.motor_no_load_rpm * maxf(0.1, scale_r))
-	var db_l := clampf(float(hw_noise.get("deadband_duty_l", 0.0)), 0.0, 0.90)
-	var db_r := clampf(float(hw_noise.get("deadband_duty_r", 0.0)), 0.0, 0.90)
-	var tau_l := maxf(0.025, float(hw_noise.get("tau_s_l", 0.045)) if float(hw_noise.get("tau_s_l", 0.0)) > 0.0 else 0.045)
-	var tau_r := maxf(0.025, float(hw_noise.get("tau_s_r", 0.045)) if float(hw_noise.get("tau_s_r", 0.0)) > 0.0 else 0.045)
+	var raw_db_l := float(hw_noise.get("deadband_duty_l", 0.0))
+	var raw_db_r := float(hw_noise.get("deadband_duty_r", 0.0))
+	if absf(raw_db_l) <= 1e-9 and absf(c.deadband_duty_l) > 1e-9:
+		raw_db_l = c.deadband_duty_l
+	if absf(raw_db_r) <= 1e-9 and absf(c.deadband_duty_r) > 1e-9:
+		raw_db_r = c.deadband_duty_r
+	var db_l := clampf(raw_db_l, 0.0, 0.90)
+	var db_r := clampf(raw_db_r, 0.0, 0.90)
+	var raw_tau_l := float(hw_noise.get("tau_s_l", 0.0))
+	var raw_tau_r := float(hw_noise.get("tau_s_r", 0.0))
+	if raw_tau_l <= 0.0 and c.tau_s_l > 0.0:
+		raw_tau_l = c.tau_s_l
+	if raw_tau_r <= 0.0 and c.tau_s_r > 0.0:
+		raw_tau_r = c.tau_s_r
+	var tau_l := maxf(0.025, raw_tau_l if raw_tau_l > 0.0 else 0.045)
+	var tau_r := maxf(0.025, raw_tau_r if raw_tau_r > 0.0 else 0.045)
 	var mu_eff := c.surface_mu * (float(hw_noise.get("surface_mu_scale", 1.0)) if use_noise else 1.0)
 	var r_arm := RobotDynamics.compute_winding_armature_ohm(c)
 
@@ -2512,6 +2596,7 @@ static func run_virtual_e02_e03_bench(cfg: RobotConfig, opts: Dictionary = {}) -
 	var e03_straight_jsonl := "\n".join(e03_straight_lines) + ("\n" if not e03_straight_lines.is_empty() else "")
 	var e03_spin_jsonl := "\n".join(e03_spin_lines) + ("\n" if not e03_spin_lines.is_empty() else "")
 	var e03_jsonl := "\n".join(e03_combined_lines) + ("\n" if not e03_combined_lines.is_empty() else "")
+	var e02_fit := fit_motor_calibration_from_jsonl(e02_jsonl)
 
 	return {
 		"ok": true,
@@ -2521,6 +2606,7 @@ static func run_virtual_e02_e03_bench(cfg: RobotConfig, opts: Dictionary = {}) -
 		"e03_straight_jsonl": e03_straight_jsonl,
 		"e03_spin_jsonl": e03_spin_jsonl,
 		"e03_jsonl": e03_jsonl,
+		"e02_fit": e02_fit,
 		"e02_record_count": e02_lines.size(),
 		"e02_steps": steps,
 		"e03_record_count": e03_combined_lines.size(),
@@ -2532,4 +2618,171 @@ static func run_virtual_e02_e03_bench(cfg: RobotConfig, opts: Dictionary = {}) -
 		"e03_spin_duration_s": snappedf(float(res_spn["duration_s"]), 0.001),
 		"energy_mwh": snappedf(energy_mwh, 0.001),
 		"thermal_delta_t_c": snappedf(thermal_dt_c, 0.01),
+	}
+
+
+static func fit_motor_calibration_side(records: Array, side: String) -> Dictionary:
+	var k_idx := 0 if side.strip_edges().to_lower() == "left" else 1
+	var side_name := "left" if k_idx == 0 else "right"
+	# Contiguous segments with identical non-zero commanded duty (matching tools/bench/fit_motor.py)
+	var raw_segs: Array[Dictionary] = []
+	var cur_seg: Dictionary = {}
+	for rec_v in records:
+		if not (rec_v is Dictionary):
+			continue
+		var rec := rec_v as Dictionary
+		var cmd_v: Variant = rec.get("cmd", null)
+		var rpm_v: Variant = rec.get("rpm", null)
+		if not (cmd_v is Array) or not (rpm_v is Array):
+			continue
+		var cmd_a := cmd_v as Array
+		var rpm_a := rpm_v as Array
+		if cmd_a.size() <= k_idx or rpm_a.size() <= k_idx:
+			continue
+		if not _is_finite_num(cmd_a[k_idx]) or not _is_finite_num(rpm_a[k_idx]):
+			continue
+		var duty := float(cmd_a[k_idx])
+		if cur_seg.is_empty() or duty != float(cur_seg["duty"]):
+			cur_seg = {"duty": duty, "records": []}
+			raw_segs.append(cur_seg)
+		(cur_seg["records"] as Array).append(rec)
+
+	var segs: Array[Dictionary] = []
+	for s in raw_segs:
+		var sd := float(s["duty"])
+		var srows: Array = s["records"] as Array
+		if sd != 0.0 and srows.size() >= 4:
+			segs.append(s)
+
+	var points: Array = []
+	var moving: Array = []
+	for s in segs:
+		var srows: Array = s["records"] as Array
+		var half_idx := srows.size() / 2
+		var rpm_sum := 0.0
+		var tail_n := maxi(1, srows.size() - half_idx)
+		for ri in range(half_idx, srows.size()):
+			rpm_sum += float(((srows[ri] as Dictionary)["rpm"] as Array)[k_idx])
+		var steady := rpm_sum / float(tail_n)
+		var sd := float(s["duty"])
+		points.append([sd, steady])
+		if absf(steady) > 1e-6:
+			moving.append([sd, steady])
+
+	if moving.size() < 2:
+		return {"ok": false, "side": side_name, "error": "need at least two duty steps with motion"}
+
+	var n := float(moving.size())
+	var sum_d := 0.0
+	var sum_w := 0.0
+	for pt in moving:
+		sum_d += float(pt[0])
+		sum_w += float(pt[1])
+	var mean_d := sum_d / n
+	var mean_w := sum_w / n
+	var sxx := 0.0
+	var sxy := 0.0
+	for pt in moving:
+		var dd := float(pt[0]) - mean_d
+		var dw := float(pt[1]) - mean_w
+		sxx += dd * dd
+		sxy += dd * dw
+	if sxx <= 1e-12:
+		return {"ok": false, "side": side_name, "error": "duty steps have zero variance"}
+	var k_fit := sxy / sxx
+	if absf(k_fit) <= 1e-9:
+		return {"ok": false, "side": side_name, "error": "fitted slope k_rpm_per_duty is near zero"}
+	var intercept := mean_w - k_fit * mean_d
+	var deadband := -intercept / k_fit
+	var res_sq := 0.0
+	for pt in moving:
+		var err := float(pt[1]) - (k_fit * float(pt[0]) + intercept)
+		res_sq += err * err
+	var rms_res := sqrt(res_sq / n)
+
+	var tau_s: Variant = null
+	if not segs.is_empty():
+		var seg0_rows: Array = segs[0]["records"] as Array
+		var steady0 := float(points[0][1])
+		var t0_ms := float((seg0_rows[0] as Dictionary).get("t_ms", 0.0))
+		var target_rpm := 0.632 * steady0
+		for row_v in seg0_rows:
+			var row_d := row_v as Dictionary
+			var r_val := float((row_d["rpm"] as Array)[k_idx])
+			if absf(r_val) >= absf(target_rpm):
+				tau_s = (float(row_d.get("t_ms", t0_ms)) - t0_ms) / 1000.0
+				break
+
+	var rounded_pts: Array = []
+	for pt in points:
+		rounded_pts.append([float(pt[0]), snappedf(float(pt[1]), 0.001)])
+
+	return {
+		"ok": true,
+		"schema": MOTOR_CALIBRATION_SCHEMA,
+		"side": side_name,
+		"status": "least-squares fit to bench logs; not a validated motor model",
+		"k_rpm_per_duty": snappedf(k_fit, 0.001),
+		"deadband_duty": snappedf(deadband, 0.0001),
+		"tau_s": snappedf(float(tau_s), 0.0001) if tau_s != null else null,
+		"rms_residual_rpm": snappedf(rms_res, 0.001),
+		"points": rounded_pts,
+	}
+
+
+static func fit_motor_calibration_from_jsonl(jsonl_text: String) -> Dictionary:
+	var records: Array = []
+	var vbat_sum := 0.0
+	var vbat_n := 0
+	for raw_line in jsonl_text.split("\n"):
+		var line := raw_line.strip_edges()
+		if line.is_empty():
+			continue
+		var parser := JSON.new()
+		if parser.parse(line) != OK or not (parser.data is Dictionary):
+			return {"ok": false, "error": "Invalid JSONL telemetry line in E02 log"}
+		var rec := parser.data as Dictionary
+		records.append(rec)
+		if rec.has("vbat") and _is_finite_num(rec["vbat"]):
+			vbat_sum += float(rec["vbat"])
+			vbat_n += 1
+
+	if records.is_empty():
+		return {"ok": false, "error": "E02 JSONL log contains no telemetry records"}
+
+	var left_fit := fit_motor_calibration_side(records, "left")
+	var right_fit := fit_motor_calibration_side(records, "right")
+	if not bool(left_fit.get("ok", false)) or not bool(right_fit.get("ok", false)):
+		return {
+			"ok": false,
+			"error": "E02 least-squares fit failed (L: %s | R: %s)" % [
+				str(left_fit.get("error", "ok")), str(right_fit.get("error", "ok"))
+			],
+			"left": left_fit,
+			"right": right_fit,
+		}
+
+	var mean_vbat: Variant = snappedf(vbat_sum / float(vbat_n), 0.05) if vbat_n > 0 else null
+	if mean_vbat != null:
+		left_fit["bus_voltage_v"] = mean_vbat
+		right_fit["bus_voltage_v"] = mean_vbat
+
+	var paired_payload := {
+		"schema": MOTOR_CALIBRATION_SCHEMA,
+		"status": "least-squares fit to bench logs; not a validated motor model",
+		"left": left_fit,
+		"right": right_fit,
+	}
+	var parsed := _parse_motor_calibration_payload(paired_payload)
+	if not bool(parsed.get("ok", false)):
+		return parsed
+	return {
+		"ok": true,
+		"schema": MOTOR_CALIBRATION_SCHEMA,
+		"left": left_fit,
+		"right": right_fit,
+		"robot_patch": parsed["robot_patch"],
+		"motor_calibration": parsed["motor_calibration"],
+		"summary": str(parsed.get("summary", "")),
+		"json": JSON.stringify(paired_payload, "  "),
 	}

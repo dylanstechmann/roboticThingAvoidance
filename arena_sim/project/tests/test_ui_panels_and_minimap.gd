@@ -347,9 +347,158 @@ func _test_sensor_overlay_revision_caching(t: TestHarness) -> void:
 	t.assert_eq(int(end_orphans), int(base_orphans), "SensorOverlay3D revision cache test leaks zero orphan nodes")
 
 
+func _test_wave4_ui_polish_minimap_and_presets(t: TestHarness) -> void:
+	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	var main := Main.new()
+	t.tree.root.add_child(main)
+	await t.tree.process_frame
+	var hud := main.get_node_or_null("HudLayer") as HudController
+	t.assert_not_null(hud, "Wave 4: HudLayer present")
+
+	# 1. Top-bar preset highlight synchronization across camera/drawer/exploded changes
+	main.apply_preset("exploded_assembly")
+	t.assert_eq(str(main.get_diagnostics().get("active_preset", "")), "exploded_assembly", "exploded_assembly sets active_preset")
+	main.set_exploded_factor(0.0)
+	main.set_active_drawer("")
+	main.set_camera_mode("onboard")
+	t.assert_eq(str(main.get_diagnostics().get("active_preset", "")), "run_match", "clearing exploded + drawer syncs preset to run_match (never stale Exploded)")
+	main.apply_preset("soft_contact_bench")
+	t.assert_eq(str(main.get_diagnostics().get("active_preset", "")), "soft_contact_bench", "soft_contact_bench sets active_preset")
+	main.set_active_drawer("save_rl")
+	t.assert_eq(str(main.get_diagnostics().get("active_preset", "")), "", "switching to save_rl clears stale Soft Bench highlight")
+	main.set_active_drawer("")
+	t.assert_eq(str(main.get_diagnostics().get("active_preset", "")), "run_match", "closing drawer restores run_match highlight")
+
+	# 2. SideDrawer top-bar overlap elimination on open & narrow resize
+	if hud != null:
+		main.set_active_drawer("save_rl")
+		hud.apply_responsive_mobile_layout(Vector2(1024.0, 720.0))
+		await t.tree.process_frame
+		var top_bar := hud.find_child("TopPitWallBar", true, false) as PanelContainer
+		var side_drawer := hud.find_child("SideDrawer", true, false) as PanelContainer
+		if top_bar != null and side_drawer != null:
+			t.assert_true(side_drawer.offset_top >= top_bar.offset_bottom, "SideDrawer offset_top stays >= TopPitWallBar offset_bottom on resize/open")
+		# Replay dedicated status row exists
+		var rep_status_row := hud.find_child("ReplayStatusRow", true, false) as HBoxContainer
+		t.assert_not_null(rep_status_row, "ReplayBar has dedicated ReplayStatusRow")
+		var rep_bar_ctrl := hud.get_replay_timeline_bar()
+		t.assert_not_null(rep_bar_ctrl, "ReplayTimelineBar present")
+		if rep_bar_ctrl != null:
+			t.assert_true(rep_bar_ctrl.custom_minimum_size.y >= 36.0, "ReplayTimelineBar reserves vertical space for non-overlapping labels + playhead")
+
+	# 3. RlInspectorPanel long header ellipsizing & CemFitnessChartPanel raw 0..390 score plotting
+	var font := ThemeDB.fallback_font
+	if font != null:
+		var long_hdr := "custom_cem_round_8_5in_pololu_4754_70to1_single_plush_bidirectional_v10"
+		var ell := RlInspectorPanel._ellipsize_to_width(font, long_hdr, 10, 120.0)
+		t.assert_true(ell.ends_with("..."), "RlInspectorPanel ellipsizes overly long policy headers")
+		t.assert_true(font.get_string_size(ell, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x <= 122.0, "Ellipsized RL header fits within allotted width clear of badge")
+	var cem_panel := CemFitnessChartPanel.new()
+	cem_panel.update_trainer_state({
+		"active": false,
+		"finished": true,
+		"has_policy": true,
+		"generations": 2,
+		"history": [
+			{"generation": 0, "best_fitness": 450.0, "mean_elite_fitness": 390.0, "best_score": 320.0},
+			{"generation": 1, "best_fitness": 522.0, "mean_elite_fitness": 458.0, "best_score": 365.0},
+		],
+	})
+	var csum := cem_panel.get_chart_summary()
+	t.assert_true(bool(csum.get("plots_raw_score", false)), "CemFitnessChartPanel exposes plots_raw_score=true")
+	t.assert_near(float(csum.get("latest_best_score", 0.0)), 365.0, 0.1, "CemFitnessChartPanel tracks raw 0..390 GM2 score")
+	cem_panel.free()
+
+	# 4. TacticalMinimapPanel data fixes: rotated OBBs, sensed_rl clusters, zero-oracle assigned_box, parked, G02 physical dividers
+	main.set_g02_tolerance_in(1.0)
+	main.set_controller("rl_v3_primary_policy")
+	main.set_sensed_rl_enabled(true)
+	main.set_minimap_enabled(true)
+	main.step_headless_ticks(6)
+	var mm: Dictionary = main.get_diagnostics().get("minimap_data", {}) as Dictionary
+	var obs_mm: Array = mm.get("obstacles", []) as Array
+	t.assert_gt(obs_mm.size(), 0, "minimap_data includes obstacles")
+	if obs_mm.size() > 0:
+		t.assert_true((obs_mm[0] as Dictionary).has("yaw"), "minimap obstacle carries yaw for rotated OBB rendering")
+	var cd_mm: Dictionary = mm.get("center_divider", {}) as Dictionary
+	t.assert_true(cd_mm.has("dyaw_rad"), "G02 minimap center_divider includes physical dyaw_rad")
+	# Force sensed_vehicles + parked score in _last_mission_out and verify build_minimap_data respects sensed_rl & park_pts
+	main._last_mission_out["sensed_vehicles"] = [{"cx_in": 60.0, "cy_in": 15.0, "length_in": 5.0, "width_in": 4.2, "yaw_rad": 0.35}]
+	main._last_mission_out["assigned_box"] = 3
+	main._last_mission_out["score_breakdown"] = {"park_pts": 50, "park_overlap_frac": 0.85}
+	var mm2: Dictionary = main.get_diagnostics().get("minimap_data", {}) as Dictionary
+	var sv_mm: Array = mm2.get("sensed_vehicles", []) as Array
+	t.assert_eq(sv_mm.size(), 1, "minimap renders sensed_vehicles when sensed_rl_enabled=true")
+	if sv_mm.size() == 1:
+		t.assert_near(float((sv_mm[0] as Dictionary).get("yaw", 0.0)), 0.35, 0.02, "minimap sensed cluster preserves yaw")
+	t.assert_eq(int(mm2.get("assigned_box", 0)), 3, "minimap uses zero-oracle last_out assigned_box")
+	t.assert_true(bool(mm2.get("parked", false)), "minimap reflects parked status from park_pts")
+
+	# 5. Asymmetric L/R motor-calibration/v1 persistence across import -> RobotConfig -> RobotDynamics -> 200Hz loop -> Save/Vault -> Virtual E02 Auto-Fit
+	var asym_json := JSON.stringify({
+		"schema": "motor-calibration/v1",
+		"left": {"k_rpm_per_duty": 168.0, "deadband_duty": 0.035, "tau_s": 0.032},
+		"right": {"k_rpm_per_duty": 132.0, "deadband_duty": 0.075, "tau_s": 0.068},
+	})
+	var imp_m: Dictionary = main.import_caliper_bench_json(asym_json)
+	t.assert_true(bool(imp_m.get("ok", false)), "import_caliper_bench_json accepts paired motor-calibration/v1")
+	var rc_asym: Dictionary = main.get_diagnostics().get("robot_config", {}) as Dictionary
+	t.assert_near(float(rc_asym.get("k_rpm_per_duty_l", 0.0)), 168.0, 0.01, "RobotConfig persists k_rpm_per_duty_l")
+	t.assert_near(float(rc_asym.get("k_rpm_per_duty_r", 0.0)), 132.0, 0.01, "RobotConfig persists k_rpm_per_duty_r")
+	t.assert_near(float(rc_asym.get("deadband_duty_l", 0.0)), 0.035, 0.001, "RobotConfig persists deadband_duty_l")
+	t.assert_near(float(rc_asym.get("deadband_duty_r", 0.0)), 0.075, 0.001, "RobotConfig persists deadband_duty_r")
+	# RobotDynamics uses persisted L/R asymmetry even under nominal noise realization (at cruising speed below traction cap)
+	var nom_noise := HardwareNoiseProfile.sample_realization("nominal", 100)
+	var dyn_asym := RobotDynamics.wheel_commands_to_forces(main._robot_cfg, 0.55, 0.0, 0.35, 0.0, 0.55, nom_noise, {})
+	t.assert_true(absf(float(dyn_asym.get("yaw_torque_nm", 0.0))) > 0.01, "Persisted L/R motor asymmetry produces non-zero yaw torque under straight nominal cruise")
+	# Save/Restore round-trip preserves asymmetric L/R calibration
+	var save_txt := main.export_save_json()
+	main.apply_robot_patch({"motor_id": "pololu_4754_70to1"})
+	t.assert_near(float(main._robot_cfg.k_rpm_per_duty_l), 0.0, 1e-6, "Switching to stock motor preset resets k_rpm_per_duty_l to 0")
+	var rest_res := main.import_save_json(save_txt)
+	t.assert_true(bool(rest_res.get("ok", false)), "Save/1 restore succeeds")
+	t.assert_near(float(main._robot_cfg.k_rpm_per_duty_l), 168.0, 0.01, "Save/1 restore preserves k_rpm_per_duty_l")
+	t.assert_near(float(main._robot_cfg.k_rpm_per_duty_r), 132.0, 0.01, "Save/1 restore preserves k_rpm_per_duty_r")
+	# Virtual E02/E03 one-click export + in-app least-squares L/R auto-fit
+	var e02_txt := main.export_virtual_e02_jsonl()
+	var e03_txt := main.export_virtual_e03_jsonl()
+	t.assert_gt(e02_txt.length(), 200, "export_virtual_e02_jsonl produces non-empty JSONL")
+	t.assert_gt(e03_txt.length(), 200, "export_virtual_e03_jsonl produces non-empty JSONL")
+	var fit_apply := main.fit_and_apply_virtual_e02_motor_cal(e02_txt)
+	t.assert_true(bool(fit_apply.get("ok", false)), "fit_and_apply_virtual_e02_motor_cal succeeds")
+	t.assert_gt(float(main._robot_cfg.k_rpm_per_duty_l), float(main._robot_cfg.k_rpm_per_duty_r) + 15.0, "In-app E02 auto-fit recovers L > R motor speed constant")
+
+	# 6. Cache invalidation & defensive guards: switching motor clears stale _last_virtual_bench; Save/1 syncs MuJoCo tire overrides; malformed JSONL never crashes auto-fit
+	main.apply_robot_patch({"motor_id": "high_speed_50to1"})
+	t.assert_true(main._last_virtual_bench.is_empty(), "apply_robot_patch clears cached _last_virtual_bench")
+	var e02_fast := main.export_virtual_e02_jsonl()
+	var fit_fast := HardwareBridge.fit_motor_calibration_from_jsonl(e02_fast)
+	t.assert_true(bool(fit_fast.get("ok", false)), "Fresh E02 fit after switching to 50:1 motor succeeds")
+	t.assert_gt(float((fit_fast.get("left", {}) as Dictionary).get("k_rpm_per_duty", 0.0)), 180.0, "Fresh E02 telemetry reflects 200 RPM 50:1 motor (not stale cached 70:1 run)")
+	var bad_jsonl := "{\"v\":1,\"seq\":0,\"t_ms\":0,\"mode\":\"BENCH\",\"cmd\":[null,\"bad\"],\"rpm\":[null,0.0],\"vbat\":12.0}\n"
+	var bad_fit := HardwareBridge.fit_motor_calibration_from_jsonl(bad_jsonl)
+	t.assert_false(bool(bad_fit.get("ok", true)), "Malformed non-numeric cmd/rpm JSONL fails cleanly without runtime error")
+	# Save/1 restore propagates tire_mass_g & tire_ground_mu into mujoco_bridge
+	main.set_tire_mass_g(144.0)
+	main.set_tire_ground_mu(0.84)
+	var save_tire := main.export_save_json()
+	main.set_tire_mass_g(78.0)
+	main.set_tire_ground_mu(0.65)
+	var rest_tire := main.import_save_json(save_tire)
+	t.assert_true(bool(rest_tire.get("ok", false)), "Save/1 restore with custom tire overrides succeeds")
+	t.assert_near(float(main.mujoco_bridge.adapter.robot_params.get("tire_mass_g", 0.0)), 144.0, 0.1, "Save/1 restore syncs tire_mass_g to MuJoCoBridge adapter")
+	t.assert_near(float(main.mujoco_bridge.adapter.robot_params.get("tire_ground_mu", 0.0)), 0.84, 0.01, "Save/1 restore syncs tire_ground_mu to MuJoCoBridge adapter")
+
+	t.tree.root.remove_child(main)
+	main.free()
+	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	t.assert_eq(int(end_orphans), int(base_orphans), "Wave 4 UI/minimap/motor-cal test leaks zero orphan nodes")
+
+
 func run(t: TestHarness) -> void:
 	await _test_deck_blueprint_3view_and_hud_assembly_tab(t)
 	await _test_tactical_minimap_geometry_and_camera_focus(t)
 	await _test_rl_inspector_mlp_jacobian_and_linear(t)
 	_test_quality_manager_gpu_vs_software_clamp(t)
 	_test_sensor_overlay_revision_caching(t)
+	await _test_wave4_ui_polish_minimap_and_presets(t)

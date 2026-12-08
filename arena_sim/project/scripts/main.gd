@@ -136,6 +136,7 @@ var _vault_auto_restored: bool = false
 var _vault_has_saved: bool = false
 var _vault_last_status: String = "idle"
 var _vault_memory_cache: String = ""
+var _last_virtual_bench: Dictionary = {}
 var _gamepad_gate_prev: bool = false
 
 
@@ -165,6 +166,10 @@ func _ready() -> void:
 		hud = null
 		arena_builder = _ensure_child_node("ArenaBuilder", ArenaBuilder) as ArenaBuilder
 		robot_rig = _ensure_child_node("RobotRig3D", RobotRig3D) as RobotRig3D
+		if arena_builder != null:
+			arena_builder.physics_only = true
+		if robot_rig != null:
+			robot_rig.physics_only = true
 	else:
 		_replay = MatchReplay.new()
 		quality_manager = _ensure_child_node("QualityManager", QualityManager) as QualityManager
@@ -204,6 +209,7 @@ func _ready() -> void:
 		_visual_tier = _asset_library.get_visual_tier()
 		if mujoco_bridge != null:
 			mujoco_bridge.setup(_robot_cfg)
+			mujoco_bridge.update_tire_overrides(_tire_mass_g, _tire_ground_mu)
 		if hud != null:
 			hud.setup(self, _catalog, build_mode)
 		_connect_signals()
@@ -754,6 +760,24 @@ func _apply_browser_url_params() -> void:
 	_js_bridge.apply_browser_url_params(self)
 
 
+func _sync_active_preset_from_state() -> void:
+	var build_on := build_mode != null and build_mode.is_active()
+	if build_on or _active_drawer == "build":
+		_active_preset = "edit_arena"
+	elif _exploded_factor > 0.05:
+		_active_preset = "exploded_assembly"
+	elif _controller_mode == "manual_teleop":
+		_active_preset = "drive_manually"
+	elif _active_drawer == "parts":
+		_active_preset = "swap_parts"
+	elif _active_drawer == "soft_contact":
+		_active_preset = "soft_contact_bench"
+	elif _active_drawer.is_empty() or _active_drawer == "world":
+		_active_preset = "run_match"
+	else:
+		_active_preset = ""
+
+
 func apply_preset(preset_id: String) -> Dictionary:
 	var clean := preset_id.strip_edges().to_lower()
 	match clean:
@@ -803,6 +827,7 @@ func apply_preset(preset_id: String) -> Dictionary:
 		_:
 			return {"ok": false, "error": "Unknown preset '%s'" % preset_id}
 
+	_sync_active_preset_from_state()
 	_refresh_overlays_and_hud(true)
 	return {"ok": true, "preset": _active_preset, "active_drawer": _active_drawer}
 
@@ -888,7 +913,11 @@ func set_tire_mass_g(mass_g: float) -> Dictionary:
 	_tire_mass_g = clampf(mass_g, 60.0, 160.0)
 	if _world != null:
 		_world.tire_mass_g = _tire_mass_g
-	_rebuild_simulation_state(true, false, false)
+	if arena_builder != null:
+		arena_builder.update_live_tire_properties(_tire_mass_g, _tire_ground_mu)
+	if mujoco_bridge != null:
+		mujoco_bridge.update_tire_overrides(_tire_mass_g, _tire_ground_mu)
+	_refresh_overlays_and_hud(true)
 	return {"ok": true, "tire_mass_g": _tire_mass_g}
 
 
@@ -898,7 +927,11 @@ func set_tire_ground_mu(mu: float) -> Dictionary:
 	_tire_ground_mu = clampf(mu, 0.35, 0.90)
 	if _world != null:
 		_world.tire_ground_mu = _tire_ground_mu
-	_rebuild_simulation_state(true, false, false)
+	if arena_builder != null:
+		arena_builder.update_live_tire_properties(_tire_mass_g, _tire_ground_mu)
+	if mujoco_bridge != null:
+		mujoco_bridge.update_tire_overrides(_tire_mass_g, _tire_ground_mu)
+	_refresh_overlays_and_hud(true)
 	return {"ok": true, "tire_ground_mu": _tire_ground_mu}
 
 
@@ -971,6 +1004,7 @@ func set_sensor_realism_options(opts: Dictionary) -> Dictionary:
 		_reflectance_scuff_dropout = bool(opts["reflectance_scuff_dropout"])
 	if opts.has("realistic_i2c_tof"):
 		_realistic_i2c_tof = bool(opts["realistic_i2c_tof"])
+	_last_virtual_bench.clear()
 	_rebuild_simulation_state(false, true, true)
 	return {
 		"ok": true,
@@ -1043,6 +1077,7 @@ func set_controller(mode: String) -> Dictionary:
 	if not (clean in MissionController.VALID_MODES):
 		return {"ok": false, "error": "Unknown controller mode '%s'" % mode}
 	_controller_mode = clean
+	_sync_active_preset_from_state()
 	_rebuild_simulation_state(true, true, true)
 	return {"ok": true, "controller_mode": _controller_mode}
 
@@ -1069,6 +1104,7 @@ func apply_robot_patch(patch: Dictionary) -> Dictionary:
 	var res := _robot_cfg.apply_patch(patch)
 	if not bool(res.get("ok", false)):
 		return res
+	_last_virtual_bench.clear()
 	if mujoco_bridge != null:
 		mujoco_bridge.update_robot_config(_robot_cfg)
 	_rebuild_simulation_state(true, true, true)
@@ -1085,6 +1121,7 @@ func set_camera_mode(mode: String) -> Dictionary:
 	if camera_rig != null:
 		camera_rig.set_mode(clean)
 		camera_rig.step_camera(0.0, robot_rig, {})
+	_sync_active_preset_from_state()
 	_refresh_overlays_and_hud(true)
 	return {"ok": true, "camera_mode": clean}
 
@@ -1103,6 +1140,7 @@ func set_exploded_factor(t: float) -> Dictionary:
 	_exploded_factor = clampf(t, 0.0, 1.0)
 	if robot_rig != null:
 		robot_rig.set_exploded_factor(_exploded_factor)
+	_sync_active_preset_from_state()
 	_refresh_overlays_and_hud(true)
 	return {"ok": true, "exploded_factor": _exploded_factor}
 
@@ -1173,6 +1211,7 @@ func set_overlay_flags(flags: Dictionary) -> Dictionary:
 func set_build_mode(enabled: bool) -> Dictionary:
 	if build_mode != null:
 		build_mode.set_active(enabled)
+	_sync_active_preset_from_state()
 	_refresh_overlays_and_hud(true)
 	return {"ok": true, "build_mode_active": build_mode.is_active() if build_mode != null else false}
 
@@ -1510,10 +1549,12 @@ func set_active_drawer(drawer_id: String) -> Dictionary:
 	else:
 		_active_drawer = clean
 	if _active_drawer == "soft_contact" and prev_drawer != "soft_contact" and mujoco_bridge != null:
+		mujoco_bridge.update_tire_overrides(_tire_mass_g, _tire_ground_mu)
 		var st := mujoco_bridge.get_state()
 		if not mujoco_bridge.worker_started and int(st.get("step_count", 0)) == 0:
 			var bid := str(st.get("bench_id", "tire_acquisition_bench"))
 			mujoco_bridge.open_bench(bid, _robot_cfg)
+	_sync_active_preset_from_state()
 	_refresh_overlays_and_hud(true)
 	return {"ok": true, "active_drawer": _active_drawer}
 
@@ -1521,6 +1562,7 @@ func set_active_drawer(drawer_id: String) -> Dictionary:
 func open_soft_contact_bench(bench_id: String = "") -> Dictionary:
 	if mujoco_bridge == null:
 		return {"ok": false, "error": "MuJoCoBridge unavailable"}
+	mujoco_bridge.update_tire_overrides(_tire_mass_g, _tire_ground_mu)
 	var target := bench_id.strip_edges()
 	if target.is_empty():
 		target = str(mujoco_bridge.get_state().get("bench_id", "tire_acquisition_bench"))
@@ -1595,6 +1637,7 @@ func set_hardware_noise_profile(profile_id: String) -> Dictionary:
 		return {"ok": false, "error": "Unknown hardware noise profile '%s'" % profile_id}
 	var clean := HardwareNoiseProfile.normalize_profile_id(profile_id)
 	_hardware_noise_profile = clean
+	_last_virtual_bench.clear()
 	_rebuild_simulation_state(true, true, true)
 	return {
 		"ok": true,
@@ -1676,9 +1719,53 @@ func export_pico2_flash_bundle_zip_base64() -> String:
 
 
 func run_virtual_e02_e03_bench(opts: Dictionary = {}) -> Dictionary:
-	var res := _export_facade.run_virtual_e02_e03_bench(self, opts)
+	var eff_opts := opts.duplicate(true)
+	if not eff_opts.has("hardware_noise") and _hardware_noise_profile != "nominal":
+		eff_opts["hardware_noise"] = HardwareNoiseProfile.sample_realization(
+			_hardware_noise_profile,
+			_world.seed if _world != null else 100,
+			build_noise_overrides()
+		)
+	var res := _export_facade.run_virtual_e02_e03_bench(self, eff_opts)
+	_last_virtual_bench = res
 	_refresh_overlays_and_hud(true)
 	return res
+
+
+func export_virtual_e02_jsonl() -> String:
+	if _last_virtual_bench.is_empty() or str(_last_virtual_bench.get("e02_jsonl", "")).is_empty():
+		run_virtual_e02_e03_bench({})
+	return str(_last_virtual_bench.get("e02_jsonl", ""))
+
+
+func export_virtual_e03_jsonl() -> String:
+	if _last_virtual_bench.is_empty() or str(_last_virtual_bench.get("e03_jsonl", "")).is_empty():
+		run_virtual_e02_e03_bench({})
+	return str(_last_virtual_bench.get("e03_jsonl", ""))
+
+
+func fit_and_apply_virtual_e02_motor_cal(jsonl_text: String = "") -> Dictionary:
+	var src_jsonl := jsonl_text.strip_edges()
+	if src_jsonl.is_empty():
+		src_jsonl = export_virtual_e02_jsonl()
+	var fit_res := HardwareBridge.fit_motor_calibration_from_jsonl(src_jsonl)
+	if not bool(fit_res.get("ok", false)):
+		return fit_res
+	var patch: Dictionary = (fit_res.get("robot_patch", {}) as Dictionary).duplicate(true)
+	var mc_fit: Dictionary = fit_res.get("motor_calibration", {}) as Dictionary
+	if mc_fit.has("robot_config_patch") and (mc_fit["robot_config_patch"] is Dictionary):
+		var lr_p := mc_fit["robot_config_patch"] as Dictionary
+		for lr_k in lr_p.keys():
+			patch[lr_k] = lr_p[lr_k]
+	var apply_res := apply_robot_patch(patch)
+	if not bool(apply_res.get("ok", false)):
+		return apply_res
+	var out := fit_res.duplicate(true)
+	out["gates"] = _robot_cfg.evaluate_gates() if _robot_cfg != null else {}
+	out["robot_config"] = _robot_cfg.to_dict() if _robot_cfg != null else {}
+	if hud != null:
+		hud.show_toast("Auto-fit L/R motor-calibration/v1 applied (%s)." % str(fit_res.get("summary", "")), false)
+	return out
 
 
 func get_qual_card_summary() -> Dictionary:
@@ -1802,6 +1889,35 @@ func export_run_telemetry_json() -> String:
 # Internal Simulation & Scene Coordination
 # ==============================================================================
 
+func build_world_options() -> Dictionary:
+	return _build_world_options()
+
+
+func build_noise_overrides() -> Dictionary:
+	return {
+		"reflectance_scuff_dropout": _reflectance_scuff_dropout,
+		"realistic_i2c_tof": _realistic_i2c_tof,
+	}
+
+
+func build_mission_reset_options(overrides: Dictionary = {}) -> Dictionary:
+	var opts := {
+		"controller_mode": _controller_mode,
+		"physical_exchange": _physical_exchange,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": _catalog,
+		"hardware_noise": _hardware_noise_realized,
+		"sensed_rl_enabled": _sensed_rl_enabled,
+		"pico2_firmware_loop_enabled": _pico2_firmware_loop_enabled,
+		"start_trigger_mode": _start_trigger_mode,
+	}
+	if overrides is Dictionary:
+		for k in overrides.keys():
+			opts[k] = overrides[k]
+	return opts
+
+
 func step_headless_ticks(n: int) -> Dictionary:
 	var steps := maxi(0, n)
 	if _mission == null or robot_rig == null:
@@ -1811,7 +1927,7 @@ func step_headless_ticks(n: int) -> Dictionary:
 	for _i in range(steps):
 		_sim_ticks += 1
 		_sim_time_s += FIXED_DT
-		var flag_up := (_manual_flag_override == 1) if _manual_flag_override >= 0 else (_sim_time_s >= AUTO_FLAG_RAISE_S)
+		var flag_up := (_manual_flag_override == 1) if _manual_flag_override >= 0 else MissionController.compute_auto_flag_up(_sim_time_s, _start_trigger_mode, AUTO_FLAG_RAISE_S)
 		if arena_builder != null:
 			arena_builder.set_start_flag_up(flag_up)
 		var step_state := {
@@ -1931,7 +2047,7 @@ func _refresh_mission_routes_for_layout() -> void:
 func _step_live_physics_tick(dt: float) -> void:
 	_sim_ticks += 1
 	_sim_time_s += dt
-	var flag_up := (_manual_flag_override == 1) if _manual_flag_override >= 0 else (_sim_time_s >= AUTO_FLAG_RAISE_S)
+	var flag_up := (_manual_flag_override == 1) if _manual_flag_override >= 0 else MissionController.compute_auto_flag_up(_sim_time_s, _start_trigger_mode, AUTO_FLAG_RAISE_S)
 	if arena_builder != null:
 		arena_builder.set_start_flag_up(flag_up)
 
@@ -2057,13 +2173,11 @@ func _rebuild_simulation_state(
 	var spawn_pose := Vector3(start_c.x, start_c.y, 0.0)
 
 	var seed_for_noise := _world.seed if _world != null else 100
-	_hardware_noise_realized = HardwareNoiseProfile.sample_realization(_hardware_noise_profile, seed_for_noise, {
-		"reflectance_scuff_dropout": _reflectance_scuff_dropout,
-		"realistic_i2c_tof": _realistic_i2c_tof,
-	})
+	_hardware_noise_realized = HardwareNoiseProfile.sample_realization(_hardware_noise_profile, seed_for_noise, build_noise_overrides())
+	var init_flag_up := MissionController.compute_auto_flag_up(0.0, _start_trigger_mode, AUTO_FLAG_RAISE_S)
 
 	if rebuild_arena_flag and arena_builder != null:
-		arena_builder.set_start_flag_up(false)
+		arena_builder.set_start_flag_up(init_flag_up)
 		arena_builder.rebuild_arena(_world, _layout, _movable_plush, _physical_exchange)
 		if not bool(_hardware_noise_realized.get("is_nominal", true)):
 			arena_builder.apply_plush_noise(
@@ -2085,21 +2199,11 @@ func _rebuild_simulation_state(
 		arena_builder.seat_red_tire_on_robot(robot_rig)
 
 	if reset_mission_flag and _mission != null:
-		_mission.reset(_world, _robot_cfg, _layout, {
-			"controller_mode": _controller_mode,
-			"physical_exchange": _physical_exchange,
-			"contact_aware_lanes": true,
-			"pit_align_entry": true,
-			"catalog": _catalog,
-			"hardware_noise": _hardware_noise_realized,
-			"sensed_rl_enabled": _sensed_rl_enabled,
-			"pico2_firmware_loop_enabled": _pico2_firmware_loop_enabled,
-			"start_trigger_mode": _start_trigger_mode,
-		})
+		_mission.reset(_world, _robot_cfg, _layout, build_mission_reset_options())
 		_last_mission_out = _mission.step({
 			"sim_time_s": 0.0,
 			"pose_in": spawn_pose,
-			"flag_up": false,
+			"flag_up": init_flag_up,
 		}, 0.0)
 		if robot_rig != null and not _headless_sweep_mode:
 			robot_rig.update_ekf_ghost(spawn_pose, _ekf_ghost_visible)
@@ -2551,21 +2655,12 @@ func _on_build_layout_changed(_warnings: Array[Dictionary]) -> void:
 	_tire_contact_settle_ticks = 4
 	var surf_y := arena_builder.get_arena_surface_y() if arena_builder != null else ArenaBuilder.ARENA_SURFACE_Y
 	if _sim_time_s < 0.001 and _mission != null:
-		_mission.reset(_world, _robot_cfg, _layout, {
-			"controller_mode": _controller_mode,
-			"physical_exchange": _physical_exchange,
-			"contact_aware_lanes": true,
-			"pit_align_entry": true,
-			"catalog": _catalog,
-			"hardware_noise": _hardware_noise_realized,
-			"sensed_rl_enabled": _sensed_rl_enabled,
-			"pico2_firmware_loop_enabled": _pico2_firmware_loop_enabled,
-			"start_trigger_mode": _start_trigger_mode,
-		})
+		var init_flag_b := MissionController.compute_auto_flag_up(0.0, _start_trigger_mode, AUTO_FLAG_RAISE_S)
+		_mission.reset(_world, _robot_cfg, _layout, build_mission_reset_options())
 		_last_mission_out = _mission.step({
 			"sim_time_s": 0.0,
 			"pose_in": robot_rig.get_pose_in() if robot_rig != null else Vector3(19.479, 39.0, 0.0),
-			"flag_up": false,
+			"flag_up": init_flag_b,
 		}, 0.0)
 	elif _mission != null:
 		_refresh_mission_routes_for_layout()
@@ -2582,6 +2677,9 @@ func _on_build_selection_changed(_item_id: String, _item: Dictionary) -> void:
 
 func _on_hud_drawer_changed(drawer_id: String) -> void:
 	_active_drawer = drawer_id
+	_sync_active_preset_from_state()
+	if hud != null:
+		hud.set_active_preset_highlight(_active_preset)
 	_push_js_bridge_state()
 
 

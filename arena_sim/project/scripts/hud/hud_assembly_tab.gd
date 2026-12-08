@@ -335,7 +335,7 @@ func refresh(diag: Dictionary, main: Node, refs: Dictionary) -> void:
 			]
 		)
 		if mech_id == "compliant_roller_scoop":
-			mech_line = "x1 Compliant Roller Scoop | %.0f mm intake | %.2f kg [open_source_parametric]" % [
+			mech_line = "x1 Compliant Roller Scoop (14 mm Rail) | %.0f mm intake | %.2f kg [open_source_parametric]" % [
 				float(rc.get("intake_width_mm", 152.0)), float(rc.get("mechanism_mass_kg", 0.32))
 			]
 		elif mech_id == "beveled_wedge_roller_scoop":

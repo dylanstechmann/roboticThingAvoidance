@@ -890,6 +890,54 @@ class TrainModularRlTests(unittest.TestCase):
                     if idx not in active_idxs:
                         self.assertEqual(float(val), 0.0, f"non-subspace weight[{idx}] must be 0.0")
 
+    def test_stock_motor_preset_resets_asymmetric_fields_and_mujoco_setconst(self) -> None:
+        if str(TOOLS_DIR) not in sys.path:
+            sys.path.insert(0, str(TOOLS_DIR))
+        import train_modular_rl as tmr  # noqa: E402
+
+        # Verify stock MOTOR_PRESETS reset all 6 asymmetric L/R fields to 0.0 (matching robot_config.gd)
+        for preset_name in ("pololu_4754_70to1", "high_speed_50to1", "high_torque_100to1"):
+            preset = tmr.MOTOR_PRESETS[preset_name]
+            for k in (
+                "k_rpm_per_duty_l",
+                "k_rpm_per_duty_r",
+                "deadband_duty_l",
+                "deadband_duty_r",
+                "tau_s_l",
+                "tau_s_r",
+            ):
+                self.assertIn(k, preset, f"{preset_name} must explicitly reset {k}")
+                self.assertEqual(float(preset[k]), 0.0)
+
+        # Verify native MuJoCo 4.1.0 BenchRuntime refreshes derived body_invweight0/subtreemass via mj_setConst
+        soft_dir = str(ARENA_SIM_ROOT / "soft_contact")
+        if soft_dir not in sys.path:
+            sys.path.insert(0, soft_dir)
+        import mujoco_sidecar  # noqa: E402
+
+        benches = json.loads((ARENA_SIM_ROOT / "project" / "data" / "soft-contact-benches.json").read_text(encoding="utf-8"))["benches"]
+        flat_spec = next(b for b in benches if b["id"] == "flat_floor_tire_acquisition_bench")
+        rt = mujoco_sidecar.BenchRuntime(flat_spec)
+        bid = mujoco.mj_name2id(rt.model, mujoco.mjtObj.mjOBJ_BODY, "spare_tire")
+        base_invw0 = float(rt.model.body_invweight0[bid][0])
+        base_sub = float(rt.model.body_subtreemass[bid])
+        # Step a few ticks, then apply 2x tire mass mid-episode without clobbering qpos or leaving invweight0 stale
+        rt.step({}, substeps=15)
+        qpos_before = rt.data.qpos.copy()
+        rt.step({}, substeps=1, robot_params={"tire_mass_g": 156.0, "tire_ground_mu": 0.85}, reset_first=False)
+        self.assertAlmostEqual(float(rt.model.body_mass[bid]), 0.156, places=4)
+        self.assertAlmostEqual(float(rt.model.body_subtreemass[bid]), 0.156, places=4)
+        self.assertLess(float(rt.model.body_invweight0[bid][0]), base_invw0 * 0.65)
+        self.assertGreater(base_sub, 0.05)
+        # Ensure _refresh_model_constants did not snap time back to 0
+        self.assertGreater(float(rt.data.time), 0.02)
+        self.assertEqual(qpos_before.shape, rt.data.qpos.shape)
+        # Verify tire_ground_mu applied only to _col geoms, not _vis geoms
+        for g in range(int(rt.model.ngeom)):
+            gname = rt.model.geom(g).name
+            if gname == "bare_floor_plinth_col" or (gname.startswith("spare_tire_seg_") and gname.endswith("_col")):
+                self.assertAlmostEqual(float(rt.model.geom_friction[g][0]), 0.85, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

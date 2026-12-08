@@ -29,6 +29,7 @@ var _inflight_sidecar_epoch: int = 0
 var _pending_sidecar_req: Dictionary = {}
 var _pending_reset_before_step: bool = false
 var _worker_bench_id: String = ""
+var _tire_overrides: Dictionary = {}
 
 
 func _init() -> void:
@@ -70,7 +71,7 @@ func _ensure_adapter() -> void:
 func setup(cfg: RobotConfig = null) -> void:
 	_ensure_adapter()
 	if cfg != null:
-		adapter.update_robot_params(_json_safe(cfg.to_mujoco_params()) as Dictionary)
+		adapter.update_robot_params(_json_safe(cfg.to_mujoco_params(_tire_overrides)) as Dictionary)
 	worker_started = false
 	_worker_bench_id = ""
 	_web_worker_failed = false
@@ -91,7 +92,17 @@ func update_robot_config(cfg: RobotConfig) -> void:
 	_ensure_adapter()
 	if cfg == null:
 		return
-	adapter.update_robot_params(_json_safe(cfg.to_mujoco_params()) as Dictionary)
+	adapter.update_robot_params(_json_safe(cfg.to_mujoco_params(_tire_overrides)) as Dictionary)
+	snapshot_updated.emit(get_state())
+
+
+func update_tire_overrides(tire_mass_g: float, tire_ground_mu: float) -> void:
+	_ensure_adapter()
+	if is_finite(tire_mass_g):
+		_tire_overrides["tire_mass_g"] = clampf(tire_mass_g, 60.0, 160.0)
+	if is_finite(tire_ground_mu):
+		_tire_overrides["tire_ground_mu"] = clampf(tire_ground_mu, 0.35, 0.90)
+	adapter.update_tire_overrides(tire_mass_g, tire_ground_mu)
 	snapshot_updated.emit(get_state())
 
 
@@ -171,7 +182,7 @@ func open_bench(bench_id: String, cfg: RobotConfig = null) -> Dictionary:
 	_bump_sidecar_epoch()
 	_pending_sidecar_req.clear()
 	_pending_reset_before_step = false
-	var params: Dictionary = (_json_safe(cfg.to_mujoco_params()) as Dictionary) if cfg != null else adapter.robot_params
+	var params: Dictionary = (_json_safe(cfg.to_mujoco_params(_tire_overrides)) as Dictionary) if cfg != null else adapter.robot_params
 	var load_res := adapter.load_bench(bench_id, params)
 	if not bool(load_res.get("ok", false)):
 		return load_res
@@ -300,7 +311,7 @@ func reset_bench() -> Dictionary:
 	if _is_web_runtime() and _preferred_backend == "wasm_worker" and worker_started and not _web_worker_failed:
 		var mj_obj: Variant = _get_web_mujoco_interface()
 		if mj_obj != null:
-			mj_obj.resetBench(target_id)
+			mj_obj.resetBench(target_id, JSON.stringify(adapter.robot_params))
 	elif _can_use_local_sidecar():
 		var posted := _request_sidecar_post("/reset", {
 			"bench_id": target_id,

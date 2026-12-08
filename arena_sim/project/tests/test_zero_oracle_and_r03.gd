@@ -7,6 +7,9 @@ func run(t: TestHarness) -> void:
 	_test_cov_inflated_route_planner_and_zero_oracle_replan(t)
 	_test_qual_card_gm1_4_7_1_and_r03_switch_hold(t)
 	_test_rl_ekf_tof_zero_oracle_poison_invariance(t)
+	_test_wave3_blue_tire_cam_and_partial_obb(t)
+	_test_wave3_i2c_cone_scuff_debounce_and_sensed_rl_watchdog(t)
+	_test_wave3_enforced_lanes_qa08_and_share_url_parity(t)
 
 
 func _test_zero_oracle_exchange_sm(t: TestHarness) -> void:
@@ -650,3 +653,315 @@ func _test_rl_ekf_tof_zero_oracle_poison_invariance(t: TestHarness) -> void:
 	var final_audit := rl_poison.get_zero_oracle_audit()
 	t.assert_eq(int(final_audit.get("oracle_reads_count", -1)), 0, "RL+EKF/ToF multi-step oracle_reads_count == 0")
 	t.assert_true(bool(final_audit.get("controller_oracle_free", false)), "RL+EKF/ToF multi-step controller_oracle_free == true")
+
+
+func _test_wave3_blue_tire_cam_and_partial_obb(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	t.assert_not_null(catalog, "catalog loads for Wave 3 blue-tire cam & OBB tests")
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush", {
+		"g02_tolerance_in": 1.0,
+	})
+	var cfg := RobotConfig.default_config(catalog)
+	if world == null or cfg == null:
+		return
+
+	# 1. Onboard camera blue-tire detector: clear sightline vs FOV miss vs barrier occlusion
+	var pose_facing_pit := Vector3(16.0, 22.0, PI)
+	var blue_pos := Vector2(6.0, 22.5)
+	var cam_clear := SensorSuite.read_camera(
+		pose_facing_pit,
+		world.get_physical_tag_pose_in(),
+		world.assigned_box,
+		world.get_physical_flag_pose_in(),
+		true,
+		SensorSuite.CAMERA_FORWARD_IN,
+		SensorSuite.CAMERA_FOV_RAD,
+		SensorSuite.CAMERA_MAX_RANGE_IN,
+		{
+			"world": world,
+			"barrier_polys": world.get_physical_barrier_polygons(),
+			"plush_obstacles": [],
+			"camera_occlusion_enabled": true,
+			"blue_tire_pos_in": blue_pos,
+			"apply_blue_tire_noise": false,
+		}
+	)
+	t.assert_true(bool(cam_clear.get("blue_tire_visible", false)), "blue tire directly ahead in pit box is visible")
+	t.assert_false(bool(cam_clear.get("blue_tire_occluded", true)), "clear blue tire is not occluded")
+	var expected_cam_orig := SensorSuite.to_world(pose_facing_pit, Vector2(SensorSuite.CAMERA_FORWARD_IN, 0.0))
+	t.assert_near(float(cam_clear.get("blue_tire_range_in", 0.0)), expected_cam_orig.distance_to(blue_pos), 0.05, "blue tire camera range matches geometry")
+
+	# Occlude blue tire with a plush blocker in the sightline
+	var cam_occ := SensorSuite.read_camera(
+		pose_facing_pit,
+		world.get_physical_tag_pose_in(),
+		world.assigned_box,
+		world.get_physical_flag_pose_in(),
+		true,
+		SensorSuite.CAMERA_FORWARD_IN,
+		SensorSuite.CAMERA_FOV_RAD,
+		SensorSuite.CAMERA_MAX_RANGE_IN,
+		{
+			"world": world,
+			"barrier_polys": world.get_physical_barrier_polygons(),
+			"plush_obstacles": [{"id": "blocker", "cx_in": 10.0, "cy_in": 22.2, "yaw_rad": 0.0, "length_in": 4.0, "width_in": 4.0}],
+			"camera_occlusion_enabled": true,
+			"blue_tire_pos_in": blue_pos,
+			"apply_blue_tire_noise": false,
+		}
+	)
+	t.assert_false(bool(cam_occ.get("blue_tire_visible", true)), "plush-occluded blue tire is not visible")
+	t.assert_true(bool(cam_occ.get("blue_tire_occluded", false)), "plush-occluded blue tire reports blue_tire_occluded=true")
+
+	# Out-of-FOV behind robot
+	var cam_behind := SensorSuite.read_camera(
+		Vector3(16.0, 22.0, 0.0),
+		world.get_physical_tag_pose_in(),
+		world.assigned_box,
+		world.get_physical_flag_pose_in(),
+		true,
+		SensorSuite.CAMERA_FORWARD_IN,
+		SensorSuite.CAMERA_FOV_RAD,
+		SensorSuite.CAMERA_MAX_RANGE_IN,
+		{
+			"world": world,
+			"barrier_polys": world.get_physical_barrier_polygons(),
+			"plush_obstacles": [],
+			"camera_occlusion_enabled": true,
+			"blue_tire_pos_in": blue_pos,
+			"apply_blue_tire_noise": false,
+		}
+	)
+	t.assert_false(bool(cam_behind.get("blue_tire_visible", true)), "blue tire behind robot is outside camera FOV")
+
+	# 2. MissionController in sensed_recovery populates blue_tire_est_in from camera+EKF with 0 oracle reads
+	var lay := ArenaLayoutModel.from_world(world)
+	var mc := MissionController.new()
+	mc.reset(world, cfg, lay, {"controller_mode": "sensed_recovery", "catalog": catalog, "contact_aware_lanes": true})
+	t.assert_true(mc._vmap.estimate_center, "Wave 3 enables VehicleMap.estimate_center on 10 in square chassis")
+	var box_info := world.get_pit_box(world.assigned_box)
+	var box_cy := 0.5 * (float(box_info.get("y0", 3.0)) + float(box_info.get("y1", 15.0)))
+	var shifted_blue := Vector2(float(box_info.get("x0", 1.0)) + 5.2, box_cy - 1.3)
+	mc._resolved_box = world.assigned_box
+	mc._ekf.init_pose(Vector3(16.0, box_cy - 1.3, PI))
+	var out_cam := mc.step({
+		"pose_in": Vector3(16.0, box_cy - 1.3, PI),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"phase_override": "EXCHANGE",
+		"blue_tire_pos_in": shifted_blue,
+		"flag_up": true,
+	}, 0.05)
+	var cam_out: Dictionary = out_cam.get("camera_read", {}) as Dictionary
+	t.assert_true(cam_out.has("blue_tire_est_in"), "sensed_recovery reconstructs blue_tire_est_in from camera")
+	if cam_out.has("blue_tire_est_in"):
+		var est_v: Vector2 = cam_out["blue_tire_est_in"] as Vector2
+		t.assert_lt(est_v.distance_to(shifted_blue), 0.75, "blue_tire_est_in tracks physical shifted blue tire accurately")
+	t.assert_eq(int(mc.get_zero_oracle_audit().get("oracle_reads_count", -1)), 0, "camera blue-tire localization logs 0 oracle reads")
+
+	# 3. Partial single-face ToF scan anchors VehicleMap OBB to minimum preset size shifted away from incoming rays
+	var vmap := SensorSuite.VehicleMap.new(2, 4.5, 5.0, 4.2, SensorSuite.CENTRE_Y_IN, true)
+	vmap.add([
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(46.0, 14.0), "world_xy": Vector2(58.0, 12.6)},
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(46.0, 14.0), "world_xy": Vector2(58.0, 14.0)},
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(46.0, 14.0), "world_xy": Vector2(58.0, 15.4)},
+	], Vector3(46.0, 14.0, 0.0))
+	var vehs := vmap.vehicles()
+	t.assert_eq(vehs.size(), 1, "partial face hits form 1 VehicleMap cluster")
+	if vehs.size() == 1:
+		var vd: Dictionary = vehs[0]
+		t.assert_true(maxf(float(vd["length_in"]), float(vd["width_in"])) >= 4.95, "anchored partial OBB preserves >= 5.0 in major axis")
+		t.assert_true(minf(float(vd["length_in"]), float(vd["width_in"])) >= 4.15, "anchored partial OBB preserves >= 4.2 in minor axis")
+		t.assert_gt(float(vd["cx_in"]), 59.0, "anchored partial OBB shifts center away from incoming ToF rays (past x=58)")
+
+
+func _test_wave3_i2c_cone_scuff_debounce_and_sensed_rl_watchdog(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush")
+	var cfg := RobotConfig.default_config(catalog)
+	if world == null or cfg == null:
+		return
+	var lay := ArenaLayoutModel.from_world(world)
+
+	# 1. 20 deg I2C ToF cone EKF matching vs uncompensated center ray near pit-divider corner
+	# Robot near (36, 17) facing West (PI) angled slightly so -10 deg subray hits center divider or pit divider earlier than center ray
+	var test_pose := Vector3(35.0, 14.5, PI - 0.12)
+	var rays := SensorSuite.get_tof_rays("tof_5ray_plus_cam")
+	var fwd_ray: Dictionary = rays[0]
+	var origin_local := Vector2(float(fwd_ray["forward_in"]), float(fwd_ray["lateral_in"]))
+	var angle_local := float(fwd_ray["angle_rad"])
+	var orig_w := SensorSuite.to_world(test_pose, origin_local)
+	var polys := world.get_nominal_barrier_polygons()
+	var center_d := SensorSuite.ray_cast_polygons(orig_w, test_pose.z + angle_local, polys, SensorSuite.MAX_RANGE_IN)
+	var min_cone_d := INF
+	for s_i in range(3):
+		var frac := -1.0 + float(s_i)
+		var sd := SensorSuite.ray_cast_polygons(orig_w, test_pose.z + angle_local + frac * deg_to_rad(10.0), polys, SensorSuite.MAX_RANGE_IN)
+		if sd >= 0.0 and sd < min_cone_d:
+			min_cone_d = sd
+	t.assert_lt(min_cone_d, center_d - 0.1, "20 deg cone subray grazes closer corner than center ray")
+	var ekf_cone := EkfEstimator.new()
+	ekf_cone.init_pose(test_pose, 1.4, 0.14, 0.02)
+	ekf_cone.update_range_wall(origin_local, angle_local, min_cone_d, world.barriers_in, 0.5, 4.0, SensorSuite.MAX_RANGE_IN, 20.0, 3)
+	var ekf_center := EkfEstimator.new()
+	ekf_center.init_pose(test_pose, 1.4, 0.14, 0.02)
+	ekf_center.update_range_wall(origin_local, angle_local, min_cone_d, world.barriers_in, 0.5, 4.0, SensorSuite.MAX_RANGE_IN, 0.0, 1)
+	var p_cone := ekf_cone.get_pose_in()
+	var p_center := ekf_center.get_pose_in()
+	var err_cone := Vector2(p_cone.x - test_pose.x, p_cone.y - test_pose.y).length()
+	var err_center := Vector2(p_center.x - test_pose.x, p_center.y - test_pose.y).length()
+	t.assert_lt(err_cone, err_center + 1e-4, "cone-matched EKF update avoids spurious bias on 20 deg corner graze")
+	t.assert_near(err_cone, 0.0, 1e-4, "exact cone-matched measurement yields zero innovation at true pose")
+
+	# 2. 120 Hz reflectance scuff 3-frame debounce rejects 1-2 frame transient edges
+	var mc_scuff := MissionController.new()
+	var scuff_hw := HardwareNoiseProfile.sample_realization("nominal", 100, {"reflectance_scuff_dropout": true})
+	scuff_hw["reflectance_scuff_prob"] = 0.0
+	scuff_hw["reflectance_edge_jitter_in"] = 0.0
+	mc_scuff.reset(world, cfg, lay, {
+		"controller_mode": "sensed_recovery",
+		"catalog": catalog,
+		"hardware_noise": scuff_hw,
+	})
+	# Start completely off the white band (y=8.0), then move directly onto the white band (y=12.0)
+	var off_pose := Vector3(60.0, 8.0, 0.0)
+	var on_pose := Vector3(60.0, 12.0, 0.0)
+	mc_scuff._has_prev_white = false
+	mc_scuff._update_ekf_lines(off_pose)
+	t.assert_false(mc_scuff._last_white_bits[3], "initial center reflectance bit starts off-band")
+	var upd0 := mc_scuff._ekf.line_updates
+	mc_scuff._update_ekf_lines(on_pose)
+	t.assert_false(mc_scuff._last_white_bits[3], "1-frame scuff edge does not latch reflectance state")
+	t.assert_eq(mc_scuff._ekf.line_updates, upd0, "1-frame scuff edge does not fire EKF line update")
+	mc_scuff._update_ekf_lines(on_pose)
+	t.assert_false(mc_scuff._last_white_bits[3], "2-frame scuff edge does not latch reflectance state")
+	mc_scuff._update_ekf_lines(on_pose)
+	t.assert_true(mc_scuff._last_white_bits[3], "3 consecutive matching frames confirm reflectance crossing under scuff mode")
+
+	# 3. Zero-oracle ToF stall watchdog activates when sensed_rl_enabled=true
+	var mc_srl := MissionController.new()
+	mc_srl.reset(world, cfg, lay, {
+		"controller_mode": "rl_v3_primary_policy",
+		"sensed_rl_enabled": true,
+		"catalog": catalog,
+		"contact_aware_lanes": true,
+	})
+	var stuck_pose := Vector3(56.0, 14.0, 0.0)
+	var recovered := false
+	for k in range(55):
+		var out_k := mc_srl.step({
+			"pose_in": stuck_pose,
+			"v_in_s": 0.0,
+			"w_rad_s": 0.0,
+			"flag_up": true,
+			"phase_override": "LAP",
+			"sim_time_s": 1.0 + float(k) * 0.05,
+		}, 0.05)
+		if int(out_k.get("stall_recoveries", 0)) > 0:
+			recovered = true
+			break
+	t.assert_true(recovered, "sensed_rl_enabled activates zero-oracle stall watchdog when pinned")
+	t.assert_eq(int(mc_srl.get_zero_oracle_audit().get("oracle_reads_count", -1)), 0, "sensed_rl stall recovery logs 0 oracle reads")
+
+
+func _test_wave3_enforced_lanes_qa08_and_share_url_parity(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var enf_world := RulesetWorld.build(catalog, "world-ccw-line-sq-enf-align", "cad_1x1", 1.0, 100, "single_plush")
+	var cfg := RobotConfig.default_config(catalog)
+	if enf_world == null or cfg == null:
+		return
+	var enf_lay := ArenaLayoutModel.from_world(enf_world)
+
+	# 1. Enforced straightaway LAP route never crosses white line (y=12 low / y=36 high) inside x in [44, 80]
+	var rp := MissionRoutePlanner.new()
+	rp.set_callbacks(
+		func(pts: PackedVector2Array) -> _RouteStub: return _RouteStub.new(pts),
+		func(phase_name: String) -> Array:
+			var sm := MissionExchangeSm.new()
+			sm.configure(enf_world, cfg, {"resolved_box": 1, "pit_align_entry": true})
+			return sm.pit_corner_and_goal(phase_name)
+	)
+	rp.configure(enf_world, cfg, enf_lay, {
+		"controller_mode": "classical",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"resolved_box": 1,
+	})
+	rp.reset_state()
+	var blocking_obs := [
+		{"id": "low_blk", "side": "low", "cx_in": 60.0, "cy_in": 15.0, "yaw_rad": 0.0, "length_in": 5.0, "width_in": 4.2},
+		{"id": "high_blk", "side": "high", "cx_in": 64.0, "cy_in": 32.5, "yaw_rad": 0.0, "length_in": 5.0, "width_in": 4.2},
+	]
+	rp.rebuild_lap_route(blocking_obs, 0.0)
+	var lap_r: _RouteStub = rp.routes["LAP"] as _RouteStub
+	t.assert_not_null(lap_r, "enforced LAP route built")
+	if lap_r != null:
+		var low_cross := 0
+		var high_cross := 0
+		var prev_low_side := 0
+		var prev_high_side := 0
+		for p in lap_r.pts:
+			if p.x >= 44.0 and p.x <= 80.0:
+				if p.y < 24.0:
+					var s_lo := 1 if p.y > 12.0 else -1
+					if prev_low_side != 0 and s_lo != prev_low_side:
+						low_cross += 1
+					prev_low_side = s_lo
+				else:
+					var s_hi := 1 if p.y > 36.0 else -1
+					if prev_high_side != 0 and s_hi != prev_high_side:
+						high_cross += 1
+					prev_high_side = s_hi
+			else:
+				prev_low_side = 0
+				prev_high_side = 0
+		t.assert_eq(low_cross, 0, "enforced low straightaway route has 0 white-line crossings")
+		t.assert_eq(high_cross, 0, "enforced high straightaway route has 0 white-line crossings")
+
+	# 2. QA08 compute_auto_flag_up parity across flag_raise, flag_lower, switch_hold_5s
+	t.assert_false(MissionController.compute_auto_flag_up(0.0, "flag_raise"), "flag_raise starts with flag down at t=0")
+	t.assert_true(MissionController.compute_auto_flag_up(0.65, "flag_raise"), "flag_raise raises flag after 0.6s")
+	t.assert_true(MissionController.compute_auto_flag_up(0.0, "flag_lower"), "flag_lower starts with flag up at t=0")
+	t.assert_false(MissionController.compute_auto_flag_up(0.65, "flag_lower"), "flag_lower drops flag after 0.6s")
+	t.assert_false(MissionController.compute_auto_flag_up(0.65, "switch_hold_5s"), "switch_hold_5s keeps flag down")
+
+	# 3. BrowserCemTrainer line-violation penalty + QA08 flag_lower wiring
+	var trainer := BrowserCemTrainer.new()
+	var start_res := trainer.start(catalog, enf_world, cfg, {
+		"start_trigger_mode": "flag_lower",
+		"sensed_rl_enabled": true,
+		"generations": 1,
+		"pop_size": 3,
+		"train_seeds": [0],
+	})
+	t.assert_true(bool(start_res.get("ok", false)), "BrowserCemTrainer starts cleanly with flag_lower + sensed_rl")
+	t.assert_eq(trainer._start_trigger_mode, "flag_lower", "BrowserCemTrainer stores start_trigger_mode=flag_lower")
+	t.assert_true(trainer._sensed_rl_enabled, "BrowserCemTrainer stores sensed_rl_enabled=true")
+	trainer._worker_t = 70.0
+	trainer._finish_current_episode({
+		"phase": "DONE",
+		"odometry_m": 15.0,
+		"score_breakdown": {"total_pts": 300, "line_violations": 0},
+	})
+	trainer._worker_t = 70.0
+	trainer._finish_current_episode({
+		"phase": "DONE",
+		"odometry_m": 15.0,
+		"score_breakdown": {"total_pts": 300, "line_violations": 2},
+	})
+	t.assert_near(float(trainer._fitness_sum[0]) - float(trainer._fitness_sum[1]), 70.0, 1e-4, "BrowserCemTrainer applies -35.0 per enforced line violation")
+	trainer.cancel()
+
+	# 4. Share URL lossless round-trip on MainExportFacade (never emits mode=st|mt)
+	var facade := MainExportFacade.new()
+	var parsed_q := facade.parse_query_string("?mode=st&world=world-ccw-line-sq-enf-align&seed=104&mech=bore_mandrel_fork&g02_tol=0.75&tire_mass_g=95&tire_mu=0.48&sensed_rl=1&pico2_loop=1&scuff=1&i2c_tof=1&start_trigger=flag_lower&quadrant=true_quadrant&tag_mount=outer_wall")
+	t.assert_eq(str(parsed_q.get("mech", "")), "bore_mandrel_fork", "parse_query_string parses mech")
+	t.assert_eq(str(parsed_q.get("g02_tol", "")), "0.75", "parse_query_string parses g02_tol")
+	t.assert_eq(str(parsed_q.get("start_trigger", "")), "flag_lower", "parse_query_string parses start_trigger")
+	t.assert_eq(str(parsed_q.get("tag_mount", "")), "outer_wall", "parse_query_string parses tag_mount")

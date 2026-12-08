@@ -37,6 +37,7 @@ var _cached_poly_segs: Array[Dictionary] = []
 
 
 func _init(pos_sd: float = 0.5, heading_sd: float = 0.03, bias_sd: float = 0.02) -> void:
+	_P = _mat4_zero()
 	init_pose(Vector3.ZERO, pos_sd, heading_sd, bias_sd)
 
 
@@ -47,19 +48,43 @@ func configure_wheel(p_wheel_radius_in: float, p_counts_per_rev: int) -> void:
 		counts_per_rev = p_counts_per_rev
 
 
+func _ensure_p_matrix() -> void:
+	if _P.size() != 4:
+		_P = _mat4_zero()
+		return
+	for i in range(4):
+		if not (_P[i] is Array) or (_P[i] as Array).size() != 4:
+			_P = _mat4_zero()
+			return
+
+
 func init_pose(pose_in: Vector3, pos_sd: float = 0.5, heading_sd: float = 0.03, bias_sd: float = 0.02) -> void:
 	var th := SensorSuite.wrap_angle(pose_in.z)
-	_x = [
-		pose_in.x if is_finite(pose_in.x) else 0.0,
-		pose_in.y if is_finite(pose_in.y) else 0.0,
-		th,
-		0.0,
-	]
-	_P = _mat4_zero()
-	_P[0][0] = pos_sd * pos_sd
-	_P[1][1] = pos_sd * pos_sd
-	_P[2][2] = heading_sd * heading_sd
-	_P[3][3] = bias_sd * bias_sd
+	_x[0] = pose_in.x if is_finite(pose_in.x) else 0.0
+	_x[1] = pose_in.y if is_finite(pose_in.y) else 0.0
+	_x[2] = th
+	_x[3] = 0.0
+	_ensure_p_matrix()
+	var r0: Array = _P[0]
+	var r1: Array = _P[1]
+	var r2: Array = _P[2]
+	var r3: Array = _P[3]
+	r0[0] = pos_sd * pos_sd
+	r0[1] = 0.0
+	r0[2] = 0.0
+	r0[3] = 0.0
+	r1[0] = 0.0
+	r1[1] = pos_sd * pos_sd
+	r1[2] = 0.0
+	r1[3] = 0.0
+	r2[0] = 0.0
+	r2[1] = 0.0
+	r2[2] = heading_sd * heading_sd
+	r2[3] = 0.0
+	r3[0] = 0.0
+	r3[1] = 0.0
+	r3[2] = 0.0
+	r3[3] = bias_sd * bias_sd
 	_before = Vector3(_x[0], _x[1], _x[2])
 	_after = _before
 	line_updates = 0
@@ -115,22 +140,89 @@ func predict(encoder_delta: Vector2, gyro_rad_s: float, dt: float) -> void:
 
 	var sin_mid := sin(mid)
 	var cos_mid := cos(mid)
-	var F := [
-		[1.0, 0.0, -ds * sin_mid, 0.5 * ds * sin_mid * dt],
-		[0.0, 1.0, ds * cos_mid, -0.5 * ds * cos_mid * dt],
-		[0.0, 0.0, 1.0, -dt],
-		[0.0, 0.0, 0.0, 1.0],
-	]
-	var q_s := pow(0.02 * absf(ds) + per_count, 2.0)
-	var q_th := pow(0.02 * dt, 2.0) + pow(0.002 * absf(dth), 2.0)
+	var f02 := -ds * sin_mid
+	var f03 := 0.5 * ds * sin_mid * dt
+	var f12 := ds * cos_mid
+	var f13 := -0.5 * ds * cos_mid * dt
+	var f23 := -dt
+
+	var qs_base := 0.02 * absf(ds) + per_count
+	var q_s := qs_base * qs_base
+	var qth_a := 0.02 * dt
+	var qth_b := 0.002 * absf(dth)
+	var q_th := qth_a * qth_a + qth_b * qth_b
 	var q_b := 1e-8
-	var FP := _mat4_mul(F, _P)
-	var FPFt := _mat4_mul(FP, _mat4_transpose(F))
-	FPFt[0][0] += q_s
-	FPFt[1][1] += q_s
-	FPFt[2][2] += q_th
-	FPFt[3][3] += q_b
-	_P = _symmetrize4(FPFt)
+
+	_ensure_p_matrix()
+	var r0: Array = _P[0]
+	var r1: Array = _P[1]
+	var r2: Array = _P[2]
+	var r3: Array = _P[3]
+	var p00 := float(r0[0])
+	var p01 := float(r0[1])
+	var p02 := float(r0[2])
+	var p03 := float(r0[3])
+	var p10 := float(r1[0])
+	var p11 := float(r1[1])
+	var p12 := float(r1[2])
+	var p13 := float(r1[3])
+	var p20 := float(r2[0])
+	var p21 := float(r2[1])
+	var p22 := float(r2[2])
+	var p23 := float(r2[3])
+	var p30 := float(r3[0])
+	var p31 := float(r3[1])
+	var p32 := float(r3[2])
+	var p33 := float(r3[3])
+
+	# Unrolled FP = F * P (zero heap allocations)
+	var fp00 := p00 + f02 * p20 + f03 * p30
+	var fp01 := p01 + f02 * p21 + f03 * p31
+	var fp02 := p02 + f02 * p22 + f03 * p32
+	var fp03 := p03 + f02 * p23 + f03 * p33
+
+	var fp10 := p10 + f12 * p20 + f13 * p30
+	var fp11 := p11 + f12 * p21 + f13 * p31
+	var fp12 := p12 + f12 * p22 + f13 * p32
+	var fp13 := p13 + f12 * p23 + f13 * p33
+
+	var fp20 := p20 + f23 * p30
+	var fp21 := p21 + f23 * p31
+	var fp22 := p22 + f23 * p32
+	var fp23 := p23 + f23 * p33
+
+	# Unrolled Q = FP * F^T + Q_proc
+	var q00 := fp00 + fp02 * f02 + fp03 * f03 + q_s
+	var q01 := fp01 + fp02 * f12 + fp03 * f13
+	var q02 := fp02 + fp03 * f23
+	var q03 := fp03
+
+	var q10 := fp10 + fp12 * f02 + fp13 * f03
+	var q11 := fp11 + fp12 * f12 + fp13 * f13 + q_s
+	var q12 := fp12 + fp13 * f23
+	var q13 := fp13
+
+	var q20 := fp20 + fp22 * f02 + fp23 * f03
+	var q21 := fp21 + fp22 * f12 + fp23 * f13
+	var q22 := fp22 + fp23 * f23 + q_th
+	var q23 := fp23
+
+	var q30 := p30 + p32 * f02 + p33 * f03
+	var q31 := p31 + p32 * f12 + p33 * f13
+	var q32 := p32 + p33 * f23
+	var q33 := p33 + q_b
+
+	# Symmetrize in-place
+	var s01 := 0.5 * (q01 + q10)
+	var s02 := 0.5 * (q02 + q20)
+	var s03 := 0.5 * (q03 + q30)
+	var s12 := 0.5 * (q12 + q21)
+	var s13 := 0.5 * (q13 + q31)
+	var s23 := 0.5 * (q23 + q32)
+	r0[0] = q00; r0[1] = s01; r0[2] = s02; r0[3] = s03
+	r1[0] = s01; r1[1] = q11; r1[2] = s12; r1[3] = s13
+	r2[0] = s02; r2[1] = s12; r2[2] = q22; r2[3] = s23
+	r3[0] = s03; r3[1] = s13; r3[2] = s23; r3[3] = q33
 
 
 func inflate_contact_uncertainty(dt: float) -> void:
@@ -148,9 +240,8 @@ func update_stillness(
 ) -> bool:
 	if not use_stillness or not is_finite(gyro_rad_s) or not is_finite(gyro_noise_rad_s) or gyro_noise_rad_s <= 0.0:
 		return false
-	var H: Array[float] = [0.0, 0.0, 0.0, 1.0]
 	var innov := gyro_rad_s - _x[3]
-	var ok := _scalar_update(H, innov, gyro_noise_rad_s * gyro_noise_rad_s, gate_sigma)
+	var ok := _scalar_update_4(0.0, 0.0, 0.0, 1.0, innov, gyro_noise_rad_s * gyro_noise_rad_s, gate_sigma)
 	if ok:
 		bias_updates += 1
 	return ok
@@ -163,7 +254,9 @@ func update_range_wall(
 	barriers_in: Array,
 	range_noise_in: float = TOF_RANGE_NOISE_IN,
 	gate_sigma: float = TOF_GATE_SIGMA,
-	max_range_in: float = SensorSuite.MAX_RANGE_IN
+	max_range_in: float = SensorSuite.MAX_RANGE_IN,
+	fov_cone_deg: float = 0.0,
+	subray_count: int = 1
 ) -> bool:
 	if not is_finite(measured_in) or measured_in < 0.0 or not is_finite(ray_angle_local):
 		range_rejected += 1
@@ -183,7 +276,28 @@ func update_range_wall(
 		_x[1] + ray_origin_local_in.x * s + ray_origin_local_in.y * c
 	)
 	var ray_ang := th + ray_angle_local
-	var hit := _ray_cast_barriers_cached(p_ray, ray_ang, barriers_in, max_range_in)
+	var hit: Dictionary = {}
+	var eff_noise := range_noise_in
+	if is_finite(fov_cone_deg) and fov_cone_deg > 0.0 and subray_count > 1:
+		var half_cone := deg_to_rad(0.5 * fov_cone_deg)
+		var best_d := INF
+		var best_ang := ray_ang
+		var best_hit: Dictionary = {}
+		for si in range(subray_count):
+			var frac := -1.0 + 2.0 * float(si) / float(subray_count - 1)
+			var sa := ray_ang + frac * half_cone
+			var sh := _ray_cast_barriers_cached(p_ray, sa, barriers_in, max_range_in)
+			var sd := float(sh.get("hit_dist", -1.0))
+			if sd >= 0.0 and sd < best_d:
+				best_d = sd
+				best_ang = sa
+				best_hit = sh
+		hit = best_hit
+		ray_ang = best_ang
+		# Account for 20 deg cone beamwidth discretization uncertainty
+		eff_noise = sqrt(range_noise_in * range_noise_in + 0.35 * 0.35)
+	else:
+		hit = _ray_cast_barriers_cached(p_ray, ray_ang, barriers_in, max_range_in)
 	var h0 := float(hit.get("hit_dist", -1.0))
 	if h0 < 0.0:
 		range_rejected += 1
@@ -212,18 +326,15 @@ func update_range_wall(
 		-ray_origin_local_in.y * s + ray_origin_local_in.x * c
 	)
 	var u_perp := Vector2(-u.y, u.x)
-	var H: Array[float] = [
-		-n.x / denom,
-		-n.y / denom,
-		(-n.dot(p_perp) - h0 * n.dot(u_perp)) / denom,
-		0.0,
-	]
+	var h0_jac := -n.x / denom
+	var h1_jac := -n.y / denom
+	var h2_jac := (-n.dot(p_perp) - h0 * n.dot(u_perp)) / denom
 
-	if absf(H[0]) > 25.0 or absf(H[1]) > 25.0 or absf(H[2]) > 400.0:
+	if absf(h0_jac) > 25.0 or absf(h1_jac) > 25.0 or absf(h2_jac) > 400.0:
 		range_rejected += 1
 		return false
 
-	var ok := _scalar_update(H, measured_in - h0, range_noise_in * range_noise_in, gate_sigma)
+	var ok := _scalar_update_4(h0_jac, h1_jac, h2_jac, 0.0, measured_in - h0, eff_noise * eff_noise, gate_sigma)
 	if ok:
 		range_updates += 1
 	else:
@@ -476,16 +587,31 @@ func update_line_crossing(
 	sensor_offset_local_in: Vector2,
 	turned_white: bool,
 	outer_ring: PackedVector2Array,
-	inner_ring: PackedVector2Array
+	inner_ring: PackedVector2Array,
+	noise_scale: float = 1.0
 ) -> bool:
 	if outer_ring.size() < 3 or inner_ring.size() < 3:
 		return false
 
+	var sx := _x[0]
+	var sy := _x[1]
+	var sth := _x[2]
+	var eff_nscale := maxf(1.0, noise_scale) if is_finite(noise_scale) else 1.0
 	if matching_mode == "nearest":
-		var h_fn := func(s: Array[float]) -> float:
-			var pt := SensorSuite.to_world(Vector3(s[0], s[1], s[2]), sensor_offset_local_in)
-			return minf(SensorSuite.ring_distance(pt, outer_ring), SensorSuite.ring_distance(pt, inner_ring))
-		var ok_near := _numeric_scalar_update(h_fn, 0.0, 0.15 * 0.15, 3.0)
+		var pt0 := SensorSuite.to_world(Vector3(sx, sy, sth), sensor_offset_local_in)
+		var h0 := minf(SensorSuite.ring_distance(pt0, outer_ring), SensorSuite.ring_distance(pt0, inner_ring))
+		if not is_finite(h0):
+			return false
+		var ptx := SensorSuite.to_world(Vector3(sx + 0.01, sy, sth), sensor_offset_local_in)
+		var pty := SensorSuite.to_world(Vector3(sx, sy + 0.01, sth), sensor_offset_local_in)
+		var ptt := SensorSuite.to_world(Vector3(sx, sy, sth + 0.001), sensor_offset_local_in)
+		var hx := minf(SensorSuite.ring_distance(ptx, outer_ring), SensorSuite.ring_distance(ptx, inner_ring))
+		var hy := minf(SensorSuite.ring_distance(pty, outer_ring), SensorSuite.ring_distance(pty, inner_ring))
+		var ht := minf(SensorSuite.ring_distance(ptt, outer_ring), SensorSuite.ring_distance(ptt, inner_ring))
+		if not is_finite(hx) or not is_finite(hy) or not is_finite(ht):
+			return false
+		var r_near := (0.15 * eff_nscale) * (0.15 * eff_nscale)
+		var ok_near := _scalar_update_4((hx - h0) * 100.0, (hy - h0) * 100.0, (ht - h0) * 1000.0, 0.0, -h0, r_near, 3.0)
 		if ok_near:
 			line_updates += 1
 		return ok_near
@@ -507,13 +633,23 @@ func update_line_crossing(
 	var ring := inner_ring if ((along > 0.0) == turned_white) else outer_ring
 	var bx := -0.5 * mx
 	var by := -0.5 * my
-	var r_var := LINE_NOISE_IN * LINE_NOISE_IN + (length * length) / 12.0
+	var eff_line_sigma := LINE_NOISE_IN * eff_nscale
+	var r_var := eff_line_sigma * eff_line_sigma + (length * length) / 12.0
 
-	var h_ring := func(s: Array[float]) -> float:
-		var pt := SensorSuite.to_world(Vector3(s[0], s[1], s[2]), sensor_offset_local_in)
-		return SensorSuite.ring_distance(Vector2(pt.x + bx, pt.y + by), ring)
+	var rp0 := SensorSuite.to_world(Vector3(sx, sy, sth), sensor_offset_local_in)
+	var rh0 := SensorSuite.ring_distance(Vector2(rp0.x + bx, rp0.y + by), ring)
+	if not is_finite(rh0):
+		return false
+	var rpx := SensorSuite.to_world(Vector3(sx + 0.01, sy, sth), sensor_offset_local_in)
+	var rpy := SensorSuite.to_world(Vector3(sx, sy + 0.01, sth), sensor_offset_local_in)
+	var rpt := SensorSuite.to_world(Vector3(sx, sy, sth + 0.001), sensor_offset_local_in)
+	var rhx := SensorSuite.ring_distance(Vector2(rpx.x + bx, rpx.y + by), ring)
+	var rhy := SensorSuite.ring_distance(Vector2(rpy.x + bx, rpy.y + by), ring)
+	var rht := SensorSuite.ring_distance(Vector2(rpt.x + bx, rpt.y + by), ring)
+	if not is_finite(rhx) or not is_finite(rhy) or not is_finite(rht):
+		return false
 
-	var ok := _numeric_scalar_update(h_ring, 0.0, r_var, 3.0)
+	var ok := _scalar_update_4((rhx - rh0) * 100.0, (rhy - rh0) * 100.0, (rht - rh0) * 1000.0, 0.0, -rh0, r_var, 3.0)
 	if ok:
 		line_updates += 1
 	return ok
@@ -563,38 +699,112 @@ func _numeric_scalar_update(h_fn: Callable, z: float, r_var: float, gate_sigma: 
 
 
 func _scalar_update(H: Array[float], innov: float, r_var: float, gate_sigma: float) -> bool:
+	if H.size() < 4:
+		return false
+	return _scalar_update_4(H[0], H[1], H[2], H[3], innov, r_var, gate_sigma)
+
+
+func _scalar_update_4(
+	h0: float,
+	h1: float,
+	h2: float,
+	h3: float,
+	innov: float,
+	r_var: float,
+	gate_sigma: float
+) -> bool:
 	if not is_finite(innov) or not is_finite(r_var) or r_var <= 0.0:
 		return false
-	var PHt: Array[float] = [0.0, 0.0, 0.0, 0.0]
-	for i in range(4):
-		var acc := 0.0
-		for j in range(4):
-			acc += float(_P[i][j]) * H[j]
-		PHt[i] = acc
-	var S := r_var
-	for i in range(4):
-		S += H[i] * PHt[i]
+	_ensure_p_matrix()
+	var r0: Array = _P[0]
+	var r1: Array = _P[1]
+	var r2: Array = _P[2]
+	var r3: Array = _P[3]
+	var p00 := float(r0[0])
+	var p01 := float(r0[1])
+	var p02 := float(r0[2])
+	var p03 := float(r0[3])
+	var p10 := float(r1[0])
+	var p11 := float(r1[1])
+	var p12 := float(r1[2])
+	var p13 := float(r1[3])
+	var p20 := float(r2[0])
+	var p21 := float(r2[1])
+	var p22 := float(r2[2])
+	var p23 := float(r2[3])
+	var p30 := float(r3[0])
+	var p31 := float(r3[1])
+	var p32 := float(r3[2])
+	var p33 := float(r3[3])
+
+	var ph0 := p00 * h0 + p01 * h1 + p02 * h2 + p03 * h3
+	var ph1 := p10 * h0 + p11 * h1 + p12 * h2 + p13 * h3
+	var ph2 := p20 * h0 + p21 * h1 + p22 * h2 + p23 * h3
+	var ph3 := p30 * h0 + p31 * h1 + p32 * h2 + p33 * h3
+
+	var S := r_var + h0 * ph0 + h1 * ph1 + h2 * ph2 + h3 * ph3
 	if not is_finite(S) or S <= 1e-12:
 		return false
 	if innov * innov > gate_sigma * gate_sigma * S:
 		return false
 
-	var K: Array[float] = [0.0, 0.0, 0.0, 0.0]
-	for i in range(4):
-		K[i] = PHt[i] / S
-		_x[i] += K[i] * innov
-	_x[2] = SensorSuite.wrap_angle(_x[2])
+	var inv_s := 1.0 / S
+	var k0 := ph0 * inv_s
+	var k1 := ph1 * inv_s
+	var k2 := ph2 * inv_s
+	var k3 := ph3 * inv_s
+	_x[0] += k0 * innov
+	_x[1] += k1 * innov
+	_x[2] = SensorSuite.wrap_angle(_x[2] + k2 * innov)
+	_x[3] += k3 * innov
 
-	# Joseph stabilized covariance update: P = (I - K*H) * P * (I - K*H)^T + K * r_var * K^T
-	var I_KH := _mat4_identity()
-	for i in range(4):
-		for j in range(4):
-			I_KH[i][j] -= K[i] * H[j]
-	var P_new := _mat4_mul(_mat4_mul(I_KH, _P), _mat4_transpose(I_KH))
-	for i in range(4):
-		for j in range(4):
-			P_new[i][j] += K[i] * r_var * K[j]
-	_P = _symmetrize4(P_new)
+	# Unrolled Joseph stabilized covariance update:
+	# P_new = (I - K*H) * P * (I - K*H)^T + K * r_var * K^T (zero heap allocations)
+	var hp0 := h0 * p00 + h1 * p10 + h2 * p20 + h3 * p30
+	var hp1 := h0 * p01 + h1 * p11 + h2 * p21 + h3 * p31
+	var hp2 := h0 * p02 + h1 * p12 + h2 * p22 + h3 * p32
+	var hp3 := h0 * p03 + h1 * p13 + h2 * p23 + h3 * p33
+
+	var b00 := p00 - k0 * hp0; var b01 := p01 - k0 * hp1; var b02 := p02 - k0 * hp2; var b03 := p03 - k0 * hp3
+	var b10 := p10 - k1 * hp0; var b11 := p11 - k1 * hp1; var b12 := p12 - k1 * hp2; var b13 := p13 - k1 * hp3
+	var b20 := p20 - k2 * hp0; var b21 := p21 - k2 * hp1; var b22 := p22 - k2 * hp2; var b23 := p23 - k2 * hp3
+	var b30 := p30 - k3 * hp0; var b31 := p31 - k3 * hp1; var b32 := p32 - k3 * hp2; var b33 := p33 - k3 * hp3
+
+	var bh0 := b00 * h0 + b01 * h1 + b02 * h2 + b03 * h3
+	var bh1 := b10 * h0 + b11 * h1 + b12 * h2 + b13 * h3
+	var bh2 := b20 * h0 + b21 * h1 + b22 * h2 + b23 * h3
+	var bh3 := b30 * h0 + b31 * h1 + b32 * h2 + b33 * h3
+
+	var n00 := b00 - k0 * bh0 + k0 * r_var * k0
+	var n01 := b01 - k1 * bh0 + k0 * r_var * k1
+	var n02 := b02 - k2 * bh0 + k0 * r_var * k2
+	var n03 := b03 - k3 * bh0 + k0 * r_var * k3
+
+	var n10 := b10 - k0 * bh1 + k1 * r_var * k0
+	var n11 := b11 - k1 * bh1 + k1 * r_var * k1
+	var n12 := b12 - k2 * bh1 + k1 * r_var * k2
+	var n13 := b13 - k3 * bh1 + k1 * r_var * k3
+
+	var n20 := b20 - k0 * bh2 + k2 * r_var * k0
+	var n21 := b21 - k1 * bh2 + k2 * r_var * k1
+	var n22 := b22 - k2 * bh2 + k2 * r_var * k2
+	var n23 := b23 - k3 * bh2 + k2 * r_var * k3
+
+	var n30 := b30 - k0 * bh3 + k3 * r_var * k0
+	var n31 := b31 - k1 * bh3 + k3 * r_var * k1
+	var n32 := b32 - k2 * bh3 + k3 * r_var * k2
+	var n33 := b33 - k3 * bh3 + k3 * r_var * k3
+
+	var s01 := 0.5 * (n01 + n10)
+	var s02 := 0.5 * (n02 + n20)
+	var s03 := 0.5 * (n03 + n30)
+	var s12 := 0.5 * (n12 + n21)
+	var s13 := 0.5 * (n13 + n31)
+	var s23 := 0.5 * (n23 + n32)
+	r0[0] = n00; r0[1] = s01; r0[2] = s02; r0[3] = s03
+	r1[0] = s01; r1[1] = n11; r1[2] = s12; r1[3] = s13
+	r2[0] = s02; r2[1] = s12; r2[2] = n22; r2[3] = s23
+	r3[0] = s03; r3[1] = s13; r3[2] = s23; r3[3] = n33
 	return true
 
 

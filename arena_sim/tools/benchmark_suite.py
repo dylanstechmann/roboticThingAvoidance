@@ -19,7 +19,9 @@ import csv
 import io
 import json
 import os
+import queue
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -147,6 +149,17 @@ class SuiteSpec:
     wall_thickness_in: float = -1.0
     noise_profile: str = ""
     trace_contacts: bool = False
+    pit_fixture_enabled: bool | None = None
+    tire_mass_g: float = -1.0
+    tire_ground_mu: float = -1.0
+    g02_tolerance_in: float = -1.0
+    quadrant_reading_mode: str = ""
+    apriltag_mount_variant: str = ""
+    realistic_i2c_tof: bool = False
+    reflectance_scuff: bool = False
+    sensed_rl: bool = False
+    start_trigger_mode: str = ""
+    pico2_loop: bool = False
 
 
 @dataclass
@@ -621,6 +634,28 @@ def build_multi_seed_sweep_cmd(godot_bin: str, spec: SuiteSpec, seeds: Sequence[
         cmd.append(f"--wall-in={spec.wall_thickness_in:.3f}")
     if spec.noise_profile:
         cmd.append(f"--noise-profile={spec.noise_profile}")
+    if spec.pit_fixture_enabled is not None:
+        cmd.append(f"--pit-fixture={'true' if spec.pit_fixture_enabled else 'false'}")
+    if spec.tire_mass_g > 0.0:
+        cmd.append(f"--tire-mass-g={spec.tire_mass_g:.3f}")
+    if spec.tire_ground_mu > 0.0:
+        cmd.append(f"--tire-mu={spec.tire_ground_mu:.3f}")
+    if spec.g02_tolerance_in >= 0.0:
+        cmd.append(f"--g02-tol={spec.g02_tolerance_in:.3f}")
+    if spec.quadrant_reading_mode:
+        cmd.append(f"--quadrant={spec.quadrant_reading_mode}")
+    if spec.apriltag_mount_variant:
+        cmd.append(f"--tag-mount={spec.apriltag_mount_variant}")
+    if spec.realistic_i2c_tof:
+        cmd.append("--realistic-i2c-tof=true")
+    if spec.reflectance_scuff:
+        cmd.append("--reflectance-scuff=true")
+    if spec.sensed_rl:
+        cmd.append("--sensed-rl=true")
+    if spec.start_trigger_mode:
+        cmd.append(f"--start-trigger={spec.start_trigger_mode}")
+    if spec.pico2_loop:
+        cmd.append("--pico2-loop=true")
     if spec.trace_contacts:
         cmd.append("--trace-contacts")
     return cmd
@@ -639,8 +674,116 @@ def _partition_seeds(seeds: Sequence[int], num_chunks: int) -> list[tuple[int, .
     return chunks
 
 
-def _run_godot_seed_batch(godot_bin: str, spec: SuiteSpec, seeds: Sequence[int], timeout_s: float) -> list[EpisodeResult]:
-    cmd = build_multi_seed_sweep_cmd(godot_bin, spec, seeds)
+def _get_available_cpus() -> list[int]:
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            cpus = sorted(int(c) for c in os.sched_getaffinity(0))
+            if cpus:
+                return cpus
+        except OSError:
+            pass
+    return list(range(max(1, int(os.cpu_count() or 1))))
+
+
+def parse_cpu_spec(spec: str) -> list[int]:
+    """Parse a CPU list/range specification like '0-7' or '0,2,4-5'."""
+    text = spec.strip()
+    if not text:
+        raise ValueError("CPU specification cannot be empty")
+    cpus: list[int] = []
+    seen: set[int] = set()
+    for part in text.split(","):
+        tok = part.strip()
+        if not tok:
+            raise ValueError(f"Empty token in CPU specification: {spec!r}")
+        if "-" in tok:
+            bounds = tok.split("-")
+            if len(bounds) != 2 or not bounds[0].strip().isdigit() or not bounds[1].strip().isdigit():
+                raise ValueError(f"Invalid CPU range token: {tok!r}")
+            lo, hi = int(bounds[0].strip()), int(bounds[1].strip())
+            if lo < 0 or hi < lo:
+                raise ValueError(f"CPU range must satisfy 0 <= lo <= hi, got {tok!r}")
+            for c in range(lo, hi + 1):
+                if c not in seen:
+                    seen.add(c)
+                    cpus.append(c)
+        else:
+            if not tok.isdigit():
+                raise ValueError(f"Invalid CPU integer token: {tok!r}")
+            c = int(tok)
+            if c not in seen:
+                seen.add(c)
+                cpus.append(c)
+    if not cpus:
+        raise ValueError(f"No CPUs parsed from {spec!r}")
+    return cpus
+
+
+def format_cpu_list(cpus: Sequence[int]) -> str:
+    """Compact sorted CPU IDs into taskset -c notation (e.g. [0,1,2,3] -> '0-3')."""
+    ordered = sorted({int(c) for c in cpus})
+    if not ordered:
+        return ""
+    ranges: list[str] = []
+    start = ordered[0]
+    prev = ordered[0]
+    for c in ordered[1:]:
+        if c == prev + 1:
+            prev = c
+        else:
+            ranges.append(f"{start}" if start == prev else f"{start}-{prev}")
+            start = prev = c
+    ranges.append(f"{start}" if start == prev else f"{start}-{prev}")
+    return ",".join(ranges)
+
+
+def resolve_worker_core_slices(
+    workers: int,
+    pin_cores: str = "auto",
+    available_cpus: Sequence[int] | None = None,
+) -> list[tuple[int, ...]]:
+    """Partition CPUs into disjoint worker core slices to avoid parallel Jolt thread contention."""
+    mode = (pin_cores or "").strip().lower()
+    if mode in ("", "off", "none", "false", "0"):
+        return []
+    n_workers = max(1, int(workers))
+    if mode == "auto":
+        if n_workers <= 1:
+            return []
+        pool_cpus = sorted(int(c) for c in (available_cpus if available_cpus is not None else _get_available_cpus()))
+    else:
+        pool_cpus = parse_cpu_spec(pin_cores)
+    if not pool_cpus:
+        return []
+    slots = min(n_workers, len(pool_cpus))
+    return _partition_seeds(pool_cpus, slots)
+
+
+def wrap_cmd_with_core_affinity(
+    cmd: Sequence[str],
+    cpus: Sequence[int] | None,
+    taskset_bin: str | None = None,
+) -> list[str]:
+    base_cmd = list(cmd)
+    if not cpus:
+        return base_cmd
+    ts = taskset_bin if taskset_bin is not None else shutil.which("taskset")
+    if not ts:
+        return base_cmd
+    cpu_expr = format_cpu_list(cpus)
+    if not cpu_expr:
+        return base_cmd
+    return [ts, "-c", cpu_expr, *base_cmd]
+
+
+def _run_godot_seed_batch(
+    godot_bin: str,
+    spec: SuiteSpec,
+    seeds: Sequence[int],
+    timeout_s: float,
+    core_slice: Sequence[int] | None = None,
+) -> list[EpisodeResult]:
+    cmd = wrap_cmd_with_core_affinity(build_multi_seed_sweep_cmd(godot_bin, spec, seeds), core_slice)
     batch_timeout = max(float(timeout_s), float(timeout_s) * len(seeds))
     proc = subprocess.run(
         cmd,
@@ -677,6 +820,7 @@ def run_suites(
     godot_bin: str = "",
     timeout_s: float = 240.0,
     episode_runner: Callable[[SuiteSpec, int], EpisodeResult] | None = None,
+    pin_cores: str = "auto",
 ) -> dict[str, Any]:
     """Execute one or more SuiteSpecs across one global worker pool with warm-process seed batching."""
     max_workers = max(1, int(workers))
@@ -713,13 +857,27 @@ def run_suites(
             for chunk in _partition_seeds(spec.seeds, num_chunks):
                 batch_tasks.append((idx, spec, chunk))
 
-        if max_workers == 1 or len(batch_tasks) <= 1:
+        active_workers = min(max_workers, max(1, len(batch_tasks)))
+        core_slices = resolve_worker_core_slices(active_workers, pin_cores)
+        if active_workers == 1 or len(batch_tasks) <= 1:
+            single_slice = core_slices[0] if core_slices else None
             for idx, spec, chunk in batch_tasks:
-                results_by_suite[idx].extend(_run_godot_seed_batch(resolved_bin, spec, chunk, timeout_s))
+                results_by_suite[idx].extend(_run_godot_seed_batch(resolved_bin, spec, chunk, timeout_s, single_slice))
         else:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, len(batch_tasks))) as pool:
+            slice_q: queue.Queue[tuple[int, ...] | None] = queue.Queue()
+            for wi in range(active_workers):
+                slice_q.put(core_slices[wi % len(core_slices)] if core_slices else None)
+
+            def _exec_batch(spec_a: SuiteSpec, chunk_a: tuple[int, ...]) -> list[EpisodeResult]:
+                c_slice = slice_q.get()
+                try:
+                    return _run_godot_seed_batch(resolved_bin, spec_a, chunk_a, timeout_s, c_slice)
+                finally:
+                    slice_q.put(c_slice)
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=active_workers) as pool:
                 fut_map = {
-                    pool.submit(_run_godot_seed_batch, resolved_bin, spec, chunk, timeout_s): idx
+                    pool.submit(_exec_batch, spec, chunk): idx
                     for idx, spec, chunk in batch_tasks
                 }
                 for fut in concurrent.futures.as_completed(fut_map):
@@ -1001,8 +1159,9 @@ def _run_e04_concept_godot(
     godot_bin: str,
     concept_spec: E04ConceptSpec,
     timeout_s: float,
+    core_slice: Sequence[int] | None = None,
 ) -> list[E04TrialResult]:
-    cmd = build_e04_doe_cmd(godot_bin, concept_spec)
+    cmd = wrap_cmd_with_core_affinity(build_e04_doe_cmd(godot_bin, concept_spec), core_slice)
     proc = subprocess.run(
         cmd,
         cwd=str(REPO_ROOT),
@@ -1024,16 +1183,26 @@ def run_e04_doe(
     godot_bin: str = "",
     timeout_s: float = 240.0,
     concept_runner: Callable[[E04ConceptSpec], list[E04TrialResult]] | None = None,
+    pin_cores: str = "auto",
 ) -> dict[str, Any]:
     """Run 50-trial-per-concept Virtual E04 Tire-Handling DOE across 14 mm rails & 0 mm bare floor."""
     active_concepts = list(concepts) if concepts is not None else build_default_e04_concepts()
     max_workers = max(1, int(workers))
     resolved_bin = "" if concept_runner is not None else resolve_godot_bin(godot_bin)
+    active_workers = min(max_workers, max(1, len(active_concepts)))
+    core_slices = resolve_worker_core_slices(active_workers, pin_cores) if concept_runner is None else []
+    slice_q: queue.Queue[tuple[int, ...] | None] = queue.Queue()
+    for wi in range(active_workers):
+        slice_q.put(core_slices[wi % len(core_slices)] if core_slices else None)
 
     def _exec_concept(spec: E04ConceptSpec) -> list[E04TrialResult]:
         if concept_runner is not None:
             return concept_runner(spec)
-        return _run_e04_concept_godot(resolved_bin, spec, timeout_s)
+        c_slice = slice_q.get()
+        try:
+            return _run_e04_concept_godot(resolved_bin, spec, timeout_s, c_slice)
+        finally:
+            slice_q.put(c_slice)
 
     trials_by_idx: list[list[E04TrialResult]] = [[] for _ in active_concepts]
     if max_workers == 1 or len(active_concepts) <= 1:
@@ -1173,8 +1342,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--divider", default="", help="Optional center divider variant override")
     p.add_argument("--wall-in", type=float, default=-1.0, help="Optional outer wall thickness override in inches")
     p.add_argument("--noise-profile", default="", choices=["", "nominal", "bench_conservative", "harsh_floor"], help="Optional sim-to-real hardware noise profile")
+    p.add_argument("--pit-fixture", default="", choices=["", "true", "false"], help="Optional pit rail fixture override ('true'=14 mm rails, 'false'=0 mm bare floor)")
+    p.add_argument("--tire-mass-g", type=float, default=-1.0, help="Optional spare tire mass override in grams (60-160)")
+    p.add_argument("--tire-mu", type=float, default=-1.0, help="Optional spare tire-floor friction override (0.35-0.90)")
+    p.add_argument("--g02-tol", type=float, default=-1.0, help="Optional G02/QA09 field construction tolerance in inches (0.0-1.0)")
+    p.add_argument("--quadrant", default="", choices=["", "offsets", "sixteen_from_wall", "sixteen_from_divider"], help="Optional QA02 quadrant reading mode")
+    p.add_argument("--tag-mount", default="", choices=["", "pit_post", "east_divider", "west_wall"], help="Optional QA03 AprilTag mount variant")
+    p.add_argument("--realistic-i2c-tof", action="store_true", help="Enable 25 Hz 20 deg cone realistic I2C ToF model")
+    p.add_argument("--reflectance-scuff", action="store_true", help="Enable 120 Hz reflectance edge jitter & scuff dropouts")
+    p.add_argument("--sensed-rl", action="store_true", help="Enable zero-oracle EKF + ToF VehicleMap sensing for RL policies")
+    p.add_argument("--start-trigger", default="", choices=["", "flag_raise", "flag_lower", "switch_hold_5s"], help="Optional QA08 start trigger mode")
+    p.add_argument("--pico2-loop", action="store_true", help="Enable 200 Hz Pico 2 DriveShaper + wheel PI loop")
     p.add_argument("--trace-contacts", action="store_true", help="Record rising-edge wall & vehicle contact hotspots")
     p.add_argument("--workers", type=int, default=4, help="Parallel headless Godot workers (default: 4)")
+    p.add_argument("--pin-cores", default="auto", help="Worker CPU core affinity ('auto', 'off', or CPU list e.g. '0-7')")
     p.add_argument("--timeout-s", type=float, default=240.0, help="Per-seed timeout in seconds")
     p.add_argument("--godot-bin", default="", help="Explicit path to Godot 4.7.2-stable binary")
     p.add_argument("--json-out", default="", help="Optional path to write full JSON benchmark report")
@@ -1206,6 +1387,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             workers=args.workers,
             godot_bin=args.godot_bin,
             timeout_s=args.timeout_s,
+            pin_cores=args.pin_cores,
         )
         md_text = format_e04_markdown(e04_report)
         if args.e04_csv_out:
@@ -1222,6 +1404,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         seeds = tuple(parse_seeds(args.seeds))
         lbl = args.label.strip() or f"{args.world.removeprefix('world-')}:{args.obstacle_preset}:{args.mode}"
+        pit_fix_opt: bool | None = None
+        if args.pit_fixture == "true":
+            pit_fix_opt = True
+        elif args.pit_fixture == "false":
+            pit_fix_opt = False
         suites = [
             SuiteSpec(
                 label=lbl,
@@ -1240,6 +1427,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 wall_thickness_in=args.wall_in,
                 noise_profile=args.noise_profile,
                 trace_contacts=args.trace_contacts,
+                pit_fixture_enabled=pit_fix_opt,
+                tire_mass_g=args.tire_mass_g,
+                tire_ground_mu=args.tire_mu,
+                g02_tolerance_in=args.g02_tol,
+                quadrant_reading_mode=args.quadrant,
+                apriltag_mount_variant=args.tag_mount,
+                realistic_i2c_tof=args.realistic_i2c_tof,
+                reflectance_scuff=args.reflectance_scuff,
+                sensed_rl=args.sensed_rl,
+                start_trigger_mode=args.start_trigger,
+                pico2_loop=args.pico2_loop,
             )
         ]
 
@@ -1248,6 +1446,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         workers=args.workers,
         godot_bin=args.godot_bin,
         timeout_s=args.timeout_s,
+        pin_cores=args.pin_cores,
     )
 
     crn_rows: list[dict[str, Any]] | None = None

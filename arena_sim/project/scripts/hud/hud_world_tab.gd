@@ -1109,7 +1109,10 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 	for lmid in lighting_buttons.keys():
 		HudThemeHelpers.style_chip_button(lighting_buttons[lmid], HudThemeHelpers.COL_AMBER if str(lmid) == lmood else HudThemeHelpers.COL_BORDER, str(lmid) == lmood)
 
-	var cr_ret: Dictionary = diag.get("camera_read", {}) if (diag.get("camera_read", {}) is Dictionary) else {}
+	var cr_ret: Dictionary = (diag.get("camera_read", {}) as Dictionary).duplicate() if (diag.get("camera_read", {}) is Dictionary) else {}
+	var rc_ret: Dictionary = diag.get("robot_config", {}) if (diag.get("robot_config", {}) is Dictionary) else {}
+	if not cr_ret.has("cam_height_in"):
+		cr_ret["cam_height_in"] = float(rc_ret.get("sensor_height_in", 4.5))
 	var rstate_ret: Dictionary = diag.get("robot_state", {}) if (diag.get("robot_state", {}) is Dictionary) else {}
 	var spd_ret := float(rstate_ret.get("v_in_s", 0.0))
 	var sim_t_ret := float(diag.get("sim_time_s", 0.0))

@@ -22,11 +22,26 @@ func _process(_delta: float) -> bool:
 
 
 func _run_all_suites() -> void:
-	var test_files := _discover_test_files()
-	if test_files.is_empty():
+	var all_test_files := _discover_test_files()
+	if all_test_files.is_empty():
 		printerr("FAIL: no test_*.gd suites found under %s" % TESTS_DIR)
 		quit(1)
 		return
+
+	var suite_filters := _parse_suite_filters()
+	var test_files := all_test_files
+	if not suite_filters.is_empty():
+		test_files = []
+		for file_name in all_test_files:
+			if _matches_any_suite_filter(file_name, suite_filters):
+				test_files.append(file_name)
+		if test_files.is_empty():
+			printerr("FAIL: no test suites matched --suite=%s (available: %s)" % [
+				",".join(suite_filters),
+				", ".join(all_test_files),
+			])
+			quit(1)
+			return
 
 	var suites_passed := 0
 	var suites_failed := 0
@@ -80,6 +95,7 @@ func _run_all_suites() -> void:
 		total_failed,
 	])
 
+	ArenaBuilder.clear_procedural_textures()
 	if suites_failed > 0 or total_failed > 0:
 		quit(1)
 	else:
@@ -112,9 +128,13 @@ func _maybe_refresh_class_cache_and_reexec() -> bool:
 				printerr(text)
 
 	var run_out: Array = []
+	var reexec_args: PackedStringArray = ["--headless", "--path", project_dir, "--script", "res://tests/run_tests.gd", "--"]
+	for ua in OS.get_cmdline_user_args():
+		reexec_args.append(ua)
+	reexec_args.append(SYNCED_FLAG)
 	var exit_code := OS.execute(
 		exe,
-		["--headless", "--path", project_dir, "--script", "res://tests/run_tests.gd", "--", SYNCED_FLAG],
+		reexec_args,
 		run_out,
 		true
 	)
@@ -175,6 +195,28 @@ func _class_maps_equal(a: Dictionary, b: Dictionary) -> bool:
 		if not b.has(k) or b[k] != a[k]:
 			return false
 	return true
+
+
+func _parse_suite_filters() -> Array[String]:
+	var filters: Array[String] = []
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--suite="):
+			var raw := arg.substr(8).strip_edges()
+			for tok in raw.split(",", false):
+				var clean := tok.strip_edges()
+				if not clean.is_empty() and not (clean in filters):
+					filters.append(clean)
+	return filters
+
+
+func _matches_any_suite_filter(file_name: String, filters: Array[String]) -> bool:
+	var stem := file_name.trim_suffix(".gd")
+	var short_name := stem.trim_prefix("test_")
+	for flt in filters:
+		var clean := flt.trim_suffix(".gd")
+		if file_name == flt or stem == clean or short_name == clean:
+			return true
+	return false
 
 
 func _discover_test_files() -> Array[String]:

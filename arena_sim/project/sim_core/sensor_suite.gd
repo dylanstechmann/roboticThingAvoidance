@@ -630,15 +630,47 @@ class VehicleMap extends RefCounted:
 		var eff_len := su
 		var eff_wid := sv
 		var eff_yaw := best_theta
+		var eff_ax := ax
+		var eff_ay := ay
 		if sv > su:
 			eff_len = sv
 			eff_wid = su
 			eff_yaw = best_theta + PI * 0.5
+			eff_ax = ay
+			eff_ay = -ax
 		eff_yaw = SensorSuite.wrap_angle(eff_yaw)
 		if eff_yaw >= PI * 0.5:
 			eff_yaw -= PI
+			eff_ax = -eff_ax
+			eff_ay = -eff_ay
 		elif eff_yaw < -PI * 0.5:
 			eff_yaw += PI
+			eff_ax = -eff_ax
+			eff_ay = -eff_ay
+
+		# Anchor partial L-corner scans to minimum physical preset dimensions shifted away
+		# from the incoming ToF rays so occluded backs of angled obstacles are never clipped,
+		# while leaving full 5.0 x 4.2 in single-plush scans exact.
+		var min_phys_len := minf(guide_length_in, 5.0)
+		var min_phys_wid := minf(guide_width_in, 4.2)
+		if guide_length_in >= 8.0 and maxf(eff_len, eff_wid) > 5.8:
+			min_phys_len = minf(guide_length_in, 8.55)
+			min_phys_wid = minf(guide_width_in, 8.2)
+		var ray_vec := Vector2(float(c.get("dir_sx", 0.0)), float(c.get("dir_sy", 0.0)))
+		var has_ray := ray_vec.length_squared() > 1e-6
+		var ray_u := ray_vec.normalized() if has_ray else Vector2.ZERO
+		if eff_len < min_phys_len:
+			var du := min_phys_len - eff_len
+			if has_ray:
+				var sign_u := 1.0 if ray_u.dot(eff_ax) >= 0.0 else -1.0
+				obb_center += eff_ax * (0.5 * du * sign_u)
+			eff_len = min_phys_len
+		if eff_wid < min_phys_wid:
+			var dv := min_phys_wid - eff_wid
+			if has_ray:
+				var sign_v := 1.0 if ray_u.dot(eff_ay) >= 0.0 else -1.0
+				obb_center += eff_ay * (0.5 * dv * sign_v)
+			eff_wid = min_phys_wid
 
 		return {
 			"cx": obb_center.x,
@@ -659,27 +691,35 @@ class VehicleMap extends RefCounted:
 		return (cmax - cmin) >= min_span
 
 	static func _obb_edge_cost(pts: Array[Vector2], weights: Array[float], mu: Vector2, theta: float) -> float:
-		var ax := Vector2(cos(theta), sin(theta))
-		var ay := Vector2(-ax.y, ax.x)
+		var ax_x := cos(theta)
+		var ax_y := sin(theta)
+		var ay_x := -ax_y
+		var ay_y := ax_x
 		var u_min := INF
 		var u_max := -INF
 		var v_min := INF
 		var v_max := -INF
-		var us: Array[float] = []
-		var vs: Array[float] = []
-		for p in pts:
-			var d := p - mu
-			var u := d.dot(ax)
-			var v := d.dot(ay)
-			us.append(u)
-			vs.append(v)
-			u_min = minf(u_min, u)
-			u_max = maxf(u_max, u)
-			v_min = minf(v_min, v)
-			v_max = maxf(v_max, v)
+		var n := pts.size()
+		for i in range(n):
+			var p: Vector2 = pts[i]
+			var dx := p.x - mu.x
+			var dy := p.y - mu.y
+			var u := dx * ax_x + dy * ax_y
+			var v := dx * ay_x + dy * ay_y
+			if u < u_min: u_min = u
+			if u > u_max: u_max = u
+			if v < v_min: v_min = v
+			if v > v_max: v_max = v
 		var cost := 0.0
-		for i in range(pts.size()):
-			var d_edge := minf(minf(us[i] - u_min, u_max - us[i]), minf(vs[i] - v_min, v_max - vs[i]))
+		for i in range(n):
+			var p: Vector2 = pts[i]
+			var dx := p.x - mu.x
+			var dy := p.y - mu.y
+			var u := dx * ax_x + dy * ax_y
+			var v := dx * ay_x + dy * ay_y
+			var du := minf(u - u_min, u_max - u)
+			var dv := minf(v - v_min, v_max - v)
+			var d_edge := du if du < dv else dv
 			cost += weights[i] * d_edge * d_edge
 		var area := (u_max - u_min) * (v_max - v_min)
 		return cost + 1e-3 * area
@@ -789,12 +829,18 @@ static func regular_polygon(cx: float, cy: float, radius: float, sides: int = 24
 
 
 static func barrier_to_polygon(barrier: Dictionary) -> PackedVector2Array:
-	return axis_rect_polygon(
-		float(barrier.get("x0", 0.0)),
-		float(barrier.get("y0", 0.0)),
-		float(barrier.get("x1", 0.0)),
-		float(barrier.get("y1", 0.0))
-	)
+	var x0 := float(barrier.get("x0", 0.0))
+	var y0 := float(barrier.get("y0", 0.0))
+	var x1 := float(barrier.get("x1", 0.0))
+	var y1 := float(barrier.get("y1", 0.0))
+	var dyaw := float(barrier.get("dyaw_rad", 0.0))
+	if absf(dyaw) >= 1e-12:
+		var ax0 := minf(x0, x1)
+		var ax1 := maxf(x0, x1)
+		var ay0 := minf(y0, y1)
+		var ay1 := maxf(y0, y1)
+		return RulesetWorld.obstacle_footprint(ax1 - ax0, ay1 - ay0, 0.5 * (ax0 + ax1), 0.5 * (ay0 + ay1), dyaw)
+	return axis_rect_polygon(x0, y0, x1, y1)
 
 
 static func compute_cov_clearance_inflate_in(ekf_cov_xy_trace: float) -> float:
@@ -1047,36 +1093,42 @@ static func circle_polygon_distance(cx: float, cy: float, radius: float, poly: P
 
 
 static func polygon_separation(a: PackedVector2Array, b: PackedVector2Array) -> float:
-	if a.size() < 3 or b.size() < 3:
+	var na := a.size()
+	var nb := b.size()
+	if na < 3 or nb < 3:
 		return INF
-	var axes: Array[Vector2] = []
-	var polys: Array[PackedVector2Array] = [a, b]
-	for poly in polys:
-		var n := poly.size()
-		for i in range(n):
-			var p0 := poly[i]
-			var p1 := poly[(i + 1) % n]
-			var edge := p1 - p0
-			var len_e := edge.length()
-			if len_e > 1e-12:
-				axes.append(Vector2(-edge.y / len_e, edge.x / len_e))
 	var best := -INF
-	for axis in axes:
-		var a0 := INF
-		var a1 := -INF
-		for p in a:
-			var proj := p.dot(axis)
-			a0 = minf(a0, proj)
-			a1 = maxf(a1, proj)
-		var b0 := INF
-		var b1 := -INF
-		for p in b:
-			var proj := p.dot(axis)
-			b0 = minf(b0, proj)
-			b1 = maxf(b1, proj)
-		var gap := maxf(b0 - a1, a0 - b1)
-		if gap > best:
-			best = gap
+	for pass_idx in range(2):
+		var src := a if pass_idx == 0 else b
+		var ns := na if pass_idx == 0 else nb
+		for i in range(ns):
+			var p0 := src[i]
+			var p1 := src[(i + 1) % ns]
+			var ex := p1.x - p0.x
+			var ey := p1.y - p0.y
+			var len_sq := ex * ex + ey * ey
+			if len_sq <= 1e-24:
+				continue
+			var inv_len := 1.0 / sqrt(len_sq)
+			var ax_x := -ey * inv_len
+			var ax_y := ex * inv_len
+			var a0 := INF
+			var a1 := -INF
+			for k in range(na):
+				var pa := a[k]
+				var proj := pa.x * ax_x + pa.y * ax_y
+				if proj < a0: a0 = proj
+				if proj > a1: a1 = proj
+			var b0 := INF
+			var b1 := -INF
+			for k in range(nb):
+				var pb := b[k]
+				var proj := pb.x * ax_x + pb.y * ax_y
+				if proj < b0: b0 = proj
+				if proj > b1: b1 = proj
+			var gap := maxf(b0 - a1, a0 - b1)
+			if gap > best:
+				best = gap
 	return best
 
 
@@ -1196,20 +1248,25 @@ static func scan_tof(
 	if rays.is_empty():
 		return results
 
-	var barrier_polys := barriers_to_polygons(world.barriers_in if world != null else [])
+	var nominal_barrier_polys: Array[PackedVector2Array] = world.get_nominal_barrier_polygons() if world != null else ([] as Array[PackedVector2Array])
+	var phys_barrier_polys: Array[PackedVector2Array] = world.get_physical_barrier_polygons() if world != null else nominal_barrier_polys
+	var g02_differs := (world != null and world.g02_tolerance_in > 0.0)
 	var obs_polys := obstacles_to_polygons(obstacles)
-	var all_polys: Array[PackedVector2Array] = []
-	all_polys.append_array(barrier_polys)
-	all_polys.append_array(obs_polys)
+	var has_obs := not obs_polys.is_empty()
 
 	var eff_noise := noise_in if noise_in >= 0.0 else (TOF_NOISE_IN if rng != null else 0.0)
 	var eff_dropout := dropout if dropout >= 0.0 else (TOF_DROPOUT if rng != null else 0.0)
+	var pose_c := cos(pose_in.z)
+	var pose_s := sin(pose_in.z)
 
 	for r in rays:
 		var idx := int(r["index"])
 		var local_origin := Vector2(float(r["forward_in"]), float(r["lateral_in"]))
 		var angle_local := float(r["angle_rad"])
-		var origin := to_world(pose_in, local_origin)
+		var origin := Vector2(
+			pose_in.x + local_origin.x * pose_c - local_origin.y * pose_s,
+			pose_in.y + local_origin.x * pose_s + local_origin.y * pose_c
+		)
 		var angle_world := pose_in.z + angle_local
 
 		if rng != null and eff_dropout > 0.0 and rng.randf() < eff_dropout:
@@ -1226,8 +1283,14 @@ static func scan_tof(
 			})
 			continue
 
-		var d := ray_cast_polygons(origin, angle_world, all_polys, max_range_in)
-		var expected := ray_cast_polygons(origin, angle_world, barrier_polys, max_range_in)
+		var expected := ray_cast_polygons(origin, angle_world, nominal_barrier_polys, max_range_in)
+		var d_wall := ray_cast_polygons(origin, angle_world, phys_barrier_polys, max_range_in) if g02_differs else expected
+		var d := d_wall
+		if has_obs:
+			var obs_limit := d_wall if d_wall >= 0.0 else max_range_in
+			var d_obs := ray_cast_polygons(origin, angle_world, obs_polys, obs_limit)
+			if d_obs >= 0.0 and (d < 0.0 or d_obs < d):
+				d = d_obs
 		if d < 0.0:
 			results.append({
 				"ray": idx,
@@ -1364,15 +1427,26 @@ static func read_camera(
 	var plush_list: Array = []
 	var plush_polys: Array[PackedVector2Array] = []
 	if occlusion_enabled:
-		var barriers_raw: Array = opts.get("barriers_in", world_obj.barriers_in if world_obj != null else [])
-		barrier_polys = barriers_to_polygons(barriers_raw)
+		if opts.has("barrier_polys") and (opts["barrier_polys"] is Array):
+			for bp in (opts["barrier_polys"] as Array):
+				if bp is PackedVector2Array:
+					barrier_polys.append(bp as PackedVector2Array)
+		elif opts.has("barriers_in"):
+			barrier_polys = barriers_to_polygons(opts["barriers_in"] as Array)
+		elif world_obj != null:
+			barrier_polys = world_obj.get_physical_barrier_polygons()
 		if opts.has("plush_obstacles"):
 			plush_list = opts.get("plush_obstacles", [])
 		elif opts.has("obstacles"):
 			plush_list = opts.get("obstacles", [])
 		elif world_obj != null:
 			plush_list = world_obj.obstacles
-		plush_polys = obstacles_to_polygons(plush_list)
+		if opts.has("plush_polys") and (opts["plush_polys"] is Array):
+			for pp in (opts["plush_polys"] as Array):
+				if pp is PackedVector2Array:
+					plush_polys.append(pp as PackedVector2Array)
+		else:
+			plush_polys = obstacles_to_polygons(plush_list)
 
 	var tag_occluded := false
 	var tag_occ_reason := ""
@@ -1456,6 +1530,46 @@ static func read_camera(
 				"bearing_rad": float(pv["bearing_rad"]) if p_vis else 0.0,
 			})
 
+	# Optional zero-oracle onboard-camera blue-tire detector (FOV-, occlusion-, blur-gated noisy bearing/range)
+	var blue_tire_visible := false
+	var blue_tire_occluded := false
+	var blue_tire_occ_reason := ""
+	var blue_tire_range := -1.0
+	var blue_tire_bearing := 0.0
+	if opts.has("blue_tire_pos_in") and (opts["blue_tire_pos_in"] is Vector2):
+		var b_pos: Vector2 = opts["blue_tire_pos_in"] as Vector2
+		if is_finite(b_pos.x) and is_finite(b_pos.y):
+			var blue_max_r := float(opts.get("blue_tire_max_range_in", max_range_in))
+			var bv := _camera_visible(pose_in, b_pos, forward_in, fov_rad, blue_max_r)
+			blue_tire_visible = bool(bv["visible"])
+			blue_tire_range = float(bv["range_in"])
+			blue_tire_bearing = float(bv["bearing_rad"])
+			if occlusion_enabled and blue_tire_visible:
+				blue_tire_occ_reason = _is_sightline_occluded(cam_origin, b_pos, barrier_polys, plush_polys)
+				if not blue_tire_occ_reason.is_empty():
+					blue_tire_occluded = true
+					blue_tire_visible = false
+					blue_tire_range = -1.0
+					blue_tire_bearing = 0.0
+			if blue_tire_visible and motion_blur_dropped:
+				blue_tire_visible = false
+				blue_tire_range = -1.0
+				blue_tire_bearing = 0.0
+			if blue_tire_visible and rng_obj != null:
+				if motion_blur_active:
+					blue_tire_bearing = wrap_angle(blue_tire_bearing + rng_obj.randfn(0.0, blur_bearing_sigma))
+					if absf(blue_tire_bearing) > fov_rad:
+						blue_tire_visible = false
+						blue_tire_range = -1.0
+						blue_tire_bearing = 0.0
+				if blue_tire_visible and bool(opts.get("apply_blue_tire_noise", opts.get("apply_range_noise", false))):
+					var b_rsig := maxf(0.0, float(opts.get("blue_tire_noise_range_in", 0.25)))
+					var b_bsig := maxf(0.0, float(opts.get("blue_tire_noise_bearing_rad", 0.015)))
+					if b_rsig > 0.0:
+						blue_tire_range = maxf(0.25, blue_tire_range + rng_obj.randfn(0.0, b_rsig))
+					if b_bsig > 0.0:
+						blue_tire_bearing = wrap_angle(blue_tire_bearing + rng_obj.randfn(0.0, b_bsig))
+
 	return {
 		"camera_origin_in": cam_origin,
 		"tag_visible": tag_ok,
@@ -1476,6 +1590,11 @@ static func read_camera(
 		"flag_bearing_rad": flag_bearing if flag_ok else 0.0,
 		"flag_occluded": flag_occluded,
 		"flag_occlusion_reason": flag_occ_reason,
+		"blue_tire_visible": blue_tire_visible,
+		"blue_tire_occluded": blue_tire_occluded,
+		"blue_tire_occlusion_reason": blue_tire_occ_reason,
+		"blue_tire_range_in": snappedf(blue_tire_range, 0.001) if blue_tire_visible else -1.0,
+		"blue_tire_bearing_rad": snappedf(blue_tire_bearing, 0.0001) if blue_tire_visible else 0.0,
 		"motion_blur_active": motion_blur_active,
 		"motion_blur_dropped": motion_blur_dropped,
 		"motion_blur_drop_prob": snappedf(blur_drop_prob, 0.001),

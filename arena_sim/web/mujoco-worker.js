@@ -32,6 +32,7 @@ let activeSpec = null;
 let model = null;
 let data = null;
 let baseBodyMass = null;
+let baseBodyInertia = null;
 let baseGeomFriction = null;
 let ids = null;
 
@@ -165,6 +166,7 @@ function disposeBench() {
   activeBenchId = '';
   activeSpec = null;
   baseBodyMass = null;
+  baseBodyInertia = null;
   baseGeomFriction = null;
   ids = null;
   robotParams = {};
@@ -303,9 +305,20 @@ function cacheBenchIds(mod, compiledModel, benchId) {
   };
 
   if (benchId === 'tire_acquisition_bench') {
+    const tireFrictionGids = [
+      'pit_bench_plinth_col',
+      'spare_tire_col',
+      'source_rail_left_col',
+      'source_rail_right_col',
+      'dest_rail_left_col',
+      'dest_rail_right_col',
+    ]
+      .map((name) => geomId(name))
+      .filter((gid) => gid >= 0);
     return {
       spareTireBid: bodyId('spare_tire'),
       gateBid: bodyId('front_retention_gate'),
+      tireFrictionGids,
       forkLateralQadr: jntQposAdr('fork_lateral_y'),
       forkLiftQadr: jntQposAdr('fork_lift_z'),
       gateStrokeQadr: jntQposAdr('gate_stroke_slide'),
@@ -386,6 +399,24 @@ function cacheBenchIds(mod, compiledModel, benchId) {
   return {};
 }
 
+function refreshModelConstants() {
+  if (!mujoco || !model || !data || typeof mujoco.mj_setConst !== 'function') {
+    return;
+  }
+  const savedTime = Number(data.time || 0.0);
+  const savedQpos = data.qpos ? Float64Array.from(data.qpos) : null;
+  const savedQvel = data.qvel ? Float64Array.from(data.qvel) : null;
+  const savedAct = data.act && data.act.length > 0 ? Float64Array.from(data.act) : null;
+  const savedCtrl = data.ctrl && data.ctrl.length > 0 ? Float64Array.from(data.ctrl) : null;
+  mujoco.mj_setConst(model, data);
+  data.time = savedTime;
+  if (savedQpos && data.qpos) data.qpos.set(savedQpos);
+  if (savedQvel && data.qvel) data.qvel.set(savedQvel);
+  if (savedAct && data.act) data.act.set(savedAct);
+  if (savedCtrl && data.ctrl) data.ctrl.set(savedCtrl);
+  mujoco.mj_forward(model, data);
+}
+
 function applyRobotParams(nextParams) {
   if (!model || !ids) return;
   if (nextParams && typeof nextParams === 'object') {
@@ -394,19 +425,25 @@ function applyRobotParams(nextParams) {
   if (baseBodyMass) {
     model.body_mass.set(baseBodyMass);
   }
+  if (baseBodyInertia && model.body_inertia) {
+    model.body_inertia.set(baseBodyInertia);
+  }
   if (baseGeomFriction) {
     model.geom_friction.set(baseGeomFriction);
   }
+  let massChanged = false;
 
   if (activeBenchId === 'plush_obstacle_contact_bench') {
     const rawM = robotParams.total_mass_kg;
     if (typeof rawM === 'number' && Number.isFinite(rawM) && rawM > 0.1 && ids.robotBumperBid >= 1) {
       model.body_mass[ids.robotBumperBid] = rawM;
+      massChanged = true;
     }
   } else if (activeBenchId === 'drivetrain_traction_curb_bench') {
     const rawM = robotParams.total_mass_kg;
     if (typeof rawM === 'number' && Number.isFinite(rawM) && rawM > 0.2 && ids.chassisBid >= 1) {
       model.body_mass[ids.chassisBid] = Math.max(0.2, rawM - 0.072);
+      massChanged = true;
     }
     const rawMu = robotParams.surface_mu;
     if (typeof rawMu === 'number' && Number.isFinite(rawMu) && rawMu > 0.01) {
@@ -416,15 +453,44 @@ function applyRobotParams(nextParams) {
         }
       }
     }
-  } else if (activeBenchId === 'flat_floor_tire_acquisition_bench') {
-    const rawMu = robotParams.tire_ground_mu !== undefined ? robotParams.tire_ground_mu : robotParams.surface_mu;
+  } else if (
+    activeBenchId === 'tire_acquisition_bench' ||
+    activeBenchId === 'flat_floor_tire_acquisition_bench'
+  ) {
+    const rawTm = robotParams.tire_mass_g;
+    if (
+      typeof rawTm === 'number' &&
+      Number.isFinite(rawTm) &&
+      ids.spareTireBid >= 1 &&
+      baseBodyMass &&
+      baseBodyMass[ids.spareTireBid] > 1e-6
+    ) {
+      const tireKg = clamp(rawTm * 0.001, 0.04, 0.25);
+      const scale = tireKg / baseBodyMass[ids.spareTireBid];
+      model.body_mass[ids.spareTireBid] = tireKg;
+      if (baseBodyInertia && model.body_inertia) {
+        const off = ids.spareTireBid * 3;
+        model.body_inertia[off] = baseBodyInertia[off] * scale;
+        model.body_inertia[off + 1] = baseBodyInertia[off + 1] * scale;
+        model.body_inertia[off + 2] = baseBodyInertia[off + 2] * scale;
+      }
+      massChanged = true;
+    }
+    const rawMu =
+      robotParams.tire_ground_mu !== undefined
+        ? robotParams.tire_ground_mu
+        : (activeBenchId === 'flat_floor_tire_acquisition_bench' ? robotParams.surface_mu : undefined);
     if (typeof rawMu === 'number' && Number.isFinite(rawMu) && rawMu > 0.01 && Array.isArray(ids.tireFrictionGids)) {
+      const muClamped = clamp(rawMu, 0.10, 1.50);
       for (const gid of ids.tireFrictionGids) {
         if (gid >= 0) {
-          model.geom_friction[gid * 3] = rawMu;
+          model.geom_friction[gid * 3] = muClamped;
         }
       }
     }
+  }
+  if (massChanged) {
+    refreshModelConstants();
   }
 }
 
@@ -1023,7 +1089,7 @@ function buildSnapshot(isReset) {
   };
 }
 
-function parseAndValidateCmd(rawCmd) {
+function parseAndValidateCmd(rawCmd, useDefaultBase = false) {
   let cmdObj = {};
   if (rawCmd && typeof rawCmd === 'object') {
     cmdObj = rawCmd;
@@ -1040,7 +1106,7 @@ function parseAndValidateCmd(rawCmd) {
   }
 
   const base =
-    lastCmd && Object.keys(lastCmd).length > 0
+    !useDefaultBase && lastCmd && Object.keys(lastCmd).length > 0
       ? structuredClone(lastCmd)
       : structuredClone(activeSpec.default_command || {});
 
@@ -1061,7 +1127,11 @@ function parseAndValidateCmd(rawCmd) {
     }
   }
 
-  return { mergedCmd: base, inlineRobotParams };
+  return {
+    mergedCmd: base,
+    inlineRobotParams,
+    explicitSurfaceMu: Object.prototype.hasOwnProperty.call(cmdObj, 'surface_mu'),
+  };
 }
 
 async function handleLoadBench(msg) {
@@ -1103,6 +1173,7 @@ async function handleLoadBench(msg) {
   activeBenchId = benchId;
   activeSpec = spec;
   baseBodyMass = Float64Array.from(model.body_mass);
+  baseBodyInertia = model.body_inertia ? Float64Array.from(model.body_inertia) : null;
   baseGeomFriction = Float64Array.from(model.geom_friction);
   ids = cacheBenchIds(mod, model, benchId);
 
@@ -1131,16 +1202,23 @@ async function handleStepBench(msg) {
   }
 
   const resetFirst = Boolean(msg.resetFirst);
-  if (resetFirst) {
-    resetBenchState(msg.robotParams || null);
-  }
-
-  const { mergedCmd, inlineRobotParams } = parseAndValidateCmd(
-    msg.cmd !== undefined ? msg.cmd : msg.cmdJson
+  const { mergedCmd, inlineRobotParams, explicitSurfaceMu } = parseAndValidateCmd(
+    msg.cmd !== undefined ? msg.cmd : msg.cmdJson,
+    resetFirst
   );
   const effRobotParams = msg.robotParams || inlineRobotParams;
-  if (effRobotParams) {
+  if (resetFirst) {
+    resetBenchState(effRobotParams || null);
+  } else if (effRobotParams) {
     applyRobotParams(effRobotParams);
+  }
+  if (
+    activeBenchId === 'flat_floor_tire_acquisition_bench' &&
+    !explicitSurfaceMu &&
+    typeof robotParams.tire_ground_mu === 'number' &&
+    Number.isFinite(robotParams.tire_ground_mu)
+  ) {
+    mergedCmd.surface_mu = robotParams.tire_ground_mu;
   }
 
   lastCmd = mergedCmd;
@@ -1178,7 +1256,18 @@ async function handleResetBench(msg) {
   if (reqBenchId && reqBenchId !== activeBenchId) {
     return;
   }
-  resetBenchState(msg.robotParams || null);
+  let nextParams = msg.robotParams || null;
+  if (!nextParams && typeof msg.robotParamsJson === 'string' && msg.robotParamsJson.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(msg.robotParamsJson);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        nextParams = parsed;
+      }
+    } catch (_) {
+      nextParams = null;
+    }
+  }
+  resetBenchState(nextParams);
   self.postMessage({
     type: 'snapshot',
     snapshot: buildSnapshot(true),

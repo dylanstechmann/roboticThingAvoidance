@@ -312,6 +312,82 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertIn("14 mm Rails", md)
         self.assertIn("0 mm Bare Floor", md)
 
+    def test_pin_cores_partitioning_and_taskset_wrapping(self) -> None:
+        self.assertEqual(bs.parse_cpu_spec("0-3,8,10-11"), [0, 1, 2, 3, 8, 10, 11])
+        self.assertEqual(bs.format_cpu_list([0, 1, 2, 3, 8, 10, 11]), "0-3,8,10-11")
+        self.assertEqual(bs.resolve_worker_core_slices(4, "off", list(range(16))), [])
+        self.assertEqual(bs.resolve_worker_core_slices(1, "auto", list(range(16))), [])
+        slices_4 = bs.resolve_worker_core_slices(4, "auto", list(range(16)))
+        self.assertEqual(slices_4, [(0, 1, 2, 3), (4, 5, 6, 7), (8, 9, 10, 11), (12, 13, 14, 15)])
+        slices_explicit = bs.resolve_worker_core_slices(2, "0,2,4,6")
+        self.assertEqual(slices_explicit, [(0, 2), (4, 6)])
+        wrapped = bs.wrap_cmd_with_core_affinity(["/usr/bin/godot", "--headless"], (4, 5, 6, 7), taskset_bin="/usr/bin/taskset")
+        self.assertEqual(wrapped, ["/usr/bin/taskset", "-c", "4-7", "/usr/bin/godot", "--headless"])
+        unwrapped = bs.wrap_cmd_with_core_affinity(["/usr/bin/godot", "--headless"], (4, 5), taskset_bin="")
+        self.assertEqual(unwrapped, ["/usr/bin/godot", "--headless"])
+        parsed_args = bs.build_arg_parser().parse_args(["--pin-cores=auto"])
+        self.assertEqual(parsed_args.pin_cores, "auto")
+
+    def test_wave3_cli_flags_and_cmd_propagation(self) -> None:
+        parser = bs.build_arg_parser()
+        args = parser.parse_args([
+            "--world", "world-ccw-line-sq-enf-align",
+            "--mode", "sensed_recovery",
+            "--pit-fixture=false",
+            "--tire-mass-g", "95",
+            "--tire-mu", "0.45",
+            "--g02-tol", "1.0",
+            "--quadrant", "sixteen_from_wall",
+            "--tag-mount", "west_wall",
+            "--realistic-i2c-tof",
+            "--reflectance-scuff",
+            "--sensed-rl",
+            "--start-trigger", "flag_lower",
+            "--pico2-loop",
+        ])
+        self.assertEqual(args.pit_fixture, "false")
+        self.assertAlmostEqual(args.tire_mass_g, 95.0, places=3)
+        self.assertAlmostEqual(args.tire_mu, 0.45, places=3)
+        self.assertAlmostEqual(args.g02_tol, 1.0, places=3)
+        self.assertEqual(args.quadrant, "sixteen_from_wall")
+        self.assertEqual(args.tag_mount, "west_wall")
+        self.assertTrue(args.realistic_i2c_tof)
+        self.assertTrue(args.reflectance_scuff)
+        self.assertTrue(args.sensed_rl)
+        self.assertEqual(args.start_trigger, "flag_lower")
+        self.assertTrue(args.pico2_loop)
+
+        spec = bs.SuiteSpec(
+            label="wave3_parity",
+            world_id="world-ccw-line-sq-enf-align",
+            obstacle_preset="single_plush",
+            seeds=(100, 101),
+            mode="sensed_recovery",
+            pit_fixture_enabled=False,
+            tire_mass_g=95.0,
+            tire_ground_mu=0.45,
+            g02_tolerance_in=1.0,
+            quadrant_reading_mode="sixteen_from_wall",
+            apriltag_mount_variant="west_wall",
+            realistic_i2c_tof=True,
+            reflectance_scuff=True,
+            sensed_rl=True,
+            start_trigger_mode="flag_lower",
+            pico2_loop=True,
+        )
+        cmd = bs.build_multi_seed_sweep_cmd("/usr/bin/godot", spec, (100, 101))
+        self.assertIn("--pit-fixture=false", cmd)
+        self.assertIn("--tire-mass-g=95.000", cmd)
+        self.assertIn("--tire-mu=0.450", cmd)
+        self.assertIn("--g02-tol=1.000", cmd)
+        self.assertIn("--quadrant=sixteen_from_wall", cmd)
+        self.assertIn("--tag-mount=west_wall", cmd)
+        self.assertIn("--realistic-i2c-tof=true", cmd)
+        self.assertIn("--reflectance-scuff=true", cmd)
+        self.assertIn("--sensed-rl=true", cmd)
+        self.assertIn("--start-trigger=flag_lower", cmd)
+        self.assertIn("--pico2-loop=true", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

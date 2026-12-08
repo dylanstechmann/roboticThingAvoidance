@@ -50,6 +50,9 @@ var tire_ground_mu: float = TIRE_GROUND_MU_DEFAULT
 var g02_tolerance_in: float = 0.0
 var physical_perturbations: Dictionary = {}
 var _nominal_tag_pose_in: Vector2 = Vector2(28.0, 39.0)
+var _cached_nominal_barrier_polys: Array[PackedVector2Array] = []
+var _cached_physical_barrier_polys: Array[PackedVector2Array] = []
+var _cached_physical_barriers_ro: Array[Dictionary] = []
 
 var divider_variant: String = "cad_1x1"
 var divider_width_in: float = 1.0
@@ -634,6 +637,44 @@ func _recompute_physical_perturbations() -> void:
 		"physical_flag_pose_in": phys_flag,
 		"physical_blue_tire_offset_in": phys_tire_off,
 	}
+	_rebuild_barrier_geometry_cache(phys_barriers, tol > 0.0)
+
+
+func _rebuild_barrier_geometry_cache(phys_barriers: Array[Dictionary], g02_active: bool) -> void:
+	_cached_nominal_barrier_polys = SensorSuite.barriers_to_polygons(barriers_in)
+	if g02_active and not phys_barriers.is_empty():
+		_cached_physical_barriers_ro = phys_barriers
+		_cached_physical_barrier_polys = SensorSuite.barriers_to_polygons(phys_barriers)
+	else:
+		_cached_physical_barriers_ro = barriers_in
+		_cached_physical_barrier_polys = _cached_nominal_barrier_polys
+
+
+func get_nominal_barrier_polygons() -> Array[PackedVector2Array]:
+	if _cached_nominal_barrier_polys.size() != barriers_in.size() and not barriers_in.is_empty():
+		_cached_nominal_barrier_polys = SensorSuite.barriers_to_polygons(barriers_in)
+	return _cached_nominal_barrier_polys
+
+
+func get_physical_barrier_polygons() -> Array[PackedVector2Array]:
+	if g02_tolerance_in > 0.0 and physical_perturbations.has("physical_barriers_in"):
+		var raw: Array = physical_perturbations["physical_barriers_in"]
+		if _cached_physical_barrier_polys.size() != raw.size():
+			_cached_physical_barrier_polys = SensorSuite.barriers_to_polygons(raw)
+		return _cached_physical_barrier_polys
+	return get_nominal_barrier_polygons()
+
+
+func get_physical_barriers_readonly() -> Array[Dictionary]:
+	if g02_tolerance_in > 0.0 and physical_perturbations.has("physical_barriers_in"):
+		if _cached_physical_barriers_ro.is_empty():
+			var out: Array[Dictionary] = []
+			for item in (physical_perturbations["physical_barriers_in"] as Array):
+				if item is Dictionary:
+					out.append(item as Dictionary)
+			_cached_physical_barriers_ro = out
+		return _cached_physical_barriers_ro
+	return barriers_in
 
 
 func get_physical_barriers_in() -> Array[Dictionary]:

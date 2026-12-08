@@ -568,25 +568,38 @@ func update_clearance_margins(
 	robot_poly: PackedVector2Array,
 	plush_obstacles: Array,
 	world: RulesetWorld,
-	phase: String
+	phase: String,
+	is_round: bool = false,
+	robot_center: Vector2 = Vector2.ZERO,
+	robot_radius_in: float = 0.0
 ) -> void:
-	if robot_poly.size() < 3:
+	if not is_round and robot_poly.size() < 3:
 		return
 	var r_min_x := INF
 	var r_max_x := -INF
 	var r_min_y := INF
 	var r_max_y := -INF
-	for p in robot_poly:
-		r_min_x = minf(r_min_x, p.x)
-		r_max_x = maxf(r_max_x, p.x)
-		r_min_y = minf(r_min_y, p.y)
-		r_max_y = maxf(r_max_y, p.y)
+	if is_round and robot_radius_in > 0.0:
+		r_min_x = robot_center.x - robot_radius_in
+		r_max_x = robot_center.x + robot_radius_in
+		r_min_y = robot_center.y - robot_radius_in
+		r_max_y = robot_center.y + robot_radius_in
+	else:
+		is_round = false
+		for p in robot_poly:
+			r_min_x = minf(r_min_x, p.x)
+			r_max_x = maxf(r_max_x, p.x)
+			r_min_y = minf(r_min_y, p.y)
+			r_max_y = maxf(r_max_y, p.y)
 
 	var best_wall_d := INF
 	var best_wall_pa := Vector2.ZERO
 	var best_wall_pb := Vector2.ZERO
 	if world != null:
-		for b in world.barriers_in:
+		var phys_barriers := world.get_physical_barriers_readonly()
+		var phys_polys := world.get_physical_barrier_polygons()
+		for bi in range(phys_barriers.size()):
+			var b: Dictionary = phys_barriers[bi]
 			var b_kind := str(b.get("kind", "wall"))
 			var bx0 := float(b.get("x0", 0.0))
 			var bx1 := float(b.get("x1", 96.0))
@@ -596,11 +609,24 @@ func update_clearance_margins(
 				continue
 			if b_kind == "wall" and bx0 < 28.0 and bx1 > 28.0 and r_max_x <= 28.0:
 				continue
-			var aabb_dx := maxf(0.0, maxf(bx0 - r_max_x, r_min_x - bx1))
-			var aabb_dy := maxf(0.0, maxf(by0 - r_max_y, r_min_y - by1))
+			var b_poly: PackedVector2Array = phys_polys[bi] if bi < phys_polys.size() else SensorSuite.barrier_to_polygon(b)
+			var dyaw := float(b.get("dyaw_rad", 0.0))
+			var bmin_x := bx0
+			var bmax_x := bx1
+			var bmin_y := by0
+			var bmax_y := by1
+			if absf(dyaw) >= 1e-12 and not b_poly.is_empty():
+				bmin_x = INF; bmax_x = -INF; bmin_y = INF; bmax_y = -INF
+				for bp in b_poly:
+					bmin_x = minf(bmin_x, bp.x)
+					bmax_x = maxf(bmax_x, bp.x)
+					bmin_y = minf(bmin_y, bp.y)
+					bmax_y = maxf(bmax_y, bp.y)
+			var aabb_dx := maxf(0.0, maxf(bmin_x - r_max_x, r_min_x - bmax_x))
+			var aabb_dy := maxf(0.0, maxf(bmin_y - r_max_y, r_min_y - bmax_y))
 			if aabb_dx * aabb_dx + aabb_dy * aabb_dy >= best_wall_d * best_wall_d:
 				continue
-			var cp := closest_points_polygons(robot_poly, SensorSuite.barrier_to_polygon(b))
+			var cp := closest_points_circle_polygon(robot_center, robot_radius_in, b_poly) if is_round else closest_points_polygons(robot_poly, b_poly)
 			var sep := maxf(0.0, float(cp["sep"]))
 			if sep < best_wall_d:
 				best_wall_d = sep
@@ -638,7 +664,7 @@ func update_clearance_margins(
 		var aabb_dy := maxf(0.0, maxf(o_min_y - r_max_y, r_min_y - o_max_y))
 		if aabb_dx * aabb_dx + aabb_dy * aabb_dy >= best_veh_d * best_veh_d:
 			continue
-		var cp_v := closest_points_polygons(robot_poly, obs_poly)
+		var cp_v := closest_points_circle_polygon(robot_center, robot_radius_in, obs_poly) if is_round else closest_points_polygons(robot_poly, obs_poly)
 		var sep_v := maxf(0.0, float(cp_v["sep"]))
 		if sep_v < best_veh_d:
 			best_veh_d = sep_v
@@ -669,6 +695,31 @@ static func closest_point_on_segment(p: Vector2, a: Vector2, b: Vector2) -> Vect
 	if l2 <= 1e-12:
 		return a
 	return a + ab * clampf((p - a).dot(ab) / l2, 0.0, 1.0)
+
+
+static func closest_points_circle_polygon(center: Vector2, radius: float, poly: PackedVector2Array) -> Dictionary:
+	var n := poly.size()
+	if n < 3:
+		return {"sep": INF, "pa": center, "pb": Vector2.ZERO}
+	var inside := true
+	var best_d2 := INF
+	var best_pb := poly[0]
+	for i in range(n):
+		var a := poly[i]
+		var b := poly[(i + 1) % n]
+		var cross := (b.x - a.x) * (center.y - a.y) - (b.y - a.y) * (center.x - a.x)
+		if cross < 0.0:
+			inside = false
+		var q := closest_point_on_segment(center, a, b)
+		var d2 := center.distance_squared_to(q)
+		if d2 < best_d2:
+			best_d2 = d2
+			best_pb = q
+	var d := sqrt(best_d2)
+	if inside:
+		return {"sep": -d - radius, "pa": center, "pb": best_pb}
+	var pa := center + ((best_pb - center) / d) * radius if d > 1e-9 else center
+	return {"sep": d - radius, "pa": pa, "pb": best_pb}
 
 
 static func closest_points_polygons(poly_a: PackedVector2Array, poly_b: PackedVector2Array) -> Dictionary:

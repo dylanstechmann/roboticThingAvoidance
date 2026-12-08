@@ -110,6 +110,18 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 				"sensor_suite_id": "tof_5ray_plus_cam",
 			},
 		},
+		{
+			"id": "bare_wedge_202",
+			"label": "Bare-Floor Wedge 202mm",
+			"patch": {
+				"chassis_id": "square_10in",
+				"motor_id": "pololu_4754_70to1",
+				"wheel_id": "80mm_rubber",
+				"track_mm": 202.0,
+				"mechanism_id": "beveled_wedge_roller_scoop",
+				"sensor_suite_id": "tof_5ray_plus_cam",
+			},
+		},
 	]
 	var quick_profile_buttons: Dictionary = {}
 	for pdef in quick_profiles:
@@ -377,17 +389,56 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 			if r_var is Dictionary:
 				var rd := r_var as Dictionary
 				var e02_steps_cnt := (rd.get("e02_steps", []) as Array).size() if rd.get("e02_steps") is Array else int(rd.get("e02_steps", 0))
-				lbl_e02_e03_res.text = "Virtual Lab (Synthetic): E02 %d steps (%d recs) | E03 %.2f m, %.1f deg | %.2f mWh, +%.2f C" % [
+				var fit_d: Dictionary = rd.get("e02_fit", {}) as Dictionary
+				var fit_note := ""
+				if bool(fit_d.get("ok", false)):
+					var lf: Dictionary = fit_d.get("left", {}) as Dictionary
+					var rf: Dictionary = fit_d.get("right", {}) as Dictionary
+					fit_note = " | Fit L/R k=%.1f/%.1f" % [float(lf.get("k_rpm_per_duty", 0.0)), float(rf.get("k_rpm_per_duty", 0.0))]
+				lbl_e02_e03_res.text = "Virtual Lab (Synthetic): E02 %d steps (%d recs) | E03 %.2f m, %.1f deg | %.2f mWh, +%.2f C%s" % [
 					e02_steps_cnt,
 					int(rd.get("e02_record_count", 0)),
 					float(rd.get("e03_straight_distance_m", 0.0)),
 					float(rd.get("e03_spin_yaw_deg", 0.0)),
 					float(rd.get("energy_mwh", 0.0)),
 					float(rd.get("thermal_delta_t_c", 0.0)),
+					fit_note,
 				]
 				lbl_e02_e03_res.add_theme_color_override("font_color", HudThemeHelpers.COL_EMERALD)
 	)
 	cal_btn_row.add_child(e02_e03_btn)
+
+	var autofit_btn := HudThemeHelpers.make_chip_button("Auto-Fit L/R Motors", "AutoFitLrMotorsBtn", HudThemeHelpers.COL_EMERALD, false)
+	autofit_btn.tooltip_text = "Run least-squares L/R motor-calibration/v1 fit (matching tools/bench/fit_motor.py) on Virtual E02 telemetry and apply to RobotConfig"
+	autofit_btn.pressed.connect(func() -> void:
+		var m_node := refs.get("main") as Node
+		if m_node != null and m_node.has_method("fit_and_apply_virtual_e02_motor_cal"):
+			var f_var: Variant = m_node.call("fit_and_apply_virtual_e02_motor_cal", "")
+			if f_var is Dictionary and bool((f_var as Dictionary).get("ok", false)):
+				var fd := f_var as Dictionary
+				lbl_e02_e03_res.text = "Applied L/R Fit (Synthetic): %s" % str(fd.get("summary", "applied"))
+				lbl_e02_e03_res.add_theme_color_override("font_color", HudThemeHelpers.COL_EMERALD)
+	)
+	cal_btn_row.add_child(autofit_btn)
+
+	var dl_e02_btn := HudThemeHelpers.make_chip_button("Download E02 (.jsonl)", "DownloadVirtualE02Btn", HudThemeHelpers.COL_BORDER, false)
+	dl_e02_btn.tooltip_text = "Download Virtual E02 telemetry-v1.json JSONL (compatible with tools/bench/fit_motor.py)"
+	dl_e02_btn.pressed.connect(func() -> void:
+		var cb: Variant = refs.get("on_export_virtual_e02_jsonl")
+		if cb is Callable:
+			(cb as Callable).call()
+	)
+	cal_btn_row.add_child(dl_e02_btn)
+
+	var dl_e03_btn := HudThemeHelpers.make_chip_button("Download E03 (.jsonl)", "DownloadVirtualE03Btn", HudThemeHelpers.COL_BORDER, false)
+	dl_e03_btn.tooltip_text = "Download Virtual E03 floor-trial telemetry-v1.json JSONL"
+	dl_e03_btn.pressed.connect(func() -> void:
+		var cb: Variant = refs.get("on_export_virtual_e03_jsonl")
+		if cb is Callable:
+			(cb as Callable).call()
+	)
+	cal_btn_row.add_child(dl_e03_btn)
+
 	bench_cal_panel.add_child(lbl_e02_e03_res)
 	refs["lbl_e02_e03_res"] = lbl_e02_e03_res
 
@@ -486,6 +537,8 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 			active_prof = "round_scoop_202"
 		elif cur_ch == "round_8_5in" and cur_mech == "compliant_roller_scoop" and absf(cur_trk - 202.0) < 0.2:
 			active_prof = "compact_round_8_5"
+		elif cur_ch == "square_10in" and cur_mech == "beveled_wedge_roller_scoop" and absf(cur_trk - 202.0) < 0.2:
+			active_prof = "bare_wedge_202"
 	var quick_profile_buttons: Dictionary = refs.get("quick_profile_buttons", {}) as Dictionary
 	for pid in quick_profile_buttons.keys():
 		var pbtn := quick_profile_buttons[pid] as Button
@@ -532,7 +585,7 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 		var mid_s := str(rc.get("mechanism_id", "fork_and_54mm_gate"))
 		var shaft_l := float(rc.get("motor_shaft_l_mm", 16.0))
 		var shaft_flag := "16mm D-shaft" if shaft_l <= 18.0 else ("%.0fmm long-shaft (>16mm)" % shaft_l)
-		var bare_ok := "bare-floor OK" if mid_s in ["beveled_wedge_roller_scoop", "bore_mandrel_fork", "compliant_roller_scoop"] else "needs 14mm pit rail"
+		var bare_ok := "bare-floor OK" if mid_s in ["beveled_wedge_roller_scoop", "bore_mandrel_fork"] else ("no pickup (race-only)" if mid_s == "none_race_only" else "needs 14mm pit rail")
 		lbl_mech_spec.text = "%s | %s | 10x10x3 frame %s | %s" % [
 			mid_s,
 			bare_ok,

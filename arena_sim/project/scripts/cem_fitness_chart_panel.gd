@@ -15,9 +15,10 @@ const COL_BORDER := Color(0.16, 0.23, 0.32, 0.92)
 const COL_GRID := Color(0.18, 0.26, 0.36, 0.55)
 const COL_TEXT := Color(0.90, 0.94, 0.98, 0.96)
 const COL_MUTED := Color(0.58, 0.67, 0.78, 0.90)
-const COL_BEST := Color(0.063, 0.725, 0.506, 1.0)    # #10b981 emerald
-const COL_ELITE := Color(0.133, 0.827, 0.933, 1.0)   # #22d3ee cyan
-const COL_REF := Color(0.961, 0.620, 0.043, 0.92)    # #f59e0b amber
+const COL_BEST := Color(0.063, 0.725, 0.506, 1.0)    # #10b981 emerald (shaped fitness)
+const COL_ELITE := Color(0.133, 0.827, 0.933, 1.0)   # #22d3ee cyan (elite mean fitness)
+const COL_SCORE := Color(0.655, 0.545, 0.980, 1.0)   # #a78bfa violet (raw 0..390 GM2 score)
+const COL_REF := Color(0.961, 0.620, 0.043, 0.92)    # #f59e0b amber (390/390 score cap)
 
 var _state: Dictionary = {}
 
@@ -54,6 +55,7 @@ func get_chart_summary() -> Dictionary:
 		"latest_best_fitness": snappedf(latest_best_fit, 0.1),
 		"latest_elite_mean": snappedf(latest_elite, 0.1),
 		"latest_best_score": snappedf(latest_score, 0.1),
+		"plots_raw_score": true,
 		"ref_score_line": REF_SCORE_LINE,
 		"train_seeds": train_seeds,
 		"caption": _build_caption(train_seeds),
@@ -108,15 +110,17 @@ func _draw() -> void:
 			title = "CEM CURVE · G%d/%d" % [n, total_gens]
 		draw_string(font, Vector2(6.0, 13.0), title, HORIZONTAL_ALIGNMENT_LEFT, w * 0.50, 9, COL_TEXT)
 
-		# Inline right-aligned legend: Best (emerald), Elite (cyan), 390 (amber)
-		var lx := w - 134.0
-		if lx > w * 0.44:
+		# Inline right-aligned legend: Fit (emerald), Elite (cyan), Score (violet), 390 (amber)
+		var lx := w - 172.0
+		if lx > w * 0.34:
 			draw_rect(Rect2(Vector2(lx, 7.0), Vector2(6.0, 5.0)), COL_BEST, true)
-			draw_string(font, Vector2(lx + 8.0, 13.0), "Best", HORIZONTAL_ALIGNMENT_LEFT, 30.0, 8, COL_BEST)
-			draw_rect(Rect2(Vector2(lx + 38.0, 7.0), Vector2(6.0, 5.0)), COL_ELITE, true)
-			draw_string(font, Vector2(lx + 46.0, 13.0), "Elite", HORIZONTAL_ALIGNMENT_LEFT, 34.0, 8, COL_ELITE)
-			draw_line(Vector2(lx + 80.0, 9.5), Vector2(lx + 88.0, 9.5), COL_REF, 1.6)
-			draw_string(font, Vector2(lx + 91.0, 13.0), "390/390", HORIZONTAL_ALIGNMENT_LEFT, 42.0, 8, COL_REF)
+			draw_string(font, Vector2(lx + 8.0, 13.0), "Fit", HORIZONTAL_ALIGNMENT_LEFT, 22.0, 8, COL_BEST)
+			draw_rect(Rect2(Vector2(lx + 30.0, 7.0), Vector2(6.0, 5.0)), COL_ELITE, true)
+			draw_string(font, Vector2(lx + 38.0, 13.0), "Elite", HORIZONTAL_ALIGNMENT_LEFT, 32.0, 8, COL_ELITE)
+			draw_rect(Rect2(Vector2(lx + 70.0, 7.0), Vector2(6.0, 5.0)), COL_SCORE, true)
+			draw_string(font, Vector2(lx + 78.0, 13.0), "Score", HORIZONTAL_ALIGNMENT_LEFT, 36.0, 8, COL_SCORE)
+			draw_line(Vector2(lx + 114.0, 9.5), Vector2(lx + 122.0, 9.5), COL_REF, 1.6)
+			draw_string(font, Vector2(lx + 125.0, 13.0), "390/390", HORIZONTAL_ALIGNMENT_LEFT, 44.0, 8, COL_REF)
 
 	var plot_l := 28.0
 	var plot_r := w - 6.0
@@ -162,6 +166,7 @@ func _draw() -> void:
 	else:
 		var best_pts := PackedVector2Array()
 		var elite_pts := PackedVector2Array()
+		var score_pts := PackedVector2Array()
 		var label_step := maxi(1, int(ceilf(float(x_slots) / 8.0)))
 		for i in range(n):
 			var hd: Dictionary = hist[i]
@@ -169,10 +174,13 @@ func _draw() -> void:
 			var px := plot_l + x_pad + xf * inner_w
 			var bf := clampf(float(hd.get("best_fitness", 0.0)) / maxf(1.0, y_max), 0.0, 1.0)
 			var ef := clampf(float(hd.get("mean_elite_fitness", 0.0)) / maxf(1.0, y_max), 0.0, 1.0)
+			var sf := clampf(clampf(float(hd.get("best_score", 0.0)), 0.0, REF_SCORE_LINE) / maxf(1.0, y_max), 0.0, 1.0)
 			var py_b := plot_b - 2.0 - bf * (plot_h - 4.0)
 			var py_e := plot_b - 2.0 - ef * (plot_h - 4.0)
+			var py_s := plot_b - 2.0 - sf * (plot_h - 4.0)
 			best_pts.append(Vector2(px, py_b))
 			elite_pts.append(Vector2(px, py_e))
+			score_pts.append(Vector2(px, py_s))
 			draw_line(Vector2(px, plot_t + 1.0), Vector2(px, plot_b - 1.0), Color(COL_GRID.r, COL_GRID.g, COL_GRID.b, 0.25), 1.0)
 			var draw_x_lbl := (i == 0) or (i == n - 1) or (i % label_step == 0)
 			if font != null and draw_x_lbl:
@@ -184,27 +192,30 @@ func _draw() -> void:
 			fill_pts.append_array(best_pts)
 			fill_pts.append(Vector2(best_pts[n - 1].x, plot_b - 1.0))
 			draw_colored_polygon(fill_pts, Color(COL_BEST.r, COL_BEST.g, COL_BEST.b, 0.14))
-			draw_polyline(elite_pts, COL_ELITE, 1.5, true)
-			draw_polyline(best_pts, COL_BEST, 2.0, true)
+			draw_polyline(score_pts, COL_SCORE, 1.8, true)
+			draw_polyline(elite_pts, COL_ELITE, 1.4, true)
+			draw_polyline(best_pts, COL_BEST, 1.9, true)
 		else:
+			draw_line(Vector2(plot_l + 2.0, score_pts[0].y), score_pts[0], Color(COL_SCORE.r, COL_SCORE.g, COL_SCORE.b, 0.55), 1.4)
 			draw_line(Vector2(plot_l + 2.0, elite_pts[0].y), elite_pts[0], Color(COL_ELITE.r, COL_ELITE.g, COL_ELITE.b, 0.45), 1.2)
 			draw_line(Vector2(plot_l + 2.0, best_pts[0].y), best_pts[0], Color(COL_BEST.r, COL_BEST.g, COL_BEST.b, 0.45), 1.4)
 
 		for i in range(n):
-			draw_circle(elite_pts[i], 2.2, COL_ELITE)
-			draw_circle(best_pts[i], 2.8, COL_BEST)
+			draw_circle(score_pts[i], 2.4, COL_SCORE)
+			draw_circle(elite_pts[i], 2.1, COL_ELITE)
+			draw_circle(best_pts[i], 2.7, COL_BEST)
 
 		if font != null:
 			var last_h: Dictionary = hist[n - 1]
-			var readout := "Best %.0f | Elite %.0f" % [
+			var readout := "Score %.0f/390 | Fit %.0f" % [
+				clampf(float(last_h.get("best_score", 0.0)), 0.0, REF_SCORE_LINE),
 				float(last_h.get("best_fitness", 0.0)),
-				float(last_h.get("mean_elite_fitness", 0.0)),
 			]
-			var pill_w := minf(plot_w - 8.0, 96.0)
-			var pill_rect := Rect2(Vector2(plot_r - pill_w - 3.0, plot_t + 2.0), Vector2(pill_w, 11.5))
-			draw_rect(pill_rect, Color(COL_BG.r, COL_BG.g, COL_BG.b, 0.88), true)
-			draw_rect(pill_rect, Color(COL_BORDER.r, COL_BORDER.g, COL_BORDER.b, 0.75), false, 0.8)
-			draw_string(font, Vector2(pill_rect.position.x + 2.0, pill_rect.position.y + 8.5), readout, HORIZONTAL_ALIGNMENT_CENTER, pill_w - 4.0, 8, COL_TEXT)
+			var pill_w := minf(plot_w - 8.0, 124.0)
+			var pill_rect := Rect2(Vector2(plot_r - pill_w - 3.0, plot_t + 2.0), Vector2(pill_w, 12.0))
+			draw_rect(pill_rect, Color(COL_BG.r, COL_BG.g, COL_BG.b, 0.90), true)
+			draw_rect(pill_rect, Color(COL_BORDER.r, COL_BORDER.g, COL_BORDER.b, 0.78), false, 0.8)
+			draw_string(font, Vector2(pill_rect.position.x + 2.0, pill_rect.position.y + 9.0), readout, HORIZONTAL_ALIGNMENT_CENTER, pill_w - 4.0, 8, COL_TEXT)
 
 	# Bottom honest synthetic 20 Hz caption
 	if font != null:

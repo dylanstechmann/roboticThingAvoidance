@@ -7,6 +7,8 @@ func run(t: TestHarness) -> void:
 	_test_r01_dual_gates_and_bare_floor_mechanisms(t)
 	_test_g02_tolerance_physical_vs_nominal_separation(t)
 	_test_qa02_qa03_world_options(t)
+	await _test_wave2_bare_floor_spawn_and_120hz_pickup(t)
+	_test_wave2_surrogate_bare_floor_gating_and_hud_labels(t)
 
 
 func _test_12_seg_hollow_annulus_tire_and_bore_clearance(t: TestHarness) -> void:
@@ -283,3 +285,274 @@ func _test_qa02_qa03_world_options(t: TestHarness) -> void:
 	t.assert_true(w_wall.set_apriltag_mount_variant("west_wall"), "set_apriltag_mount_variant west_wall succeeds")
 	t.assert_lt(w_wall.tag_pose_in.x, 2.0, "west_wall tag_pose_in.x near west wall")
 	t.assert_false(w_wall.set_apriltag_mount_variant("invalid_mount"), "invalid mount variant rejected")
+
+
+func _test_wave2_bare_floor_spawn_and_120hz_pickup(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	var dt := 1.0 / 120.0
+
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush", {
+		"pit_fixture_enabled": false,
+		"tire_mass_g": 78.0,
+		"tire_ground_mu": 0.65,
+	})
+	var layout := ArenaLayoutModel.from_world(world)
+	var arena := ArenaBuilder.new()
+	arena.physics_only = true
+	t.tree.root.add_child(arena)
+	arena.rebuild_arena(world, layout, true, true)
+	var surf_y := arena.get_arena_surface_y()
+
+	for mech_id_v in ["beveled_wedge_roller_scoop", "bore_mandrel_fork"]:
+		var mech_id: String = str(mech_id_v)
+		var cfg := RobotConfig.default_config(catalog)
+		cfg.apply_patch({"track_mm": 202.0, "mechanism_id": mech_id})
+		var robot := RobotRig3D.new()
+		robot.physics_only = true
+		robot.set_arena_refs(arena)
+		t.tree.root.add_child(robot)
+		robot.rebuild_from_config(cfg, Vector3(19.479, 39.0, 0.0), surf_y)
+		arena.seat_red_tire_on_robot(robot)
+
+		# 1. Zero RedSpareTire spawn overlap: 15 ticks at rest produces no ejection/tilt spike
+		var red := arena.get_red_tire()
+		for _i in range(15):
+			robot.apply_drive_command(0.0, 0.0, RobotRig3D.FORK_CARRY_LIFT_M, 0.0, dt)
+			await t.tree.physics_frame
+		var pocket_origin := robot.get_tire_pocket_transform().origin
+		var spawn_err_m := red.global_position.distance_to(pocket_origin)
+		var snap_spawn := robot.get_state_snapshot()
+		t.assert_lt(spawn_err_m, 0.025, "Wave 2 %s RedSpareTire seats cleanly without spawn overlap (err=%.4f m)" % [mech_id, spawn_err_m])
+		t.assert_lt(red.linear_velocity.length(), 0.25, "Wave 2 %s RedSpareTire has no ballistic overlap impulse (v=%.3f m/s)" % [mech_id, red.linear_velocity.length()])
+		t.assert_lt(float(snap_spawn.get("tilt_deg", 99.0)), 2.5, "Wave 2 %s stays level at spawn (tilt=%.2f deg)" % [mech_id, float(snap_spawn.get("tilt_deg", 99.0))])
+
+		# 2. Real 120 Hz Jolt 0 mm bare-floor acquire -> retain -> release of BlueSpareTire in Box 2
+		var box2 := world.get_pit_box(2)
+		var box_cy := 0.5 * (float(box2["y0"]) + float(box2["y1"]))
+		var blue_xy := Vector2(float(box2["x0"]) + 4.5, box_cy - 2.0)
+		var blue := arena.get_blue_tire()
+		var blue_z_m := 0.5 * ArenaBuilder.TIRE_THICKNESS_M + 0.0004
+		var b_xf := Transform3D(Basis.IDENTITY, ArenaBuilder.arena_in_to_world(blue_xy.x, blue_xy.y, blue_z_m * ArenaBuilder.M_TO_IN, surf_y))
+		blue.freeze = false
+		blue.global_transform = b_xf
+		PhysicsServer3D.body_set_state(blue.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, b_xf)
+		PhysicsServer3D.body_set_state(blue.get_rid(), PhysicsServer3D.BODY_STATE_LINEAR_VELOCITY, Vector3.ZERO)
+		PhysicsServer3D.body_set_state(blue.get_rid(), PhysicsServer3D.BODY_STATE_ANGULAR_VELOCITY, Vector3.ZERO)
+
+		var start_xy := blue_xy + Vector2(6.5, 0.0)
+		var r_xf := Transform3D(Basis(Vector3.UP, PI), ArenaBuilder.arena_in_to_world(start_xy.x, start_xy.y, 0.0, surf_y))
+		robot.global_transform = r_xf
+		PhysicsServer3D.body_set_state(robot.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, r_xf)
+		PhysicsServer3D.body_set_state(robot.get_rid(), PhysicsServer3D.BODY_STATE_LINEAR_VELOCITY, Vector3.ZERO)
+		PhysicsServer3D.body_set_state(robot.get_rid(), PhysicsServer3D.BODY_STATE_ANGULAR_VELOCITY, Vector3.ZERO)
+		var is_mandrel := (mech_id == "bore_mandrel_fork")
+		var init_lift := RobotRig3D.FORK_CARRY_LIFT_M if is_mandrel else 0.0
+		var init_gate := 1.0 if is_mandrel else 0.82
+		robot._current_lift_m = init_lift
+		robot._current_gate_open = init_gate
+		robot.teleport_mechanisms_reset()
+
+		# Approach onto tire
+		var pocket_off_in := robot._pocket_x_m() * ArenaBuilder.M_TO_IN
+		var seat_extra_in := 0.0 if is_mandrel else 0.55
+		var stop_x := blue_xy.x + pocket_off_in - seat_extra_in
+		for _step in range(180):
+			var pose := robot.get_pose_in()
+			var rem := pose.x - stop_x
+			var dist_p := Vector2(blue.global_position.x - robot.get_tire_pocket_transform().origin.x, blue.global_position.z - robot.get_tire_pocket_transform().origin.z).length()
+			if rem <= 0.08 or (not is_mandrel and dist_p <= 0.018 and _step >= 35):
+				break
+			var herr := SensorSuite.wrap_angle(PI - pose.z)
+			robot.apply_drive_command(clampf(0.16 + 0.06 * rem, 0.14, 0.28), clampf(2.0 * herr, -0.5, 0.5), init_lift, init_gate, dt)
+			await t.tree.physics_frame
+
+		# Capture + lift
+		if is_mandrel:
+			for _k in range(52):
+				robot.apply_drive_command(0.0, 0.0, 0.002, 1.0, dt)
+				await t.tree.physics_frame
+			for _k in range(46):
+				robot.apply_drive_command(0.0, 0.0, 0.002, 0.0, dt)
+				await t.tree.physics_frame
+			for _k in range(56):
+				robot.apply_drive_command(0.0, 0.0, RobotRig3D.FORK_CARRY_LIFT_M, 0.0, dt)
+				await t.tree.physics_frame
+		else:
+			for _k in range(44):
+				robot.apply_drive_command(0.0, 0.0, 0.0, 0.0, dt)
+				await t.tree.physics_frame
+			for _k in range(58):
+				robot.apply_drive_command(0.0, 0.0, RobotRig3D.FORK_CARRY_LIFT_M, 0.0, dt)
+				await t.tree.physics_frame
+
+		var h_acq := blue.global_position.y - surf_y - 0.5 * ArenaBuilder.TIRE_THICKNESS_M
+		var dp_acq := Vector2(blue.global_position.x - robot.get_tire_pocket_transform().origin.x, blue.global_position.z - robot.get_tire_pocket_transform().origin.z).length()
+		t.assert_gt(h_acq, 0.012, "Wave 2 %s lifts 0 mm bare-floor blue tire (h=%.4f m)" % [mech_id, h_acq])
+		t.assert_lt(dp_acq, 0.052, "Wave 2 %s holds blue tire inside pocket (dp=%.4f m)" % [mech_id, dp_acq])
+
+		# Retain under reverse + yaw motion
+		for _k in range(42):
+			robot.apply_drive_command(-0.45, 0.45 if _k < 21 else -0.45, RobotRig3D.FORK_CARRY_LIFT_M, 0.0, dt)
+			await t.tree.physics_frame
+		var h_ret := blue.global_position.y - surf_y - 0.5 * ArenaBuilder.TIRE_THICKNESS_M
+		var dp_ret := Vector2(blue.global_position.x - robot.get_tire_pocket_transform().origin.x, blue.global_position.z - robot.get_tire_pocket_transform().origin.z).length()
+		t.assert_gt(h_ret, 0.010, "Wave 2 %s retains bare-floor tire under motion (h=%.4f m)" % [mech_id, h_ret])
+		t.assert_lt(dp_ret, 0.060, "Wave 2 %s keeps tire centered under motion (dp=%.4f m)" % [mech_id, dp_ret])
+
+		# Release onto 0 mm floor and back clear
+		if is_mandrel:
+			for _k in range(54):
+				robot.apply_drive_command(0.0, 0.0, 0.0, 0.0, dt)
+				await t.tree.physics_frame
+			for _k in range(52):
+				robot.apply_drive_command(0.0, 0.0, 0.0, 1.0, dt)
+				await t.tree.physics_frame
+			for _k in range(56):
+				robot.apply_drive_command(0.0, 0.0, RobotRig3D.FORK_CARRY_LIFT_M, 1.0, dt)
+				await t.tree.physics_frame
+			for _k in range(72):
+				robot.apply_drive_command(-0.35, 0.0, RobotRig3D.FORK_CARRY_LIFT_M, 1.0, dt)
+				await t.tree.physics_frame
+		else:
+			for _k in range(60):
+				robot.apply_drive_command(0.0, 0.0, 0.0, 1.0, dt)
+				await t.tree.physics_frame
+			for _k in range(78):
+				robot.apply_drive_command(-0.35, 0.0, 0.0, 1.0, dt)
+				await t.tree.physics_frame
+
+		var h_rel := blue.global_position.y - surf_y - 0.5 * ArenaBuilder.TIRE_THICKNESS_M
+		var dp_rel := Vector2(blue.global_position.x - robot.get_tire_pocket_transform().origin.x, blue.global_position.z - robot.get_tire_pocket_transform().origin.z).length()
+		t.assert_lt(h_rel, 0.006, "Wave 2 %s releases blue tire flat onto 0 mm floor (h=%.4f m)" % [mech_id, h_rel])
+		t.assert_gt(dp_rel, 0.042, "Wave 2 %s clears released tire cleanly (dp=%.4f m)" % [mech_id, dp_rel])
+
+		t.tree.root.remove_child(robot)
+		robot.free()
+
+	t.tree.root.remove_child(arena)
+	arena.free()
+	t.assert_eq(int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)), int(base_orphans), "Wave 2 120 Hz bare-floor test leaks zero orphans")
+
+
+func _test_wave2_surrogate_bare_floor_gating_and_hud_labels(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+
+	# 1. 2.5D surrogate blocks rail-dependent mechanisms on 0 mm bare floor & allows bare-floor mechanisms
+	var w_bare := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush", {
+		"pit_fixture_enabled": false,
+		"tire_mass_g": 78.0,
+		"tire_ground_mu": 0.65,
+	})
+	var layout_bare := ArenaLayoutModel.from_world(w_bare)
+	var pose := Vector3(10.0, 22.0, PI)
+	var pocket_off_in := 0.082 * RobotConfig.M_TO_IN
+	var tire_pos := Vector2(10.0 - pocket_off_in, 22.0)
+
+	for blocked_mech_v in ["fork_and_54mm_gate", "compliant_roller_scoop"]:
+		var blocked_mech: String = str(blocked_mech_v)
+		var c_blk := RobotConfig.default_config(catalog)
+		c_blk.apply_patch({"mechanism_id": blocked_mech, "track_mm": 202.0})
+		var ctrl_blk := MissionController.new()
+		ctrl_blk.reset(w_bare, c_blk, layout_bare, {"pit_align_entry": true})
+		var al_blk := ctrl_blk.evaluate_intake_alignment(pose, tire_pos)
+		t.assert_false(bool(al_blk["aligned"]), "Wave 2 2.5D surrogate blocks %s on 0 mm bare floor" % blocked_mech)
+		t.assert_true(bool(al_blk["bare_floor_blocked"]), "Wave 2 %s flagged bare_floor_blocked on 0 mm floor" % blocked_mech)
+
+	for ok_mech_v in ["beveled_wedge_roller_scoop", "bore_mandrel_fork"]:
+		var ok_mech: String = str(ok_mech_v)
+		var c_ok := RobotConfig.default_config(catalog)
+		c_ok.apply_patch({"mechanism_id": ok_mech, "track_mm": 202.0})
+		var ctrl_ok := MissionController.new()
+		ctrl_ok.reset(w_bare, c_ok, layout_bare, {"pit_align_entry": true})
+		var al_ok := ctrl_ok.evaluate_intake_alignment(pose, tire_pos)
+		t.assert_true(bool(al_ok["aligned"]), "Wave 2 2.5D surrogate allows %s on 0 mm bare floor" % ok_mech)
+		t.assert_false(bool(al_ok["bare_floor_blocked"]), "Wave 2 %s not bare_floor_blocked" % ok_mech)
+
+	# 2. Tire mass and friction sensitivity in 2.5D surrogate
+	var w_slick_heavy := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush", {
+		"pit_fixture_enabled": false,
+		"tire_mass_g": 150.0,
+		"tire_ground_mu": 0.35,
+	})
+	var layout_sh := ArenaLayoutModel.from_world(w_slick_heavy)
+	var c_wedge := RobotConfig.default_config(catalog)
+	c_wedge.apply_patch({"mechanism_id": "beveled_wedge_roller_scoop", "track_mm": 202.0})
+	var ctrl_w_nom := MissionController.new()
+	ctrl_w_nom.reset(w_bare, c_wedge, layout_bare, {"pit_align_entry": true})
+	var ctrl_w_sh := MissionController.new()
+	ctrl_w_sh.reset(w_slick_heavy, c_wedge, layout_sh, {"pit_align_entry": true})
+	var al_w_nom := ctrl_w_nom.evaluate_intake_alignment(pose, tire_pos)
+	var al_w_sh := ctrl_w_sh.evaluate_intake_alignment(pose, tire_pos)
+	t.assert_lt(float(al_w_sh["lat_tol_in"]), float(al_w_nom["lat_tol_in"]), "Wave 2 heavy/slick bare floor tightens beveled_wedge_roller_scoop capture tolerance")
+
+	var c_mand := RobotConfig.default_config(catalog)
+	c_mand.apply_patch({"mechanism_id": "bore_mandrel_fork", "track_mm": 202.0})
+	var ctrl_m_sh := MissionController.new()
+	ctrl_m_sh.reset(w_slick_heavy, c_mand, layout_sh, {"pit_align_entry": true})
+	var al_m_sh := ctrl_m_sh.evaluate_intake_alignment(pose, tire_pos)
+	t.assert_near(float(al_m_sh["mu_scale"]), 1.0, 1e-6, "Wave 2 bore_mandrel_fork overhead insertion stays mu-insensitive")
+
+	# 2b. Full 2.5D surrogate pit-exchange on 0 mm bare floor: rail-dependent bails out, bare-floor wedge succeeds
+	for surr_case in [
+		["fork_and_54mm_gate", "bailed out", false],
+		["beveled_wedge_roller_scoop", "done", true],
+	]:
+		var s_mech: String = str(surr_case[0])
+		var exp_res: String = str(surr_case[1])
+		var exp_blue: bool = bool(surr_case[2])
+		var scfg := RobotConfig.default_config(catalog)
+		scfg.apply_patch({"mechanism_id": s_mech, "track_mm": 202.0})
+		var sctrl := MissionController.new()
+		sctrl.reset(w_bare, scfg, layout_bare, {"pit_align_entry": true})
+		var box_a := w_bare.get_pit_box(w_bare.assigned_box)
+		var b_cy := 0.5 * (float(box_a["y0"]) + float(box_a["y1"]))
+		sctrl._sim_pose_in = Vector3(float(box_a["x0"]) + 10.8, b_cy + 1.5, PI)
+		sctrl._prev_pose_in = sctrl._sim_pose_in
+		sctrl._ekf.init_pose(sctrl._sim_pose_in)
+		sctrl._laps = 2
+		sctrl._phase = "EXCHANGE"
+		sctrl._exchange_sm.exchange_attempt = 1
+		sctrl._exchange_started_s = 0.0
+		sctrl._exchange_subphase = "lower_lift"
+		sctrl._subphase_t = 0.0
+		sctrl._exchange_sm.exchange_drop_anchor_in = Vector2(sctrl._sim_pose_in.x, sctrl._sim_pose_in.y)
+		for _step_k in range(1800):
+			sctrl.step({"flag_up": true}, 1.0 / 80.0)
+			if sctrl._phase != "EXCHANGE":
+				break
+		t.assert_eq(sctrl._exchange_result, exp_res, "Wave 2 2.5D surrogate 0 mm bare-floor %s exchange_result == %s" % [s_mech, exp_res])
+		t.assert_eq(sctrl._blue_tire_carried, exp_blue, "Wave 2 2.5D surrogate 0 mm bare-floor %s blue_tire_carried == %s" % [s_mech, str(exp_blue)])
+
+	# 3. HUD Swap Parts: compliant_roller_scoop is labeled needs 14mm pit rail; QuickProfileBtn_bare_wedge_202 exists
+	var base_orphans_hud := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	var hud := HudController.new()
+	t.tree.root.add_child(hud)
+	var bare_btn := hud.find_child("QuickProfileBtn_bare_wedge_202", true, false) as Button
+	t.assert_not_null(bare_btn, "Wave 2 opt-in QuickProfileBtn_bare_wedge_202 exists in Swap Parts")
+	var parts_tab := HudPartsTab.new()
+	var refs: Dictionary = hud._refs
+	for check_pair in [
+		["compliant_roller_scoop", "needs 14mm pit rail"],
+		["fork_and_54mm_gate", "needs 14mm pit rail"],
+		["beveled_wedge_roller_scoop", "bare-floor OK"],
+		["bore_mandrel_fork", "bare-floor OK"],
+		["none_race_only", "no pickup"],
+	]:
+		var mid_chk := str(check_pair[0])
+		var expected_sub := str(check_pair[1])
+		parts_tab.refresh({
+			"robot_config": {"mechanism_id": mid_chk, "chassis_id": "square_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "track_mm": 202.0},
+			"robot_gates": {"sizing_box_pass": true, "motor_gap_pass": true, "motor_gap_mm": 11.4},
+		}, null, refs)
+		var lbl_m := refs.get("lbl_mech_spec") as Label
+		t.assert_not_null(lbl_m, "lbl_mech_spec exists")
+		if lbl_m != null:
+			t.assert_true(lbl_m.text.contains(expected_sub), "Wave 2 HUD label for %s says '%s' (got '%s')" % [mid_chk, expected_sub, lbl_m.text])
+	t.tree.root.remove_child(hud)
+	hud.free()
+	t.assert_eq(int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)), int(base_orphans_hud), "Wave 2 HUD label check leaks zero orphans")

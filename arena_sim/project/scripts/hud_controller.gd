@@ -353,6 +353,8 @@ func _init_refs() -> void:
 	_refs["on_copy_duel_md"] = Callable(self, "_on_copy_duel_md_pressed")
 	_refs["on_export_robot_config"] = Callable(self, "_on_export_robot_config_pressed")
 	_refs["on_export_caliper_bench"] = Callable(self, "_on_export_caliper_bench_pressed")
+	_refs["on_export_virtual_e02_jsonl"] = Callable(self, "_on_export_virtual_e02_jsonl_pressed")
+	_refs["on_export_virtual_e03_jsonl"] = Callable(self, "_on_export_virtual_e03_jsonl_pressed")
 	_refs["on_export_fab_pack_zip"] = Callable(self, "_on_export_fab_pack_zip_pressed")
 	_refs["on_export_pico2_flash_bundle"] = Callable(self, "_on_export_pico2_flash_bundle_pressed")
 	_refs["on_export_build_sheet"] = Callable(self, "_on_export_build_sheet_pressed")
@@ -820,6 +822,30 @@ func _on_export_mission_log_pressed() -> void:
 	_trigger_download_or_clipboard("arena-sim-mission-log-v1.jsonl", jsonl)
 	var line_cnt := maxi(0, jsonl.split("\n", false).size() - 1)
 	show_toast("Exported schemas/mission-log-v1.json JSONL (%d records — compatible with tools/replay-log.py)." % line_cnt, false)
+
+
+func _on_export_virtual_e02_jsonl_pressed() -> void:
+	if _main == null or not _main.has_method("export_virtual_e02_jsonl"):
+		return
+	var jsonl := str(_main.call("export_virtual_e02_jsonl"))
+	var edit := _json_edit()
+	if edit != null:
+		edit.text = jsonl
+	_trigger_download_or_clipboard("arena-sim-virtual-e02.jsonl", jsonl)
+	var line_cnt := jsonl.split("\n", false).size()
+	show_toast("Downloaded Virtual E02 telemetry JSONL (%d records — compatible with tools/bench/fit_motor.py)." % line_cnt, false)
+
+
+func _on_export_virtual_e03_jsonl_pressed() -> void:
+	if _main == null or not _main.has_method("export_virtual_e03_jsonl"):
+		return
+	var jsonl := str(_main.call("export_virtual_e03_jsonl"))
+	var edit := _json_edit()
+	if edit != null:
+		edit.text = jsonl
+	_trigger_download_or_clipboard("arena-sim-virtual-e03.jsonl", jsonl)
+	var line_cnt := jsonl.split("\n", false).size()
+	show_toast("Downloaded Virtual E03 floor-trial JSONL (%d records — synthetic/unmeasured)." % line_cnt, false)
 
 
 func _on_import_mission_log_pressed() -> void:

@@ -463,9 +463,305 @@ func _test_item16_pico2_loop_and_item20_mlp_jacobian(t: TestHarness) -> void:
 	t.assert_near(float(top_w[0]["contrib"]), snappedf(fd_dw, 0.001), 0.002, "M3A MLP Jacobian top_w matches central finite difference")
 
 
+func _mat4_mul(A: Array, B: Array) -> Array:
+	var C: Array = []
+	for i in range(4):
+		var row: Array = [0.0, 0.0, 0.0, 0.0]
+		for j in range(4):
+			var s := 0.0
+			for k in range(4):
+				s += float(A[i][k]) * float(B[k][j])
+			row[j] = s
+		C.append(row)
+	return C
+
+
+func _mat4_transpose(A: Array) -> Array:
+	var T: Array = []
+	for i in range(4):
+		T.append([float(A[0][i]), float(A[1][i]), float(A[2][i]), float(A[3][i])])
+	return T
+
+
+func _ref_ekf_predict(x: Array, P: Array, encoder_delta: Vector2, gyro_z: float, dt: float, wheel_radius_in: float, counts_per_rev: int) -> Dictionary:
+	var per_count := TAU * wheel_radius_in / float(maxi(1, counts_per_rev))
+	var ds := 0.5 * (encoder_delta.x + encoder_delta.y) * per_count
+	var th := float(x[2])
+	var b := float(x[3])
+	var d_th := (gyro_z - b) * dt
+	var th_mid := th + 0.5 * d_th
+	var c := cos(th_mid)
+	var s := sin(th_mid)
+	var x_new := [
+		float(x[0]) + ds * c,
+		float(x[1]) + ds * s,
+		SensorSuite.wrap_angle(th + d_th),
+		b,
+	]
+	var F := [
+		[1.0, 0.0, -ds * s, 0.5 * ds * s * dt],
+		[0.0, 1.0, ds * c, -0.5 * ds * c * dt],
+		[0.0, 0.0, 1.0, -dt],
+		[0.0, 0.0, 0.0, 1.0],
+	]
+	var qs_base := 0.02 * absf(ds) + per_count
+	var q_s := qs_base * qs_base
+	var qth_a := 0.02 * dt
+	var qth_b := 0.002 * absf(d_th)
+	var q_th := qth_a * qth_a + qth_b * qth_b
+	var q_b := 1e-8
+	var FP := _mat4_mul(F, P)
+	var P_new := _mat4_mul(FP, _mat4_transpose(F))
+	P_new[0][0] += q_s
+	P_new[1][1] += q_s
+	P_new[2][2] += q_th
+	P_new[3][3] += q_b
+	return {"x": x_new, "P": P_new}
+
+
+func _ref_ekf_scalar_update(x: Array, P: Array, H: Array, innov: float, r_var: float, gate_sigma: float) -> Dictionary:
+	var HP := [0.0, 0.0, 0.0, 0.0]
+	for j in range(4):
+		for i in range(4):
+			HP[j] += float(H[i]) * float(P[i][j])
+	var S := r_var
+	for i in range(4):
+		S += float(HP[i]) * float(H[i])
+	if S <= 1e-12:
+		return {"accepted": false, "x": x, "P": P}
+	var maha := absf(innov) / sqrt(S)
+	if maha > gate_sigma:
+		return {"accepted": false, "x": x, "P": P}
+	var K := [0.0, 0.0, 0.0, 0.0]
+	for i in range(4):
+		var ph := 0.0
+		for j in range(4):
+			ph += float(P[i][j]) * float(H[j])
+		K[i] = ph / S
+	var x_new := [
+		float(x[0]) + float(K[0]) * innov,
+		float(x[1]) + float(K[1]) * innov,
+		wrapf(float(x[2]) + float(K[2]) * innov, -PI, PI),
+		float(x[3]) + float(K[3]) * innov,
+	]
+	var I_KH := [
+		[1.0 - float(K[0]) * float(H[0]), -float(K[0]) * float(H[1]), -float(K[0]) * float(H[2]), -float(K[0]) * float(H[3])],
+		[-float(K[1]) * float(H[0]), 1.0 - float(K[1]) * float(H[1]), -float(K[1]) * float(H[2]), -float(K[1]) * float(H[3])],
+		[-float(K[2]) * float(H[0]), -float(K[2]) * float(H[1]), 1.0 - float(K[2]) * float(H[2]), -float(K[2]) * float(H[3])],
+		[-float(K[3]) * float(H[0]), -float(K[3]) * float(H[1]), -float(K[3]) * float(H[2]), 1.0 - float(K[3]) * float(H[3])],
+	]
+	var tmp := _mat4_mul(I_KH, P)
+	var P_new := _mat4_mul(tmp, _mat4_transpose(I_KH))
+	for i in range(4):
+		for j in range(4):
+			P_new[i][j] = float(P_new[i][j]) + float(K[i]) * r_var * float(K[j])
+	for i in range(4):
+		for j in range(i + 1, 4):
+			var avg := 0.5 * (float(P_new[i][j]) + float(P_new[j][i]))
+			P_new[i][j] = avg
+			P_new[j][i] = avg
+	return {"accepted": true, "x": x_new, "P": P_new}
+
+
+func _spawn_and_drop_controllers(catalog: ArenaCatalog, world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, count: int) -> void:
+	for i in range(count):
+		var mc := MissionController.new()
+		mc.reset(world, cfg, layout, {"catalog": catalog, "controller_mode": "sensed_recovery"})
+		for k in range(6):
+			mc.step({"flag_up": k >= 2}, 0.05)
+
+
+func _count_mesh_instances(node: Node) -> int:
+	var n := 1 if node is MeshInstance3D else 0
+	for child in node.get_children():
+		n += _count_mesh_instances(child)
+	return n
+
+
+func _count_collision_shapes(node: Node) -> int:
+	var n := 1 if node is CollisionShape3D else 0
+	for child in node.get_children():
+		n += _count_collision_shapes(child)
+	return n
+
+
+func _test_wave1_zero_leak_persistent_workers_ekf_parity_and_physics_only(t: TestHarness) -> void:
+	var fx := _make_fixture()
+	var catalog: ArenaCatalog = fx["catalog"]
+	var world: RulesetWorld = fx["world"]
+	var cfg: RobotConfig = fx["cfg"]
+	var layout: ArenaLayoutModel = fx["layout"]
+
+	# 1. Zero-leak MissionController lifecycle (no RefCounted cycle leak)
+	_spawn_and_drop_controllers(catalog, world, cfg, layout, 1)  # Warm static caches
+	var obj_before := int(Performance.get_monitor(Performance.OBJECT_COUNT))
+	_spawn_and_drop_controllers(catalog, world, cfg, layout, 10)
+	var obj_after := int(Performance.get_monitor(Performance.OBJECT_COUNT))
+	t.assert_eq(obj_after, obj_before, "Wave 1 creating/stepping/dropping 10 MissionControllers leaks 0 ObjectDB instances")
+
+	# 2. Persistent worker reuse in BrowserCemTrainer
+	var trainer := BrowserCemTrainer.new()
+	var start_res := trainer.start(catalog, world, cfg, {
+		"generations": 1,
+		"pop_size": 3,
+		"train_seeds": [0, 1],
+	})
+	t.assert_true(bool(start_res.get("ok", false)), "Wave 1 BrowserCemTrainer starts cleanly")
+	var first_worker_id := 0
+	var saw_reused_across_episodes := false
+	var prev_completed := 0
+	var wid_checks := 0
+	var ticks_run := 0
+	if trainer._worker_mc != null:
+		first_worker_id = trainer._worker_mc.get_instance_id()
+	for _tick in range(120):
+		ticks_run += 1
+		var st := trainer.step_budget(250)
+		var state_d: Dictionary = st.get("state", {})
+		var comp := int(state_d.get("completed_evals", 0))
+		if trainer._worker_mc != null:
+			var wid := trainer._worker_mc.get_instance_id()
+			wid_checks += 1
+			if first_worker_id == 0:
+				first_worker_id = wid
+			else:
+				t.assert_eq(wid, first_worker_id, "Wave 1 BrowserCemTrainer reuses same MissionController worker across episodes")
+			if comp > prev_completed:
+				saw_reused_across_episodes = true
+				prev_completed = comp
+				break
+		prev_completed = comp
+		if not trainer.is_active():
+			break
+	t.assert_true(first_worker_id != 0 and saw_reused_across_episodes, "Wave 1 BrowserCemTrainer evaluated multiple episodes using one persistent worker (ticks=%d wid_checks=%d comp=%d active=%s)" % [ticks_run, wid_checks, prev_completed, str(trainer.is_active())])
+	trainer.cancel()
+	t.assert_true(trainer._worker_mc == null, "Wave 1 BrowserCemTrainer releases worker on finish/cancel")
+	t.assert_eq(trainer._eval_world_cache.size(), 0, "Wave 1 BrowserCemTrainer clears cached worlds on finish/cancel")
+
+	# 3. Unrolled scalar EKF predict() + Joseph-form _scalar_update() strict < 1e-9 parity
+	var ekf := EkfEstimator.new()
+	ekf.init_pose(Vector3(24.0, 16.5, 0.25))
+	ekf._P[0][1] = 0.04
+	ekf._P[1][0] = 0.04
+	ekf._P[0][2] = -0.005
+	ekf._P[2][0] = -0.005
+	ekf._P[2][3] = 0.0003
+	ekf._P[3][2] = 0.0003
+	var ref_x := [ekf._x[0], ekf._x[1], ekf._x[2], ekf._x[3]]
+	var ref_P: Array = []
+	for r in range(4):
+		ref_P.append([ekf._P[r][0], ekf._P[r][1], ekf._P[r][2], ekf._P[r][3]])
+
+	var steps := [
+		{"enc": Vector2(45.0, 48.0), "gyro": 0.65, "dt": 0.05, "H": [0.72, -0.69, 1.35, 0.0], "innov": 0.14, "R": 0.09},
+		{"enc": Vector2(32.0, 29.0), "gyro": -0.25, "dt": 0.05, "H": [-0.15, 0.98, -0.82, 0.0], "innov": -0.09, "R": 0.16},
+		{"enc": Vector2.ZERO, "gyro": 0.002, "dt": 0.05, "H": [0.0, 0.0, 0.0, 1.0], "innov": 0.002, "R": 1e-4},
+		{"enc": Vector2(-28.0, -24.0), "gyro": -0.45, "dt": 0.05, "H": [0.40, 0.55, -2.10, 0.01], "innov": 0.22, "R": 0.25},
+	]
+	for st in steps:
+		ekf.predict(st["enc"], float(st["gyro"]), float(st["dt"]))
+		var pr := _ref_ekf_predict(ref_x, ref_P, st["enc"], float(st["gyro"]), float(st["dt"]), ekf.wheel_radius_in, ekf.counts_per_rev)
+		ref_x = pr["x"]
+		ref_P = pr["P"]
+		var h_typed: Array[float] = []
+		for hv in (st["H"] as Array):
+			h_typed.append(float(hv))
+		var ok_ekf := ekf._scalar_update(h_typed, float(st["innov"]), float(st["R"]), 10.0)
+		var ur := _ref_ekf_scalar_update(ref_x, ref_P, st["H"], float(st["innov"]), float(st["R"]), 10.0)
+		t.assert_eq(ok_ekf, bool(ur["accepted"]), "Wave 1 scalar EKF acceptance matches matrix reference")
+		ref_x = ur["x"]
+		ref_P = ur["P"]
+		for i in range(4):
+			t.assert_near(float(ekf._x[i]), float(ref_x[i]), 1e-9, "Wave 1 EKF state x[%d] matches textbook matrix ref (< 1e-9)" % i)
+			t.assert_gt(float(ekf._P[i][i]), 0.0, "Wave 1 EKF diagonal covariance P[%d][%d] remains positive" % [i, i])
+			for j in range(4):
+				t.assert_near(float(ekf._P[i][j]), float(ref_P[i][j]), 1e-9, "Wave 1 EKF covariance P[%d][%d] matches Joseph ref (< 1e-9)" % [i, j])
+				t.assert_near(float(ekf._P[i][j]), float(ekf._P[j][i]), 1e-12, "Wave 1 EKF covariance remains symmetric")
+
+	# 4. Cached RulesetWorld nominal/physical barrier polygons (including dyaw_rad)
+	var nom_polys := world.get_nominal_barrier_polygons()
+	var phys_polys := world.get_physical_barrier_polygons()
+	t.assert_eq(nom_polys.size(), world.barriers_in.size(), "Wave 1 cached nominal barrier polygon count matches barriers_in")
+	t.assert_eq(phys_polys.size(), world.barriers_in.size(), "Wave 1 cached physical barrier polygon count matches barriers_in")
+	var w_g02 := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 107, "single_plush", {"g02_tolerance_in": 1.0})
+	var nom_g02 := w_g02.get_nominal_barrier_polygons()
+	var phys_g02 := w_g02.get_physical_barrier_polygons()
+	t.assert_eq(nom_g02[0], nom_polys[0], "Wave 1 nominal cached barrier polygons stay unperturbed under G02=1.0 in")
+	var any_phys_diff := false
+	for bi in range(phys_g02.size()):
+		if phys_g02[bi] != nom_g02[bi]:
+			any_phys_diff = true
+			break
+	t.assert_true(any_phys_diff, "Wave 1 physical cached barrier polygons reflect G02 perturbations")
+
+	# 5. physics_only = true on ArenaBuilder & RobotRig3D skips visuals while preserving gameplay colliders
+	var ab_vis := ArenaBuilder.new()
+	ab_vis.rebuild_arena(world, layout, true, true)
+	var ab_phys := ArenaBuilder.new()
+	ab_phys.set_physics_only(true)
+	ab_phys.rebuild_arena(world, layout, true, true)
+	t.assert_gt(_count_mesh_instances(ab_vis), 20, "Wave 1 visual ArenaBuilder builds scene meshes")
+	t.assert_eq(_count_mesh_instances(ab_phys), 0, "Wave 1 physics_only ArenaBuilder builds 0 MeshInstance3D nodes")
+	t.assert_eq(ab_phys.get_barrier_bodies().size(), ab_vis.get_barrier_bodies().size(), "Wave 1 physics_only ArenaBuilder preserves exact barrier count")
+	t.assert_eq(ab_phys.get_plush_bodies().size(), ab_vis.get_plush_bodies().size(), "Wave 1 physics_only ArenaBuilder preserves exact plush count")
+	t.assert_eq(ab_phys.get_pit_rail_bodies().size(), ab_vis.get_pit_rail_bodies().size(), "Wave 1 physics_only ArenaBuilder preserves exact pit rail count")
+	t.assert_eq(_count_collision_shapes(ab_phys.get_red_tire()), _count_collision_shapes(ab_vis.get_red_tire()), "Wave 1 physics_only ArenaBuilder preserves exact RedSpareTire 12-segment colliders")
+	t.assert_eq(_count_collision_shapes(ab_phys.get_blue_tire()), _count_collision_shapes(ab_vis.get_blue_tire()), "Wave 1 physics_only ArenaBuilder preserves exact BlueSpareTire 12-segment colliders")
+	t.assert_not_null(ab_phys.get_table_body().get_node_or_null("BoardCollider"), "Wave 1 physics_only ArenaBuilder preserves table BoardCollider")
+
+	var rig_vis := RobotRig3D.new()
+	rig_vis.rebuild_from_config(cfg, Vector3(19.479, 39.0, 0.0), ArenaBuilder.ARENA_SURFACE_Y)
+	var rig_phys := RobotRig3D.new()
+	rig_phys.set_physics_only(true)
+	rig_phys.rebuild_from_config(cfg, Vector3(19.479, 39.0, 0.0), ArenaBuilder.ARENA_SURFACE_Y)
+	t.assert_gt(_count_mesh_instances(rig_vis), 5, "Wave 1 visual RobotRig3D builds chassis/wheel/mechanism meshes")
+	t.assert_eq(_count_mesh_instances(rig_phys), 0, "Wave 1 physics_only RobotRig3D builds 0 MeshInstance3D nodes")
+	t.assert_eq(_count_collision_shapes(rig_phys), _count_collision_shapes(rig_vis), "Wave 1 physics_only RobotRig3D preserves exact CollisionShape3D count")
+
+	ab_vis.free()
+	ab_phys.free()
+	rig_vis.free()
+	rig_phys.free()
+
+	# 6. Time-aware reflectance scuff debounce (20 Hz surrogate does not drop 100% of crossings) & _exchange_subphase_command live_physics parity
+	var mc_scuff := MissionController.new()
+	var hw_scuff := HardwareNoiseProfile.sample_realization("nominal", 101, {"reflectance_scuff_dropout": true})
+	hw_scuff["reflectance_scuff_prob"] = 0.0
+	hw_scuff["reflectance_edge_jitter_in"] = 0.0
+	mc_scuff.reset(world, cfg, layout, {"controller_mode": "sensed_recovery", "hardware_noise": hw_scuff, "catalog": catalog})
+	# Place robot approaching the low white band (y=11.98) head-on (heading +PI/2) so crossing is perpendicular
+	var pre_cross := Vector3(60.0, 7.0, PI * 0.5)
+	var on_band := Vector3(60.0, 7.75, PI * 0.5)
+	mc_scuff._ekf.init_pose(pre_cross)
+	mc_scuff._update_ekf_lines(pre_cross, 0.05)
+	mc_scuff._ekf.predict(Vector2(180.0, 180.0), 0.0, 0.05)
+	var init_lu := mc_scuff._ekf.line_updates
+	# Cross outer white line at 20 Hz (dt=0.05 -> 1-frame debounce window)
+	mc_scuff._update_ekf_lines(on_band, 0.05)
+	t.assert_gt(mc_scuff._ekf.line_updates, init_lu, "20 Hz surrogate scuff debounce still accepts real white-band edge crossings")
+	# At 120 Hz (dt=1/120 -> 3-frame debounce), a single-frame spike does not trigger an update
+	var mc_scuff120 := MissionController.new()
+	mc_scuff120.reset(world, cfg, layout, {"controller_mode": "sensed_recovery", "hardware_noise": hw_scuff, "catalog": catalog})
+	mc_scuff120._ekf.init_pose(pre_cross)
+	mc_scuff120._update_ekf_lines(pre_cross, 1.0 / 120.0)
+	mc_scuff120._ekf.predict(Vector2(180.0, 180.0), 0.0, 0.05)
+	var base120 := mc_scuff120._ekf.line_updates
+	mc_scuff120._update_ekf_lines(on_band, 1.0 / 120.0)
+	t.assert_eq(mc_scuff120._ekf.line_updates, base120, "120 Hz scuff debounce rejects single-frame edge spikes")
+	mc_scuff120._update_ekf_lines(on_band, 1.0 / 120.0)
+	mc_scuff120._update_ekf_lines(on_band, 1.0 / 120.0)
+	t.assert_gt(mc_scuff120._ekf.line_updates, base120, "120 Hz scuff debounce accepts 3-frame sustained crossings")
+	# Surrogate zero-oracle _exchange_subphase_command passes live_physics=false
+	mc_scuff._phase = "EXCHANGE"
+	mc_scuff._exchange_subphase = "align_blue"
+	var cmd_surr := mc_scuff._exchange_subphase_command({}, Vector3(11.0, 22.0, PI))
+	t.assert_true(cmd_surr.has("v_cmd") and is_finite(float(cmd_surr["v_cmd"])), "Zero-oracle surrogate _exchange_subphase_command returns finite command with live_physics=false")
+
+
 func run(t: TestHarness) -> void:
 	_test_ekf_analytic_jacobians_and_cov_trace(t)
 	_test_sensed_recovery_ekf_fix_and_80hz_surrogate(t)
 	_test_item5_tof_variance_wall_rays_and_flags(t)
 	_test_sensed_rl_obs_gating_and_start_triggers(t)
 	_test_item16_pico2_loop_and_item20_mlp_jacobian(t)
+	_test_wave1_zero_leak_persistent_workers_ekf_parity_and_physics_only(t)

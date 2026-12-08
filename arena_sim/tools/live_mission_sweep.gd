@@ -65,8 +65,20 @@ var _obstacle_preset: String = "single_plush"
 var _policy_path: String = ""
 var _policy_json: String = ""
 var _noise_profile: String = "nominal"
+var _pit_fixture_enabled: bool = true
+var _tire_mass_g: float = 78.0
+var _tire_ground_mu: float = 0.65
+var _g02_tolerance_in: float = 0.0
+var _quadrant_reading_mode: String = "offsets"
+var _apriltag_mount_variant: String = "pit_post"
+var _realistic_i2c_tof: bool = false
+var _reflectance_scuff_dropout: bool = false
+var _sensed_rl_enabled: bool = false
+var _start_trigger_mode: String = "flag_raise"
+var _pico2_firmware_loop_enabled: bool = false
 var _trace_contacts: bool = false
 var _trace_exchange: bool = false
+var _physics_only: bool = true
 var _prev_exch_sub: String = ""
 var _prev_exch_phase: String = ""
 var _prev_blue_revoked: bool = false
@@ -138,10 +150,41 @@ func _initialize() -> void:
 			_policy_path = arg.substr(9).strip_edges()
 		elif arg.begins_with("--noise-profile="):
 			_noise_profile = arg.substr(16).strip_edges()
+		elif arg.begins_with("--pit-fixture="):
+			var pfv := arg.substr(14).strip_edges().to_lower()
+			_pit_fixture_enabled = (pfv == "true" or pfv == "1" or pfv == "yes")
+		elif arg.begins_with("--tire-mass-g="):
+			_tire_mass_g = float(arg.substr(14))
+		elif arg.begins_with("--tire-mu="):
+			_tire_ground_mu = float(arg.substr(10))
+		elif arg.begins_with("--g02-tol="):
+			_g02_tolerance_in = float(arg.substr(10))
+		elif arg.begins_with("--quadrant="):
+			_quadrant_reading_mode = arg.substr(11).strip_edges().to_lower()
+		elif arg.begins_with("--tag-mount="):
+			_apriltag_mount_variant = arg.substr(12).strip_edges().to_lower()
+		elif arg.begins_with("--realistic-i2c-tof="):
+			var rtv := arg.substr(20).strip_edges().to_lower()
+			_realistic_i2c_tof = (rtv == "true" or rtv == "1" or rtv == "yes")
+		elif arg.begins_with("--reflectance-scuff="):
+			var rsv := arg.substr(20).strip_edges().to_lower()
+			_reflectance_scuff_dropout = (rsv == "true" or rsv == "1" or rsv == "yes")
+		elif arg.begins_with("--sensed-rl="):
+			var srv := arg.substr(12).strip_edges().to_lower()
+			_sensed_rl_enabled = (srv == "true" or srv == "1" or srv == "yes")
+		elif arg.begins_with("--start-trigger="):
+			_start_trigger_mode = arg.substr(16).strip_edges().to_lower()
+		elif arg.begins_with("--pico2-loop="):
+			var p2v := arg.substr(13).strip_edges().to_lower()
+			_pico2_firmware_loop_enabled = (p2v == "true" or p2v == "1" or p2v == "yes")
 		elif arg == "--trace-contacts":
 			_trace_contacts = true
 		elif arg == "--trace-exchange":
 			_trace_exchange = true
+		elif arg == "--with-visuals":
+			_physics_only = false
+		elif arg == "--physics-only":
+			_physics_only = true
 		elif arg == "--e04-doe":
 			_e04_doe = true
 		elif arg.begins_with("--e04-concept="):
@@ -185,12 +228,14 @@ func _initialize() -> void:
 	_arena_builder = ArenaBuilder.new()
 	_arena_builder.name = "ArenaBuilder"
 	_arena_builder.auto_build_on_ready = false
+	_arena_builder.physics_only = _physics_only
 	_arena_builder.set_asset_library(_asset_library)
 	_sweep_root.add_child(_arena_builder)
 
 	_robot_rig = RobotRig3D.new()
 	_robot_rig.name = "RobotRig3D"
 	_robot_rig.auto_build_on_ready = false
+	_robot_rig.physics_only = _physics_only
 	_robot_rig.set_asset_library(_asset_library)
 	_sweep_root.add_child(_robot_rig)
 
@@ -264,7 +309,18 @@ func _apply_sweep_config(seed_val: int, world_opts: Dictionary = {}) -> bool:
 		printerr("ERROR: Unknown controller mode '%s'" % eff_ctrl)
 		return false
 
-	var next_world := RulesetWorld.build(_catalog, _world_id, eff_div, eff_wall, seed_val, eff_preset, world_opts)
+	var eff_world_opts := {
+		"pit_fixture_enabled": _pit_fixture_enabled,
+		"tire_mass_g": _tire_mass_g,
+		"tire_ground_mu": _tire_ground_mu,
+		"g02_tolerance_in": _g02_tolerance_in,
+		"quadrant_reading_mode": _quadrant_reading_mode,
+		"apriltag_mount_variant": _apriltag_mount_variant,
+	}
+	for k in world_opts.keys():
+		eff_world_opts[k] = world_opts[k]
+
+	var next_world := RulesetWorld.build(_catalog, _world_id, eff_div, eff_wall, seed_val, eff_preset, eff_world_opts)
 	if next_world == null:
 		printerr("ERROR: Failed to build world '%s'" % _world_id)
 		return false
@@ -274,9 +330,10 @@ func _apply_sweep_config(seed_val: int, world_opts: Dictionary = {}) -> bool:
 	_robot_cfg = candidate_cfg
 	_controller_mode = eff_ctrl
 
+	var init_flag_up := MissionController.compute_auto_flag_up(0.0, _start_trigger_mode, AUTO_FLAG_RAISE_S)
 	_sim_time_s = 0.0
 	_sim_ticks = 0
-	_prev_flag_up = false
+	_prev_flag_up = init_flag_up
 	_prev_parked = false
 	_prev_victory_flag = false
 
@@ -285,9 +342,12 @@ func _apply_sweep_config(seed_val: int, world_opts: Dictionary = {}) -> bool:
 		start_c = _world.start_box_in["center_in"]
 	var spawn_pose := Vector3(start_c.x, start_c.y, 0.0)
 
-	_hardware_noise_realized = HardwareNoiseProfile.sample_realization(norm_noise, _world.seed)
+	_hardware_noise_realized = HardwareNoiseProfile.sample_realization(norm_noise, _world.seed, {
+		"realistic_i2c_tof": _realistic_i2c_tof,
+		"reflectance_scuff_dropout": _reflectance_scuff_dropout,
+	})
 
-	_arena_builder.set_start_flag_up(false)
+	_arena_builder.set_start_flag_up(init_flag_up)
 	_arena_builder.rebuild_arena(_world, _layout, _movable_plush, _physical_exchange)
 	if not bool(_hardware_noise_realized.get("is_nominal", true)):
 		_arena_builder.apply_plush_noise(
@@ -312,11 +372,14 @@ func _apply_sweep_config(seed_val: int, world_opts: Dictionary = {}) -> bool:
 		"pit_align_entry": true,
 		"catalog": _catalog,
 		"hardware_noise": _hardware_noise_realized,
+		"sensed_rl_enabled": _sensed_rl_enabled,
+		"start_trigger_mode": _start_trigger_mode,
+		"pico2_firmware_loop_enabled": _pico2_firmware_loop_enabled,
 	})
 	_last_mission_out = _mission.step({
 		"sim_time_s": 0.0,
 		"pose_in": spawn_pose,
-		"flag_up": false,
+		"flag_up": init_flag_up,
 	}, 0.0)
 
 	_reset_per_seed_tracking()
@@ -414,7 +477,7 @@ func _start_e04_trial() -> void:
 
 	var mech := _e04_mech_id()
 	var init_lift := RobotRig3D.FORK_CARRY_LIFT_M if mech == "bore_mandrel_fork" else (0.0 if mech == "beveled_wedge_roller_scoop" else 0.004)
-	var init_gate := 0.0 if mech == "bore_mandrel_fork" else (0.45 if mech == "beveled_wedge_roller_scoop" else 1.0)
+	var init_gate := 1.0 if mech == "bore_mandrel_fork" else (0.82 if mech == "beveled_wedge_roller_scoop" else 1.0)
 	_robot_rig._current_lift_m = init_lift
 	_robot_rig._current_gate_open = init_gate
 	_robot_rig._lift_stalled = false
@@ -448,7 +511,7 @@ func _step_e04_physics(delta: float) -> bool:
 	var surf_y: float = _arena_builder.get_arena_surface_y()
 	var mech := _e04_mech_id()
 	var init_lift := RobotRig3D.FORK_CARRY_LIFT_M if mech == "bore_mandrel_fork" else (0.0 if mech == "beveled_wedge_roller_scoop" else 0.004)
-	var init_gate := 0.0 if mech == "bore_mandrel_fork" else (0.45 if mech == "beveled_wedge_roller_scoop" else 1.0)
+	var init_gate := 1.0 if mech == "bore_mandrel_fork" else (0.82 if mech == "beveled_wedge_roller_scoop" else 1.0)
 	var pocket_off_in := rig._pocket_x_m() * ArenaBuilder.M_TO_IN
 
 	var v_cmd := 0.0
@@ -472,33 +535,38 @@ func _step_e04_physics(delta: float) -> bool:
 			_e04_phase_t = 0.0
 	elif _e04_phase == "approach":
 		var pose := rig.get_pose_in()
-		var seat_extra_in := 0.0 if mech == "bore_mandrel_fork" else 0.30
+		var seat_extra_in := 0.0 if mech == "bore_mandrel_fork" else (0.55 if mech == "beveled_wedge_roller_scoop" else 0.30)
 		var target_xy := _e04_nominal_tire_in - _e04_approach_dir * (pocket_off_in - seat_extra_in)
 		var remaining := (target_xy - Vector2(pose.x, pose.y)).dot(_e04_approach_dir)
 		var herr := SensorSuite.wrap_angle(_e04_robot_yaw - pose.z)
 		v_cmd = clampf(0.16 + 0.06 * remaining, 0.14, 0.28)
 		w_cmd = clampf(2.0 * herr, -0.5, 0.5)
-		if remaining <= 0.08 or _e04_phase_t >= 1.60:
+		var early_seated := (mech == "beveled_wedge_roller_scoop") and (dist_pocket_m <= 0.018) and (_e04_phase_t >= 0.35)
+		if remaining <= 0.08 or early_seated or _e04_phase_t >= 1.80:
 			_e04_phase = "capture"
 			_e04_phase_t = 0.0
 	elif _e04_phase == "capture":
 		v_cmd = 0.0
 		w_cmd = 0.0
 		if mech == "bore_mandrel_fork":
-			if _e04_phase_t < 0.38:
+			if _e04_phase_t < 0.42:
+				lift_target = 0.002
+				gate_target = 1.0
+			elif _e04_phase_t < 0.80:
 				lift_target = 0.002
 				gate_target = 0.0
 			else:
 				lift_target = RobotRig3D.FORK_CARRY_LIFT_M
 				gate_target = 0.0
 		else:
-			if _e04_phase_t < 0.32:
+			if _e04_phase_t < 0.36:
 				lift_target = init_lift
 				gate_target = 0.0
 			else:
 				lift_target = RobotRig3D.FORK_CARRY_LIFT_M
 				gate_target = 0.0
-		if _e04_phase_t >= 0.80:
+		var cap_done_t := 1.25 if mech == "bore_mandrel_fork" else 0.85
+		if _e04_phase_t >= cap_done_t:
 			var lifted_min := 0.022 if _e04_pit_fixture else 0.012
 			_e04_acquired = (blue_h_m >= lifted_min) and (dist_pocket_m <= 0.052)
 			_e04_phase = "shake" if _e04_acquired else "bailout"
@@ -524,13 +592,33 @@ func _step_e04_physics(delta: float) -> bool:
 			_e04_phase = "release"
 			_e04_phase_t = 0.0
 	elif _e04_phase == "release":
-		lift_target = 0.0
-		gate_target = 1.0
-		if _e04_phase_t < 0.50:
-			v_cmd = 0.0
+		if mech == "bore_mandrel_fork":
+			# Inverted overhead mandrel: lower to floor -> retract radial shoes & settle -> lift vertically clear of bore -> reverse
+			if _e04_phase_t < 0.45:
+				lift_target = 0.0
+				gate_target = 0.0
+				v_cmd = 0.0
+			elif _e04_phase_t < 0.88:
+				lift_target = 0.0
+				gate_target = 1.0
+				v_cmd = 0.0
+			elif _e04_phase_t < 1.35:
+				lift_target = RobotRig3D.FORK_CARRY_LIFT_M
+				gate_target = 1.0
+				v_cmd = 0.0
+			else:
+				lift_target = RobotRig3D.FORK_CARRY_LIFT_M
+				gate_target = 1.0
+				v_cmd = -0.35
 		else:
-			v_cmd = -0.35
-		if _e04_phase_t >= 1.15:
+			lift_target = 0.0
+			gate_target = 1.0
+			if _e04_phase_t < 0.50:
+				v_cmd = 0.0
+			else:
+				v_cmd = -0.35
+		var rel_done_t := 1.95 if mech == "bore_mandrel_fork" else 1.15
+		if _e04_phase_t >= rel_done_t:
 			var box: Dictionary = _world.get_pit_box(2) if _world != null else {"x0": 1.0, "y0": 18.0, "x1": 13.0, "y1": 30.0}
 			var in_box := (
 				blue_arena.x >= float(box.get("x0", 1.0))
@@ -601,7 +689,7 @@ func _physics_process(delta: float) -> bool:
 	_sim_ticks += 1
 	_sim_time_s += FIXED_DT
 
-	var flag_up := (_sim_time_s >= AUTO_FLAG_RAISE_S)
+	var flag_up := MissionController.compute_auto_flag_up(_sim_time_s, _start_trigger_mode, AUTO_FLAG_RAISE_S)
 	if flag_up != _prev_flag_up:
 		_prev_flag_up = flag_up
 		_arena_builder.set_start_flag_up(flag_up)
@@ -776,4 +864,5 @@ func _cleanup_and_quit(code: int) -> void:
 			_sweep_root.get_parent().remove_child(_sweep_root)
 		_sweep_root.free()
 		_sweep_root = null
+	ArenaBuilder.clear_procedural_textures()
 	quit(code)

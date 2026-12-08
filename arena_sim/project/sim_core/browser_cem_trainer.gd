@@ -104,6 +104,10 @@ var _divider_variant: String = "cad_1x1"
 var _wall_thickness_in: float = 1.0
 var _obstacle_preset: String = "single_plush"
 var _physical_exchange: bool = true
+var _start_trigger_mode: String = "flag_raise"
+var _sensed_rl_enabled: bool = false
+var _pico2_firmware_loop_enabled: bool = false
+var _noise_overrides: Dictionary = {}
 var _robot_config_sha256: String = ""
 var _catalog_sha256: String = ""
 
@@ -136,6 +140,7 @@ var _cur_eval_idx: int = 0
 var _worker_mc: MissionController = null
 var _worker_t: float = 0.0
 var _worker_ticks: int = 0
+var _eval_world_cache: Dictionary = {}
 
 var _best_weights: Array[float] = []
 var _best_fitness: float = -INF
@@ -191,6 +196,7 @@ func cancel() -> void:
 	_active = false
 	_cancelled = true
 	_worker_mc = null
+	_eval_world_cache.clear()
 
 
 func start(
@@ -310,6 +316,12 @@ func start(
 	_wall_thickness_in = world.wall_thickness_in
 	_obstacle_preset = world.obstacle_preset
 	_physical_exchange = bool(options.get("physical_exchange", true))
+	var req_trig := str(options.get("start_trigger_mode", "flag_raise")).strip_edges().to_lower()
+	_start_trigger_mode = req_trig if req_trig in MissionController.VALID_START_TRIGGER_MODES else "flag_raise"
+	_sensed_rl_enabled = bool(options.get("sensed_rl_enabled", false))
+	_pico2_firmware_loop_enabled = bool(options.get("pico2_firmware_loop_enabled", false))
+	var raw_nov: Variant = options.get("noise_overrides", {})
+	_noise_overrides = (raw_nov as Dictionary).duplicate(true) if (raw_nov is Dictionary) else {}
 	_robot_config_sha256 = str(options.get("robot_config_sha256", ""))
 	_catalog_sha256 = catalog.get_catalog_sha256()
 
@@ -360,6 +372,7 @@ func start(
 	_finished = false
 	_cancelled = false
 	_active = true
+	_eval_world_cache.clear()
 	_sample_generation_population()
 	_prepare_current_episode()
 	return {"ok": true, "state": get_state()}
@@ -398,7 +411,7 @@ func step_budget(max_ticks: int = 120) -> Dictionary:
 		budget -= 1
 		var out := _worker_mc.step({
 			"sim_time_s": _worker_t,
-			"flag_up": _worker_t >= 0.60,
+			"flag_up": MissionController.compute_auto_flag_up(_worker_t, _start_trigger_mode, 0.60),
 		}, STEP_DT_S)
 		var ph := str(out.get("phase", ""))
 		if ph in ["DONE", "STOPPED"] or _worker_ticks >= MAX_EPISODE_TICKS:
@@ -690,22 +703,34 @@ func _prepare_current_episode() -> void:
 		_active = false
 		_finished = true
 		_worker_mc = null
+		_eval_world_cache.clear()
 		return
 	var eval_item: Dictionary = _eval_schedule[_cur_eval_idx] if _cur_eval_idx < _eval_schedule.size() else {"world_id": _world_id, "seed": _train_seeds[0], "noise_profile": "nominal"}
 	var cur_world_id := str(eval_item.get("world_id", _world_id))
 	var cur_seed := int(eval_item.get("seed", 0))
 	var cur_noise_id := str(eval_item.get("noise_profile", "nominal"))
-	var w := RulesetWorld.build(
-		_catalog,
-		cur_world_id,
-		_divider_variant,
-		_wall_thickness_in,
-		cur_seed,
-		_obstacle_preset,
-		_world_options
-	)
-	var lay := ArenaLayoutModel.from_world(w)
-	var mc := MissionController.new()
+	var cache_key := "%s:%d" % [cur_world_id, cur_seed]
+	var w: RulesetWorld = null
+	var lay: ArenaLayoutModel = null
+	if _eval_world_cache.has(cache_key):
+		var cached: Dictionary = _eval_world_cache[cache_key] as Dictionary
+		w = cached["world"] as RulesetWorld
+		lay = cached["layout"] as ArenaLayoutModel
+	else:
+		w = RulesetWorld.build(
+			_catalog,
+			cur_world_id,
+			_divider_variant,
+			_wall_thickness_in,
+			cur_seed,
+			_obstacle_preset,
+			_world_options
+		)
+		lay = ArenaLayoutModel.from_world(w)
+		_eval_world_cache[cache_key] = {"world": w, "layout": lay}
+	if _worker_mc == null:
+		_worker_mc = MissionController.new()
+	var mc := _worker_mc
 	var cand_w: Array[float] = _population[_cur_cand]
 	mc._custom_policy_weights = cand_w.duplicate()
 	mc._custom_policy_arch = _arch
@@ -724,11 +749,14 @@ func _prepare_current_episode() -> void:
 		"sensor_noise": cur_noise_id != "nominal",
 		"sensor_seed": cur_seed,
 		"catalog": _catalog,
+		"sensed_rl_enabled": _sensed_rl_enabled,
+		"pico2_firmware_loop_enabled": _pico2_firmware_loop_enabled,
+		"start_trigger_mode": _start_trigger_mode,
+		"fast_eval_mode": true,
 	}
-	if cur_noise_id != "nominal":
-		reset_opts["hardware_noise"] = HardwareNoiseProfile.sample_realization(cur_noise_id, cur_seed)
+	if cur_noise_id != "nominal" or not _noise_overrides.is_empty():
+		reset_opts["hardware_noise"] = HardwareNoiseProfile.sample_realization(cur_noise_id, cur_seed, _noise_overrides)
 	mc.reset(w, _cfg_snapshot, lay, reset_opts)
-	_worker_mc = mc
 	_worker_t = 0.0
 	_worker_ticks = 0
 
@@ -740,13 +768,13 @@ func _finish_current_episode(last_out: Dictionary) -> void:
 	var done_bonus := 80.0 if is_done else 0.0
 	var speed_bonus := maxf(0.0, 120.0 - _worker_t) * 0.5 if is_done else 0.0
 	var odo_bonus := minf(20.0, float(last_out.get("odometry_m", 0.0)))
-	var fit := pts + done_bonus + speed_bonus + odo_bonus
+	var lv_penalty := 35.0 * float(int(sc.get("line_violations", 0)))
+	var fit := pts + done_bonus + speed_bonus + odo_bonus - lv_penalty
 
 	_fitness_sum[_cur_cand] += fit
 	_score_sum[_cur_cand] += pts
 	if is_done:
 		_done_count[_cur_cand] += 1
-	_worker_mc = null
 
 	_cur_eval_idx += 1
 	if _cur_eval_idx >= maxi(1, _eval_schedule.size()):
@@ -759,6 +787,8 @@ func _finish_current_episode(last_out: Dictionary) -> void:
 			if _cur_gen >= _generations:
 				_active = false
 				_finished = true
+				_worker_mc = null
+				_eval_world_cache.clear()
 				return
 			_sample_generation_population()
 	_prepare_current_episode()

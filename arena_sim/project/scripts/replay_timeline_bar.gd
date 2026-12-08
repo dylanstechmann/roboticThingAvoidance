@@ -30,7 +30,7 @@ var _fork_btn: Button = null
 
 func _init() -> void:
 	name = "ReplayTimelineBar"
-	custom_minimum_size = Vector2(180.0, 32.0)
+	custom_minimum_size = Vector2(180.0, 36.0)
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	tooltip_text = "Click or drag to scrub timeline; colored pins mark laps, pit exchange, park, and contacts"
@@ -222,7 +222,7 @@ func _draw() -> void:
 	var play_x := track_x0 + play_frac * track_w
 	draw_rect(Rect2(track_x0, bar_y + bar_h - 2.0, maxf(1.0, play_x - track_x0), 2.0), COL_CYAN, true)
 
-	# Event & contact markers
+	# Event & contact markers (label row y=2..12; track bar y=bar_y..bar_y+bar_h)
 	var last_label_x := -100.0
 	for m in _markers:
 		var fi := int(m.get("frame_idx", 0))
@@ -236,17 +236,18 @@ func _draw() -> void:
 			draw_line(Vector2(mx, bar_y - 2.0), Vector2(mx, bar_y + bar_h + 2.0), mcol, 2.0)
 			draw_circle(Vector2(mx, bar_y - 3.5), 2.5, mcol)
 		else:
-			draw_line(Vector2(mx, bar_y - 4.0), Vector2(mx, bar_y + bar_h + 1.0), mcol, 1.5)
-			if font != null and not lbl.is_empty() and (mx - last_label_x) >= 28.0:
-				var tx := clampf(mx - 10.0, track_x0, track_x0 + track_w - 28.0)
+			draw_line(Vector2(mx, bar_y - 3.0), Vector2(mx, bar_y + bar_h + 1.0), mcol, 1.5)
+			if font != null and not lbl.is_empty() and (mx - last_label_x) >= 32.0:
+				var tx := clampf(mx - 10.0, track_x0, track_x0 + track_w - 30.0)
 				draw_string(font, Vector2(tx, 11.0), lbl, HORIZONTAL_ALIGNMENT_LEFT, 36.0, 9, mcol)
 				last_label_x = mx
 
-	# Playhead needle + cap
-	draw_line(Vector2(play_x, 2.0), Vector2(play_x, rect.size.y - 2.0), COL_PLAYHEAD, 2.0)
+	# Playhead needle + cap (stays strictly below top marker text row so needle never overlaps ENT/L1/EXCH labels)
+	var needle_top := maxf(14.5, bar_y - 5.0)
+	draw_line(Vector2(play_x, needle_top), Vector2(play_x, rect.size.y - 2.0), COL_PLAYHEAD, 2.0)
 	var tri := PackedVector2Array([
-		Vector2(play_x - 4.0, bar_y - 5.0),
-		Vector2(play_x + 4.0, bar_y - 5.0),
+		Vector2(play_x - 4.0, needle_top),
+		Vector2(play_x + 4.0, needle_top),
 		Vector2(play_x, bar_y),
 	])
 	draw_colored_polygon(tri, COL_PLAYHEAD)

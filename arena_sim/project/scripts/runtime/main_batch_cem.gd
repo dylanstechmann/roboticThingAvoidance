@@ -353,10 +353,12 @@ func _ensure_jolt_verify_viewport(main: Node) -> void:
 
 	var ab := ArenaBuilder.new()
 	ab.name = "JoltVerifyArenaBuilder"
+	ab.physics_only = true
 	vp.add_child(ab)
 
 	var rig := RobotRig3D.new()
 	rig.name = "JoltVerifyRobotRig3D"
+	rig.physics_only = true
 	vp.add_child(rig)
 
 	main.add_child(vp)
@@ -410,8 +412,10 @@ func _prepare_next_jolt_verify_seed(main: Node) -> void:
 
 	var movable_plush := bool(main._movable_plush)
 	var phys_ex := bool(main._physical_exchange)
+	var jv_trig := str(main.get("_start_trigger_mode")) if main.get("_start_trigger_mode") != null else "flag_raise"
+	var jv_init_flag := MissionController.compute_auto_flag_up(0.0, jv_trig, 0.60)
 	if _jolt_verify_arena != null:
-		_jolt_verify_arena.set_start_flag_up(false)
+		_jolt_verify_arena.set_start_flag_up(jv_init_flag)
 		_jolt_verify_arena.rebuild_arena(w, lay, movable_plush, phys_ex)
 		if not bool(hw_realized.get("is_nominal", true)):
 			_jolt_verify_arena.apply_plush_noise(
@@ -427,14 +431,23 @@ func _prepare_next_jolt_verify_seed(main: Node) -> void:
 	if _jolt_verify_arena != null and _jolt_verify_rig != null and phys_ex:
 		_jolt_verify_arena.seat_red_tire_on_robot(_jolt_verify_rig)
 
-	var mc := MissionController.new()
+	if _jolt_verify_mc == null:
+		_jolt_verify_mc = MissionController.new()
+	var mc := _jolt_verify_mc
 	var live_mission = main._mission
 	if _jolt_verify_controller_mode == "custom_rl_policy" and live_mission != null and live_mission.has_custom_policy():
 		mc._custom_policy_weights = live_mission._custom_policy_weights.duplicate()
 		mc._custom_policy_arch = live_mission._custom_policy_arch
 		mc._custom_policy_hidden_dim = live_mission._custom_policy_hidden_dim
 		mc._custom_policy_meta = live_mission._custom_policy_meta.duplicate(true)
-	mc.reset(w, _jolt_verify_cfg, lay, {
+	var jv_reset_overrides := {
+		"controller_mode": _jolt_verify_controller_mode,
+		"physical_exchange": phys_ex,
+		"sensor_noise": _jolt_verify_noise_profile != "nominal",
+		"hardware_noise": hw_realized,
+		"sensor_seed": cur_seed,
+	}
+	var jv_reset_opts: Dictionary = main.build_mission_reset_options(jv_reset_overrides) if main.has_method("build_mission_reset_options") else {
 		"controller_mode": _jolt_verify_controller_mode,
 		"physical_exchange": phys_ex,
 		"contact_aware_lanes": true,
@@ -445,9 +458,9 @@ func _prepare_next_jolt_verify_seed(main: Node) -> void:
 		"catalog": main._catalog,
 		"sensed_rl_enabled": bool(main.get("_sensed_rl_enabled")),
 		"pico2_firmware_loop_enabled": bool(main.get("_pico2_firmware_loop_enabled")),
-		"start_trigger_mode": str(main.get("_start_trigger_mode")) if main.get("_start_trigger_mode") != null else "flag_raise",
-	})
-	_jolt_verify_mc = mc
+		"start_trigger_mode": jv_trig,
+	}
+	mc.reset(w, _jolt_verify_cfg, lay, jv_reset_opts)
 	_jolt_verify_t = 0.0
 	_jolt_verify_ticks = 0
 	_jolt_verify_settle_ticks = 4
@@ -466,7 +479,7 @@ func step_jolt_verify_budget(main: Node, max_ticks: int = 1) -> Dictionary:
 		budget -= 1
 		_jolt_verify_ticks += 1
 		_jolt_verify_t += JOLT_VERIFY_DT_S
-		var flag_up := _jolt_verify_t >= 0.60
+		var flag_up := MissionController.compute_auto_flag_up(_jolt_verify_t, _jolt_verify_mc.start_trigger_mode, 0.60)
 		if _jolt_verify_arena != null:
 			_jolt_verify_arena.set_start_flag_up(flag_up)
 		var snap := _jolt_verify_rig.get_state_snapshot()
@@ -542,7 +555,6 @@ func step_jolt_verify_budget(main: Node, max_ticks: int = 1) -> Dictionary:
 				"score_delta": delta_val,
 			}
 			_jolt_verify_index += 1
-			_jolt_verify_mc = null
 			finished_any = true
 			_prepare_next_jolt_verify_seed(main)
 
@@ -590,7 +602,9 @@ func prepare_next_batch_seed(main: Node) -> void:
 		_build_noise_overrides_from_main(main)
 	)
 	var active_ctrl := _batch_ctrl_b if (_batch_is_duel and _batch_side_b) else _batch_controller_mode
-	var mc := MissionController.new()
+	if _batch_worker_mc == null:
+		_batch_worker_mc = MissionController.new()
+	var mc := _batch_worker_mc
 	var live_mission = main._mission
 	if active_ctrl == "custom_rl_policy":
 		var snap_json := ""
@@ -605,7 +619,15 @@ func prepare_next_batch_seed(main: Node) -> void:
 			mc._custom_policy_arch = live_mission._custom_policy_arch
 			mc._custom_policy_hidden_dim = live_mission._custom_policy_hidden_dim
 			mc._custom_policy_meta = live_mission._custom_policy_meta.duplicate(true)
-	mc.reset(w, _batch_cfg_snapshot, lay, {
+	var batch_reset_overrides := {
+		"controller_mode": active_ctrl,
+		"physical_exchange": bool(main._physical_exchange),
+		"sensor_noise": _batch_noise_profile != "nominal",
+		"hardware_noise": hw_realized,
+		"sensor_seed": cur_seed,
+		"fast_eval_mode": true,
+	}
+	var batch_reset_opts: Dictionary = main.build_mission_reset_options(batch_reset_overrides) if main.has_method("build_mission_reset_options") else {
 		"controller_mode": active_ctrl,
 		"physical_exchange": bool(main._physical_exchange),
 		"contact_aware_lanes": true,
@@ -614,8 +636,12 @@ func prepare_next_batch_seed(main: Node) -> void:
 		"hardware_noise": hw_realized,
 		"sensor_seed": cur_seed,
 		"catalog": main._catalog,
-	})
-	_batch_worker_mc = mc
+		"sensed_rl_enabled": bool(main.get("_sensed_rl_enabled")),
+		"pico2_firmware_loop_enabled": bool(main.get("_pico2_firmware_loop_enabled")),
+		"start_trigger_mode": str(main.get("_start_trigger_mode")) if main.get("_start_trigger_mode") != null else "flag_raise",
+		"fast_eval_mode": true,
+	}
+	mc.reset(w, _batch_cfg_snapshot, lay, batch_reset_opts)
 	_batch_worker_t = 0.0
 	_batch_worker_ticks = 0
 	_batch_prev_wc_sum = 0
@@ -637,7 +663,7 @@ func step_batch_sweep_budget(main: Node, max_ticks: int = BATCH_SWEEP_TICKS_PER_
 		budget -= 1
 		var step_out := _batch_worker_mc.step({
 			"sim_time_s": _batch_worker_t,
-			"flag_up": _batch_worker_t >= 0.60,
+			"flag_up": MissionController.compute_auto_flag_up(_batch_worker_t, _batch_worker_mc.start_trigger_mode, 0.60),
 		}, BATCH_SWEEP_DT_S)
 		var sc_live: Dictionary = step_out.get("score_breakdown", {})
 		var wc_arr: Array = sc_live.get("wall_contacts", [0, 0, 0])
@@ -682,7 +708,6 @@ func step_batch_sweep_budget(main: Node, max_ticks: int = BATCH_SWEEP_TICKS_PER_
 			else:
 				_batch_results.append(rec_item)
 				_batch_index += 1
-			_batch_worker_mc = null
 			finished_any = true
 			prepare_next_batch_seed(main)
 
@@ -1039,6 +1064,10 @@ func start_browser_cem_train(
 		"pop_size": pop_size,
 		"master_seed": master_seed,
 		"physical_exchange": bool(main._physical_exchange),
+		"start_trigger_mode": str(main.get("_start_trigger_mode")) if main.get("_start_trigger_mode") != null else "flag_raise",
+		"sensed_rl_enabled": bool(main.get("_sensed_rl_enabled")),
+		"pico2_firmware_loop_enabled": bool(main.get("_pico2_firmware_loop_enabled")),
+		"noise_overrides": _build_noise_overrides_from_main(main),
 		"robot_config_sha256": main.get_robot_config_sha256(),
 	}
 	if train_seeds is Array and not (train_seeds as Array).is_empty():

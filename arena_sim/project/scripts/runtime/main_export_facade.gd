@@ -231,8 +231,19 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 			"compact_round_8_5":
 				main.apply_robot_patch({"chassis_id": "round_8_5in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0})
 				applied.append("profile=compact_round_8_5")
+			"bare_wedge_202":
+				main.apply_robot_patch({"chassis_id": "square_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "beveled_wedge_roller_scoop", "track_mm": 202.0})
+				applied.append("profile=bare_wedge_202")
 			_:
 				ignored.append("profile")
+
+	if params.has("mech"):
+		var req_mech := str(params.get("mech", "")).strip_edges().to_lower()
+		if req_mech in RobotConfig.list_mechanism_presets():
+			main.apply_robot_patch({"mechanism_id": req_mech})
+			applied.append("mech=%s" % req_mech)
+		else:
+			ignored.append("mech")
 
 	# 4. Controller mode
 	var ctrl_key := "ctrl" if params.has("ctrl") else ("controller" if params.has("controller") else "")
@@ -360,6 +371,89 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 		else:
 			ignored.append("sensed_rl")
 
+	if params.has("tire_mass_g"):
+		var raw_tm := str(params.get("tire_mass_g", "")).strip_edges()
+		if raw_tm.is_valid_float():
+			var tmv := float(raw_tm)
+			if tmv >= 60.0 and tmv <= 160.0:
+				main.set_tire_mass_g(tmv)
+				applied.append("tire_mass_g=%s" % raw_tm)
+			else:
+				ignored.append("tire_mass_g")
+		else:
+			ignored.append("tire_mass_g")
+
+	if params.has("tire_mu"):
+		var raw_mu := str(params.get("tire_mu", "")).strip_edges()
+		if raw_mu.is_valid_float():
+			var muv := float(raw_mu)
+			if muv >= 0.35 and muv <= 0.90:
+				main.set_tire_ground_mu(muv)
+				applied.append("tire_mu=%s" % raw_mu)
+			else:
+				ignored.append("tire_mu")
+		else:
+			ignored.append("tire_mu")
+
+	if params.has("start_trigger"):
+		var raw_st := str(params.get("start_trigger", "")).strip_edges().to_lower()
+		if raw_st in MissionController.VALID_START_TRIGGER_MODES:
+			main.set_start_trigger_mode(raw_st)
+			applied.append("start_trigger=%s" % raw_st)
+		else:
+			ignored.append("start_trigger")
+
+	if params.has("pico2_loop"):
+		var raw_pl := str(params.get("pico2_loop", "")).strip_edges().to_lower()
+		if raw_pl in ["1", "true", "yes"]:
+			main.set_pico2_firmware_loop_enabled(true)
+			applied.append("pico2_loop=1")
+		elif raw_pl in ["0", "false", "no"]:
+			main.set_pico2_firmware_loop_enabled(false)
+			applied.append("pico2_loop=0")
+		else:
+			ignored.append("pico2_loop")
+
+	var sensor_toggle_patch := {}
+	if params.has("scuff"):
+		var raw_sc := str(params.get("scuff", "")).strip_edges().to_lower()
+		if raw_sc in ["1", "true", "yes"]:
+			sensor_toggle_patch["reflectance_scuff_dropout"] = true
+			applied.append("scuff=1")
+		elif raw_sc in ["0", "false", "no"]:
+			sensor_toggle_patch["reflectance_scuff_dropout"] = false
+			applied.append("scuff=0")
+		else:
+			ignored.append("scuff")
+	if params.has("i2c_tof"):
+		var raw_i2c := str(params.get("i2c_tof", "")).strip_edges().to_lower()
+		if raw_i2c in ["1", "true", "yes"]:
+			sensor_toggle_patch["realistic_i2c_tof"] = true
+			applied.append("i2c_tof=1")
+		elif raw_i2c in ["0", "false", "no"]:
+			sensor_toggle_patch["realistic_i2c_tof"] = false
+			applied.append("i2c_tof=0")
+		else:
+			ignored.append("i2c_tof")
+	if not sensor_toggle_patch.is_empty():
+		main.set_sensor_realism_options(sensor_toggle_patch)
+
+	if params.has("quadrant"):
+		var raw_q := str(params.get("quadrant", "")).strip_edges().to_lower()
+		if raw_q in RulesetWorld.list_quadrant_reading_modes():
+			main.set_quadrant_reading_mode(raw_q)
+			applied.append("quadrant=%s" % raw_q)
+		else:
+			ignored.append("quadrant")
+
+	if params.has("tag_mount"):
+		var raw_tmnt := str(params.get("tag_mount", "")).strip_edges().to_lower()
+		if raw_tmnt in RulesetWorld.list_apriltag_mount_variants():
+			main.set_apriltag_mount_variant(raw_tmnt)
+			applied.append("tag_mount=%s" % raw_tmnt)
+		else:
+			ignored.append("tag_mount")
+
 	return {"ok": true, "applied": applied, "ignored": ignored}
 
 
@@ -380,14 +474,44 @@ func build_share_query(main: Node) -> String:
 		parts.append("divider=%s" % str(world.divider_variant).uri_encode())
 		parts.append("wall_in=%.2f" % float(world.wall_thickness_in))
 		parts.append("pit_fixture=%d" % (1 if bool(world.pit_fixture_enabled) else 0))
+		if float(world.g02_tolerance_in) > 1e-4:
+			parts.append("g02_tol=%.2f" % float(world.g02_tolerance_in))
+		if absf(float(world.tire_mass_g) - 78.0) > 0.1:
+			parts.append("tire_mass_g=%.1f" % float(world.tire_mass_g))
+		if absf(float(world.tire_ground_mu) - 0.65) > 0.005:
+			parts.append("tire_mu=%.2f" % float(world.tire_ground_mu))
+		if str(world.quadrant_reading_mode) != "offsets":
+			parts.append("quadrant=%s" % str(world.quadrant_reading_mode).uri_encode())
+		if str(world.apriltag_mount_variant) != "pit_post":
+			parts.append("tag_mount=%s" % str(world.apriltag_mount_variant).uri_encode())
+	if bool(main.get("_sensed_rl_enabled")):
+		parts.append("sensed_rl=1")
+	if bool(main.get("_pico2_firmware_loop_enabled")):
+		parts.append("pico2_loop=1")
+	if bool(main.get("_reflectance_scuff_dropout")):
+		parts.append("scuff=1")
+	if bool(main.get("_realistic_i2c_tof")):
+		parts.append("i2c_tof=1")
+	var st_m := str(main.get("_start_trigger_mode")) if main.get("_start_trigger_mode") != null else "flag_raise"
+	if st_m != "flag_raise":
+		parts.append("start_trigger=%s" % st_m.uri_encode())
 	if cfg != null:
 		parts.append("sensors=%s" % str(cfg.sensor_suite_id).uri_encode())
+		var matched_prof := false
 		if cfg.chassis_id == "round_8_5in" and cfg.mechanism_id == "compliant_roller_scoop" and absf(cfg.track_mm - 202.0) < 0.2:
 			parts.append("profile=compact_round_8_5")
+			matched_prof = true
 		elif cfg.chassis_id == "round_10in" and cfg.mechanism_id == "compliant_roller_scoop" and absf(cfg.track_mm - 202.0) < 0.2:
 			parts.append("profile=round_scoop_202")
+			matched_prof = true
+		elif cfg.chassis_id == "square_10in" and cfg.mechanism_id == "beveled_wedge_roller_scoop" and absf(cfg.track_mm - 202.0) < 0.2:
+			parts.append("profile=bare_wedge_202")
+			matched_prof = true
 		elif cfg.chassis_id == "square_10in" and cfg.mechanism_id == "fork_and_54mm_gate" and absf(cfg.track_mm - 202.0) < 0.2:
 			parts.append("profile=mule_202")
+			matched_prof = true
+		if not matched_prof and cfg.mechanism_id != "fork_and_54mm_gate":
+			parts.append("mech=%s" % str(cfg.mechanism_id).uri_encode())
 	var sim_sp := float(main._sim_speed)
 	if not is_equal_approx(sim_sp, 1.0):
 		var sp_txt := ("%.1f" % sim_sp) if sim_sp < 1.0 else ("%d" % int(roundf(sim_sp)))
@@ -518,13 +642,22 @@ func import_save_json(main: Node, text: String) -> Dictionary:
 		main._reflectance_scuff_dropout = bool(data["reflectance_scuff_dropout"])
 	if data.has("realistic_i2c_tof"):
 		main._realistic_i2c_tof = bool(data["realistic_i2c_tof"])
-	if main._world != null:
-		main._world.pit_fixture_enabled = bool(main._pit_fixture_enabled)
-		main._world.tire_mass_g = float(main._tire_mass_g)
-		main._world.tire_ground_mu = float(main._tire_ground_mu)
-		main._world.g02_tolerance_in = float(main._g02_tolerance_in)
-		main._world.quadrant_reading_mode = str(main._quadrant_reading_mode)
-		main._world.apriltag_mount_variant = str(main._apriltag_mount_variant)
+	if main._world != null and main._catalog != null:
+		var rebuilt_w := RulesetWorld.build(
+			main._catalog,
+			main._world.world_id,
+			main._world.divider_variant,
+			main._world.wall_thickness_in,
+			main._world.seed,
+			main._world.obstacle_preset,
+			main.build_world_options()
+		)
+		if rebuilt_w != null:
+			main._world = rebuilt_w
+	main._last_virtual_bench.clear()
+	if main.mujoco_bridge != null:
+		main.mujoco_bridge.update_robot_config(main._robot_cfg)
+		main.mujoco_bridge.update_tire_overrides(main._tire_mass_g, main._tire_ground_mu)
 
 	main._rebuild_simulation_state(true, true, true)
 	return {
@@ -586,7 +719,12 @@ func import_caliper_bench_json(main: Node, text: String) -> Dictionary:
 	var parsed := HardwareBridge.parse_caliper_or_bench_json(text, cfg)
 	if not bool(parsed.get("ok", false)):
 		return parsed
-	var r_patch: Dictionary = parsed.get("robot_patch", {}) as Dictionary
+	var r_patch: Dictionary = (parsed.get("robot_patch", {}) as Dictionary).duplicate(true)
+	var motor_cal_d: Dictionary = parsed.get("motor_calibration", {}) as Dictionary
+	if motor_cal_d.has("robot_config_patch") and (motor_cal_d["robot_config_patch"] is Dictionary):
+		var lr_p := motor_cal_d["robot_config_patch"] as Dictionary
+		for lr_k in lr_p.keys():
+			r_patch[lr_k] = lr_p[lr_k]
 	var obs_sz: Variant = parsed.get("obstacle_size_in", null)
 	if not r_patch.is_empty():
 		var p_res: Dictionary = main.apply_robot_patch(r_patch)
@@ -838,6 +976,7 @@ func build_minimap_data(main: Node) -> Dictionary:
 					"y": snappedf(float(d.get("cy_in", 0.0)), 0.1),
 					"l": snappedf(float(d.get("length_in", 5.0)), 0.1),
 					"w": snappedf(float(d.get("width_in", 4.2)), 0.1),
+					"yaw": snappedf(float(d.get("yaw_rad", 0.0)), 0.01),
 				})
 	var hum_arr: Array[Dictionary] = []
 	if layout != null:
@@ -851,7 +990,9 @@ func build_minimap_data(main: Node) -> Dictionary:
 				})
 	var sv_arr: Array[Dictionary] = []
 	var raw_sv: Variant = last_out.get("sensed_vehicles", [])
-	if raw_sv is Array and str(main._controller_mode) == "sensed_recovery":
+	var ctrl_m_str := str(main._controller_mode)
+	var show_sensed_clusters := (ctrl_m_str == "sensed_recovery") or (bool(main.get("_sensed_rl_enabled")) and MissionController._is_rl_mode(ctrl_m_str))
+	if raw_sv is Array and show_sensed_clusters:
 		for sv in (raw_sv as Array):
 			if sv is Dictionary:
 				var sd: Dictionary = sv as Dictionary
@@ -860,6 +1001,7 @@ func build_minimap_data(main: Node) -> Dictionary:
 					"y": snappedf(float(sd.get("cy_in", 0.0)), 0.1),
 					"l": snappedf(float(sd.get("length_in", 5.0)), 0.1),
 					"w": snappedf(float(sd.get("width_in", 4.2)), 0.1),
+					"yaw": snappedf(float(sd.get("yaw_rad", 0.0)), 0.01),
 				})
 	var plan_arr: Array = []
 	var raw_plan: Variant = last_out.get("planned_path_in", last_out.get("planned_path", PackedVector2Array()))
@@ -905,14 +1047,26 @@ func build_minimap_data(main: Node) -> Dictionary:
 		var rg_w_def := 8.5 if rg_ch.contains("8_5") else 10.0
 		ref_ghost_rad_in = 0.5 * float(ref_ghost.get("chassis_width_in", rg_w_def))
 	var sc_d: Dictionary = last_out.get("score_breakdown", {}) as Dictionary
+	var pit_div_out: Dictionary = to_json_safe(world.pit_divider_in) if world != null else {}
+	var ctr_div_out: Dictionary = to_json_safe(world.center_divider_in) if world != null else {}
+	if world != null and world.g02_tolerance_in > 0.0:
+		for pb in world.get_physical_barriers_readonly():
+			if pb is Dictionary:
+				var pbd := pb as Dictionary
+				var pb_id := str(pbd.get("id", ""))
+				if pb_id == "pit_divider":
+					pit_div_out = to_json_safe(pbd)
+				elif pb_id == "center_divider":
+					ctr_div_out = to_json_safe(pbd)
+	var parked_flag := bool(sc_d.get("parked", false)) or int(sc_d.get("park_pts", 0)) > 0 or (str(last_out.get("phase", "")) == "DONE" and float(sc_d.get("park_overlap_frac", 0.0)) >= 0.5)
 	return {
 		"robot_pose": [snappedf(pose_v.x, 0.1), snappedf(pose_v.y, 0.1), snappedf(pose_v.z, 0.01)],
 		"ekf_pose": [snappedf(ekf_p.x, 0.1), snappedf(ekf_p.y, 0.1), snappedf(ekf_p.z, 0.01)],
 		"chassis_shape": cfg.chassis_shape if cfg != null else "square",
 		"chassis_w_in": snappedf(cfg.chassis_width_in, 0.05) if cfg != null else 10.0,
 		"chassis_l_in": snappedf(cfg.chassis_length_in, 0.05) if cfg != null else 10.0,
-		"assigned_box": int(last_out.get("resolved_box", world.assigned_box if world != null else 1)),
-		"parked": bool(sc_d.get("parked", false)),
+		"assigned_box": int(last_out.get("assigned_box", last_out.get("resolved_box", world.assigned_box if world != null else 1))),
+		"parked": parked_flag,
 		"direction": world.direction if world != null else "ccw",
 		"obstacles": obs_arr,
 		"human_discs": hum_arr,
@@ -928,8 +1082,8 @@ func build_minimap_data(main: Node) -> Dictionary:
 		"checker_band": to_json_safe(world.checker_band_in) if world != null else {},
 		"pit_boxes": to_json_safe(world.pit_boxes_in) if world != null else {},
 		"start_box": to_json_safe(world.start_box_in) if world != null else {},
-		"pit_divider": to_json_safe(world.pit_divider_in) if world != null else {},
-		"center_divider": to_json_safe(world.center_divider_in) if world != null else {},
+		"pit_divider": pit_div_out,
+		"center_divider": ctr_div_out,
 	}
 
 

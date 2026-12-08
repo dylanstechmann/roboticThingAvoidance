@@ -48,6 +48,9 @@ func build_top_bar(root: Control, refs: Dictionary, call_main: Callable) -> void
 	top_bar.minimum_size_changed.connect(func() -> void:
 		sync_top_bar_layout_bounds(refs)
 	)
+	top_bar.resized.connect(func() -> void:
+		sync_top_bar_layout_bounds(refs)
+	)
 	root.add_child(top_bar)
 	refs["top_bar"] = top_bar
 
@@ -209,7 +212,7 @@ func build_side_drawer_shell(root: Control, refs: Dictionary) -> VBoxContainer:
 	side_drawer.anchor_bottom = 1.0
 	side_drawer.offset_left = -432.0
 	side_drawer.offset_right = -12.0
-	side_drawer.offset_top = 56.0
+	side_drawer.offset_top = 78.0
 	side_drawer.offset_bottom = -46.0
 	side_drawer.visible = false
 	side_drawer.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -347,7 +350,7 @@ func build_replay_bar(root: Control, refs: Dictionary, call_main: Callable) -> v
 	replay_bar.anchor_bottom = 1.0
 	replay_bar.offset_left = -380.0
 	replay_bar.offset_right = 380.0
-	replay_bar.offset_top = -142.0
+	replay_bar.offset_top = -168.0
 	replay_bar.offset_bottom = -40.0
 	replay_bar.visible = false
 	replay_bar.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -362,8 +365,26 @@ func build_replay_bar(root: Control, refs: Dictionary, call_main: Callable) -> v
 	vb.add_theme_constant_override("separation", 4)
 	replay_bar.add_child(vb)
 
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 6)
+	# Dedicated full-width replay status row so phase/time/score never truncates
+	var status_row_rep := HBoxContainer.new()
+	status_row_rep.name = "ReplayStatusRow"
+	status_row_rep.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	status_row_rep.add_theme_constant_override("separation", 8)
+	vb.add_child(status_row_rep)
+
+	var lbl_replay_info := HudThemeHelpers.make_label("REPLAY 0.0s / 0.0s | WAIT_START | L0 | 0/390", HudThemeHelpers.COL_TEXT, 12)
+	lbl_replay_info.name = "ReplayInfoLabel"
+	lbl_replay_info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl_replay_info.clip_text = true
+	lbl_replay_info.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	status_row_rep.add_child(lbl_replay_info)
+	refs["lbl_replay_info"] = lbl_replay_info
+
+	var row := HFlowContainer.new()
+	row.name = "ReplayControlRow"
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_theme_constant_override("h_separation", 6)
+	row.add_theme_constant_override("v_separation", 4)
 	vb.add_child(row)
 
 	var btn_replay_play := HudThemeHelpers.make_chip_button("Play", "ReplayPlayBtn", HudThemeHelpers.COL_EMERALD, false)
@@ -414,14 +435,6 @@ func build_replay_bar(root: Control, refs: Dictionary, call_main: Callable) -> v
 	btn_replay_next_event.pressed.connect(func() -> void: call_main.call("jump_replay_event", [1]))
 	row.add_child(btn_replay_next_event)
 	refs["btn_replay_next_event"] = btn_replay_next_event
-
-	var lbl_replay_info := HudThemeHelpers.make_label("REPLAY 0.0s / 0.0s | WAIT_START | L0 | 0/390", HudThemeHelpers.COL_TEXT, 12)
-	lbl_replay_info.name = "ReplayInfoLabel"
-	lbl_replay_info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lbl_replay_info.clip_text = true
-	lbl_replay_info.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	row.add_child(lbl_replay_info)
-	refs["lbl_replay_info"] = lbl_replay_info
 
 	var btn_rep_pin := HudThemeHelpers.make_chip_button("Pin Ref", "ReplayPinRefBtn", HudThemeHelpers.COL_AMBER, false)
 	btn_rep_pin.tooltip_text = "Pin this recorded or imported replay as the 3D gold Reference Ghost"
@@ -1267,6 +1280,7 @@ func set_active_drawer(owner_node: Node, drawer_id: String, refs: Dictionary) ->
 		btn_top_drawer_toggle.text = "Close Panel" if not clean.is_empty() else "Pit-Wall Panel"
 	sync_touch_visibility(owner_node, refs)
 	sync_center_overlay_bounds(owner_node, refs)
+	sync_top_bar_layout_bounds(refs)
 	return {"valid": true, "changed": changed, "active_drawer": clean}
 
 
@@ -1755,9 +1769,14 @@ func sync_top_bar_layout_bounds(refs: Dictionary) -> void:
 	var top_bar := refs.get("top_bar") as PanelContainer
 	if top_bar == null:
 		return
-	var top_h := maxf(36.0, top_bar.get_combined_minimum_size().y)
+	var min_h := top_bar.get_combined_minimum_size().y
+	if top_bar.get_child_count() > 0:
+		var ch0 := top_bar.get_child(0) as Control
+		if ch0 != null:
+			min_h = maxf(min_h, ch0.get_combined_minimum_size().y + 12.0)
+	var top_h := maxf(36.0, min_h)
 	top_bar.offset_bottom = top_bar.offset_top + top_h
-	var below_y := top_bar.offset_bottom + 6.0
+	var below_y := top_bar.offset_bottom + 8.0
 	var side_drawer := refs.get("side_drawer") as PanelContainer
 	if side_drawer != null:
 		side_drawer.offset_top = below_y
