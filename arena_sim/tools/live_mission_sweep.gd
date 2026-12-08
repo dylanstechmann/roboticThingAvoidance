@@ -67,6 +67,7 @@ var _policy_json: String = ""
 var _noise_profile: String = "nominal"
 var _trace_contacts: bool = false
 var _trace_exchange: bool = false
+var _physics_only: bool = true
 var _prev_exch_sub: String = ""
 var _prev_exch_phase: String = ""
 var _prev_blue_revoked: bool = false
@@ -142,6 +143,10 @@ func _initialize() -> void:
 			_trace_contacts = true
 		elif arg == "--trace-exchange":
 			_trace_exchange = true
+		elif arg == "--with-visuals":
+			_physics_only = false
+		elif arg == "--physics-only":
+			_physics_only = true
 		elif arg == "--e04-doe":
 			_e04_doe = true
 		elif arg.begins_with("--e04-concept="):
@@ -185,12 +190,14 @@ func _initialize() -> void:
 	_arena_builder = ArenaBuilder.new()
 	_arena_builder.name = "ArenaBuilder"
 	_arena_builder.auto_build_on_ready = false
+	_arena_builder.physics_only = _physics_only
 	_arena_builder.set_asset_library(_asset_library)
 	_sweep_root.add_child(_arena_builder)
 
 	_robot_rig = RobotRig3D.new()
 	_robot_rig.name = "RobotRig3D"
 	_robot_rig.auto_build_on_ready = false
+	_robot_rig.physics_only = _physics_only
 	_robot_rig.set_asset_library(_asset_library)
 	_sweep_root.add_child(_robot_rig)
 
@@ -776,4 +783,5 @@ func _cleanup_and_quit(code: int) -> void:
 			_sweep_root.get_parent().remove_child(_sweep_root)
 		_sweep_root.free()
 		_sweep_root = null
+	ArenaBuilder.clear_procedural_textures()
 	quit(code)

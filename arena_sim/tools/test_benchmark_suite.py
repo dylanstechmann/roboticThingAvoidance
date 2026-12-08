@@ -312,6 +312,22 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertIn("14 mm Rails", md)
         self.assertIn("0 mm Bare Floor", md)
 
+    def test_pin_cores_partitioning_and_taskset_wrapping(self) -> None:
+        self.assertEqual(bs.parse_cpu_spec("0-3,8,10-11"), [0, 1, 2, 3, 8, 10, 11])
+        self.assertEqual(bs.format_cpu_list([0, 1, 2, 3, 8, 10, 11]), "0-3,8,10-11")
+        self.assertEqual(bs.resolve_worker_core_slices(4, "off", list(range(16))), [])
+        self.assertEqual(bs.resolve_worker_core_slices(1, "auto", list(range(16))), [])
+        slices_4 = bs.resolve_worker_core_slices(4, "auto", list(range(16)))
+        self.assertEqual(slices_4, [(0, 1, 2, 3), (4, 5, 6, 7), (8, 9, 10, 11), (12, 13, 14, 15)])
+        slices_explicit = bs.resolve_worker_core_slices(2, "0,2,4,6")
+        self.assertEqual(slices_explicit, [(0, 2), (4, 6)])
+        wrapped = bs.wrap_cmd_with_core_affinity(["/usr/bin/godot", "--headless"], (4, 5, 6, 7), taskset_bin="/usr/bin/taskset")
+        self.assertEqual(wrapped, ["/usr/bin/taskset", "-c", "4-7", "/usr/bin/godot", "--headless"])
+        unwrapped = bs.wrap_cmd_with_core_affinity(["/usr/bin/godot", "--headless"], (4, 5), taskset_bin="")
+        self.assertEqual(unwrapped, ["/usr/bin/godot", "--headless"])
+        parsed_args = bs.build_arg_parser().parse_args(["--pin-cores=auto"])
+        self.assertEqual(parsed_args.pin_cores, "auto")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -210,6 +210,10 @@ var _rl_compact_8_5_weights: Array[float] = []
 var _rl_compact_8_5_meta: Dictionary = {}
 var _rl_v2_weights: Array[float] = []
 var _rl_v3_weights: Array[float] = []
+var _loaded_catalog_sha: String = ""
+var _fast_eval_mode: bool = false
+
+static var _bundled_policy_cache: Dictionary = {}
 
 var _ekf: EkfEstimator = EkfEstimator.new()
 var _vmap: SensorSuite.VehicleMap = SensorSuite.VehicleMap.new(3, 6.0)
@@ -437,10 +441,16 @@ var _pico2_enc_accum: Vector2 = Vector2.ZERO
 var _pico2_enc_counts: Vector2i = Vector2i.ZERO
 
 
+static func create_route_path(pts: PackedVector2Array) -> RoutePath:
+	return RoutePath.new(pts)
+
+
 func _init() -> void:
+	# Use static callable + acyclic sub-object callable so _route_planner never
+	# captures a strong reference back to self (eliminates RefCounted leak cycle).
 	_route_planner.set_callbacks(
-		func(pts: PackedVector2Array) -> RoutePath: return RoutePath.new(pts),
-		func(phase_name: String) -> Array: return _exchange_sm.pit_corner_and_goal(phase_name)
+		Callable(MissionController, "create_route_path"),
+		Callable(_exchange_sm, "pit_corner_and_goal")
 	)
 
 
@@ -493,6 +503,7 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	sensed_rl_enabled = bool(options.get("sensed_rl_enabled", sensed_rl_enabled))
 	inspector_preview_enabled = bool(options.get("inspector_preview_enabled", inspector_preview_enabled))
 	pico2_firmware_loop_enabled = bool(options.get("pico2_firmware_loop_enabled", pico2_firmware_loop_enabled))
+	_fast_eval_mode = bool(options.get("fast_eval_mode", false))
 	_movable_plush = bool(options.get("movable_plush", true))
 	var req_trig := str(options.get("start_trigger_mode", start_trigger_mode)).strip_edges().to_lower()
 	if req_trig in VALID_START_TRIGGER_MODES:
@@ -549,7 +560,8 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_pico2_enc_accum = Vector2.ZERO
 	_pico2_enc_counts = Vector2i.ZERO
 
-	_ekf = EkfEstimator.new()
+	if _ekf == null:
+		_ekf = EkfEstimator.new()
 	if _cfg != null:
 		var wr_in := (_cfg.wheel_diameter_mm * 0.5) * 0.001 * RobotConfig.M_TO_IN
 		var cpr_x1 := maxi(1, int(roundf(float(_cfg.motor_output_cpr) * 0.25)))
@@ -562,7 +574,16 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	var rw_vmap := _cfg.chassis_width_in if _cfg != null else 10.0
 	var prec_mode := _contact_aware_lanes_val and rw_vmap < 9.5 and v_len <= 6.5
 	var v_min_hits := 2 if prec_mode else 3
-	_vmap = SensorSuite.VehicleMap.new(v_min_hits, v_cluster, v_len, v_wid, SensorSuite.CENTRE_Y_IN, prec_mode)
+	if _vmap == null:
+		_vmap = SensorSuite.VehicleMap.new(v_min_hits, v_cluster, v_len, v_wid, SensorSuite.CENTRE_Y_IN, prec_mode)
+	else:
+		_vmap.min_hits = maxi(1, v_min_hits)
+		_vmap.cluster_in = maxf(0.1, v_cluster)
+		_vmap.guide_length_in = maxf(0.1, v_len)
+		_vmap.guide_width_in = maxf(0.1, v_wid)
+		_vmap.centre_y_in = SensorSuite.CENTRE_Y_IN
+		_vmap.estimate_center = prec_mode
+		_vmap.clear()
 	_last_obs_vec = []
 	_last_v_cmd = 0.0
 	_last_w_cmd = 0.0
@@ -1094,16 +1115,19 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		if not _sim_plush_live.is_empty():
 			plush_obstacles = _sim_plush_live
 
-		cam_read = _sample_camera(cur_pose, state, true, plush_obstacles, cur_w_rad_s)
-		_last_cam_read = cam_read
-		tof_hits = _sample_tof(cur_pose, plush_obstacles)
-		if step_dt > 0.0:
-			_run_ekf_step(state, cur_pose, cur_v_in_s, cur_w_rad_s, tof_hits, plush_obstacles, step_dt, true)
-		ekf_pose = _ekf.get_pose_in()
-		if contact_aware_lanes and zero_oracle:
-			if _vmap.prune_ray_cleared(tof_hits) > 0:
-				_route_planner.replanned_vehicle_count = mini(_route_planner.replanned_vehicle_count, maxi(0, _vmap.vehicles().size() - 1))
-		_vmap.add(tof_hits, ekf_pose)
+		var need_cam := (not _fast_eval_mode) or zero_oracle or (_phase in ["WAIT_START", "ENTER"]) or (_phase == "LAP" and _laps < 2)
+		if need_cam:
+			cam_read = _sample_camera(cur_pose, state, true, plush_obstacles, cur_w_rad_s)
+			_last_cam_read = cam_read
+		if (not _fast_eval_mode) or zero_oracle:
+			tof_hits = _sample_tof(cur_pose, plush_obstacles)
+			if step_dt > 0.0:
+				_run_ekf_step(state, cur_pose, cur_v_in_s, cur_w_rad_s, tof_hits, plush_obstacles, step_dt, true)
+			ekf_pose = _ekf.get_pose_in()
+			if contact_aware_lanes and zero_oracle:
+				if _vmap.prune_ray_cleared(tof_hits) > 0:
+					_route_planner.replanned_vehicle_count = mini(_route_planner.replanned_vehicle_count, maxi(0, _vmap.vehicles().size() - 1))
+			_vmap.add(tof_hits, ekf_pose)
 		var ctrl_pose_post := ekf_pose if zero_oracle else cur_pose
 		_apply_post_motion(state, prev_pose, cur_pose, ctrl_pose_post, cur_lift_m, cur_gate_open, cam_read, plush_obstacles, step_dt)
 		if (contact_aware_lanes or pit_align_entry) and _phase == "EXIT_PIT" and not _route_planner.exit_pit_replanned:
@@ -1122,7 +1146,7 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 			cmd["v_cmd"] = 0.0
 			cmd["w_cmd"] = 0.0
 
-	var sensed_vehicles := _vmap.vehicles()
+	var sensed_vehicles: Array[Dictionary] = _vmap.vehicles() if (not _fast_eval_mode or zero_oracle) else ([] as Array[Dictionary])
 	_prev_pose_in = cur_pose
 	_last_v_cmd = float(cmd["v_cmd"])
 	_last_w_cmd = float(cmd["w_cmd"])
@@ -1134,13 +1158,14 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 				"w_rad_s": cur_w_rad_s,
 				"use_ekf_obs": zero_oracle,
 			})
-	_telemetry_log.record_mission_log_tick(
-		step_dt, prev_phase_step, prev_laps_step, _phase, _laps, _exchange_result,
-		_t, _odometry_m, _last_white_bits, _sim_w_rad_s, ekf_pose, _band_rings, cur_pose, cam_read, state
-	)
-	var ekf_errs := _ekf.get_errors(cur_pose, false)
+	if not _fast_eval_mode:
+		_telemetry_log.record_mission_log_tick(
+			step_dt, prev_phase_step, prev_laps_step, _phase, _laps, _exchange_result,
+			_t, _odometry_m, _last_white_bits, _sim_w_rad_s, ekf_pose, _band_rings, cur_pose, cam_read, state
+		)
+	var ekf_errs: Dictionary = {} if _fast_eval_mode else _ekf.get_errors(cur_pose, false)
 	var planned_pts := PackedVector2Array()
-	if not _route_name.is_empty() and _routes.has(_route_name):
+	if not _fast_eval_mode and not _route_name.is_empty() and _routes.has(_route_name):
 		planned_pts = (_routes[_route_name] as RoutePath).pts
 
 	return {
@@ -1151,7 +1176,7 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		"phase": _phase,
 		"exchange_subphase": _exchange_subphase,
 		"score_breakdown": compute_score(),
-		"events": _events.duplicate(true),
+		"events": {} if _fast_eval_mode else _events.duplicate(true),
 		"planned_path_in": planned_pts,
 		"ekf_pose_in": ekf_pose,
 		"ekf_cov_xy_trace": _ekf.get_covariance_xy_trace(),
@@ -1168,10 +1193,10 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		"assigned_box": _resolved_box,
 		"pose_in": cur_pose,
 		"odometry_m": _odometry_m,
-		"band_crossings": _band_crossings.duplicate(true),
-		"clearance_margins": get_clearance_margins(),
-		"zero_oracle_audit": get_zero_oracle_audit(),
-		"plush_obstacles_live": _sim_plush_live.duplicate(true) if not using_external_pose else plush_obstacles,
+		"band_crossings": [] if _fast_eval_mode else _band_crossings.duplicate(true),
+		"clearance_margins": {} if _fast_eval_mode else get_clearance_margins(),
+		"zero_oracle_audit": {} if _fast_eval_mode else get_zero_oracle_audit(),
+		"plush_obstacles_live": [] if _fast_eval_mode else (_sim_plush_live.duplicate(true) if not using_external_pose else plush_obstacles),
 	}
 
 
@@ -1223,16 +1248,20 @@ func _sample_camera(
 	if eff_plush.is_empty() and _layout != null:
 		eff_plush = _layout.get_plush_obstacles()
 	var eff_plush_cam: Array = []
+	var eff_plush_polys: Array[PackedVector2Array] = []
 	for po in eff_plush:
 		if po is Dictionary:
 			var p_poly := SensorSuite.obstacle_to_polygon(po as Dictionary)
 			if p_poly.size() >= 3 and SensorSuite.circle_polygon_distance(flag_pose.x, flag_pose.y, 0.1, p_poly) < 0.0:
 				continue
 			eff_plush_cam.append(po)
+			if p_poly.size() >= 3:
+				eff_plush_polys.append(p_poly)
 	var cam_opts := {
 		"world": _world,
-		"barriers_in": _world.get_physical_barriers_in() if _world != null else [],
+		"barrier_polys": _world.get_physical_barrier_polygons() if _world != null else ([] as Array[PackedVector2Array]),
 		"plush_obstacles": eff_plush_cam,
+		"plush_polys": eff_plush_polys,
 		"camera_occlusion_enabled": true,
 		"occlusion_enabled": true,
 		"w_rad_s": cur_w_rad_s,
@@ -1298,17 +1327,22 @@ func _scan_tof_cone(
 	var results: Array[Dictionary] = []
 	if rays.is_empty():
 		return results
-	var barrier_polys := SensorSuite.barriers_to_polygons(_world.barriers_in if _world != null else [])
+	var nominal_barrier_polys: Array[PackedVector2Array] = _world.get_nominal_barrier_polygons() if _world != null else ([] as Array[PackedVector2Array])
+	var phys_barrier_polys: Array[PackedVector2Array] = _world.get_physical_barrier_polygons() if _world != null else nominal_barrier_polys
+	var g02_differs := (_world != null and _world.g02_tolerance_in > 0.0)
 	var obs_polys := SensorSuite.obstacles_to_polygons(plush_obstacles)
-	var all_polys: Array[PackedVector2Array] = []
-	all_polys.append_array(barrier_polys)
-	all_polys.append_array(obs_polys)
+	var has_obs := not obs_polys.is_empty()
 	var half_cone := deg_to_rad(0.5 * fov_cone_deg)
+	var pose_c := cos(pose_in.z)
+	var pose_s := sin(pose_in.z)
 	for r in rays:
 		var idx := int(r["index"])
 		var local_origin := Vector2(float(r["forward_in"]), float(r["lateral_in"]))
 		var angle_local := float(r["angle_rad"])
-		var origin := SensorSuite.to_world(pose_in, local_origin)
+		var origin := Vector2(
+			pose_in.x + local_origin.x * pose_c - local_origin.y * pose_s,
+			pose_in.y + local_origin.x * pose_s + local_origin.y * pose_c
+		)
 		var angle_world := pose_in.z + angle_local
 		if rng != null and eff_dropout > 0.0 and rng.randf() < eff_dropout:
 			results.append({
@@ -1328,12 +1362,18 @@ func _scan_tof_cone(
 		for si in range(subray_count):
 			var frac := 0.0 if subray_count == 1 else (-1.0 + 2.0 * float(si) / float(subray_count - 1))
 			var sub_ang := angle_world + frac * half_cone
-			var sd := SensorSuite.ray_cast_polygons(origin, sub_ang, all_polys, SensorSuite.MAX_RANGE_IN)
-			if sd >= 0.0 and sd < min_d:
-				min_d = sd
-			var se := SensorSuite.ray_cast_polygons(origin, sub_ang, barrier_polys, SensorSuite.MAX_RANGE_IN)
+			var se := SensorSuite.ray_cast_polygons(origin, sub_ang, nominal_barrier_polys, SensorSuite.MAX_RANGE_IN)
 			if se >= 0.0 and se < min_exp:
 				min_exp = se
+			var d_wall := SensorSuite.ray_cast_polygons(origin, sub_ang, phys_barrier_polys, SensorSuite.MAX_RANGE_IN) if g02_differs else se
+			var sd := d_wall
+			if has_obs:
+				var obs_lim := d_wall if d_wall >= 0.0 else SensorSuite.MAX_RANGE_IN
+				var d_obs := SensorSuite.ray_cast_polygons(origin, sub_ang, obs_polys, obs_lim)
+				if d_obs >= 0.0 and (sd < 0.0 or d_obs < sd):
+					sd = d_obs
+			if sd >= 0.0 and sd < min_d:
+				min_d = sd
 		var d := -1.0 if is_inf(min_d) else min_d
 		var expected := -1.0 if is_inf(min_exp) else min_exp
 		if d < 0.0:
@@ -1436,9 +1476,11 @@ func _apply_post_motion(
 		_contact_cooldown_s = maxf(0.0, _contact_cooldown_s - dt)
 
 	if not (_phase in ["DONE", "STOPPED", "WAIT_START", "SWITCH_HOLD"]):
-		var robot_poly := _get_robot_footprint(cur_pose)
-		_record_wall_and_vehicle_contacts(state, robot_poly, plush_obstacles)
-		_update_clearance_margins(robot_poly, plush_obstacles)
+		var is_round_body := _cfg != null and _cfg.chassis_shape == "round"
+		var robot_poly := PackedVector2Array() if is_round_body else _get_robot_footprint(cur_pose)
+		_record_wall_and_vehicle_contacts(state, robot_poly, plush_obstacles, cur_pose)
+		if not _fast_eval_mode:
+			_update_clearance_margins(robot_poly, plush_obstacles, cur_pose)
 
 	_update_physical_tires(state, cur_pose)
 
@@ -1541,6 +1583,9 @@ static func evaluate_gm2_v3_score(params: Dictionary) -> Dictionary:
 
 
 func _load_catalog_policies() -> void:
+	var cat_sha := _catalog.get_catalog_sha256() if (_catalog != null and _catalog.is_valid()) else ""
+	if not _loaded_catalog_sha.is_empty() and _loaded_catalog_sha == cat_sha and not _rl_v3_weights.is_empty():
+		return
 	_rl_single_plush_weights.clear()
 	_rl_single_plush_meta.clear()
 	_rl_compact_8_5_weights.clear()
@@ -1565,9 +1610,12 @@ func _load_catalog_policies() -> void:
 	if p3.has("weights") and (p3["weights"] is Array):
 		for w in p3["weights"]:
 			_rl_v3_weights.append(float(w))
+	_loaded_catalog_sha = cat_sha
 
 
 static func _load_bundled_linear_policy(path: String, fallback_id: String, fallback_label: String) -> Dictionary:
+	if _bundled_policy_cache.has(path):
+		return _bundled_policy_cache[path] as Dictionary
 	if not FileAccess.file_exists(path):
 		return {}
 	var raw_txt := FileAccess.get_file_as_string(path)
@@ -1583,7 +1631,7 @@ static func _load_bundled_linear_policy(path: String, fallback_id: String, fallb
 		if not _is_finite_number(wv):
 			return {}
 		parsed_w.append(float(wv))
-	return {
+	var res := {
 		"weights": parsed_w,
 		"meta": {
 			"policy_id": str(d.get("policy_id", fallback_id)),
@@ -1593,6 +1641,8 @@ static func _load_bundled_linear_policy(path: String, fallback_id: String, fallb
 			"robot_config_sha256": str(d.get("robot_config_sha256", "")),
 		},
 	}
+	_bundled_policy_cache[path] = res
+	return res
 
 
 # Route planner forwarding seams
@@ -2345,7 +2395,7 @@ func _step_internal_kinematics(v_cmd: float, w_cmd: float, lift_target_m: float,
 
 	var cpr_x1 := maxf(1.0, float(eff_cfg.motor_output_cpr) * 0.25)
 	var r_arm := RobotDynamics.compute_winding_armature_ohm(eff_cfg)
-	var barriers: Array = _world.get_physical_barriers_in() if _world != null else []
+	var barriers: Array = _world.get_physical_barriers_readonly() if _world != null else []
 	var is_round := eff_cfg.chassis_shape == "round"
 	var robot_r_in := 0.5 * eff_cfg.chassis_width_in
 	var robot_hl_in := 0.5 * eff_cfg.chassis_length_in
@@ -2532,7 +2582,23 @@ static func _sat_robot_vs_aabb(
 	var ax1 := maxf(bx0, bx1)
 	var ay0 := minf(by0, by1)
 	var ay1 := maxf(by0, by1)
+	var dyaw := float(barrier.get("dyaw_rad", 0.0))
+	if absf(dyaw) >= 1e-12:
+		return _sat_robot_vs_obb_raw(
+			pose_in,
+			is_round,
+			radius_in,
+			hl_in,
+			hw_in,
+			0.5 * (ax0 + ax1),
+			0.5 * (ay0 + ay1),
+			0.5 * (ax1 - ax0),
+			0.5 * (ay1 - ay0),
+			dyaw
+		)
 	if is_round:
+		if pose_in.x + radius_in <= ax0 or pose_in.x - radius_in >= ax1 or pose_in.y + radius_in <= ay0 or pose_in.y - radius_in >= ay1:
+			return Vector3.ZERO
 		var qx := clampf(pose_in.x, ax0, ax1)
 		var qy := clampf(pose_in.y, ay0, ay1)
 		var dx := pose_in.x - qx
@@ -2552,14 +2618,21 @@ static func _sat_robot_vs_aabb(
 		if m == dr: return Vector3(1.0, 0.0, radius_in + dr)
 		if m == db: return Vector3(0.0, -1.0, radius_in + db)
 		return Vector3(0.0, 1.0, radius_in + dt)
-	var obb := {
-		"cx_in": 0.5 * (ax0 + ax1),
-		"cy_in": 0.5 * (ay0 + ay1),
-		"length_in": ax1 - ax0,
-		"width_in": ay1 - ay0,
-		"yaw_rad": 0.0,
-	}
-	return _sat_robot_vs_obb(pose_in, false, radius_in, hl_in, hw_in, obb)
+	var r_bound := hl_in + hw_in
+	if pose_in.x + r_bound <= ax0 or pose_in.x - r_bound >= ax1 or pose_in.y + r_bound <= ay0 or pose_in.y - r_bound >= ay1:
+		return Vector3.ZERO
+	return _sat_robot_vs_obb_raw(
+		pose_in,
+		false,
+		radius_in,
+		hl_in,
+		hw_in,
+		0.5 * (ax0 + ax1),
+		0.5 * (ay0 + ay1),
+		0.5 * (ax1 - ax0),
+		0.5 * (ay1 - ay0),
+		0.0
+	)
 
 
 static func _sat_robot_vs_obb(
@@ -2570,13 +2643,34 @@ static func _sat_robot_vs_obb(
 	hw_in: float,
 	obs: Dictionary
 ) -> Vector3:
-	var oc := Vector2(float(obs.get("cx_in", obs.get("cx", 0.0))), float(obs.get("cy_in", obs.get("cy", 0.0))))
+	var ocx := float(obs.get("cx_in", obs.get("cx", 0.0)))
+	var ocy := float(obs.get("cy_in", obs.get("cy", 0.0)))
 	var o_hl := 0.5 * float(obs.get("length_in", 8.55))
 	var o_hw := 0.5 * float(obs.get("width_in", 8.2))
 	var oyaw := float(obs.get("yaw_rad", obs.get("yaw", 0.0)))
+	return _sat_robot_vs_obb_raw(pose_in, is_round, radius_in, hl_in, hw_in, ocx, ocy, o_hl, o_hw, oyaw)
+
+
+static func _sat_robot_vs_obb_raw(
+	pose_in: Vector3,
+	is_round: bool,
+	radius_in: float,
+	hl_in: float,
+	hw_in: float,
+	ocx: float,
+	ocy: float,
+	o_hl: float,
+	o_hw: float,
+	oyaw: float
+) -> Vector3:
+	var dx_c := pose_in.x - ocx
+	var dy_c := pose_in.y - ocy
+	var r_sum := (radius_in if is_round else (hl_in + hw_in)) + (o_hl + o_hw)
+	if dx_c * dx_c + dy_c * dy_c >= r_sum * r_sum:
+		return Vector3.ZERO
 	var oc_x := Vector2(cos(oyaw), sin(oyaw))
 	var oc_y := Vector2(-oc_x.y, oc_x.x)
-	var delta := Vector2(pose_in.x, pose_in.y) - oc
+	var delta := Vector2(dx_c, dy_c)
 
 	if is_round:
 		var lx := delta.dot(oc_x)
@@ -2596,20 +2690,49 @@ static func _sat_robot_vs_obb(
 
 	var rc_x := Vector2(cos(pose_in.z), sin(pose_in.z))
 	var rc_y := Vector2(-rc_x.y, rc_x.x)
-	var axes: Array[Vector2] = [rc_x, rc_y, oc_x, oc_y]
 	var min_overlap := INF
-	var best_axis := Vector2.ZERO
-	for ax in axes:
-		var r_proj := hl_in * absf(ax.dot(rc_x)) + hw_in * absf(ax.dot(rc_y))
-		var o_proj := o_hl * absf(ax.dot(oc_x)) + o_hw * absf(ax.dot(oc_y))
-		var center_d := delta.dot(ax)
-		var ov := (r_proj + o_proj) - absf(center_d)
-		if ov <= 0.0:
-			return Vector3.ZERO
-		if ov < min_overlap:
-			min_overlap = ov
-			best_axis = ax if center_d >= 0.0 else -ax
-	return Vector3(best_axis.x, best_axis.y, min_overlap)
+	var best_ax_x := 0.0
+	var best_ax_y := 0.0
+
+	# Unrolled 4-axis SAT test (zero Array allocation)
+	var ov0 := (hl_in + o_hl * absf(rc_x.dot(oc_x)) + o_hw * absf(rc_x.dot(oc_y))) - absf(delta.dot(rc_x))
+	if ov0 <= 0.0:
+		return Vector3.ZERO
+	min_overlap = ov0
+	var s0 := 1.0 if delta.dot(rc_x) >= 0.0 else -1.0
+	best_ax_x = rc_x.x * s0
+	best_ax_y = rc_x.y * s0
+
+	var ov1 := (hw_in + o_hl * absf(rc_y.dot(oc_x)) + o_hw * absf(rc_y.dot(oc_y))) - absf(delta.dot(rc_y))
+	if ov1 <= 0.0:
+		return Vector3.ZERO
+	if ov1 < min_overlap:
+		min_overlap = ov1
+		var s1 := 1.0 if delta.dot(rc_y) >= 0.0 else -1.0
+		best_ax_x = rc_y.x * s1
+		best_ax_y = rc_y.y * s1
+
+	var d_ox := delta.dot(oc_x)
+	var ov2 := (hl_in * absf(oc_x.dot(rc_x)) + hw_in * absf(oc_x.dot(rc_y)) + o_hl) - absf(d_ox)
+	if ov2 <= 0.0:
+		return Vector3.ZERO
+	if ov2 < min_overlap:
+		min_overlap = ov2
+		var s2 := 1.0 if d_ox >= 0.0 else -1.0
+		best_ax_x = oc_x.x * s2
+		best_ax_y = oc_x.y * s2
+
+	var d_oy := delta.dot(oc_y)
+	var ov3 := (hl_in * absf(oc_y.dot(rc_x)) + hw_in * absf(oc_y.dot(rc_y)) + o_hw) - absf(d_oy)
+	if ov3 <= 0.0:
+		return Vector3.ZERO
+	if ov3 < min_overlap:
+		min_overlap = ov3
+		var s3 := 1.0 if d_oy >= 0.0 else -1.0
+		best_ax_x = oc_y.x * s3
+		best_ax_y = oc_y.y * s3
+
+	return Vector3(best_ax_x, best_ax_y, min_overlap)
 
 
 func _apply_world_sliding_impulse(nrm: Vector2, eff_mass: float, eff_inertia: float, mu_slide: float) -> void:
@@ -2733,24 +2856,64 @@ func _get_robot_footprint(pose_in: Vector3) -> PackedVector2Array:
 	return SensorSuite.robot_footprint(pose_in, shape, w, l)
 
 
-func _record_wall_and_vehicle_contacts(state: Dictionary, robot_poly: PackedVector2Array, plush_obstacles: Array) -> void:
+func _record_wall_and_vehicle_contacts(
+	state: Dictionary,
+	robot_poly: PackedVector2Array,
+	plush_obstacles: Array,
+	cur_pose: Vector3 = Vector3.ZERO
+) -> void:
 	if _laps >= 3 or _phase in ["WAIT_START", "SWITCH_HOLD", "PARK", "DONE", "STOPPED"]:
 		return
 	var lap_idx := clampi(_laps, 0, 2)
+	var is_round := _cfg != null and _cfg.chassis_shape == "round"
+	var r_rad := (0.5 * _cfg.chassis_width_in) if is_round else 0.0
+	var r_min_x := INF
+	var r_max_x := -INF
+	var r_min_y := INF
+	var r_max_y := -INF
+	if is_round:
+		r_min_x = cur_pose.x - r_rad
+		r_max_x = cur_pose.x + r_rad
+		r_min_y = cur_pose.y - r_rad
+		r_max_y = cur_pose.y + r_rad
+	else:
+		for p in robot_poly:
+			if p.x < r_min_x: r_min_x = p.x
+			if p.x > r_max_x: r_max_x = p.x
+			if p.y < r_min_y: r_min_y = p.y
+			if p.y > r_max_y: r_max_y = p.y
+
 	var wall_hit := bool(state.get("wall_contact", _sim_wall_contact_tick))
 	var pit_wall_hit := bool(state.get("pit_wall_contact", _sim_pit_wall_contact_tick))
 	if not state.has("wall_contact") and not wall_hit and not pit_wall_hit and _world != null:
-		var poly_max_x := -INF
-		for p in robot_poly:
-			poly_max_x = maxf(poly_max_x, p.x)
-		for b in _world.barriers_in:
-			if SensorSuite.polygon_separation(robot_poly, SensorSuite.barrier_to_polygon(b)) < 0.0:
+		var phys_barriers := _world.get_physical_barriers_readonly()
+		var phys_polys := _world.get_physical_barrier_polygons()
+		for bi in range(phys_barriers.size()):
+			var b: Dictionary = phys_barriers[bi]
+			var bx0 := float(b.get("x0", 0.0))
+			var bx1 := float(b.get("x1", 96.0))
+			var by0 := float(b.get("y0", 0.0))
+			var by1 := float(b.get("y1", 48.0))
+			var b_poly: PackedVector2Array = phys_polys[bi] if bi < phys_polys.size() else SensorSuite.barrier_to_polygon(b)
+			var dyaw := float(b.get("dyaw_rad", 0.0))
+			if absf(dyaw) < 1e-12:
+				if r_max_x < bx0 or r_min_x > bx1 or r_max_y < by0 or r_min_y > by1:
+					continue
+			else:
+				var bmin_x := INF; var bmax_x := -INF; var bmin_y := INF; var bmax_y := -INF
+				for bp in b_poly:
+					if bp.x < bmin_x: bmin_x = bp.x
+					if bp.x > bmax_x: bmax_x = bp.x
+					if bp.y < bmin_y: bmin_y = bp.y
+					if bp.y > bmax_y: bmax_y = bp.y
+				if r_max_x < bmin_x or r_min_x > bmax_x or r_max_y < bmin_y or r_min_y > bmax_y:
+					continue
+			var hit_b := (SensorSuite.circle_polygon_distance(cur_pose.x, cur_pose.y, r_rad, b_poly) < 0.0) if is_round else (SensorSuite.polygon_separation(robot_poly, b_poly) < 0.0)
+			if hit_b:
 				var b_kind := str(b.get("kind", "wall"))
-				var bx0 := float(b.get("x0", 0.0))
-				var bx1 := float(b.get("x1", 96.0))
 				if b_kind == "wall" and bx1 <= 28.5:
 					pit_wall_hit = true
-				elif b_kind == "wall" and bx0 < 28.0 and bx1 > 28.0 and poly_max_x <= 28.0:
+				elif b_kind == "wall" and bx0 < 28.0 and bx1 > 28.0 and r_max_x <= 28.0:
 					pit_wall_hit = true
 				else:
 					wall_hit = true
@@ -2762,7 +2925,14 @@ func _record_wall_and_vehicle_contacts(state: Dictionary, robot_poly: PackedVect
 	var veh_hit := bool(state.get("vehicle_contact", _sim_vehicle_contact_tick))
 	if not state.has("vehicle_contact") and not veh_hit:
 		for obs in plush_obstacles:
-			if SensorSuite.polygon_separation(robot_poly, SensorSuite.obstacle_to_polygon(obs)) < 0.0:
+			var ocx := float(obs.get("cx_in", 0.0))
+			var ocy := float(obs.get("cy_in", 0.0))
+			var orad := 0.5 * hypot(float(obs.get("length_in", 8.55)), float(obs.get("width_in", 8.2)))
+			if r_max_x < ocx - orad or r_min_x > ocx + orad or r_max_y < ocy - orad or r_min_y > ocy + orad:
+				continue
+			var obs_poly := SensorSuite.obstacle_to_polygon(obs)
+			var hit_v := (SensorSuite.circle_polygon_distance(cur_pose.x, cur_pose.y, r_rad, obs_poly) < 0.0) if is_round else (SensorSuite.polygon_separation(robot_poly, obs_poly) < 0.0)
+			if hit_v:
 				veh_hit = true
 				break
 	if veh_hit:
@@ -2774,8 +2944,10 @@ func get_clearance_margins() -> Dictionary:
 	return _telemetry_log.get_clearance_margins()
 
 
-func _update_clearance_margins(robot_poly: PackedVector2Array, plush_obstacles: Array) -> void:
-	_telemetry_log.update_clearance_margins(robot_poly, plush_obstacles, _world, _phase)
+func _update_clearance_margins(robot_poly: PackedVector2Array, plush_obstacles: Array, cur_pose: Vector3 = Vector3.ZERO) -> void:
+	var is_round := _cfg != null and _cfg.chassis_shape == "round"
+	var r_rad := (0.5 * _cfg.chassis_width_in) if is_round else 0.0
+	_telemetry_log.update_clearance_margins(robot_poly, plush_obstacles, _world, _phase, is_round, Vector2(cur_pose.x, cur_pose.y), r_rad)
 
 
 static func _closest_point_on_segment(p: Vector2, a: Vector2, b: Vector2) -> Vector2:
@@ -2889,9 +3061,9 @@ func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obs
 		_mlog_last_wall_tof = _i2c_wall_cached_sample.duplicate()
 		return
 
-	var barriers_polys := SensorSuite.barriers_to_polygons(_world.barriers_in)
+	var barriers_polys := _world.get_nominal_barrier_polygons()
 	var sensed_polys: Array[PackedVector2Array] = []
-	var filter_sensed_occlusion := (controller_mode == "sensed_recovery" or _is_zero_oracle_active()) and _vmap != null
+	var filter_sensed_occlusion := (controller_mode == "sensed_recovery" or _is_zero_oracle_active()) and _vmap != null and not _vmap.clusters.is_empty()
 	if filter_sensed_occlusion:
 		sensed_polys = SensorSuite.obstacles_to_polygons(_vmap.vehicles(), 0.75)
 	var ekf_pose_cur := _ekf.get_pose_in()
@@ -2918,7 +3090,7 @@ func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obs
 			_world.barriers_in,
 			tof_sigma
 		)
-	var phys_barriers_polys := SensorSuite.barriers_to_polygons(_world.get_physical_barriers_in())
+	var phys_barriers_polys := _world.get_physical_barrier_polygons()
 	var eff_obs: Array = plush_obstacles if not plush_obstacles.is_empty() else (_layout.get_plush_obstacles() if _layout != null else [])
 	var obs_polys := SensorSuite.obstacles_to_polygons(eff_obs)
 	var all_polys: Array[PackedVector2Array] = []

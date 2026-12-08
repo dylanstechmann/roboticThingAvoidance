@@ -353,10 +353,12 @@ func _ensure_jolt_verify_viewport(main: Node) -> void:
 
 	var ab := ArenaBuilder.new()
 	ab.name = "JoltVerifyArenaBuilder"
+	ab.physics_only = true
 	vp.add_child(ab)
 
 	var rig := RobotRig3D.new()
 	rig.name = "JoltVerifyRobotRig3D"
+	rig.physics_only = true
 	vp.add_child(rig)
 
 	main.add_child(vp)
@@ -427,7 +429,9 @@ func _prepare_next_jolt_verify_seed(main: Node) -> void:
 	if _jolt_verify_arena != null and _jolt_verify_rig != null and phys_ex:
 		_jolt_verify_arena.seat_red_tire_on_robot(_jolt_verify_rig)
 
-	var mc := MissionController.new()
+	if _jolt_verify_mc == null:
+		_jolt_verify_mc = MissionController.new()
+	var mc := _jolt_verify_mc
 	var live_mission = main._mission
 	if _jolt_verify_controller_mode == "custom_rl_policy" and live_mission != null and live_mission.has_custom_policy():
 		mc._custom_policy_weights = live_mission._custom_policy_weights.duplicate()
@@ -447,7 +451,6 @@ func _prepare_next_jolt_verify_seed(main: Node) -> void:
 		"pico2_firmware_loop_enabled": bool(main.get("_pico2_firmware_loop_enabled")),
 		"start_trigger_mode": str(main.get("_start_trigger_mode")) if main.get("_start_trigger_mode") != null else "flag_raise",
 	})
-	_jolt_verify_mc = mc
 	_jolt_verify_t = 0.0
 	_jolt_verify_ticks = 0
 	_jolt_verify_settle_ticks = 4
@@ -542,7 +545,6 @@ func step_jolt_verify_budget(main: Node, max_ticks: int = 1) -> Dictionary:
 				"score_delta": delta_val,
 			}
 			_jolt_verify_index += 1
-			_jolt_verify_mc = null
 			finished_any = true
 			_prepare_next_jolt_verify_seed(main)
 
@@ -590,7 +592,9 @@ func prepare_next_batch_seed(main: Node) -> void:
 		_build_noise_overrides_from_main(main)
 	)
 	var active_ctrl := _batch_ctrl_b if (_batch_is_duel and _batch_side_b) else _batch_controller_mode
-	var mc := MissionController.new()
+	if _batch_worker_mc == null:
+		_batch_worker_mc = MissionController.new()
+	var mc := _batch_worker_mc
 	var live_mission = main._mission
 	if active_ctrl == "custom_rl_policy":
 		var snap_json := ""
@@ -614,8 +618,8 @@ func prepare_next_batch_seed(main: Node) -> void:
 		"hardware_noise": hw_realized,
 		"sensor_seed": cur_seed,
 		"catalog": main._catalog,
+		"fast_eval_mode": true,
 	})
-	_batch_worker_mc = mc
 	_batch_worker_t = 0.0
 	_batch_worker_ticks = 0
 	_batch_prev_wc_sum = 0
@@ -682,7 +686,6 @@ func step_batch_sweep_budget(main: Node, max_ticks: int = BATCH_SWEEP_TICKS_PER_
 			else:
 				_batch_results.append(rec_item)
 				_batch_index += 1
-			_batch_worker_mc = null
 			finished_any = true
 			prepare_next_batch_seed(main)
 

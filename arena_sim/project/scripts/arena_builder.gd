@@ -46,6 +46,7 @@ const PLUSH_PALETTE := [
 ]
 
 @export var auto_build_on_ready: bool = false
+@export var physics_only: bool = false
 
 var asset_library: AssetLibrary = AssetLibrary.new()
 
@@ -114,6 +115,17 @@ static func _value_noise_tiled(u: float, v: float, period_x: int, period_y: int,
 	var c := _hash2d(ix0, iy1, seed_v)
 	var d := _hash2d(ix1, iy1, seed_v)
 	return lerpf(lerpf(a, b, tx), lerpf(c, d, tx), ty)
+
+
+static func clear_procedural_textures() -> void:
+	_proc_tex_ready = false
+	_tex_plywood_albedo = null
+	_tex_plywood_normal = null
+	_tex_lumber_albedo = null
+	_tex_lumber_normal = null
+	_tex_concrete_albedo = null
+	_tex_concrete_normal = null
+	_tex_contact_shadow = null
 
 
 static func _ensure_procedural_textures() -> void:
@@ -242,6 +254,10 @@ func get_asset_library() -> AssetLibrary:
 	return asset_library
 
 
+func set_physics_only(enabled: bool) -> void:
+	physics_only = enabled
+
+
 func set_visual_tier(tier: String) -> void:
 	if asset_library == null:
 		asset_library = AssetLibrary.new()
@@ -271,10 +287,6 @@ func apply_plush_noise(mass_scale: float, friction_scale: float) -> void:
 
 func get_live_plush_obstacles() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
-	var layout_by_id: Dictionary = {}
-	if _current_layout != null:
-		for obs in _current_layout.get_plush_obstacles():
-			layout_by_id[str(obs.get("id", ""))] = obs
 	var surf_y := get_arena_surface_y()
 	for body in _plush_bodies:
 		if body == null or not is_instance_valid(body) or not body.is_inside_tree():
@@ -283,24 +295,10 @@ func get_live_plush_obstacles() -> Array[Dictionary]:
 		var b := body.global_basis
 		var yaw := atan2(-b.x.z, b.x.x)
 		var item_id := str(body.get_meta("item_id", body.name))
-		var kind := "plush_guide"
-		var len_in := 8.55
-		var wid_in := 8.2
-		var hgt_in := 5.5
-		if layout_by_id.has(item_id):
-			var src: Dictionary = layout_by_id[item_id]
-			kind = str(src.get("kind", kind))
-			len_in = float(src.get("length_in", len_in))
-			wid_in = float(src.get("width_in", wid_in))
-			hgt_in = float(src.get("height_in", hgt_in))
-		else:
-			for ch in body.get_children():
-				if ch is CollisionShape3D and (ch as CollisionShape3D).shape is BoxShape3D:
-					var sz := ((ch as CollisionShape3D).shape as BoxShape3D).size
-					len_in = sz.x * M_TO_IN
-					hgt_in = sz.y * M_TO_IN
-					wid_in = sz.z * M_TO_IN
-					break
+		var kind := str(body.get_meta("plush_kind", "plush_guide"))
+		var len_in := float(body.get_meta("length_in", 8.55))
+		var wid_in := float(body.get_meta("width_in", 8.2))
+		var hgt_in := float(body.get_meta("height_in", 5.5))
 		out.append({
 			"id": item_id,
 			"kind": kind,
@@ -526,8 +524,9 @@ func rebuild_arena(
 	if asset_library == null:
 		asset_library = AssetLibrary.new()
 
-	_build_environment_and_lighting()
-	_build_workshop_room()
+	if not physics_only:
+		_build_environment_and_lighting()
+		_build_workshop_room()
 	_build_table_and_surface(world)
 
 	if world != null:
@@ -862,6 +861,10 @@ func _build_table_and_surface(world: RulesetWorld) -> void:
 	board_cs.shape = board_box
 	board_cs.position = Vector3(0.0, ARENA_SURFACE_Y - 0.5 * BOARD_THICKNESS_M, 0.0)
 	_table_body.add_child(board_cs)
+
+	if physics_only:
+		add_child(_table_body)
+		return
 
 	var board_vis := asset_library.instantiate_visual(
 		"workshop_table_4x8",
@@ -1236,31 +1239,33 @@ func _build_barriers(world: RulesetWorld) -> void:
 		# pit area perimeter walls (x <= 28 in) painted black (Onyx). Single collider preserved.
 		if kind == "wall" and x0 < PIT_RACE_SPLIT_X_IN and x1 > PIT_RACE_SPLIT_X_IN:
 			body.set_meta("wall_color", "split")
-			var pit_len_in := PIT_RACE_SPLIT_X_IN - x0
-			var race_len_in := x1 - PIT_RACE_SPLIT_X_IN
-			var pit_size_m := Vector3(pit_len_in * IN_TO_M, size_m.y, size_m.z)
-			var race_size_m := Vector3(race_len_in * IN_TO_M, size_m.y, size_m.z)
-			var pit_cx_off := ((x0 + 0.5 * pit_len_in) - cx_in) * IN_TO_M
-			var race_cx_off := ((PIT_RACE_SPLIT_X_IN + 0.5 * race_len_in) - cx_in) * IN_TO_M
+			if not physics_only:
+				var pit_len_in := PIT_RACE_SPLIT_X_IN - x0
+				var race_len_in := x1 - PIT_RACE_SPLIT_X_IN
+				var pit_size_m := Vector3(pit_len_in * IN_TO_M, size_m.y, size_m.z)
+				var race_size_m := Vector3(race_len_in * IN_TO_M, size_m.y, size_m.z)
+				var pit_cx_off := ((x0 + 0.5 * pit_len_in) - cx_in) * IN_TO_M
+				var race_cx_off := ((PIT_RACE_SPLIT_X_IN + 0.5 * race_len_in) - cx_in) * IN_TO_M
 
-			var vis_pit := asset_library.instantiate_visual("barrier_wall", pit_size_m, COL_BLACK_WALL, "medium", "box", 0.82, 0.02)
-			_apply_lumber_texture_to_subtree(vis_pit, COL_BLACK_WALL, 0.82)
-			vis_pit.position = Vector3(pit_cx_off, -0.5 * size_m.y, 0.0)
-			body.add_child(vis_pit)
+				var vis_pit := asset_library.instantiate_visual("barrier_wall", pit_size_m, COL_BLACK_WALL, "medium", "box", 0.82, 0.02)
+				_apply_lumber_texture_to_subtree(vis_pit, COL_BLACK_WALL, 0.82)
+				vis_pit.position = Vector3(pit_cx_off, -0.5 * size_m.y, 0.0)
+				body.add_child(vis_pit)
 
-			var vis_race := asset_library.instantiate_visual("barrier_wall", race_size_m, COL_GRAY_WALL, "medium", "box", 0.78, 0.02)
-			_apply_lumber_texture_to_subtree(vis_race, COL_GRAY_WALL, 0.78)
-			vis_race.position = Vector3(race_cx_off, -0.5 * size_m.y, 0.0)
-			body.add_child(vis_race)
+				var vis_race := asset_library.instantiate_visual("barrier_wall", race_size_m, COL_GRAY_WALL, "medium", "box", 0.78, 0.02)
+				_apply_lumber_texture_to_subtree(vis_race, COL_GRAY_WALL, 0.78)
+				vis_race.position = Vector3(race_cx_off, -0.5 * size_m.y, 0.0)
+				body.add_child(vis_race)
 		else:
 			var is_pit_wall := (kind == "wall" and x1 <= PIT_RACE_SPLIT_X_IN + 0.5)
 			body.set_meta("wall_color", "black" if is_pit_wall else "gray")
-			var col := COL_BLACK_WALL if is_pit_wall else COL_GRAY_WALL
-			var rough := 0.82 if is_pit_wall else 0.78
-			var vis := asset_library.instantiate_visual("barrier_%s" % kind, size_m, col, "medium", "box", rough, 0.02)
-			_apply_lumber_texture_to_subtree(vis, col, rough)
-			vis.position = Vector3(0.0, -0.5 * size_m.y, 0.0)
-			body.add_child(vis)
+			if not physics_only:
+				var col := COL_BLACK_WALL if is_pit_wall else COL_GRAY_WALL
+				var rough := 0.82 if is_pit_wall else 0.78
+				var vis := asset_library.instantiate_visual("barrier_%s" % kind, size_m, col, "medium", "box", rough, 0.02)
+				_apply_lumber_texture_to_subtree(vis, col, rough)
+				vis.position = Vector3(0.0, -0.5 * size_m.y, 0.0)
+				body.add_child(vis)
 
 		barriers_root.add_child(body)
 		_barrier_bodies.append(body)
@@ -1274,65 +1279,66 @@ func _build_pit_boxes_and_rails(world: RulesetWorld, layout: ArenaLayoutModel) -
 	_assigned_pit_box = world.assigned_box
 	for b in world.pit_boxes_in:
 		var box_num := int(b.get("box", 0))
-		var is_assigned := (box_num == world.assigned_box)
-		var col := Color.html("#0ea5e9") if is_assigned else Color.html("#94a3b8")
-		var box_lbl := "TARGET #%d" % box_num if is_assigned else "BOX %d" % box_num
-		var marker := _build_zone_outline(
-			pit_root,
-			"PitBox_%d" % box_num,
-			b,
-			col,
-			box_lbl,
-			true,
-			0.75 if is_assigned else 0.0,
-			0.018 if is_assigned else 0.012
-		)
-		marker.set_meta("assigned_target", is_assigned)
-		if is_assigned:
-			# Dedicated uncached material for dynamic cyan (TARGET) -> emerald (PARKED >75%) glow
-			var border_dyn := StandardMaterial3D.new()
-			border_dyn.albedo_color = col
-			border_dyn.roughness = 0.38
-			border_dyn.metallic = 0.0
-			border_dyn.vertex_color_use_as_albedo = false
-			border_dyn.emission_enabled = true
-			border_dyn.emission = col
-			border_dyn.emission_energy_multiplier = 0.75
-			_active_pit_border_mats.append(border_dyn)
-			for ch in marker.get_children():
-				if ch is MeshInstance3D:
-					var mi := ch as MeshInstance3D
-					var em := mi.material_override as StandardMaterial3D
-					if em != null and em.emission_enabled:
-						mi.material_override = border_dyn
-				elif ch is Label3D and ch.name == "ZoneLabel":
-					_active_pit_label = ch as Label3D
-
-			# Visual-only glowing inner corner accents on assigned Pit Box floor pad
-			var w_m := (float(b["x1"]) - float(b["x0"])) * IN_TO_M
-			var d_m := (float(b["y1"]) - float(b["y0"])) * IN_TO_M
-			var accent_dyn := StandardMaterial3D.new()
-			accent_dyn.albedo_color = Color.html("#38bdf8")
-			accent_dyn.roughness = 0.30
-			accent_dyn.metallic = 0.0
-			accent_dyn.vertex_color_use_as_albedo = false
-			accent_dyn.emission_enabled = true
-			accent_dyn.emission = Color.html("#38bdf8")
-			accent_dyn.emission_energy_multiplier = 0.95
-			_active_pit_accent_mats.append(accent_dyn)
-			var halo := _make_box_mesh(
-				Vector3(w_m - 0.028, 0.0008, 0.008),
-				Color.html("#38bdf8"),
-				0.30,
-				0.0,
-				Color.html("#38bdf8"),
-				0.95
+		if not physics_only:
+			var is_assigned := (box_num == world.assigned_box)
+			var col := Color.html("#0ea5e9") if is_assigned else Color.html("#94a3b8")
+			var box_lbl := "TARGET #%d" % box_num if is_assigned else "BOX %d" % box_num
+			var marker := _build_zone_outline(
+				pit_root,
+				"PitBox_%d" % box_num,
+				b,
+				col,
+				box_lbl,
+				true,
+				0.75 if is_assigned else 0.0,
+				0.018 if is_assigned else 0.012
 			)
-			halo.name = "ActivePitAccentBar"
-			halo.material_override = accent_dyn
-			halo.position = Vector3(0.0, 0.0012, -0.5 * d_m + 0.016)
-			marker.add_child(halo)
-		_pit_box_markers[box_num] = marker
+			marker.set_meta("assigned_target", is_assigned)
+			if is_assigned:
+				# Dedicated uncached material for dynamic cyan (TARGET) -> emerald (PARKED >75%) glow
+				var border_dyn := StandardMaterial3D.new()
+				border_dyn.albedo_color = col
+				border_dyn.roughness = 0.38
+				border_dyn.metallic = 0.0
+				border_dyn.vertex_color_use_as_albedo = false
+				border_dyn.emission_enabled = true
+				border_dyn.emission = col
+				border_dyn.emission_energy_multiplier = 0.75
+				_active_pit_border_mats.append(border_dyn)
+				for ch in marker.get_children():
+					if ch is MeshInstance3D:
+						var mi := ch as MeshInstance3D
+						var em := mi.material_override as StandardMaterial3D
+						if em != null and em.emission_enabled:
+							mi.material_override = border_dyn
+					elif ch is Label3D and ch.name == "ZoneLabel":
+						_active_pit_label = ch as Label3D
+
+				# Visual-only glowing inner corner accents on assigned Pit Box floor pad
+				var w_m := (float(b["x1"]) - float(b["x0"])) * IN_TO_M
+				var d_m := (float(b["y1"]) - float(b["y0"])) * IN_TO_M
+				var accent_dyn := StandardMaterial3D.new()
+				accent_dyn.albedo_color = Color.html("#38bdf8")
+				accent_dyn.roughness = 0.30
+				accent_dyn.metallic = 0.0
+				accent_dyn.vertex_color_use_as_albedo = false
+				accent_dyn.emission_enabled = true
+				accent_dyn.emission = Color.html("#38bdf8")
+				accent_dyn.emission_energy_multiplier = 0.95
+				_active_pit_accent_mats.append(accent_dyn)
+				var halo := _make_box_mesh(
+					Vector3(w_m - 0.028, 0.0008, 0.008),
+					Color.html("#38bdf8"),
+					0.30,
+					0.0,
+					Color.html("#38bdf8"),
+					0.95
+				)
+				halo.name = "ActivePitAccentBar"
+				halo.material_override = accent_dyn
+				halo.position = Vector3(0.0, 0.0012, -0.5 * d_m + 0.016)
+				marker.add_child(halo)
+			_pit_box_markers[box_num] = marker
 
 		# Proposed pit-box rails positioned at nominal blue tire target inside each box
 		# (omitted when pit_fixture_enabled == false for 0 mm organizer bare-floor mode)
@@ -1377,9 +1383,10 @@ func _spawn_pit_rail_pair(parent: Node3D, node_name: String, center_in: Vector2,
 		cs.position = Vector3(0.0, 0.5 * RAIL_HEIGHT_M, side * RAIL_HALF_SPAN_M)
 		body.add_child(cs)
 
-		var vis := asset_library.instantiate_visual("pit_rail_fixture", rail_size, Color.html("#7c8999"), "medium", "box", 0.48, 0.35)
-		vis.position = Vector3(0.0, 0.0, side * RAIL_HALF_SPAN_M)
-		body.add_child(vis)
+		if not physics_only:
+			var vis := asset_library.instantiate_visual("pit_rail_fixture", rail_size, Color.html("#7c8999"), "medium", "box", 0.48, 0.35)
+			vis.position = Vector3(0.0, 0.0, side * RAIL_HALF_SPAN_M)
+			body.add_child(vis)
 
 	parent.add_child(body)
 	_pit_rail_bodies.append(body)
@@ -1401,15 +1408,21 @@ func _spawn_single_custom_rail(parent: Node3D, node_name: String, center_in: Vec
 	cs.shape = box
 	body.add_child(cs)
 
-	var vis := asset_library.instantiate_visual("pit_rail_fixture", size_m, Color.html("#7c8999"), "medium", "box", 0.48, 0.35)
-	vis.position = Vector3(0.0, -0.5 * size_m.y, 0.0)
-	body.add_child(vis)
+	if not physics_only:
+		var vis := asset_library.instantiate_visual("pit_rail_fixture", size_m, Color.html("#7c8999"), "medium", "box", 0.48, 0.35)
+		vis.position = Vector3(0.0, -0.5 * size_m.y, 0.0)
+		body.add_child(vis)
 
 	parent.add_child(body)
 	_pit_rail_bodies.append(body)
 
 
 func _build_tags_and_flag(world: RulesetWorld, layout: ArenaLayoutModel) -> void:
+	var custom_tags := layout.get_items_by_kind(["tag_post"]) if layout != null else []
+	var custom_flags := layout.get_items_by_kind(["flag_post"]) if layout != null else []
+	if physics_only and custom_tags.is_empty() and custom_flags.is_empty():
+		return
+
 	var fixtures := Node3D.new()
 	fixtures.name = "TagAndFlagPosts"
 	add_child(fixtures)
@@ -1425,15 +1438,14 @@ func _build_tags_and_flag(world: RulesetWorld, layout: ArenaLayoutModel) -> void
 		tag_dyaw = float(tp.get("dyaw_rad", 0.0))
 		flag_dyaw = float(fp.get("dyaw_rad", 0.0))
 
-	var custom_tags := layout.get_items_by_kind(["tag_post"]) if layout != null else []
 	if custom_tags.is_empty():
-		_tag_post_nodes.append(_build_tag_post(fixtures, "AprilTagPost_Default", default_tag, tag_dyaw, assigned_box, true))
+		if not physics_only:
+			_tag_post_nodes.append(_build_tag_post(fixtures, "AprilTagPost_Default", default_tag, tag_dyaw, assigned_box, true))
 	else:
 		for ct in custom_tags:
 			var pos := Vector2(float(ct["cx_in"]), float(ct["cy_in"]))
 			_tag_post_nodes.append(_build_tag_post(fixtures, "AprilTagPost_%s" % str(ct["id"]), pos, float(ct["yaw_rad"]), assigned_box, false))
 
-	var custom_flags := layout.get_items_by_kind(["flag_post"]) if layout != null else []
 	var flag_pos := default_flag
 	var flag_yaw := flag_dyaw
 	var overhead := true
@@ -1442,10 +1454,11 @@ func _build_tags_and_flag(world: RulesetWorld, layout: ArenaLayoutModel) -> void
 		flag_pos = Vector2(float(cf["cx_in"]), float(cf["cy_in"]))
 		flag_yaw = float(cf["yaw_rad"])
 		overhead = false
-	_flag_post_node = _build_flag_post(fixtures, "StartFlagPost", flag_pos, flag_yaw, overhead)
+	if not physics_only or not overhead:
+		_flag_post_node = _build_flag_post(fixtures, "StartFlagPost", flag_pos, flag_yaw, overhead)
 
 	# Visual-only 68 mm AprilTag 41h12 plaques mounted on the west pit wall behind Boxes 1-3 (GM2 / Build Guide p. 12)
-	if world != null:
+	if not physics_only and world != null:
 		var west_inner_x := world.walls_inner_in.position.x + 0.05
 		for b in world.pit_boxes_in:
 			var box_num := int(b.get("box", 0))
@@ -1669,6 +1682,10 @@ func _build_plush_obstacles(layout: ArenaLayoutModel, movable: bool) -> void:
 		body.rotation = Vector3(0.0, yaw_rad, 0.0)
 		body.set_meta("arena_kind", "plush")
 		body.set_meta("item_id", item_id)
+		body.set_meta("plush_kind", kind)
+		body.set_meta("length_in", len_in)
+		body.set_meta("width_in", wid_in)
+		body.set_meta("height_in", hgt_in)
 		body.set_meta("experimental_placeholder", bool(obs.get("experimental_placeholder", false)))
 		body.add_to_group("plush_obstacle")
 
@@ -1683,20 +1700,21 @@ func _build_plush_obstacles(layout: ArenaLayoutModel, movable: bool) -> void:
 		cs.shape = box
 		body.add_child(cs)
 
-		var use_small_asset := (
-			kind == "plush_small"
-			or (kind == "plush_single" and _current_world != null and _current_world.world_id == "world-ccw-line-sq-adv-small")
-		)
-		var asset_id := "plush_vehicle_small" if use_small_asset else "plush_vehicle_guide"
-		var col: Color = PLUSH_PALETTE[plush_idx % PLUSH_PALETTE.size()]
-		plush_idx += 1
-		var vis := asset_library.instantiate_visual(asset_id, size_m, col, "medium", "box", 0.88, 0.0)
-		vis.position = Vector3(0.0, -0.5 * size_m.y, 0.0)
-		body.add_child(vis)
+		if not physics_only:
+			var use_small_asset := (
+				kind == "plush_small"
+				or (kind == "plush_single" and _current_world != null and _current_world.world_id == "world-ccw-line-sq-adv-small")
+			)
+			var asset_id := "plush_vehicle_small" if use_small_asset else "plush_vehicle_guide"
+			var col: Color = PLUSH_PALETTE[plush_idx % PLUSH_PALETTE.size()]
+			plush_idx += 1
+			var vis := asset_library.instantiate_visual(asset_id, size_m, col, "medium", "box", 0.88, 0.0)
+			vis.position = Vector3(0.0, -0.5 * size_m.y, 0.0)
+			body.add_child(vis)
 
-		var plush_sh := _make_contact_shadow_quad(size_m.x * 1.18, size_m.z * 1.18)
-		plush_sh.position = Vector3(0.0, -0.5 * size_m.y + 0.0010, 0.0)
-		body.add_child(plush_sh)
+			var plush_sh := _make_contact_shadow_quad(size_m.x * 1.18, size_m.z * 1.18)
+			plush_sh.position = Vector3(0.0, -0.5 * size_m.y + 0.0010, 0.0)
+			body.add_child(plush_sh)
 
 		plush_root.add_child(body)
 		_plush_bodies.append(body)
@@ -1732,17 +1750,18 @@ func _build_human_discs(layout: ArenaLayoutModel) -> void:
 		cs.shape = cyl
 		body.add_child(cs)
 
-		var vis := asset_library.instantiate_visual(
-			"human_safety_disc",
-			Vector3(2.0 * r_m, h_m, 2.0 * r_m),
-			Color.html("#e63946"),
-			"medium",
-			"cylinder",
-			0.65,
-			0.02
-		)
-		vis.position = Vector3(0.0, -0.5 * h_m, 0.0)
-		body.add_child(vis)
+		if not physics_only:
+			var vis := asset_library.instantiate_visual(
+				"human_safety_disc",
+				Vector3(2.0 * r_m, h_m, 2.0 * r_m),
+				Color.html("#e63946"),
+				"medium",
+				"cylinder",
+				0.65,
+				0.02
+			)
+			vis.position = Vector3(0.0, -0.5 * h_m, 0.0)
+			body.add_child(vis)
 
 		humans_root.add_child(body)
 		_human_bodies.append(body)
@@ -1849,21 +1868,22 @@ func _create_tire_body(
 		cs.shape = convex
 		tire.add_child(cs)
 
-	if AssetLibrary.normalize_visual_tier(asset_library.get_visual_tier()) == "tier1" and asset_library.has_tier1_asset("spare_tire_elastomer"):
-		var vis := asset_library.instantiate_visual(
-			"spare_tire_elastomer",
-			Vector3(TIRE_OD_M, TIRE_THICKNESS_M, TIRE_OD_M),
-			tint,
-			"medium",
-			"torus",
-			0.72,
-			0.05
-		)
-		vis.position = Vector3(0.0, -0.5 * TIRE_THICKNESS_M, 0.0)
-		tire.add_child(vis)
-	else:
-		var annulus_vis := _build_hollow_annulus_visual(tint)
-		tire.add_child(annulus_vis)
+	if not physics_only:
+		if AssetLibrary.normalize_visual_tier(asset_library.get_visual_tier()) == "tier1" and asset_library.has_tier1_asset("spare_tire_elastomer"):
+			var vis := asset_library.instantiate_visual(
+				"spare_tire_elastomer",
+				Vector3(TIRE_OD_M, TIRE_THICKNESS_M, TIRE_OD_M),
+				tint,
+				"medium",
+				"torus",
+				0.72,
+				0.05
+			)
+			vis.position = Vector3(0.0, -0.5 * TIRE_THICKNESS_M, 0.0)
+			tire.add_child(vis)
+		else:
+			var annulus_vis := _build_hollow_annulus_visual(tint)
+			tire.add_child(annulus_vis)
 	return tire
 
 

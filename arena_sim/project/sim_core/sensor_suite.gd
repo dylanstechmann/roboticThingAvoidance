@@ -659,27 +659,35 @@ class VehicleMap extends RefCounted:
 		return (cmax - cmin) >= min_span
 
 	static func _obb_edge_cost(pts: Array[Vector2], weights: Array[float], mu: Vector2, theta: float) -> float:
-		var ax := Vector2(cos(theta), sin(theta))
-		var ay := Vector2(-ax.y, ax.x)
+		var ax_x := cos(theta)
+		var ax_y := sin(theta)
+		var ay_x := -ax_y
+		var ay_y := ax_x
 		var u_min := INF
 		var u_max := -INF
 		var v_min := INF
 		var v_max := -INF
-		var us: Array[float] = []
-		var vs: Array[float] = []
-		for p in pts:
-			var d := p - mu
-			var u := d.dot(ax)
-			var v := d.dot(ay)
-			us.append(u)
-			vs.append(v)
-			u_min = minf(u_min, u)
-			u_max = maxf(u_max, u)
-			v_min = minf(v_min, v)
-			v_max = maxf(v_max, v)
+		var n := pts.size()
+		for i in range(n):
+			var p: Vector2 = pts[i]
+			var dx := p.x - mu.x
+			var dy := p.y - mu.y
+			var u := dx * ax_x + dy * ax_y
+			var v := dx * ay_x + dy * ay_y
+			if u < u_min: u_min = u
+			if u > u_max: u_max = u
+			if v < v_min: v_min = v
+			if v > v_max: v_max = v
 		var cost := 0.0
-		for i in range(pts.size()):
-			var d_edge := minf(minf(us[i] - u_min, u_max - us[i]), minf(vs[i] - v_min, v_max - vs[i]))
+		for i in range(n):
+			var p: Vector2 = pts[i]
+			var dx := p.x - mu.x
+			var dy := p.y - mu.y
+			var u := dx * ax_x + dy * ax_y
+			var v := dx * ay_x + dy * ay_y
+			var du := minf(u - u_min, u_max - u)
+			var dv := minf(v - v_min, v_max - v)
+			var d_edge := du if du < dv else dv
 			cost += weights[i] * d_edge * d_edge
 		var area := (u_max - u_min) * (v_max - v_min)
 		return cost + 1e-3 * area
@@ -789,12 +797,18 @@ static func regular_polygon(cx: float, cy: float, radius: float, sides: int = 24
 
 
 static func barrier_to_polygon(barrier: Dictionary) -> PackedVector2Array:
-	return axis_rect_polygon(
-		float(barrier.get("x0", 0.0)),
-		float(barrier.get("y0", 0.0)),
-		float(barrier.get("x1", 0.0)),
-		float(barrier.get("y1", 0.0))
-	)
+	var x0 := float(barrier.get("x0", 0.0))
+	var y0 := float(barrier.get("y0", 0.0))
+	var x1 := float(barrier.get("x1", 0.0))
+	var y1 := float(barrier.get("y1", 0.0))
+	var dyaw := float(barrier.get("dyaw_rad", 0.0))
+	if absf(dyaw) >= 1e-12:
+		var ax0 := minf(x0, x1)
+		var ax1 := maxf(x0, x1)
+		var ay0 := minf(y0, y1)
+		var ay1 := maxf(y0, y1)
+		return RulesetWorld.obstacle_footprint(ax1 - ax0, ay1 - ay0, 0.5 * (ax0 + ax1), 0.5 * (ay0 + ay1), dyaw)
+	return axis_rect_polygon(x0, y0, x1, y1)
 
 
 static func compute_cov_clearance_inflate_in(ekf_cov_xy_trace: float) -> float:
@@ -1047,36 +1061,42 @@ static func circle_polygon_distance(cx: float, cy: float, radius: float, poly: P
 
 
 static func polygon_separation(a: PackedVector2Array, b: PackedVector2Array) -> float:
-	if a.size() < 3 or b.size() < 3:
+	var na := a.size()
+	var nb := b.size()
+	if na < 3 or nb < 3:
 		return INF
-	var axes: Array[Vector2] = []
-	var polys: Array[PackedVector2Array] = [a, b]
-	for poly in polys:
-		var n := poly.size()
-		for i in range(n):
-			var p0 := poly[i]
-			var p1 := poly[(i + 1) % n]
-			var edge := p1 - p0
-			var len_e := edge.length()
-			if len_e > 1e-12:
-				axes.append(Vector2(-edge.y / len_e, edge.x / len_e))
 	var best := -INF
-	for axis in axes:
-		var a0 := INF
-		var a1 := -INF
-		for p in a:
-			var proj := p.dot(axis)
-			a0 = minf(a0, proj)
-			a1 = maxf(a1, proj)
-		var b0 := INF
-		var b1 := -INF
-		for p in b:
-			var proj := p.dot(axis)
-			b0 = minf(b0, proj)
-			b1 = maxf(b1, proj)
-		var gap := maxf(b0 - a1, a0 - b1)
-		if gap > best:
-			best = gap
+	for pass_idx in range(2):
+		var src := a if pass_idx == 0 else b
+		var ns := na if pass_idx == 0 else nb
+		for i in range(ns):
+			var p0 := src[i]
+			var p1 := src[(i + 1) % ns]
+			var ex := p1.x - p0.x
+			var ey := p1.y - p0.y
+			var len_sq := ex * ex + ey * ey
+			if len_sq <= 1e-24:
+				continue
+			var inv_len := 1.0 / sqrt(len_sq)
+			var ax_x := -ey * inv_len
+			var ax_y := ex * inv_len
+			var a0 := INF
+			var a1 := -INF
+			for k in range(na):
+				var pa := a[k]
+				var proj := pa.x * ax_x + pa.y * ax_y
+				if proj < a0: a0 = proj
+				if proj > a1: a1 = proj
+			var b0 := INF
+			var b1 := -INF
+			for k in range(nb):
+				var pb := b[k]
+				var proj := pb.x * ax_x + pb.y * ax_y
+				if proj < b0: b0 = proj
+				if proj > b1: b1 = proj
+			var gap := maxf(b0 - a1, a0 - b1)
+			if gap > best:
+				best = gap
 	return best
 
 
@@ -1196,20 +1216,25 @@ static func scan_tof(
 	if rays.is_empty():
 		return results
 
-	var barrier_polys := barriers_to_polygons(world.barriers_in if world != null else [])
+	var nominal_barrier_polys: Array[PackedVector2Array] = world.get_nominal_barrier_polygons() if world != null else ([] as Array[PackedVector2Array])
+	var phys_barrier_polys: Array[PackedVector2Array] = world.get_physical_barrier_polygons() if world != null else nominal_barrier_polys
+	var g02_differs := (world != null and world.g02_tolerance_in > 0.0)
 	var obs_polys := obstacles_to_polygons(obstacles)
-	var all_polys: Array[PackedVector2Array] = []
-	all_polys.append_array(barrier_polys)
-	all_polys.append_array(obs_polys)
+	var has_obs := not obs_polys.is_empty()
 
 	var eff_noise := noise_in if noise_in >= 0.0 else (TOF_NOISE_IN if rng != null else 0.0)
 	var eff_dropout := dropout if dropout >= 0.0 else (TOF_DROPOUT if rng != null else 0.0)
+	var pose_c := cos(pose_in.z)
+	var pose_s := sin(pose_in.z)
 
 	for r in rays:
 		var idx := int(r["index"])
 		var local_origin := Vector2(float(r["forward_in"]), float(r["lateral_in"]))
 		var angle_local := float(r["angle_rad"])
-		var origin := to_world(pose_in, local_origin)
+		var origin := Vector2(
+			pose_in.x + local_origin.x * pose_c - local_origin.y * pose_s,
+			pose_in.y + local_origin.x * pose_s + local_origin.y * pose_c
+		)
 		var angle_world := pose_in.z + angle_local
 
 		if rng != null and eff_dropout > 0.0 and rng.randf() < eff_dropout:
@@ -1226,8 +1251,14 @@ static func scan_tof(
 			})
 			continue
 
-		var d := ray_cast_polygons(origin, angle_world, all_polys, max_range_in)
-		var expected := ray_cast_polygons(origin, angle_world, barrier_polys, max_range_in)
+		var expected := ray_cast_polygons(origin, angle_world, nominal_barrier_polys, max_range_in)
+		var d_wall := ray_cast_polygons(origin, angle_world, phys_barrier_polys, max_range_in) if g02_differs else expected
+		var d := d_wall
+		if has_obs:
+			var obs_limit := d_wall if d_wall >= 0.0 else max_range_in
+			var d_obs := ray_cast_polygons(origin, angle_world, obs_polys, obs_limit)
+			if d_obs >= 0.0 and (d < 0.0 or d_obs < d):
+				d = d_obs
 		if d < 0.0:
 			results.append({
 				"ray": idx,
@@ -1364,15 +1395,26 @@ static func read_camera(
 	var plush_list: Array = []
 	var plush_polys: Array[PackedVector2Array] = []
 	if occlusion_enabled:
-		var barriers_raw: Array = opts.get("barriers_in", world_obj.barriers_in if world_obj != null else [])
-		barrier_polys = barriers_to_polygons(barriers_raw)
+		if opts.has("barrier_polys") and (opts["barrier_polys"] is Array):
+			for bp in (opts["barrier_polys"] as Array):
+				if bp is PackedVector2Array:
+					barrier_polys.append(bp as PackedVector2Array)
+		elif opts.has("barriers_in"):
+			barrier_polys = barriers_to_polygons(opts["barriers_in"] as Array)
+		elif world_obj != null:
+			barrier_polys = world_obj.get_physical_barrier_polygons()
 		if opts.has("plush_obstacles"):
 			plush_list = opts.get("plush_obstacles", [])
 		elif opts.has("obstacles"):
 			plush_list = opts.get("obstacles", [])
 		elif world_obj != null:
 			plush_list = world_obj.obstacles
-		plush_polys = obstacles_to_polygons(plush_list)
+		if opts.has("plush_polys") and (opts["plush_polys"] is Array):
+			for pp in (opts["plush_polys"] as Array):
+				if pp is PackedVector2Array:
+					plush_polys.append(pp as PackedVector2Array)
+		else:
+			plush_polys = obstacles_to_polygons(plush_list)
 
 	var tag_occluded := false
 	var tag_occ_reason := ""

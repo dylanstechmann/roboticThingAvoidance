@@ -136,6 +136,7 @@ var _cur_eval_idx: int = 0
 var _worker_mc: MissionController = null
 var _worker_t: float = 0.0
 var _worker_ticks: int = 0
+var _eval_world_cache: Dictionary = {}
 
 var _best_weights: Array[float] = []
 var _best_fitness: float = -INF
@@ -191,6 +192,7 @@ func cancel() -> void:
 	_active = false
 	_cancelled = true
 	_worker_mc = null
+	_eval_world_cache.clear()
 
 
 func start(
@@ -360,6 +362,7 @@ func start(
 	_finished = false
 	_cancelled = false
 	_active = true
+	_eval_world_cache.clear()
 	_sample_generation_population()
 	_prepare_current_episode()
 	return {"ok": true, "state": get_state()}
@@ -690,22 +693,34 @@ func _prepare_current_episode() -> void:
 		_active = false
 		_finished = true
 		_worker_mc = null
+		_eval_world_cache.clear()
 		return
 	var eval_item: Dictionary = _eval_schedule[_cur_eval_idx] if _cur_eval_idx < _eval_schedule.size() else {"world_id": _world_id, "seed": _train_seeds[0], "noise_profile": "nominal"}
 	var cur_world_id := str(eval_item.get("world_id", _world_id))
 	var cur_seed := int(eval_item.get("seed", 0))
 	var cur_noise_id := str(eval_item.get("noise_profile", "nominal"))
-	var w := RulesetWorld.build(
-		_catalog,
-		cur_world_id,
-		_divider_variant,
-		_wall_thickness_in,
-		cur_seed,
-		_obstacle_preset,
-		_world_options
-	)
-	var lay := ArenaLayoutModel.from_world(w)
-	var mc := MissionController.new()
+	var cache_key := "%s:%d" % [cur_world_id, cur_seed]
+	var w: RulesetWorld = null
+	var lay: ArenaLayoutModel = null
+	if _eval_world_cache.has(cache_key):
+		var cached: Dictionary = _eval_world_cache[cache_key] as Dictionary
+		w = cached["world"] as RulesetWorld
+		lay = cached["layout"] as ArenaLayoutModel
+	else:
+		w = RulesetWorld.build(
+			_catalog,
+			cur_world_id,
+			_divider_variant,
+			_wall_thickness_in,
+			cur_seed,
+			_obstacle_preset,
+			_world_options
+		)
+		lay = ArenaLayoutModel.from_world(w)
+		_eval_world_cache[cache_key] = {"world": w, "layout": lay}
+	if _worker_mc == null:
+		_worker_mc = MissionController.new()
+	var mc := _worker_mc
 	var cand_w: Array[float] = _population[_cur_cand]
 	mc._custom_policy_weights = cand_w.duplicate()
 	mc._custom_policy_arch = _arch
@@ -724,11 +739,11 @@ func _prepare_current_episode() -> void:
 		"sensor_noise": cur_noise_id != "nominal",
 		"sensor_seed": cur_seed,
 		"catalog": _catalog,
+		"fast_eval_mode": true,
 	}
 	if cur_noise_id != "nominal":
 		reset_opts["hardware_noise"] = HardwareNoiseProfile.sample_realization(cur_noise_id, cur_seed)
 	mc.reset(w, _cfg_snapshot, lay, reset_opts)
-	_worker_mc = mc
 	_worker_t = 0.0
 	_worker_ticks = 0
 
@@ -746,7 +761,6 @@ func _finish_current_episode(last_out: Dictionary) -> void:
 	_score_sum[_cur_cand] += pts
 	if is_done:
 		_done_count[_cur_cand] += 1
-	_worker_mc = null
 
 	_cur_eval_idx += 1
 	if _cur_eval_idx >= maxi(1, _eval_schedule.size()):
@@ -759,6 +773,8 @@ func _finish_current_episode(last_out: Dictionary) -> void:
 			if _cur_gen >= _generations:
 				_active = false
 				_finished = true
+				_worker_mc = null
+				_eval_world_cache.clear()
 				return
 			_sample_generation_population()
 	_prepare_current_episode()

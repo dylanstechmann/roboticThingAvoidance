@@ -165,6 +165,10 @@ func _ready() -> void:
 		hud = null
 		arena_builder = _ensure_child_node("ArenaBuilder", ArenaBuilder) as ArenaBuilder
 		robot_rig = _ensure_child_node("RobotRig3D", RobotRig3D) as RobotRig3D
+		if arena_builder != null:
+			arena_builder.physics_only = true
+		if robot_rig != null:
+			robot_rig.physics_only = true
 	else:
 		_replay = MatchReplay.new()
 		quality_manager = _ensure_child_node("QualityManager", QualityManager) as QualityManager

@@ -21,6 +21,7 @@ const MANDREL_PIN_HEIGHT_M := 0.032
 const MANDREL_COLLAR_DIAMETER_M := 0.056
 
 @export var auto_build_on_ready: bool = false
+@export var physics_only: bool = false
 
 var _cfg: RobotConfig = null
 var _arena_y: float = ArenaBuilder.ARENA_SURFACE_Y
@@ -66,6 +67,22 @@ var _effective_com_local_m: Vector3 = Vector3(0.0, 0.04, 0.0)
 var _carried_tire_mass_kg: float = 0.0
 var _carried_tire_override: int = -1
 var _carried_tire_override_mass_kg: float = DEFAULT_TIRE_MASS_KG
+var _tire_cache_frame: int = -1
+var _tire_cache_robot_pos: Vector3 = Vector3(INF, INF, INF)
+var _tire_cache_red_wpos: Vector3 = Vector3(INF, INF, INF)
+var _tire_cache_blue_wpos: Vector3 = Vector3(INF, INF, INF)
+var _tire_cache_lift_m: float = -1.0
+var _tire_cache_red_contact: bool = false
+var _tire_cache_red_height_m: float = 0.0
+var _tire_cache_red_pos_in: Vector2 = Vector2.ZERO
+var _tire_cache_red_carried: bool = false
+var _tire_cache_blue_contact: bool = false
+var _tire_cache_blue_height_m: float = 0.0
+var _tire_cache_blue_pos_in: Vector2 = Vector2.ZERO
+var _tire_cache_blue_carried: bool = false
+var _tire_cache_blue_in_intake: bool = false
+var _tire_cache_blue_source_box: int = 0
+var _tire_cache_carried_mass_kg: float = 0.0
 
 var _carriage: AnimatableBody3D = null
 var _gate: AnimatableBody3D = null
@@ -102,6 +119,10 @@ func set_asset_library(lib: AssetLibrary) -> void:
 	_asset_library = lib if lib != null else AssetLibrary.new()
 
 
+func set_physics_only(enabled: bool) -> void:
+	physics_only = enabled
+
+
 func set_visual_tier(tier: String) -> void:
 	if _asset_library == null:
 		_asset_library = AssetLibrary.new()
@@ -130,11 +151,13 @@ func set_gate_external_load_n(load_n: float) -> void:
 func set_carried_tire_state(carried: bool, tire_mass_kg: float = DEFAULT_TIRE_MASS_KG) -> void:
 	_carried_tire_override = 1 if carried else 0
 	_carried_tire_override_mass_kg = clampf(tire_mass_kg, 0.01, 1.0) if is_finite(tire_mass_kg) else DEFAULT_TIRE_MASS_KG
+	_tire_cache_frame = -1
 	_refresh_carried_tire_com()
 
 
 func clear_carried_tire_override() -> void:
 	_carried_tire_override = -1
+	_tire_cache_frame = -1
 	_refresh_carried_tire_com()
 
 
@@ -327,14 +350,17 @@ func rebuild_from_config(cfg: RobotConfig, spawn_pose_in: Vector3, arena_y: floa
 	_lift_external_load_n = 0.0
 	_gate_external_load_n = 0.0
 	_last_lift_load_n = 0.0
+	_tire_cache_frame = -1
 
 	_build_chassis_colliders()
-	_build_visual_parts()
+	if not physics_only:
+		_build_visual_parts()
 	_build_mechanism()
 	_build_helpers()
 
 	_sync_mechanism_transforms(true)
-	_apply_exploded_transforms()
+	if not physics_only:
+		_apply_exploded_transforms()
 
 
 func apply_drive_command(
@@ -415,32 +441,134 @@ func _detect_carriage_jam_force_n(max_lift_n: float) -> float:
 	return 0.0
 
 
+func _is_tire_touching_robot(tire: RigidBody3D) -> bool:
+	if tire == null or not is_instance_valid(tire) or not tire.is_inside_tree():
+		return false
+	var ds := PhysicsServer3D.body_get_direct_state(tire.get_rid())
+	if ds != null:
+		var cc := ds.get_contact_count()
+		for k in range(cc):
+			var cb := ds.get_contact_collider_object(k)
+			if cb == self or cb == _carriage or cb == _gate:
+				return true
+		return false
+	for cb in tire.get_colliding_bodies():
+		if cb == self or cb == _carriage or cb == _gate:
+			return true
+	return false
+
+
+func _ensure_tire_contact_cache(
+	pose_in: Vector3,
+	chassis_red_contact: bool = false,
+	chassis_blue_contact: bool = false
+) -> void:
+	var arena := _resolve_arena_ref()
+	var red_tire: RigidBody3D = arena.get_red_tire() if arena != null else null
+	var blue_tire: RigidBody3D = arena.get_blue_tire() if arena != null else null
+	var cur_frame := Engine.get_physics_frames() if is_inside_tree() else -2
+	var r_wpos := global_position if is_inside_tree() else position
+	var red_wpos := (red_tire.global_position if red_tire.is_inside_tree() else red_tire.position) if (red_tire != null and is_instance_valid(red_tire)) else Vector3(INF, INF, INF)
+	var blue_wpos := (blue_tire.global_position if blue_tire.is_inside_tree() else blue_tire.position) if (blue_tire != null and is_instance_valid(blue_tire)) else Vector3(INF, INF, INF)
+
+	var cache_valid := (
+		cur_frame >= 0
+		and _tire_cache_frame == cur_frame
+		and _tire_cache_robot_pos == r_wpos
+		and _tire_cache_red_wpos == red_wpos
+		and _tire_cache_blue_wpos == blue_wpos
+		and _tire_cache_lift_m == _current_lift_m
+	)
+	if cache_valid:
+		if chassis_red_contact and not _tire_cache_red_contact:
+			_tire_cache_red_contact = true
+			if red_tire != null and is_instance_valid(red_tire):
+				var rd := Vector2(red_wpos.x - r_wpos.x, red_wpos.z - r_wpos.z).length() if is_inside_tree() else 0.0
+				_tire_cache_red_carried = _tire_cache_red_height_m >= 0.025 and rd < 0.25
+		if chassis_blue_contact and not _tire_cache_blue_contact:
+			_tire_cache_blue_contact = true
+			if blue_tire != null and is_instance_valid(blue_tire):
+				var bd := Vector2(blue_wpos.x - r_wpos.x, blue_wpos.z - r_wpos.z).length() if is_inside_tree() else 99.0
+				_tire_cache_blue_carried = _tire_cache_blue_height_m >= 0.025 and bd < 0.25
+		return
+
+	_tire_cache_frame = cur_frame
+	_tire_cache_robot_pos = r_wpos
+	_tire_cache_red_wpos = red_wpos
+	_tire_cache_blue_wpos = blue_wpos
+	_tire_cache_lift_m = _current_lift_m
+
+	var carried_mass := 0.0
+	var red_contact := chassis_red_contact
+	var red_pos_in := Vector2(pose_in.x, pose_in.y)
+	var red_height_m := 0.0
+	var red_carried := false
+	if red_tire != null and is_instance_valid(red_tire):
+		var r_arena := ArenaBuilder.world_to_arena_in(red_wpos, _arena_y)
+		red_pos_in = Vector2(r_arena.x, r_arena.y)
+		red_height_m = maxf(0.0, red_wpos.y - _arena_y - 0.5 * ArenaBuilder.TIRE_THICKNESS_M)
+		var rdx := red_wpos.x - r_wpos.x
+		var rdz := red_wpos.z - r_wpos.z
+		var r_dist_sq := (rdx * rdx + rdz * rdz) if is_inside_tree() else 0.0
+		if not red_contact and red_tire.is_inside_tree() and r_dist_sq <= 0.09:
+			red_contact = _is_tire_touching_robot(red_tire)
+		var r_near := r_dist_sq < 0.0625 # 0.25^2
+		red_carried = red_contact and red_height_m >= 0.025 and r_near
+		if red_contact and red_height_m >= 0.018 and r_near:
+			carried_mass += maxf(0.01, red_tire.mass)
+
+	var blue_contact := chassis_blue_contact
+	var blue_pos_in := Vector2.ZERO
+	var blue_height_m := 0.0
+	var blue_carried := false
+	var blue_in_intake := false
+	var blue_source_box := 0
+	if blue_tire != null and is_instance_valid(blue_tire):
+		blue_source_box = int(blue_tire.get_meta("source_box", 0))
+		var b_arena := ArenaBuilder.world_to_arena_in(blue_wpos, _arena_y)
+		blue_pos_in = Vector2(b_arena.x, b_arena.y)
+		blue_height_m = maxf(0.0, blue_wpos.y - _arena_y - 0.5 * ArenaBuilder.TIRE_THICKNESS_M)
+		var bdx := blue_wpos.x - r_wpos.x
+		var bdz := blue_wpos.z - r_wpos.z
+		var b_dist_sq := (bdx * bdx + bdz * bdz) if is_inside_tree() else 9999.0
+		if not blue_contact and blue_tire.is_inside_tree() and b_dist_sq <= 0.09:
+			blue_contact = _is_tire_touching_robot(blue_tire)
+		var b_near := b_dist_sq < 0.0625 # 0.25^2
+		blue_carried = blue_contact and blue_height_m >= 0.025 and b_near
+		if blue_contact and blue_height_m >= 0.018 and b_near:
+			carried_mass += maxf(0.01, blue_tire.mass)
+		if is_inside_tree() and blue_tire.is_inside_tree() and has_pickup() and b_dist_sq <= 0.09:
+			var local_bp := global_transform.affine_inverse() * blue_wpos
+			var px := _pocket_x_m()
+			blue_in_intake = (
+				local_bp.x >= px - 0.027
+				and local_bp.x <= px + 0.013
+				and absf(local_bp.z) <= 0.045
+				and absf(local_bp.y - _current_lift_m) <= 0.065
+			)
+
+	_tire_cache_red_contact = red_contact
+	_tire_cache_red_height_m = red_height_m
+	_tire_cache_red_pos_in = red_pos_in
+	_tire_cache_red_carried = red_carried
+	_tire_cache_blue_contact = blue_contact
+	_tire_cache_blue_height_m = blue_height_m
+	_tire_cache_blue_pos_in = blue_pos_in
+	_tire_cache_blue_carried = blue_carried
+	_tire_cache_blue_in_intake = blue_in_intake
+	_tire_cache_blue_source_box = blue_source_box
+	_tire_cache_carried_mass_kg = carried_mass
+
+
 func _refresh_carried_tire_com() -> void:
 	var carried_mass := 0.0
 	if _carried_tire_override == 1:
 		carried_mass = _carried_tire_override_mass_kg
 	elif _carried_tire_override == 0:
 		carried_mass = 0.0
-	else:
-		var arena := _resolve_arena_ref()
-		if arena != null and is_inside_tree():
-			for tire_v in [arena.get_red_tire(), arena.get_blue_tire()]:
-				if not (tire_v is RigidBody3D):
-					continue
-				var tire := tire_v as RigidBody3D
-				if tire == null or not is_instance_valid(tire) or not tire.is_inside_tree():
-					continue
-				var tp: Vector3 = tire.global_position
-				var t_height_m := maxf(0.0, tp.y - _arena_y - 0.5 * ArenaBuilder.TIRE_THICKNESS_M)
-				var t_dist := Vector2(tp.x - global_position.x, tp.z - global_position.z).length()
-				if t_height_m >= 0.018 and t_dist < 0.25:
-					var touching := false
-					for cb in tire.get_colliding_bodies():
-						if cb == self or cb == _carriage or cb == _gate:
-							touching = true
-							break
-					if touching:
-						carried_mass += maxf(0.01, tire.mass)
+	elif is_inside_tree():
+		_ensure_tire_contact_cache(get_pose_in())
+		carried_mass = _tire_cache_carried_mass_kg
 	_carried_tire_mass_kg = carried_mass
 	if _carried_tire_mass_kg > 0.0:
 		var pocket_pos := Vector3(_pocket_x_m(), _current_lift_m + CARRIAGE_BASE_Y_M + 0.5 * ArenaBuilder.TIRE_THICKNESS_M, 0.0)
@@ -724,53 +852,17 @@ func get_state_snapshot() -> Dictionary:
 				elif tc == "blue":
 					blue_contact = true
 
-	var arena := _resolve_arena_ref()
-	var red_tire: RigidBody3D = arena.get_red_tire() if arena != null else null
-	var blue_tire: RigidBody3D = arena.get_blue_tire() if arena != null else null
-
-	var red_pos_in := Vector2(pose_in.x, pose_in.y)
-	var red_height_m := 0.0
-	var red_carried := false
-	if red_tire != null and is_instance_valid(red_tire):
-		var rp := red_tire.global_position if red_tire.is_inside_tree() else red_tire.position
-		var r_arena := ArenaBuilder.world_to_arena_in(rp, _arena_y)
-		red_pos_in = Vector2(r_arena.x, r_arena.y)
-		red_height_m = maxf(0.0, rp.y - _arena_y - 0.5 * ArenaBuilder.TIRE_THICKNESS_M)
-		if red_tire.is_inside_tree():
-			for cb in red_tire.get_colliding_bodies():
-				if cb == self or cb == _carriage or cb == _gate:
-					red_contact = true
-					break
-		var r_dist := Vector2(rp.x - global_position.x, rp.z - global_position.z).length() if is_inside_tree() else 0.0
-		red_carried = red_contact and red_height_m >= 0.025 and r_dist < 0.25
-
-	var blue_pos_in := Vector2.ZERO
-	var blue_height_m := 0.0
-	var blue_carried := false
-	var blue_in_intake := false
-	var blue_source_box := 0
-	if blue_tire != null and is_instance_valid(blue_tire):
-		blue_source_box = int(blue_tire.get_meta("source_box", 0))
-		var bp := blue_tire.global_position if blue_tire.is_inside_tree() else blue_tire.position
-		var b_arena := ArenaBuilder.world_to_arena_in(bp, _arena_y)
-		blue_pos_in = Vector2(b_arena.x, b_arena.y)
-		blue_height_m = maxf(0.0, bp.y - _arena_y - 0.5 * ArenaBuilder.TIRE_THICKNESS_M)
-		if blue_tire.is_inside_tree():
-			for cb in blue_tire.get_colliding_bodies():
-				if cb == self or cb == _carriage or cb == _gate:
-					blue_contact = true
-					break
-		var b_dist := Vector2(bp.x - global_position.x, bp.z - global_position.z).length() if is_inside_tree() else 99.0
-		blue_carried = blue_contact and blue_height_m >= 0.025 and b_dist < 0.25
-		if is_inside_tree() and blue_tire.is_inside_tree() and has_pickup():
-			var local_bp := global_transform.affine_inverse() * bp
-			var px := _pocket_x_m()
-			blue_in_intake = (
-				local_bp.x >= px - 0.027
-				and local_bp.x <= px + 0.013
-				and absf(local_bp.z) <= 0.045
-				and absf(local_bp.y - _current_lift_m) <= 0.065
-			)
+	_ensure_tire_contact_cache(pose_in, red_contact, blue_contact)
+	red_contact = _tire_cache_red_contact
+	var red_pos_in := _tire_cache_red_pos_in
+	var red_height_m := _tire_cache_red_height_m
+	var red_carried := _tire_cache_red_carried
+	blue_contact = _tire_cache_blue_contact
+	var blue_pos_in := _tire_cache_blue_pos_in
+	var blue_height_m := _tire_cache_blue_height_m
+	var blue_carried := _tire_cache_blue_carried
+	var blue_in_intake := _tire_cache_blue_in_intake
+	var blue_source_box := _tire_cache_blue_source_box
 
 	return {
 		"pose_in": pose_in,
@@ -1251,16 +1343,17 @@ func _build_mechanism() -> void:
 	var gate_x := pocket_x + 0.042
 
 	# Mast mounted on chassis
-	var mast_vis := _asset_library.instantiate_visual(
-		"lift_mast_assembly",
-		Vector3(0.024, mast_h, 0.068),
-		Color.html("#6c757d"),
-		"medium",
-		"box",
-		0.45,
-		0.55
-	)
-	_register_part(self, "mast", mast_vis, Vector3(minf(0.028, backstop_x - 0.010), deck_h + 0.008, 0.0), Vector3(0.06, 0.11, 0.0))
+	if not physics_only:
+		var mast_vis := _asset_library.instantiate_visual(
+			"lift_mast_assembly",
+			Vector3(0.024, mast_h, 0.068),
+			Color.html("#6c757d"),
+			"medium",
+			"box",
+			0.45,
+			0.55
+		)
+		_register_part(self, "mast", mast_vis, Vector3(minf(0.028, backstop_x - 0.010), deck_h + 0.008, 0.0), Vector3(0.06, 0.11, 0.0))
 
 	# Articulated Lift Carriage (AnimatableBody3D — zero pickup weld!)
 	_carriage = AnimatableBody3D.new()
@@ -1319,18 +1412,19 @@ func _build_mechanism() -> void:
 			_carriage.add_child(scs)
 			_mech_colliders.append(scs)
 
-		var wedge_vis := MeshInstance3D.new()
-		wedge_vis.name = "BeveledWedgeVisual"
-		var wmesh := BoxMesh.new()
-		wmesh.size = Vector3(wedge_len, wedge_thick, wedge_w)
-		wedge_vis.mesh = wmesh
-		wedge_vis.rotation = Vector3(0.0, 0.0, -bevel_rad)
-		var wmat := StandardMaterial3D.new()
-		wmat.albedo_color = Color.html("#f59e0b")
-		wmat.roughness = 0.38
-		wmat.metallic = 0.55
-		wedge_vis.material_override = wmat
-		_register_part(_carriage, "wedge_scoop", wedge_vis, Vector3(pocket_x + 0.004, wedge_local_y, 0.0), Vector3(0.14, 0.04, 0.0))
+		if not physics_only:
+			var wedge_vis := MeshInstance3D.new()
+			wedge_vis.name = "BeveledWedgeVisual"
+			var wmesh := BoxMesh.new()
+			wmesh.size = Vector3(wedge_len, wedge_thick, wedge_w)
+			wedge_vis.mesh = wmesh
+			wedge_vis.rotation = Vector3(0.0, 0.0, -bevel_rad)
+			var wmat := StandardMaterial3D.new()
+			wmat.albedo_color = Color.html("#f59e0b")
+			wmat.roughness = 0.38
+			wmat.metallic = 0.55
+			wedge_vis.material_override = wmat
+			_register_part(_carriage, "wedge_scoop", wedge_vis, Vector3(pocket_x + 0.004, wedge_local_y, 0.0), Vector3(0.14, 0.04, 0.0))
 		add_child(_carriage)
 
 		_gate = AnimatableBody3D.new()
@@ -1351,23 +1445,24 @@ func _build_mechanism() -> void:
 		_gate.add_child(rcs)
 		_mech_colliders.append(rcs)
 
-		var r_wrap := Node3D.new()
-		r_wrap.name = "Part_roller_scoop"
-		var scoop_vis := _asset_library.instantiate_visual(
-			"roller_scoop_intake",
-			Vector3(0.022, side_z * 2.0, 0.022),
-			Color.html("#10b981"),
-			"medium",
-			"cylinder",
-			0.68,
-			0.08
-		)
-		scoop_vis.position = Vector3(0.0, -side_z, 0.0)
-		var r_inner := Node3D.new()
-		r_inner.rotation = Vector3(PI * 0.5, 0.0, 0.0)
-		r_inner.add_child(scoop_vis)
-		r_wrap.add_child(r_inner)
-		_register_part(_gate, "roller_scoop", r_wrap, Vector3(gate_x, 0.022, 0.0), Vector3(0.18, 0.06, 0.0))
+		if not physics_only:
+			var r_wrap := Node3D.new()
+			r_wrap.name = "Part_roller_scoop"
+			var scoop_vis := _asset_library.instantiate_visual(
+				"roller_scoop_intake",
+				Vector3(0.022, side_z * 2.0, 0.022),
+				Color.html("#10b981"),
+				"medium",
+				"cylinder",
+				0.68,
+				0.08
+			)
+			scoop_vis.position = Vector3(0.0, -side_z, 0.0)
+			var r_inner := Node3D.new()
+			r_inner.rotation = Vector3(PI * 0.5, 0.0, 0.0)
+			r_inner.add_child(scoop_vis)
+			r_wrap.add_child(r_inner)
+			_register_part(_gate, "roller_scoop", r_wrap, Vector3(gate_x, 0.022, 0.0), Vector3(0.18, 0.06, 0.0))
 		add_child(_gate)
 		return
 
@@ -1409,43 +1504,44 @@ func _build_mechanism() -> void:
 		_carriage.add_child(tcs)
 		_mech_colliders.append(tcs)
 
-		var collar_vis := MeshInstance3D.new()
-		collar_vis.name = "MandrelCollarVisual"
-		var cmesh := CylinderMesh.new()
-		cmesh.top_radius = collar_r
-		cmesh.bottom_radius = collar_r
-		cmesh.height = collar_h
-		cmesh.radial_segments = 24
-		collar_vis.mesh = cmesh
-		var mmat := StandardMaterial3D.new()
-		mmat.albedo_color = Color.html("#38bdf8")
-		mmat.roughness = 0.35
-		mmat.metallic = 0.65
-		collar_vis.material_override = mmat
-		_register_part(_carriage, "mandrel_collar", collar_vis, Vector3(pocket_x, 0.5 * collar_h, 0.0), Vector3(0.12, 0.03, 0.0))
+		if not physics_only:
+			var collar_vis := MeshInstance3D.new()
+			collar_vis.name = "MandrelCollarVisual"
+			var cmesh := CylinderMesh.new()
+			cmesh.top_radius = collar_r
+			cmesh.bottom_radius = collar_r
+			cmesh.height = collar_h
+			cmesh.radial_segments = 24
+			collar_vis.mesh = cmesh
+			var mmat := StandardMaterial3D.new()
+			mmat.albedo_color = Color.html("#38bdf8")
+			mmat.roughness = 0.35
+			mmat.metallic = 0.65
+			collar_vis.material_override = mmat
+			_register_part(_carriage, "mandrel_collar", collar_vis, Vector3(pocket_x, 0.5 * collar_h, 0.0), Vector3(0.12, 0.03, 0.0))
 
-		var pin_vis := MeshInstance3D.new()
-		pin_vis.name = "MandrelPinVisual"
-		var pmesh := CylinderMesh.new()
-		pmesh.bottom_radius = pin_r
-		pmesh.top_radius = 0.011
-		pmesh.height = MANDREL_PIN_HEIGHT_M
-		pmesh.radial_segments = 24
-		pin_vis.mesh = pmesh
-		var pmat := StandardMaterial3D.new()
-		pmat.albedo_color = Color.html("#f59e0b")
-		pmat.roughness = 0.30
-		pmat.metallic = 0.70
-		pin_vis.material_override = pmat
-		_register_part(_carriage, "mandrel_pin", pin_vis, Vector3(pocket_x, collar_h + 0.5 * MANDREL_PIN_HEIGHT_M, 0.0), Vector3(0.12, 0.07, 0.0))
+			var pin_vis := MeshInstance3D.new()
+			pin_vis.name = "MandrelPinVisual"
+			var pmesh := CylinderMesh.new()
+			pmesh.bottom_radius = pin_r
+			pmesh.top_radius = 0.011
+			pmesh.height = MANDREL_PIN_HEIGHT_M
+			pmesh.radial_segments = 24
+			pin_vis.mesh = pmesh
+			var pmat := StandardMaterial3D.new()
+			pmat.albedo_color = Color.html("#f59e0b")
+			pmat.roughness = 0.30
+			pmat.metallic = 0.70
+			pin_vis.material_override = pmat
+			_register_part(_carriage, "mandrel_pin", pin_vis, Vector3(pocket_x, collar_h + 0.5 * MANDREL_PIN_HEIGHT_M, 0.0), Vector3(0.12, 0.07, 0.0))
 
-		var arm_vis := MeshInstance3D.new()
-		arm_vis.name = "MandrelArmVisual"
-		var amesh := BoxMesh.new()
-		amesh.size = Vector3(0.068, 0.005, 0.026)
-		arm_vis.mesh = amesh
-		arm_vis.material_override = mmat
-		_register_part(_carriage, "forks", arm_vis, Vector3(pocket_x - 0.022, 0.0025, 0.0), Vector3(0.10, 0.04, 0.0))
+			var arm_vis := MeshInstance3D.new()
+			arm_vis.name = "MandrelArmVisual"
+			var amesh := BoxMesh.new()
+			amesh.size = Vector3(0.068, 0.005, 0.026)
+			arm_vis.mesh = amesh
+			arm_vis.material_override = mmat
+			_register_part(_carriage, "forks", arm_vis, Vector3(pocket_x - 0.022, 0.0025, 0.0), Vector3(0.10, 0.04, 0.0))
 
 		add_child(_carriage)
 		_gate = null
@@ -1482,17 +1578,18 @@ func _build_mechanism() -> void:
 		_carriage.add_child(scs)
 		_mech_colliders.append(scs)
 
-	var fork_asset := "fork_and_gate_54mm" if _cfg.mechanism_id == "fork_and_54mm_gate" else "roller_scoop_intake"
-	var fork_vis := _asset_library.instantiate_visual(
-		fork_asset,
-		Vector3(0.084, 0.036, side_z * 2.0),
-		Color.html("#f59e0b"),
-		"medium",
-		"box",
-		0.42,
-		0.45
-	)
-	_register_part(_carriage, "forks", fork_vis, Vector3(pocket_x, 0.002, 0.0), Vector3(0.13, 0.04, 0.0))
+	if not physics_only:
+		var fork_asset := "fork_and_gate_54mm" if _cfg.mechanism_id == "fork_and_54mm_gate" else "roller_scoop_intake"
+		var fork_vis := _asset_library.instantiate_visual(
+			fork_asset,
+			Vector3(0.084, 0.036, side_z * 2.0),
+			Color.html("#f59e0b"),
+			"medium",
+			"box",
+			0.42,
+			0.45
+		)
+		_register_part(_carriage, "forks", fork_vis, Vector3(pocket_x, 0.002, 0.0), Vector3(0.13, 0.04, 0.0))
 	add_child(_carriage)
 
 	# Articulated Front Retention Mechanism (54 mm prismatic gate OR compliant roller bar)
@@ -1511,28 +1608,29 @@ func _build_mechanism() -> void:
 	_gate.add_child(gcs)
 	_mech_colliders.append(gcs)
 
-	if _cfg.mechanism_id == "fork_and_54mm_gate":
-		var gate_vis := _asset_library.instantiate_visual(
-			"gate_54mm_bar",
-			Vector3(0.008, 0.036, side_z * 2.0),
-			Color.html("#ef4444"),
-			"medium",
-			"box",
-			0.38,
-			0.5
-		)
-		_register_part(_gate, "gate", gate_vis, Vector3(gate_x, 0.006, 0.0), Vector3(0.20, 0.06, 0.0))
-	else:
-		var scoop_vis := _asset_library.instantiate_visual(
-			"roller_scoop_intake",
-			Vector3(0.020, 0.026, side_z * 2.0),
-			Color.html("#10b981"),
-			"medium",
-			"cylinder",
-			0.65,
-			0.1
-		)
-		_register_part(_gate, "roller_scoop", scoop_vis, Vector3(gate_x, 0.010, 0.0), Vector3(0.18, 0.06, 0.0))
+	if not physics_only:
+		if _cfg.mechanism_id == "fork_and_54mm_gate":
+			var gate_vis := _asset_library.instantiate_visual(
+				"gate_54mm_bar",
+				Vector3(0.008, 0.036, side_z * 2.0),
+				Color.html("#ef4444"),
+				"medium",
+				"box",
+				0.38,
+				0.5
+			)
+			_register_part(_gate, "gate", gate_vis, Vector3(gate_x, 0.006, 0.0), Vector3(0.20, 0.06, 0.0))
+		else:
+			var scoop_vis := _asset_library.instantiate_visual(
+				"roller_scoop_intake",
+				Vector3(0.020, 0.026, side_z * 2.0),
+				Color.html("#10b981"),
+				"medium",
+				"cylinder",
+				0.65,
+				0.1
+			)
+			_register_part(_gate, "roller_scoop", scoop_vis, Vector3(gate_x, 0.010, 0.0), Vector3(0.18, 0.06, 0.0))
 
 	add_child(_gate)
 
@@ -1549,6 +1647,9 @@ func _build_helpers() -> void:
 	)
 	_onboard_cam_anchor.rotation = Vector3(0.0, -PI * 0.5, 0.0)
 	add_child(_onboard_cam_anchor)
+
+	if physics_only:
+		return
 
 	# 2. Exact 10 in (0.254 m) Translucent Sizing-Box Cage
 	_sizing_box = Node3D.new()
@@ -1665,6 +1766,7 @@ func _apply_exploded_transforms() -> void:
 
 
 func teleport_mechanisms_reset() -> void:
+	_tire_cache_frame = -1
 	_mechanism_snap_hold_frames = 1
 	_sync_mechanism_transforms(true)
 
