@@ -254,7 +254,9 @@ func update_range_wall(
 	barriers_in: Array,
 	range_noise_in: float = TOF_RANGE_NOISE_IN,
 	gate_sigma: float = TOF_GATE_SIGMA,
-	max_range_in: float = SensorSuite.MAX_RANGE_IN
+	max_range_in: float = SensorSuite.MAX_RANGE_IN,
+	fov_cone_deg: float = 0.0,
+	subray_count: int = 1
 ) -> bool:
 	if not is_finite(measured_in) or measured_in < 0.0 or not is_finite(ray_angle_local):
 		range_rejected += 1
@@ -274,7 +276,28 @@ func update_range_wall(
 		_x[1] + ray_origin_local_in.x * s + ray_origin_local_in.y * c
 	)
 	var ray_ang := th + ray_angle_local
-	var hit := _ray_cast_barriers_cached(p_ray, ray_ang, barriers_in, max_range_in)
+	var hit: Dictionary = {}
+	var eff_noise := range_noise_in
+	if is_finite(fov_cone_deg) and fov_cone_deg > 0.0 and subray_count > 1:
+		var half_cone := deg_to_rad(0.5 * fov_cone_deg)
+		var best_d := INF
+		var best_ang := ray_ang
+		var best_hit: Dictionary = {}
+		for si in range(subray_count):
+			var frac := -1.0 + 2.0 * float(si) / float(subray_count - 1)
+			var sa := ray_ang + frac * half_cone
+			var sh := _ray_cast_barriers_cached(p_ray, sa, barriers_in, max_range_in)
+			var sd := float(sh.get("hit_dist", -1.0))
+			if sd >= 0.0 and sd < best_d:
+				best_d = sd
+				best_ang = sa
+				best_hit = sh
+		hit = best_hit
+		ray_ang = best_ang
+		# Account for 20 deg cone beamwidth discretization uncertainty
+		eff_noise = sqrt(range_noise_in * range_noise_in + 0.35 * 0.35)
+	else:
+		hit = _ray_cast_barriers_cached(p_ray, ray_ang, barriers_in, max_range_in)
 	var h0 := float(hit.get("hit_dist", -1.0))
 	if h0 < 0.0:
 		range_rejected += 1
@@ -311,7 +334,7 @@ func update_range_wall(
 		range_rejected += 1
 		return false
 
-	var ok := _scalar_update_4(h0_jac, h1_jac, h2_jac, 0.0, measured_in - h0, range_noise_in * range_noise_in, gate_sigma)
+	var ok := _scalar_update_4(h0_jac, h1_jac, h2_jac, 0.0, measured_in - h0, eff_noise * eff_noise, gate_sigma)
 	if ok:
 		range_updates += 1
 	else:
@@ -564,7 +587,8 @@ func update_line_crossing(
 	sensor_offset_local_in: Vector2,
 	turned_white: bool,
 	outer_ring: PackedVector2Array,
-	inner_ring: PackedVector2Array
+	inner_ring: PackedVector2Array,
+	noise_scale: float = 1.0
 ) -> bool:
 	if outer_ring.size() < 3 or inner_ring.size() < 3:
 		return false
@@ -572,6 +596,7 @@ func update_line_crossing(
 	var sx := _x[0]
 	var sy := _x[1]
 	var sth := _x[2]
+	var eff_nscale := maxf(1.0, noise_scale) if is_finite(noise_scale) else 1.0
 	if matching_mode == "nearest":
 		var pt0 := SensorSuite.to_world(Vector3(sx, sy, sth), sensor_offset_local_in)
 		var h0 := minf(SensorSuite.ring_distance(pt0, outer_ring), SensorSuite.ring_distance(pt0, inner_ring))
@@ -585,7 +610,8 @@ func update_line_crossing(
 		var ht := minf(SensorSuite.ring_distance(ptt, outer_ring), SensorSuite.ring_distance(ptt, inner_ring))
 		if not is_finite(hx) or not is_finite(hy) or not is_finite(ht):
 			return false
-		var ok_near := _scalar_update_4((hx - h0) * 100.0, (hy - h0) * 100.0, (ht - h0) * 1000.0, 0.0, -h0, 0.15 * 0.15, 3.0)
+		var r_near := (0.15 * eff_nscale) * (0.15 * eff_nscale)
+		var ok_near := _scalar_update_4((hx - h0) * 100.0, (hy - h0) * 100.0, (ht - h0) * 1000.0, 0.0, -h0, r_near, 3.0)
 		if ok_near:
 			line_updates += 1
 		return ok_near
@@ -607,7 +633,8 @@ func update_line_crossing(
 	var ring := inner_ring if ((along > 0.0) == turned_white) else outer_ring
 	var bx := -0.5 * mx
 	var by := -0.5 * my
-	var r_var := LINE_NOISE_IN * LINE_NOISE_IN + (length * length) / 12.0
+	var eff_line_sigma := LINE_NOISE_IN * eff_nscale
+	var r_var := eff_line_sigma * eff_line_sigma + (length * length) / 12.0
 
 	var rp0 := SensorSuite.to_world(Vector3(sx, sy, sth), sensor_offset_local_in)
 	var rh0 := SensorSuite.ring_distance(Vector2(rp0.x + bx, rp0.y + by), ring)

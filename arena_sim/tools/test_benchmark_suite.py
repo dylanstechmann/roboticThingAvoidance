@@ -328,6 +328,58 @@ class BenchmarkSuiteTests(unittest.TestCase):
         parsed_args = bs.build_arg_parser().parse_args(["--pin-cores=auto"])
         self.assertEqual(parsed_args.pin_cores, "auto")
 
+    def test_wave3_cli_flags_and_cmd_propagation(self) -> None:
+        parser = bs.build_arg_parser()
+        args = parser.parse_args([
+            "--world", "world-ccw-line-sq-enf-align",
+            "--mode", "sensed_recovery",
+            "--pit-fixture=false",
+            "--tire-mass-g", "95",
+            "--tire-mu", "0.45",
+            "--g02-tol", "1.0",
+            "--realistic-i2c-tof",
+            "--reflectance-scuff",
+            "--sensed-rl",
+            "--start-trigger", "flag_lower",
+            "--pico2-loop",
+        ])
+        self.assertEqual(args.pit_fixture, "false")
+        self.assertAlmostEqual(args.tire_mass_g, 95.0, places=3)
+        self.assertAlmostEqual(args.tire_mu, 0.45, places=3)
+        self.assertAlmostEqual(args.g02_tol, 1.0, places=3)
+        self.assertTrue(args.realistic_i2c_tof)
+        self.assertTrue(args.reflectance_scuff)
+        self.assertTrue(args.sensed_rl)
+        self.assertEqual(args.start_trigger, "flag_lower")
+        self.assertTrue(args.pico2_loop)
+
+        spec = bs.SuiteSpec(
+            label="wave3_parity",
+            world_id="world-ccw-line-sq-enf-align",
+            obstacle_preset="single_plush",
+            seeds=(100, 101),
+            mode="sensed_recovery",
+            pit_fixture_enabled=False,
+            tire_mass_g=95.0,
+            tire_ground_mu=0.45,
+            g02_tolerance_in=1.0,
+            realistic_i2c_tof=True,
+            reflectance_scuff=True,
+            sensed_rl=True,
+            start_trigger_mode="flag_lower",
+            pico2_loop=True,
+        )
+        cmd = bs.build_multi_seed_sweep_cmd("/usr/bin/godot", spec, (100, 101))
+        self.assertIn("--pit-fixture=false", cmd)
+        self.assertIn("--tire-mass-g=95.000", cmd)
+        self.assertIn("--tire-mu=0.450", cmd)
+        self.assertIn("--g02-tol=1.000", cmd)
+        self.assertIn("--realistic-i2c-tof=true", cmd)
+        self.assertIn("--reflectance-scuff=true", cmd)
+        self.assertIn("--sensed-rl=true", cmd)
+        self.assertIn("--start-trigger=flag_lower", cmd)
+        self.assertIn("--pico2-loop=true", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

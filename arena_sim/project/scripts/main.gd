@@ -1806,6 +1806,35 @@ func export_run_telemetry_json() -> String:
 # Internal Simulation & Scene Coordination
 # ==============================================================================
 
+func build_world_options() -> Dictionary:
+	return _build_world_options()
+
+
+func build_noise_overrides() -> Dictionary:
+	return {
+		"reflectance_scuff_dropout": _reflectance_scuff_dropout,
+		"realistic_i2c_tof": _realistic_i2c_tof,
+	}
+
+
+func build_mission_reset_options(overrides: Dictionary = {}) -> Dictionary:
+	var opts := {
+		"controller_mode": _controller_mode,
+		"physical_exchange": _physical_exchange,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": _catalog,
+		"hardware_noise": _hardware_noise_realized,
+		"sensed_rl_enabled": _sensed_rl_enabled,
+		"pico2_firmware_loop_enabled": _pico2_firmware_loop_enabled,
+		"start_trigger_mode": _start_trigger_mode,
+	}
+	if overrides is Dictionary:
+		for k in overrides.keys():
+			opts[k] = overrides[k]
+	return opts
+
+
 func step_headless_ticks(n: int) -> Dictionary:
 	var steps := maxi(0, n)
 	if _mission == null or robot_rig == null:
@@ -1815,7 +1844,7 @@ func step_headless_ticks(n: int) -> Dictionary:
 	for _i in range(steps):
 		_sim_ticks += 1
 		_sim_time_s += FIXED_DT
-		var flag_up := (_manual_flag_override == 1) if _manual_flag_override >= 0 else (_sim_time_s >= AUTO_FLAG_RAISE_S)
+		var flag_up := (_manual_flag_override == 1) if _manual_flag_override >= 0 else MissionController.compute_auto_flag_up(_sim_time_s, _start_trigger_mode, AUTO_FLAG_RAISE_S)
 		if arena_builder != null:
 			arena_builder.set_start_flag_up(flag_up)
 		var step_state := {
@@ -1935,7 +1964,7 @@ func _refresh_mission_routes_for_layout() -> void:
 func _step_live_physics_tick(dt: float) -> void:
 	_sim_ticks += 1
 	_sim_time_s += dt
-	var flag_up := (_manual_flag_override == 1) if _manual_flag_override >= 0 else (_sim_time_s >= AUTO_FLAG_RAISE_S)
+	var flag_up := (_manual_flag_override == 1) if _manual_flag_override >= 0 else MissionController.compute_auto_flag_up(_sim_time_s, _start_trigger_mode, AUTO_FLAG_RAISE_S)
 	if arena_builder != null:
 		arena_builder.set_start_flag_up(flag_up)
 
@@ -2061,13 +2090,11 @@ func _rebuild_simulation_state(
 	var spawn_pose := Vector3(start_c.x, start_c.y, 0.0)
 
 	var seed_for_noise := _world.seed if _world != null else 100
-	_hardware_noise_realized = HardwareNoiseProfile.sample_realization(_hardware_noise_profile, seed_for_noise, {
-		"reflectance_scuff_dropout": _reflectance_scuff_dropout,
-		"realistic_i2c_tof": _realistic_i2c_tof,
-	})
+	_hardware_noise_realized = HardwareNoiseProfile.sample_realization(_hardware_noise_profile, seed_for_noise, build_noise_overrides())
+	var init_flag_up := MissionController.compute_auto_flag_up(0.0, _start_trigger_mode, AUTO_FLAG_RAISE_S)
 
 	if rebuild_arena_flag and arena_builder != null:
-		arena_builder.set_start_flag_up(false)
+		arena_builder.set_start_flag_up(init_flag_up)
 		arena_builder.rebuild_arena(_world, _layout, _movable_plush, _physical_exchange)
 		if not bool(_hardware_noise_realized.get("is_nominal", true)):
 			arena_builder.apply_plush_noise(
@@ -2089,21 +2116,11 @@ func _rebuild_simulation_state(
 		arena_builder.seat_red_tire_on_robot(robot_rig)
 
 	if reset_mission_flag and _mission != null:
-		_mission.reset(_world, _robot_cfg, _layout, {
-			"controller_mode": _controller_mode,
-			"physical_exchange": _physical_exchange,
-			"contact_aware_lanes": true,
-			"pit_align_entry": true,
-			"catalog": _catalog,
-			"hardware_noise": _hardware_noise_realized,
-			"sensed_rl_enabled": _sensed_rl_enabled,
-			"pico2_firmware_loop_enabled": _pico2_firmware_loop_enabled,
-			"start_trigger_mode": _start_trigger_mode,
-		})
+		_mission.reset(_world, _robot_cfg, _layout, build_mission_reset_options())
 		_last_mission_out = _mission.step({
 			"sim_time_s": 0.0,
 			"pose_in": spawn_pose,
-			"flag_up": false,
+			"flag_up": init_flag_up,
 		}, 0.0)
 		if robot_rig != null and not _headless_sweep_mode:
 			robot_rig.update_ekf_ghost(spawn_pose, _ekf_ghost_visible)
@@ -2555,21 +2572,12 @@ func _on_build_layout_changed(_warnings: Array[Dictionary]) -> void:
 	_tire_contact_settle_ticks = 4
 	var surf_y := arena_builder.get_arena_surface_y() if arena_builder != null else ArenaBuilder.ARENA_SURFACE_Y
 	if _sim_time_s < 0.001 and _mission != null:
-		_mission.reset(_world, _robot_cfg, _layout, {
-			"controller_mode": _controller_mode,
-			"physical_exchange": _physical_exchange,
-			"contact_aware_lanes": true,
-			"pit_align_entry": true,
-			"catalog": _catalog,
-			"hardware_noise": _hardware_noise_realized,
-			"sensed_rl_enabled": _sensed_rl_enabled,
-			"pico2_firmware_loop_enabled": _pico2_firmware_loop_enabled,
-			"start_trigger_mode": _start_trigger_mode,
-		})
+		var init_flag_b := MissionController.compute_auto_flag_up(0.0, _start_trigger_mode, AUTO_FLAG_RAISE_S)
+		_mission.reset(_world, _robot_cfg, _layout, build_mission_reset_options())
 		_last_mission_out = _mission.step({
 			"sim_time_s": 0.0,
 			"pose_in": robot_rig.get_pose_in() if robot_rig != null else Vector3(19.479, 39.0, 0.0),
-			"flag_up": false,
+			"flag_up": init_flag_b,
 		}, 0.0)
 	elif _mission != null:
 		_refresh_mission_routes_for_layout()

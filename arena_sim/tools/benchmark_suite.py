@@ -149,6 +149,15 @@ class SuiteSpec:
     wall_thickness_in: float = -1.0
     noise_profile: str = ""
     trace_contacts: bool = False
+    pit_fixture_enabled: bool | None = None
+    tire_mass_g: float = -1.0
+    tire_ground_mu: float = -1.0
+    g02_tolerance_in: float = -1.0
+    realistic_i2c_tof: bool = False
+    reflectance_scuff: bool = False
+    sensed_rl: bool = False
+    start_trigger_mode: str = ""
+    pico2_loop: bool = False
 
 
 @dataclass
@@ -623,6 +632,24 @@ def build_multi_seed_sweep_cmd(godot_bin: str, spec: SuiteSpec, seeds: Sequence[
         cmd.append(f"--wall-in={spec.wall_thickness_in:.3f}")
     if spec.noise_profile:
         cmd.append(f"--noise-profile={spec.noise_profile}")
+    if spec.pit_fixture_enabled is not None:
+        cmd.append(f"--pit-fixture={'true' if spec.pit_fixture_enabled else 'false'}")
+    if spec.tire_mass_g > 0.0:
+        cmd.append(f"--tire-mass-g={spec.tire_mass_g:.3f}")
+    if spec.tire_ground_mu > 0.0:
+        cmd.append(f"--tire-mu={spec.tire_ground_mu:.3f}")
+    if spec.g02_tolerance_in >= 0.0:
+        cmd.append(f"--g02-tol={spec.g02_tolerance_in:.3f}")
+    if spec.realistic_i2c_tof:
+        cmd.append("--realistic-i2c-tof=true")
+    if spec.reflectance_scuff:
+        cmd.append("--reflectance-scuff=true")
+    if spec.sensed_rl:
+        cmd.append("--sensed-rl=true")
+    if spec.start_trigger_mode:
+        cmd.append(f"--start-trigger={spec.start_trigger_mode}")
+    if spec.pico2_loop:
+        cmd.append("--pico2-loop=true")
     if spec.trace_contacts:
         cmd.append("--trace-contacts")
     return cmd
@@ -1309,6 +1336,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--divider", default="", help="Optional center divider variant override")
     p.add_argument("--wall-in", type=float, default=-1.0, help="Optional outer wall thickness override in inches")
     p.add_argument("--noise-profile", default="", choices=["", "nominal", "bench_conservative", "harsh_floor"], help="Optional sim-to-real hardware noise profile")
+    p.add_argument("--pit-fixture", default="", choices=["", "true", "false"], help="Optional pit rail fixture override ('true'=14 mm rails, 'false'=0 mm bare floor)")
+    p.add_argument("--tire-mass-g", type=float, default=-1.0, help="Optional spare tire mass override in grams (60-160)")
+    p.add_argument("--tire-mu", type=float, default=-1.0, help="Optional spare tire-floor friction override (0.35-0.90)")
+    p.add_argument("--g02-tol", type=float, default=-1.0, help="Optional G02/QA09 field construction tolerance in inches (0.0-1.0)")
+    p.add_argument("--realistic-i2c-tof", action="store_true", help="Enable 25 Hz 20 deg cone realistic I2C ToF model")
+    p.add_argument("--reflectance-scuff", action="store_true", help="Enable 120 Hz reflectance edge jitter & scuff dropouts")
+    p.add_argument("--sensed-rl", action="store_true", help="Enable zero-oracle EKF + ToF VehicleMap sensing for RL policies")
+    p.add_argument("--start-trigger", default="", choices=["", "flag_raise", "flag_lower", "switch_hold_5s"], help="Optional QA08 start trigger mode")
+    p.add_argument("--pico2-loop", action="store_true", help="Enable 200 Hz Pico 2 DriveShaper + wheel PI loop")
     p.add_argument("--trace-contacts", action="store_true", help="Record rising-edge wall & vehicle contact hotspots")
     p.add_argument("--workers", type=int, default=4, help="Parallel headless Godot workers (default: 4)")
     p.add_argument("--pin-cores", default="auto", help="Worker CPU core affinity ('auto', 'off', or CPU list e.g. '0-7')")
@@ -1360,6 +1396,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         seeds = tuple(parse_seeds(args.seeds))
         lbl = args.label.strip() or f"{args.world.removeprefix('world-')}:{args.obstacle_preset}:{args.mode}"
+        pit_fix_opt: bool | None = None
+        if args.pit_fixture == "true":
+            pit_fix_opt = True
+        elif args.pit_fixture == "false":
+            pit_fix_opt = False
         suites = [
             SuiteSpec(
                 label=lbl,
@@ -1378,6 +1419,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 wall_thickness_in=args.wall_in,
                 noise_profile=args.noise_profile,
                 trace_contacts=args.trace_contacts,
+                pit_fixture_enabled=pit_fix_opt,
+                tire_mass_g=args.tire_mass_g,
+                tire_ground_mu=args.tire_mu,
+                g02_tolerance_in=args.g02_tol,
+                realistic_i2c_tof=args.realistic_i2c_tof,
+                reflectance_scuff=args.reflectance_scuff,
+                sensed_rl=args.sensed_rl,
+                start_trigger_mode=args.start_trigger,
+                pico2_loop=args.pico2_loop,
             )
         ]
 

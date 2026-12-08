@@ -322,9 +322,10 @@ func _apply_sweep_config(seed_val: int, world_opts: Dictionary = {}) -> bool:
 	_robot_cfg = candidate_cfg
 	_controller_mode = eff_ctrl
 
+	var init_flag_up := MissionController.compute_auto_flag_up(0.0, _start_trigger_mode, AUTO_FLAG_RAISE_S)
 	_sim_time_s = 0.0
 	_sim_ticks = 0
-	_prev_flag_up = false
+	_prev_flag_up = init_flag_up
 	_prev_parked = false
 	_prev_victory_flag = false
 
@@ -338,7 +339,7 @@ func _apply_sweep_config(seed_val: int, world_opts: Dictionary = {}) -> bool:
 		"reflectance_scuff_dropout": _reflectance_scuff_dropout,
 	})
 
-	_arena_builder.set_start_flag_up(false)
+	_arena_builder.set_start_flag_up(init_flag_up)
 	_arena_builder.rebuild_arena(_world, _layout, _movable_plush, _physical_exchange)
 	if not bool(_hardware_noise_realized.get("is_nominal", true)):
 		_arena_builder.apply_plush_noise(
@@ -370,7 +371,7 @@ func _apply_sweep_config(seed_val: int, world_opts: Dictionary = {}) -> bool:
 	_last_mission_out = _mission.step({
 		"sim_time_s": 0.0,
 		"pose_in": spawn_pose,
-		"flag_up": false,
+		"flag_up": init_flag_up,
 	}, 0.0)
 
 	_reset_per_seed_tracking()
@@ -680,7 +681,7 @@ func _physics_process(delta: float) -> bool:
 	_sim_ticks += 1
 	_sim_time_s += FIXED_DT
 
-	var flag_up := (_sim_time_s >= AUTO_FLAG_RAISE_S)
+	var flag_up := MissionController.compute_auto_flag_up(_sim_time_s, _start_trigger_mode, AUTO_FLAG_RAISE_S)
 	if flag_up != _prev_flag_up:
 		_prev_flag_up = flag_up
 		_arena_builder.set_start_flag_up(flag_up)

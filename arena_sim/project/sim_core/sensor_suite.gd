@@ -630,15 +630,47 @@ class VehicleMap extends RefCounted:
 		var eff_len := su
 		var eff_wid := sv
 		var eff_yaw := best_theta
+		var eff_ax := ax
+		var eff_ay := ay
 		if sv > su:
 			eff_len = sv
 			eff_wid = su
 			eff_yaw = best_theta + PI * 0.5
+			eff_ax = ay
+			eff_ay = -ax
 		eff_yaw = SensorSuite.wrap_angle(eff_yaw)
 		if eff_yaw >= PI * 0.5:
 			eff_yaw -= PI
+			eff_ax = -eff_ax
+			eff_ay = -eff_ay
 		elif eff_yaw < -PI * 0.5:
 			eff_yaw += PI
+			eff_ax = -eff_ax
+			eff_ay = -eff_ay
+
+		# Anchor partial L-corner scans to minimum physical preset dimensions shifted away
+		# from the incoming ToF rays so occluded backs of angled obstacles are never clipped,
+		# while leaving full 5.0 x 4.2 in single-plush scans exact.
+		var min_phys_len := minf(guide_length_in, 5.0)
+		var min_phys_wid := minf(guide_width_in, 4.2)
+		if guide_length_in >= 8.0 and maxf(eff_len, eff_wid) > 5.8:
+			min_phys_len = minf(guide_length_in, 8.55)
+			min_phys_wid = minf(guide_width_in, 8.2)
+		var ray_vec := Vector2(float(c.get("dir_sx", 0.0)), float(c.get("dir_sy", 0.0)))
+		var has_ray := ray_vec.length_squared() > 1e-6
+		var ray_u := ray_vec.normalized() if has_ray else Vector2.ZERO
+		if eff_len < min_phys_len:
+			var du := min_phys_len - eff_len
+			if has_ray:
+				var sign_u := 1.0 if ray_u.dot(eff_ax) >= 0.0 else -1.0
+				obb_center += eff_ax * (0.5 * du * sign_u)
+			eff_len = min_phys_len
+		if eff_wid < min_phys_wid:
+			var dv := min_phys_wid - eff_wid
+			if has_ray:
+				var sign_v := 1.0 if ray_u.dot(eff_ay) >= 0.0 else -1.0
+				obb_center += eff_ay * (0.5 * dv * sign_v)
+			eff_wid = min_phys_wid
 
 		return {
 			"cx": obb_center.x,
@@ -1498,6 +1530,46 @@ static func read_camera(
 				"bearing_rad": float(pv["bearing_rad"]) if p_vis else 0.0,
 			})
 
+	# Optional zero-oracle onboard-camera blue-tire detector (FOV-, occlusion-, blur-gated noisy bearing/range)
+	var blue_tire_visible := false
+	var blue_tire_occluded := false
+	var blue_tire_occ_reason := ""
+	var blue_tire_range := -1.0
+	var blue_tire_bearing := 0.0
+	if opts.has("blue_tire_pos_in") and (opts["blue_tire_pos_in"] is Vector2):
+		var b_pos: Vector2 = opts["blue_tire_pos_in"] as Vector2
+		if is_finite(b_pos.x) and is_finite(b_pos.y):
+			var blue_max_r := float(opts.get("blue_tire_max_range_in", max_range_in))
+			var bv := _camera_visible(pose_in, b_pos, forward_in, fov_rad, blue_max_r)
+			blue_tire_visible = bool(bv["visible"])
+			blue_tire_range = float(bv["range_in"])
+			blue_tire_bearing = float(bv["bearing_rad"])
+			if occlusion_enabled and blue_tire_visible:
+				blue_tire_occ_reason = _is_sightline_occluded(cam_origin, b_pos, barrier_polys, plush_polys)
+				if not blue_tire_occ_reason.is_empty():
+					blue_tire_occluded = true
+					blue_tire_visible = false
+					blue_tire_range = -1.0
+					blue_tire_bearing = 0.0
+			if blue_tire_visible and motion_blur_dropped:
+				blue_tire_visible = false
+				blue_tire_range = -1.0
+				blue_tire_bearing = 0.0
+			if blue_tire_visible and rng_obj != null:
+				if motion_blur_active:
+					blue_tire_bearing = wrap_angle(blue_tire_bearing + rng_obj.randfn(0.0, blur_bearing_sigma))
+					if absf(blue_tire_bearing) > fov_rad:
+						blue_tire_visible = false
+						blue_tire_range = -1.0
+						blue_tire_bearing = 0.0
+				if blue_tire_visible and bool(opts.get("apply_blue_tire_noise", opts.get("apply_range_noise", false))):
+					var b_rsig := maxf(0.0, float(opts.get("blue_tire_noise_range_in", 0.25)))
+					var b_bsig := maxf(0.0, float(opts.get("blue_tire_noise_bearing_rad", 0.015)))
+					if b_rsig > 0.0:
+						blue_tire_range = maxf(0.25, blue_tire_range + rng_obj.randfn(0.0, b_rsig))
+					if b_bsig > 0.0:
+						blue_tire_bearing = wrap_angle(blue_tire_bearing + rng_obj.randfn(0.0, b_bsig))
+
 	return {
 		"camera_origin_in": cam_origin,
 		"tag_visible": tag_ok,
@@ -1518,6 +1590,11 @@ static func read_camera(
 		"flag_bearing_rad": flag_bearing if flag_ok else 0.0,
 		"flag_occluded": flag_occluded,
 		"flag_occlusion_reason": flag_occ_reason,
+		"blue_tire_visible": blue_tire_visible,
+		"blue_tire_occluded": blue_tire_occluded,
+		"blue_tire_occlusion_reason": blue_tire_occ_reason,
+		"blue_tire_range_in": snappedf(blue_tire_range, 0.001) if blue_tire_visible else -1.0,
+		"blue_tire_bearing_rad": snappedf(blue_tire_bearing, 0.0001) if blue_tire_visible else 0.0,
 		"motion_blur_active": motion_blur_active,
 		"motion_blur_dropped": motion_blur_dropped,
 		"motion_blur_drop_prob": snappedf(blur_drop_prob, 0.001),

@@ -2038,6 +2038,8 @@ def run_episode(
         flag_servo_up=flag_servo_up,
     )
     total_reward += float(score) / 10.0 if laps >= 1 else 0.0
+    if world_inst.lane_rule == "enforced" and line_violations > 0:
+        total_reward -= 3.5 * float(line_violations)
     return {
         "reward": total_reward,
         "score": float(score),

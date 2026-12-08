@@ -401,6 +401,10 @@ var _sim_blue_tire_source_box: int = 1
 var _sim_blue_tire_in_intake: bool = false
 var _last_white_bits: Array[bool] = []
 var _has_prev_white: bool = false
+var _refl_cand_bits: Array[bool] = []
+var _refl_cand_streak: Array[int] = []
+var _sensed_blue_tire_est_in: Vector2 = Vector2.ZERO
+var _has_sensed_blue_tire_est: bool = false
 
 var _v_max_in_s: float = 15.0
 var _w_max_rad_s: float = 2.5
@@ -443,6 +447,14 @@ var _pico2_enc_counts: Vector2i = Vector2i.ZERO
 
 static func create_route_path(pts: PackedVector2Array) -> RoutePath:
 	return RoutePath.new(pts)
+
+
+static func compute_auto_flag_up(sim_time_s: float, trigger_mode: String, raise_s: float = 0.60) -> bool:
+	if trigger_mode == "flag_lower":
+		return sim_time_s < raise_s
+	if trigger_mode == "switch_hold_5s":
+		return false
+	return sim_time_s >= raise_s
 
 
 func _init() -> void:
@@ -540,6 +552,10 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 			_sim_plush_live.append(pd)
 	_last_white_bits = []
 	_has_prev_white = false
+	_refl_cand_bits = []
+	_refl_cand_streak = []
+	_sensed_blue_tire_est_in = Vector2.ZERO
+	_has_sensed_blue_tire_est = false
 	_oracle_reads_count = 0
 	_last_cam_read.clear()
 	_last_encoder_delta_step = Vector2.ZERO
@@ -573,16 +589,17 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	var v_cluster := minf(6.0, maxf(4.2, 0.85 * maxf(v_len, v_wid))) if _contact_aware_lanes_val else 6.0
 	var rw_vmap := _cfg.chassis_width_in if _cfg != null else 10.0
 	var prec_mode := _contact_aware_lanes_val and rw_vmap < 9.5 and v_len <= 6.5
+	var est_center_mode := _contact_aware_lanes_val
 	var v_min_hits := 2 if prec_mode else 3
 	if _vmap == null:
-		_vmap = SensorSuite.VehicleMap.new(v_min_hits, v_cluster, v_len, v_wid, SensorSuite.CENTRE_Y_IN, prec_mode)
+		_vmap = SensorSuite.VehicleMap.new(v_min_hits, v_cluster, v_len, v_wid, SensorSuite.CENTRE_Y_IN, est_center_mode)
 	else:
 		_vmap.min_hits = maxi(1, v_min_hits)
 		_vmap.cluster_in = maxf(0.1, v_cluster)
 		_vmap.guide_length_in = maxf(0.1, v_len)
 		_vmap.guide_width_in = maxf(0.1, v_wid)
 		_vmap.centre_y_in = SensorSuite.CENTRE_Y_IN
-		_vmap.estimate_center = prec_mode
+		_vmap.estimate_center = est_center_mode
 		_vmap.clear()
 	_last_obs_vec = []
 	_last_v_cmd = 0.0
@@ -1090,8 +1107,10 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 
 	var watchdog_active := (
 		(controller_mode in ["classical", "sensed_recovery"])
+		or (_is_rl_mode(controller_mode) and sensed_rl_enabled)
 		or (pit_align_entry and (_phase in ["TO_PIT", "PARK"]) and (_pit_stage in ["to_corner", "align", "enter"]))
 	)
+	var sensed_replan_active := (controller_mode == "sensed_recovery") or (_is_rl_mode(controller_mode) and sensed_rl_enabled)
 
 	if using_external_pose:
 		cam_read = _sample_camera(cur_pose, state, true, plush_obstacles, cur_w_rad_s)
@@ -1114,9 +1133,9 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 			var pit_obs: Array = _vmap.vehicles() if zero_oracle else ((state.get("plush_obstacles_live", plush_obstacles) as Array) if (state.get("plush_obstacles_live", plush_obstacles) is Array) else [])
 			_rebuild_to_pit_route_for_live_obstacles(_phase, ctrl_pose, pit_obs)
 			_route_planner.to_pit_replanned = true
-		if controller_mode == "sensed_recovery" and _phase == "LAP":
+		if sensed_replan_active and _phase == "LAP":
 			_maybe_replan_sensed(ctrl_pose)
-		elif controller_mode == "sensed_recovery" and _phase == "ENTER":
+		elif sensed_replan_active and _phase == "ENTER":
 			_maybe_replan_sensed_cw_enter(ctrl_pose)
 		cmd = _compute_command(state, ctrl_pose, cur_v_in_s, cur_w_rad_s, cur_lift_m, cur_gate_open, step_dt)
 		if step_dt > 0.0 and watchdog_active and (_phase in DRIVE_PHASES):
@@ -1136,9 +1155,9 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 	else:
 		_check_human_contact(state, prev_pose)
 		var ctrl_pose_pre := ekf_pose if zero_oracle else prev_pose
-		if controller_mode == "sensed_recovery" and _phase == "LAP":
+		if sensed_replan_active and _phase == "LAP":
 			_maybe_replan_sensed(ctrl_pose_pre)
-		elif controller_mode == "sensed_recovery" and _phase == "ENTER":
+		elif sensed_replan_active and _phase == "ENTER":
 			_maybe_replan_sensed_cw_enter(ctrl_pose_pre)
 		cmd = _compute_command(state, ctrl_pose_pre, cur_v_in_s, cur_w_rad_s, cur_lift_m, cur_gate_open, step_dt)
 
@@ -1295,6 +1314,10 @@ func _sample_camera(
 			eff_plush_cam.append(po)
 			if p_poly.size() >= 3:
 				eff_plush_polys.append(p_poly)
+	var phys_blue_pos := _sim_blue_tire_pos_in
+	if state.has("blue_tire_pos_in") and (state["blue_tire_pos_in"] is Vector2):
+		phys_blue_pos = state["blue_tire_pos_in"] as Vector2
+	var hw_noisy_cam := _sensor_noise_enabled or (not _hw_noise.is_empty() and not bool(_hw_noise.get("is_nominal", true)))
 	var cam_opts := {
 		"world": _world,
 		"barrier_polys": _world.get_physical_barrier_polygons() if _world != null else ([] as Array[PackedVector2Array]),
@@ -1304,6 +1327,8 @@ func _sample_camera(
 		"occlusion_enabled": true,
 		"w_rad_s": cur_w_rad_s,
 		"rng": _sensor_rng,
+		"blue_tire_pos_in": phys_blue_pos,
+		"apply_blue_tire_noise": hw_noisy_cam,
 	}
 	var cam_read := SensorSuite.read_camera(
 		pose_in,
@@ -1316,6 +1341,28 @@ func _sample_camera(
 		SensorSuite.CAMERA_MAX_RANGE_IN,
 		cam_opts
 	)
+	if bool(cam_read.get("blue_tire_visible", false)) and not _blue_tire_carried:
+		var nav_cam_pose := _ekf.get_pose_in() if (_is_zero_oracle_active() and _ekf != null) else pose_in
+		var nav_cam_orig := SensorSuite.to_world(nav_cam_pose, Vector2(SensorSuite.CAMERA_FORWARD_IN, 0.0))
+		var est_ang := nav_cam_pose.z + float(cam_read.get("blue_tire_bearing_rad", 0.0))
+		var est_rng := float(cam_read.get("blue_tire_range_in", -1.0))
+		if est_rng > 0.0:
+			var est_pt := nav_cam_orig + Vector2(cos(est_ang), sin(est_ang)) * est_rng
+			var box_chk := _world.get_pit_box(_resolved_box) if _world != null else {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0}
+			if (
+				est_pt.x >= float(box_chk.get("x0", 1.0)) - 2.0
+				and est_pt.x <= float(box_chk.get("x1", 13.0)) + 2.0
+				and est_pt.y >= float(box_chk.get("y0", 3.0)) - 2.0
+				and est_pt.y <= float(box_chk.get("y1", 15.0)) + 2.0
+			):
+				if _has_sensed_blue_tire_est:
+					var alpha_bt := 0.65 if (_phase == "EXCHANGE" and est_rng <= 18.0) else 0.35
+					_sensed_blue_tire_est_in = _sensed_blue_tire_est_in.lerp(est_pt, alpha_bt)
+				else:
+					_sensed_blue_tire_est_in = est_pt
+					_has_sensed_blue_tire_est = true
+	if _has_sensed_blue_tire_est and not _blue_tire_carried:
+		cam_read["blue_tire_est_in"] = _sensed_blue_tire_est_in
 	if record_votes and bool(cam_read.get("tag_visible", false)) and _phase in ["WAIT_START", "SWITCH_HOLD", "ENTER", "LAP"]:
 		var tid := int(cam_read.get("tag_id", 0))
 		if tid >= 1 and tid <= 3:
@@ -1901,6 +1948,7 @@ func _update_supervisor_and_exchange(
 				_exchange_subphase = "lower_lift" if physical_exchange else "timed_wait"
 				_subphase_t = 0.0
 				_exchange_sm.exchange_drop_anchor_in = Vector2(nav_pose.x, nav_pose.y)
+				_has_sensed_blue_tire_est = false
 				_phase = "EXCHANGE"
 
 	elif _phase == "EXCHANGE":
@@ -3079,14 +3127,45 @@ func _update_ekf_lines(pose_in: Vector3) -> void:
 				pose_in.z
 			)
 	var bits := SensorSuite.reflectance_read(sample_pose, outer, inner)
-	if bool(refl_opts.get("enabled", false)):
+	var scuff_on := bool(refl_opts.get("enabled", false))
+	if scuff_on:
 		bits = HardwareNoiseProfile.perturb_reflectance_bits(bits, _hw_noise, _sensor_rng)
-	if _has_prev_white:
+	if not _has_prev_white:
+		_last_white_bits = bits.duplicate()
+		_refl_cand_bits = bits.duplicate()
+		_refl_cand_streak.clear()
+		for _i in range(bits.size()):
+			_refl_cand_streak.append(0)
+		_has_prev_white = true
+		return
+	if scuff_on:
+		# Debounce 120 Hz scuff-dropout single-frame spikes: require 3 consecutive identical
+		# readings before accepting a white-band edge transition into the EKF.
+		const SCUFF_DEBOUNCE_FRAMES := 3
+		if _refl_cand_bits.size() != bits.size():
+			_refl_cand_bits = bits.duplicate()
+			_refl_cand_streak.clear()
+			for _j in range(bits.size()):
+				_refl_cand_streak.append(0)
+		for k in range(bits.size()):
+			if bits[k] == _last_white_bits[k]:
+				_refl_cand_bits[k] = bits[k]
+				_refl_cand_streak[k] = 0
+			else:
+				if bits[k] == _refl_cand_bits[k]:
+					_refl_cand_streak[k] += 1
+				else:
+					_refl_cand_bits[k] = bits[k]
+					_refl_cand_streak[k] = 1
+				if _refl_cand_streak[k] >= SCUFF_DEBOUNCE_FRAMES:
+					_last_white_bits[k] = bits[k]
+					_refl_cand_streak[k] = 0
+					_ekf.update_line_crossing(SensorSuite.REFLECTANCE_OFFSETS[k], bits[k], outer, inner, 1.8)
+	else:
 		for k in range(bits.size()):
 			if bits[k] != _last_white_bits[k]:
 				_ekf.update_line_crossing(SensorSuite.REFLECTANCE_OFFSETS[k], bits[k], outer, inner)
-	_last_white_bits = bits
-	_has_prev_white = true
+		_last_white_bits = bits
 
 
 func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obstacles: Array = []) -> void:
@@ -3113,6 +3192,9 @@ func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obs
 		sensed_polys = SensorSuite.obstacles_to_polygons(_vmap.vehicles(), 0.75)
 	var ekf_pose_cur := _ekf.get_pose_in()
 
+	var i2c_fov_deg := float(i2c_opts.get("fov_cone_deg", 20.0)) if i2c_on else 0.0
+	var i2c_sub_cnt := maxi(1, int(i2c_opts.get("subray_count", 3))) if i2c_on else 1
+
 	for h in tof_hits:
 		if bool(h.get("dropped", false)):
 			continue
@@ -3133,7 +3215,11 @@ func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obs
 			ang_local,
 			r,
 			_world.barriers_in,
-			tof_sigma
+			tof_sigma,
+			EkfEstimator.TOF_GATE_SIGMA,
+			SensorSuite.MAX_RANGE_IN,
+			i2c_fov_deg,
+			i2c_sub_cnt
 		)
 	var phys_barriers_polys := _world.get_physical_barrier_polygons()
 	var eff_obs: Array = plush_obstacles if not plush_obstacles.is_empty() else (_layout.get_plush_obstacles() if _layout != null else [])
@@ -3195,7 +3281,17 @@ func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obs
 				var d_wall_w := SensorSuite.ray_cast_polygons(ro_ww, ra_ww, barriers_polys, SensorSuite.MAX_RANGE_IN)
 				if d_sensed_w >= 0.0 and d_wall_w >= 0.0 and d_sensed_w < d_wall_w - 1.5 and d_sensed_w <= eff_d + 2.5:
 					continue
-			_ekf.update_range_wall(local_orig, ang_local, eff_d, _world.barriers_in, tof_sigma)
+			_ekf.update_range_wall(
+				local_orig,
+				ang_local,
+				eff_d,
+				_world.barriers_in,
+				tof_sigma,
+				EkfEstimator.TOF_GATE_SIGMA,
+				SensorSuite.MAX_RANGE_IN,
+				i2c_fov_deg,
+				i2c_sub_cnt
+			)
 	_mlog_last_wall_tof = wall_tof_sample
 	_i2c_wall_cached_sample = wall_tof_sample.duplicate()
 

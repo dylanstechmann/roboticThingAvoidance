@@ -45,6 +45,10 @@ var last_cov_inflate_in: float = 0.0
 var oracle_free: bool = false
 var oracle_reads_count: int = 0
 
+var _enforced_lock_side: String = ""
+var _enforced_lock_outer: bool = false
+var _enforced_lock_active: bool = false
+
 var _route_factory: Callable = Callable()
 var _pit_corner_fn: Callable = Callable()
 
@@ -814,13 +818,17 @@ func build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: f
 		if is_finite(wide_y):
 			return [{"x_near": x0, "x_far": x1, "y": wide_y}]
 	elif enforced_lanes:
+		# Strictly enforce GM2 straightaway white-stripe exclusion (y=11.98 on low, y=36.02 on high):
+		# keep robot centerline inside one constant sub-band across [x0, x1] and NEVER fall through
+		# to line-crossing per-obstacle S-curves.
 		var sub_bands: Array[Vector2] = []
-		if side == "low":
-			sub_bands.append(Vector2(12.9, band.y))
-			sub_bands.append(Vector2(band.x, 11.1))
+		var inner_sb := Vector2(13.25, band.y) if side == "low" else Vector2(band.x, 34.75)
+		var outer_sb := Vector2(band.x, 10.70) if side == "low" else Vector2(37.30, band.y)
+		if _enforced_lock_active and _enforced_lock_side == side:
+			sub_bands.append(outer_sb if _enforced_lock_outer else inner_sb)
 		else:
-			sub_bands.append(Vector2(band.x, 35.1))
-			sub_bands.append(Vector2(36.9, band.y))
+			sub_bands.append(inner_sb)
+			sub_bands.append(outer_sb)
 		var best_enf_y := NAN
 		var best_enf_span := -1.0
 		for sb in sub_bands:
@@ -833,7 +841,39 @@ func build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: f
 				var span_w := iv.y - iv.x
 				if span_w > best_enf_span:
 					best_enf_span = span_w
-					best_enf_y = wall_safe_interval_center(band, iv, robot_w, is_round_chassis, cov_inf)
+					var cand_y := wall_safe_interval_center(band, iv, robot_w, is_round_chassis, cov_inf)
+					best_enf_y = clampf(cand_y, sb.x, sb.y)
+		if not is_finite(best_enf_y):
+			# Fallback when obstacles pinch both lanes: pick the single constant straightaway y
+			# inside a legal sub-band that maximizes clearance to obstacles without crossing the stripe.
+			var best_clear := -INF
+			var half_w := 0.5 * robot_w + CORRIDOR_MARGIN_IN
+			var obs_polys: Array[PackedVector2Array] = []
+			for o in active_obs:
+				var op := SensorSuite.obstacle_to_polygon(o)
+				if op.size() >= 3:
+					obs_polys.append(op)
+			for sb in sub_bands:
+				var lo_c := maxf(band.x + half_w, sb.x)
+				var hi_c := minf(band.y - half_w, sb.y)
+				if lo_c > hi_c:
+					var mid_fb := clampf(0.5 * (band.x + band.y), sb.x, sb.y)
+					lo_c = mid_fb
+					hi_c = mid_fb
+				for step_k in range(7):
+					var y_try := lerpf(lo_c, hi_c, float(step_k) / 6.0)
+					var min_d := INF
+					for op in obs_polys:
+						var oy0 := INF
+						var oy1 := -INF
+						for pt in op:
+							oy0 = minf(oy0, pt.y)
+							oy1 = maxf(oy1, pt.y)
+						var dy_clear := maxf(oy0 - (y_try + 0.5 * robot_w), (y_try - 0.5 * robot_w) - oy1)
+						min_d = minf(min_d, dy_clear)
+					if min_d > best_clear:
+						best_clear = min_d
+						best_enf_y = y_try
 		if is_finite(best_enf_y):
 			return [{"x_near": x0, "x_far": x1, "y": best_enf_y}]
 	elif contact_aware_lanes and active_obs.size() >= 2:
@@ -1496,7 +1536,12 @@ func maybe_replan_sensed(pose_in: Vector3, vmap: SensorSuite.VehicleMap, t_s: fl
 		var old_r: Variant = routes["LAP"]
 		if not old_r.s.is_empty():
 			old_s = float(old_r.s[clampi(route_index, 0, old_r.s.size() - 1)])
+	if world != null and world.lane_rule == "enforced" and pose_in.x >= 40.0 and pose_in.x <= 84.0:
+		_enforced_lock_active = true
+		_enforced_lock_side = side
+		_enforced_lock_outer = (pose_in.y < 11.98) if side == "low" else (pose_in.y > 36.02)
 	rebuild_lap_route(vehs, trace)
+	_enforced_lock_active = false
 	var new_r: Variant = routes["LAP"]
 	if not new_r.s.is_empty():
 		var best_i := 0
@@ -1564,7 +1609,8 @@ func replan_lap_after_stall(
 	ekf_cov_xy_trace: float = -1.0
 ) -> void:
 	var trace := last_ekf_cov_xy_trace if ekf_cov_xy_trace < 0.0 else ekf_cov_xy_trace
-	if not nearest_obs.is_empty():
+	var enforced_mid_straight := world != null and world.lane_rule == "enforced" and pose_in.x >= 40.0 and pose_in.x <= 84.0
+	if not nearest_obs.is_empty() and not enforced_mid_straight:
 		var obs_id := str(nearest_obs.get("id", ""))
 		var obs_cx := float(nearest_obs.get("cx_in", 0.0))
 		if not obs_id.is_empty() and obs_cx >= 40.0 and obs_cx <= 84.0:
@@ -1593,7 +1639,13 @@ func replan_lap_after_stall(
 				var hx := float(h.get("cx_in", 0.0))
 				if hx >= 44.0 and hx <= 80.0:
 					replan_obs.append(h)
+	if enforced_mid_straight:
+		var side_r := "low" if pose_in.y < 24.0 else "high"
+		_enforced_lock_active = true
+		_enforced_lock_side = side_r
+		_enforced_lock_outer = (pose_in.y < 11.98) if side_r == "low" else (pose_in.y > 36.02)
 	rebuild_lap_route(replan_obs, trace)
+	_enforced_lock_active = false
 	var new_r: Variant = routes.get("LAP", null)
 	if new_r != null and not new_r.s.is_empty():
 		var target_s := (old_s / old_len) * float(new_r.length)
