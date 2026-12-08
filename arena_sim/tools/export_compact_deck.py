@@ -113,6 +113,10 @@ def load_deck_config(config_path: pathlib.Path | None) -> dict[str, Any]:
         cfg.update({"has_pickup": True, "intake_width_mm": 126.0, "mechanism_height_in": 8.2})
     elif mech_id == "compliant_roller_scoop":
         cfg.update({"has_pickup": True, "intake_width_mm": 152.0, "mechanism_height_in": 6.5})
+    elif mech_id == "beveled_wedge_roller_scoop":
+        cfg.update({"has_pickup": True, "intake_width_mm": 152.0, "mechanism_height_in": 6.4})
+    elif mech_id == "bore_mandrel_fork":
+        cfg.update({"has_pickup": True, "intake_width_mm": 126.0, "mechanism_height_in": 8.2})
 
     for key in (
         "chassis_id",

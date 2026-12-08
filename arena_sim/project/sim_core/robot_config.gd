@@ -497,6 +497,13 @@ func apply_patch(patch: Dictionary) -> Dictionary:
 
 func to_dict() -> Dictionary:
 	var out := _snapshot_state_dict()
+	if not has_asymmetric_motor_calibration():
+		out.erase("k_rpm_per_duty_l")
+		out.erase("k_rpm_per_duty_r")
+		out.erase("deadband_duty_l")
+		out.erase("deadband_duty_r")
+		out.erase("tau_s_l")
+		out.erase("tau_s_r")
 	out["schema"] = SCHEMA
 	out["catalog_sha256"] = catalog_sha256
 	return out

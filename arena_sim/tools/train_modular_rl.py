@@ -233,6 +233,28 @@ MECHANISM_PRESETS: dict[str, dict[str, Any]] = {
         "mechanism_com_x_m": 0.038,
         "mechanism_com_y_m": 0.060,
     },
+    "beveled_wedge_roller_scoop": {
+        "mechanism_mass_kg": 0.34,
+        "mechanism_length_extra_in": 0.0,
+        "mechanism_height_in": 6.4,
+        "has_pickup": True,
+        "gate_travel_mm": 54.0,
+        "lift_max_force_n": 20.0,
+        "intake_width_mm": 152.0,
+        "mechanism_com_x_m": 0.040,
+        "mechanism_com_y_m": 0.055,
+    },
+    "bore_mandrel_fork": {
+        "mechanism_mass_kg": 0.28,
+        "mechanism_length_extra_in": 0.0,
+        "mechanism_height_in": 8.2,
+        "has_pickup": True,
+        "gate_travel_mm": 54.0,
+        "lift_max_force_n": 19.0,
+        "intake_width_mm": 126.0,
+        "mechanism_com_x_m": 0.034,
+        "mechanism_com_y_m": 0.072,
+    },
     "none_race_only": {
         "mechanism_mass_kg": 0.0,
         "mechanism_length_extra_in": 0.0,
@@ -337,6 +359,12 @@ FLOAT_FIELDS: frozenset[str] = frozenset({
     "sensor_mass_kg",
     "sensor_height_in",
     "uturn_radius_in",
+    "k_rpm_per_duty_l",
+    "k_rpm_per_duty_r",
+    "deadband_duty_l",
+    "deadband_duty_r",
+    "tau_s_l",
+    "tau_s_r",
 })
 
 FLOAT_VALIDATION_RULES: tuple[tuple[str, str, float, float], ...] = (
@@ -377,6 +405,12 @@ FLOAT_VALIDATION_RULES: tuple[tuple[str, str, float, float], ...] = (
     ("sensor_mass_kg", "nonneg", 0.0, 5.0),
     ("sensor_height_in", "pos", 0.0, 24.0),
     ("uturn_radius_in", "pos", 0.0, 48.0),
+    ("k_rpm_per_duty_l", "nonneg", 0.0, 5000.0),
+    ("k_rpm_per_duty_r", "nonneg", 0.0, 5000.0),
+    ("deadband_duty_l", "range", -0.5, 0.95),
+    ("deadband_duty_r", "range", -0.5, 0.95),
+    ("tau_s_l", "nonneg", 0.0, 10.0),
+    ("tau_s_r", "nonneg", 0.0, 10.0),
 )
 
 
@@ -485,6 +519,12 @@ def _default_robot_state(catalog: dict[str, Any]) -> dict[str, Any]:
         "has_reflectance": True,
         "sensor_height_in": 4.5,
         "uturn_radius_in": DEFAULT_UTURN_RADIUS_IN,
+        "k_rpm_per_duty_l": 0.0,
+        "k_rpm_per_duty_r": 0.0,
+        "deadband_duty_l": 0.0,
+        "deadband_duty_r": 0.0,
+        "tau_s_l": 0.0,
+        "tau_s_r": 0.0,
     }
     motor_pub = catalog.get("motor_published", {})
     if isinstance(motor_pub, dict) and motor_pub:
@@ -582,6 +622,17 @@ def load_and_validate_robot_config(
     _validate_robot_state(candidate)
 
     canonical_dict = dict(candidate)
+    asym_keys = (
+        "k_rpm_per_duty_l",
+        "k_rpm_per_duty_r",
+        "deadband_duty_l",
+        "deadband_duty_r",
+        "tau_s_l",
+        "tau_s_r",
+    )
+    if not any(abs(float(canonical_dict.get(k, 0.0))) > 1e-6 for k in asym_keys):
+        for k in asym_keys:
+            canonical_dict.pop(k, None)
     canonical_dict["schema"] = ROBOT_CONFIG_SCHEMA
     canonical_dict["catalog_sha256"] = catalog_sha256
     canonical_json = json.dumps(canonical_dict, separators=(",", ":"), sort_keys=True, ensure_ascii=True)
