@@ -796,10 +796,23 @@
         setStatus('Loading Godot 4.7.2 (' + labelText + ')…');
 
         const manifest = await fetchManifest();
-        const fileSizes =
+        const rawSizes =
           manifest && manifest[mode] && manifest[mode].fileSizes
             ? manifest[mode].fileSizes
             : {};
+        const fileSizes = Object.assign({}, rawSizes);
+        const sharedPackPath =
+          manifest && typeof manifest.sharedPack === 'string' && manifest.sharedPack
+            ? manifest.sharedPack
+            : './shared/index.pck';
+        if (
+          !Object.prototype.hasOwnProperty.call(fileSizes, sharedPackPath) &&
+          manifest &&
+          manifest.fileSizes &&
+          Object.prototype.hasOwnProperty.call(manifest.fileSizes, sharedPackPath)
+        ) {
+          fileSizes[sharedPackPath] = manifest.fileSizes[sharedPackPath];
+        }
 
         runtimeScriptLoaded = true;
         await loadScript('./' + mode + '/index.js');
@@ -842,6 +855,7 @@
           focusCanvas: true,
           gdextensionLibs: [],
           godotPoolSize: 4,
+          mainPack: sharedPackPath,
         });
 
         await engine.startGame({

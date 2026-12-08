@@ -19,9 +19,13 @@ const LAYER_HUMAN := 32
 const LAYER_TIRE := 64
 
 const TIRE_OD_M := 0.06818
+const TIRE_ID_M := 0.04030
 const TIRE_RADIUS_M := 0.03409
+const TIRE_INNER_RADIUS_M := 0.02015
 const TIRE_THICKNESS_M := 0.0276
-const TIRE_MASS_KG := 0.08
+const TIRE_MASS_KG := 0.078
+const TIRE_SEGMENTS := 12
+const TIRE_GROUND_MU := 0.65
 const PLUSH_MASS_KG := 0.20
 
 const RAIL_HEIGHT_M := 0.014
@@ -338,6 +342,14 @@ func get_human_bodies() -> Array[StaticBody3D]:
 
 func get_pit_rail_bodies() -> Array[StaticBody3D]:
 	return _pit_rail_bodies.duplicate()
+
+
+func is_pit_fixture_enabled() -> bool:
+	return true if _current_world == null else _current_world.pit_fixture_enabled
+
+
+func get_physical_perturbations() -> Dictionary:
+	return _current_world.physical_perturbations.duplicate(true) if _current_world != null else {}
 
 
 func get_pit_box_markers() -> Dictionary:
@@ -1184,7 +1196,7 @@ func _build_barriers(world: RulesetWorld) -> void:
 	barriers_root.name = "ArenaBarriers"
 	add_child(barriers_root)
 
-	for b in world.barriers_in:
+	for b in world.get_physical_barriers_in():
 		var bid := str(b.get("id", "barrier"))
 		var kind := str(b.get("kind", "wall"))
 		var x0 := float(b["x0"])
@@ -1192,6 +1204,7 @@ func _build_barriers(world: RulesetWorld) -> void:
 		var x1 := float(b["x1"])
 		var y1 := float(b["y1"])
 		var h_in := float(b.get("height_in", 4.0))
+		var dyaw := float(b.get("dyaw_rad", 0.0))
 
 		var cx_in := 0.5 * (x0 + x1)
 		var cy_in := 0.5 * (y0 + y1)
@@ -1202,6 +1215,8 @@ func _build_barriers(world: RulesetWorld) -> void:
 		body.collision_layer = LAYER_BARRIER
 		body.collision_mask = 0
 		body.position = arena_in_to_world(cx_in, cy_in, 0.5 * h_in)
+		if absf(dyaw) > 1e-8:
+			body.rotation = Vector3(0.0, dyaw, 0.0)
 		body.set_meta("arena_kind", kind)
 		body.set_meta("barrier_id", bid)
 		body.add_to_group("arena_barrier")
@@ -1320,9 +1335,11 @@ func _build_pit_boxes_and_rails(world: RulesetWorld, layout: ArenaLayoutModel) -
 		_pit_box_markers[box_num] = marker
 
 		# Proposed pit-box rails positioned at nominal blue tire target inside each box
-		var box_cy := 0.5 * (float(b["y0"]) + float(b["y1"]))
-		var rail_center_in := Vector2(float(b["x0"]) + 4.5, box_cy - 2.0)
-		_spawn_pit_rail_pair(pit_root, "PitRails_Box%d" % box_num, rail_center_in, 0.0, box_num)
+		# (omitted when pit_fixture_enabled == false for 0 mm organizer bare-floor mode)
+		if world == null or world.pit_fixture_enabled:
+			var box_cy := 0.5 * (float(b["y0"]) + float(b["y1"]))
+			var rail_center_in := Vector2(float(b["x0"]) + 4.5, box_cy - 2.0)
+			_spawn_pit_rail_pair(pit_root, "PitRails_Box%d" % box_num, rail_center_in, 0.0, box_num)
 
 	if layout != null:
 		for pr in layout.get_pit_rails():
@@ -1398,12 +1415,19 @@ func _build_tags_and_flag(world: RulesetWorld, layout: ArenaLayoutModel) -> void
 	add_child(fixtures)
 
 	var assigned_box := world.assigned_box if world != null else 1
-	var default_tag := world.tag_pose_in if world != null else Vector2(28.0, 39.0)
-	var default_flag := world.flag_pose_in if world != null else Vector2(30.0, 39.0)
+	var default_tag := world.get_physical_tag_pose_in() if world != null else Vector2(28.0, 39.0)
+	var default_flag := world.get_physical_flag_pose_in() if world != null else Vector2(30.0, 39.0)
+	var tag_dyaw := 0.0
+	var flag_dyaw := 0.0
+	if world != null and world.g02_tolerance_in > 0.0:
+		var tp: Dictionary = world.physical_perturbations.get("tag_post", {})
+		var fp: Dictionary = world.physical_perturbations.get("flag_post", {})
+		tag_dyaw = float(tp.get("dyaw_rad", 0.0))
+		flag_dyaw = float(fp.get("dyaw_rad", 0.0))
 
 	var custom_tags := layout.get_items_by_kind(["tag_post"]) if layout != null else []
 	if custom_tags.is_empty():
-		_tag_post_nodes.append(_build_tag_post(fixtures, "AprilTagPost_Default", default_tag, 0.0, assigned_box, true))
+		_tag_post_nodes.append(_build_tag_post(fixtures, "AprilTagPost_Default", default_tag, tag_dyaw, assigned_box, true))
 	else:
 		for ct in custom_tags:
 			var pos := Vector2(float(ct["cx_in"]), float(ct["cy_in"]))
@@ -1411,7 +1435,7 @@ func _build_tags_and_flag(world: RulesetWorld, layout: ArenaLayoutModel) -> void
 
 	var custom_flags := layout.get_items_by_kind(["flag_post"]) if layout != null else []
 	var flag_pos := default_flag
-	var flag_yaw := 0.0
+	var flag_yaw := flag_dyaw
 	var overhead := true
 	if not custom_flags.is_empty():
 		var cf: Dictionary = custom_flags[custom_flags.size() - 1]
@@ -1733,9 +1757,13 @@ func _build_physical_tires(world: RulesetWorld) -> void:
 	if world.start_box_in.has("center_in"):
 		start_c = world.start_box_in["center_in"]
 
+	var tire_mass_kg := clampf(world.tire_mass_g * 0.001, 0.04, 0.25)
+	var tire_mu := clampf(world.tire_ground_mu, 0.1, 1.5)
+	var pit_fixture_on := world.pit_fixture_enabled
+
 	var red_z_m := 0.045 + 0.002 + 0.004 + 0.5 * TIRE_THICKNESS_M + 0.0003
 	var red_pos := arena_in_to_world(start_c.x + 0.082 * M_TO_IN, start_c.y, red_z_m * M_TO_IN)
-	_red_tire = _create_tire_body("RedSpareTire", red_pos, Color.html("#d93829"), "red", 0)
+	_red_tire = _create_tire_body("RedSpareTire", red_pos, Color.html("#d93829"), "red", 0, tire_mass_kg, tire_mu)
 	tires_root.add_child(_red_tire)
 
 	_blue_tire_source_box = world.assigned_box
@@ -1743,9 +1771,15 @@ func _build_physical_tires(world: RulesetWorld) -> void:
 	if box.is_empty():
 		box = {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0}
 	var box_cy := 0.5 * (float(box["y0"]) + float(box["y1"]))
-	var blue_z_m := RAIL_HEIGHT_M + 0.5 * TIRE_THICKNESS_M + 0.0004
-	var blue_pos := arena_in_to_world(float(box["x0"]) + 4.5, box_cy - 2.0, blue_z_m * M_TO_IN)
-	_blue_tire = _create_tire_body("BlueSpareTire", blue_pos, Color.html("#2274e0"), "blue", _blue_tire_source_box)
+	var blue_z_m := (RAIL_HEIGHT_M if pit_fixture_on else 0.0) + 0.5 * TIRE_THICKNESS_M + 0.0004
+	var tire_off := world.get_physical_blue_tire_offset_in()
+	var blue_pos := arena_in_to_world(float(box["x0"]) + 4.5 + tire_off.x, box_cy - 2.0 + tire_off.y, blue_z_m * M_TO_IN)
+	_blue_tire = _create_tire_body("BlueSpareTire", blue_pos, Color.html("#2274e0"), "blue", _blue_tire_source_box, tire_mass_kg, tire_mu)
+	if world.g02_tolerance_in > 0.0:
+		var sp_shift: Dictionary = world.physical_perturbations.get("spare_tire_spawn", {})
+		var tire_dyaw := float(sp_shift.get("dyaw_rad", 0.0))
+		if absf(tire_dyaw) > 1e-8:
+			_blue_tire.rotation = Vector3(0.0, tire_dyaw, 0.0)
 	tires_root.add_child(_blue_tire)
 
 
@@ -1754,11 +1788,13 @@ func _create_tire_body(
 	pos_world: Vector3,
 	tint: Color,
 	tire_color: String,
-	source_box: int
+	source_box: int,
+	mass_kg: float = TIRE_MASS_KG,
+	ground_mu: float = TIRE_GROUND_MU
 ) -> RigidBody3D:
 	var tire := RigidBody3D.new()
 	tire.name = node_name
-	tire.mass = TIRE_MASS_KG
+	tire.mass = mass_kg
 	tire.continuous_cd = true
 	tire.can_sleep = false
 	tire.contact_monitor = true
@@ -1771,32 +1807,165 @@ func _create_tire_body(
 	tire.set_meta("arena_kind", "tire")
 	tire.set_meta("tire_color", tire_color)
 	tire.set_meta("source_box", source_box)
+	tire.set_meta("tire_od_m", TIRE_OD_M)
+	tire.set_meta("tire_id_m", TIRE_ID_M)
+	tire.set_meta("tire_height_m", TIRE_THICKNESS_M)
+	tire.set_meta("tire_segments", TIRE_SEGMENTS)
+	tire.set_meta("tire_mass_g", mass_kg * 1000.0)
+	tire.set_meta("tire_ground_mu", ground_mu)
 	tire.add_to_group("spare_tire")
 
 	var pmat := PhysicsMaterial.new()
-	pmat.friction = 0.85
+	pmat.friction = clampf(ground_mu, 0.1, 1.5)
 	pmat.bounce = 0.0
 	tire.physics_material_override = pmat
 
-	var cs := CollisionShape3D.new()
-	var cyl := CylinderShape3D.new()
-	cyl.radius = TIRE_RADIUS_M
-	cyl.height = TIRE_THICKNESS_M
-	cs.shape = cyl
-	tire.add_child(cs)
+	# 12-segment convex compound hollow annulus (OD 68.18 mm, ID 40.30 mm bore, H 27.60 mm)
+	var half_h := 0.5 * TIRE_THICKNESS_M
+	var dtheta := TAU / float(TIRE_SEGMENTS)
+	var r_in_v := TIRE_INNER_RADIUS_M / cos(0.5 * dtheta)
+	var r_out_v := TIRE_RADIUS_M
+	for seg_i in range(TIRE_SEGMENTS):
+		var a0 := float(seg_i) * dtheta
+		var a1 := float(seg_i + 1) * dtheta
+		var c0 := cos(a0)
+		var s0 := sin(a0)
+		var c1 := cos(a1)
+		var s1 := sin(a1)
+		var pts := PackedVector3Array([
+			Vector3(r_in_v * c0, -half_h, r_in_v * s0),
+			Vector3(r_out_v * c0, -half_h, r_out_v * s0),
+			Vector3(r_out_v * c1, -half_h, r_out_v * s1),
+			Vector3(r_in_v * c1, -half_h, r_in_v * s1),
+			Vector3(r_in_v * c0, half_h, r_in_v * s0),
+			Vector3(r_out_v * c0, half_h, r_out_v * s0),
+			Vector3(r_out_v * c1, half_h, r_out_v * s1),
+			Vector3(r_in_v * c1, half_h, r_in_v * s1),
+		])
+		var convex := ConvexPolygonShape3D.new()
+		convex.points = pts
+		var cs := CollisionShape3D.new()
+		cs.name = "Col_TireSeg_%02d" % seg_i
+		cs.shape = convex
+		tire.add_child(cs)
 
-	var vis := asset_library.instantiate_visual(
-		"spare_tire_elastomer",
-		Vector3(TIRE_OD_M, TIRE_THICKNESS_M, TIRE_OD_M),
-		tint,
-		"medium",
-		"torus",
-		0.72,
-		0.05
-	)
-	vis.position = Vector3(0.0, -0.5 * TIRE_THICKNESS_M, 0.0)
-	tire.add_child(vis)
+	if AssetLibrary.normalize_visual_tier(asset_library.get_visual_tier()) == "tier1" and asset_library.has_tier1_asset("spare_tire_elastomer"):
+		var vis := asset_library.instantiate_visual(
+			"spare_tire_elastomer",
+			Vector3(TIRE_OD_M, TIRE_THICKNESS_M, TIRE_OD_M),
+			tint,
+			"medium",
+			"torus",
+			0.72,
+			0.05
+		)
+		vis.position = Vector3(0.0, -0.5 * TIRE_THICKNESS_M, 0.0)
+		tire.add_child(vis)
+	else:
+		var annulus_vis := _build_hollow_annulus_visual(tint)
+		tire.add_child(annulus_vis)
 	return tire
+
+
+func _build_hollow_annulus_visual(tint: Color) -> MeshInstance3D:
+	var segs := 24
+	var half_h := 0.5 * TIRE_THICKNESS_M
+	var r_in := TIRE_INNER_RADIUS_M
+	var r_out := TIRE_RADIUS_M
+	var dtheta := TAU / float(segs)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	for i in range(segs):
+		var a0 := float(i) * dtheta
+		var a1 := float(i + 1) * dtheta
+		var c0 := cos(a0)
+		var s0 := sin(a0)
+		var c1 := cos(a1)
+		var s1 := sin(a1)
+
+		var ti0 := Vector3(r_in * c0, half_h, r_in * s0)
+		var ti1 := Vector3(r_in * c1, half_h, r_in * s1)
+		var to0 := Vector3(r_out * c0, half_h, r_out * s0)
+		var to1 := Vector3(r_out * c1, half_h, r_out * s1)
+
+		var bi0 := Vector3(r_in * c0, -half_h, r_in * s0)
+		var bi1 := Vector3(r_in * c1, -half_h, r_in * s1)
+		var bo0 := Vector3(r_out * c0, -half_h, r_out * s0)
+		var bo1 := Vector3(r_out * c1, -half_h, r_out * s1)
+
+		# Top cap (+Y)
+		st.set_normal(Vector3.UP)
+		st.add_vertex(to0)
+		st.set_normal(Vector3.UP)
+		st.add_vertex(to1)
+		st.set_normal(Vector3.UP)
+		st.add_vertex(ti1)
+		st.set_normal(Vector3.UP)
+		st.add_vertex(to0)
+		st.set_normal(Vector3.UP)
+		st.add_vertex(ti1)
+		st.set_normal(Vector3.UP)
+		st.add_vertex(ti0)
+
+		# Bottom cap (-Y)
+		st.set_normal(Vector3.DOWN)
+		st.add_vertex(bo0)
+		st.set_normal(Vector3.DOWN)
+		st.add_vertex(bi1)
+		st.set_normal(Vector3.DOWN)
+		st.add_vertex(bo1)
+		st.set_normal(Vector3.DOWN)
+		st.add_vertex(bo0)
+		st.set_normal(Vector3.DOWN)
+		st.add_vertex(bi0)
+		st.set_normal(Vector3.DOWN)
+		st.add_vertex(bi1)
+
+		# Outer wall
+		var no0 := Vector3(c0, 0.0, s0)
+		var no1 := Vector3(c1, 0.0, s1)
+		st.set_normal(no0)
+		st.add_vertex(to0)
+		st.set_normal(no0)
+		st.add_vertex(bo0)
+		st.set_normal(no1)
+		st.add_vertex(bo1)
+		st.set_normal(no0)
+		st.add_vertex(to0)
+		st.set_normal(no1)
+		st.add_vertex(bo1)
+		st.set_normal(no1)
+		st.add_vertex(to1)
+
+		# Inner bore wall
+		var ni0 := Vector3(-c0, 0.0, -s0)
+		var ni1 := Vector3(-c1, 0.0, -s1)
+		st.set_normal(ni0)
+		st.add_vertex(ti0)
+		st.set_normal(ni1)
+		st.add_vertex(bi1)
+		st.set_normal(ni0)
+		st.add_vertex(bi0)
+		st.set_normal(ni0)
+		st.add_vertex(ti0)
+		st.set_normal(ni1)
+		st.add_vertex(ti1)
+		st.set_normal(ni1)
+		st.add_vertex(bi1)
+
+	var mi := MeshInstance3D.new()
+	mi.name = "HollowAnnulusMesh"
+	mi.set_meta("visual_tier", "tier0")
+	mi.set_meta("asset_id", "spare_tire_elastomer")
+	mi.mesh = st.commit()
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = tint
+	mat.roughness = 0.72
+	mat.metallic = 0.05
+	mat.vertex_color_use_as_albedo = false
+	mi.material_override = mat
+	return mi
 
 
 func _make_box_mesh(

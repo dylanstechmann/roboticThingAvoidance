@@ -3,12 +3,18 @@
 
 from __future__ import annotations
 
+import contextlib
+import csv
+import importlib.util
+import io
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from arena_sim.tools import benchmark_suite as bs
+
+_ANALYZE_E04_PATH = Path(__file__).resolve().parents[2] / "tools" / "analyze_e04_v10.py"
 
 
 SAMPLE_OUTPUT_WITH_HOTSPOTS = """Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
@@ -199,6 +205,112 @@ class BenchmarkSuiteTests(unittest.TestCase):
             md_txt = md_p.read_text(encoding="utf-8")
             self.assertIn("Synthetic 120 Hz Jolt Benchmark Summary", md_txt)
             self.assertIn("Paired CRN Comparison vs Baseline", md_txt)
+
+    def test_parse_multi_seed_sweep_output_groups_hotspots_by_seed(self) -> None:
+        multi_out = (
+            "Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org\n"
+            "HOTSPOT seed=100 kind=wall t=7.60 lap=0 phase=LAP x=67.10 y=18.20 yaw_deg=-2.0\n"
+            "HOTSPOT seed=100 kind=vehicle t=12.40 lap=0 phase=LAP x=62.00 y=13.50 yaw_deg=1.5\n"
+            "RESULT seed=100 t=82.0 phase=DONE stop= laps=3 exch=done parked=true park_ov=75% "
+            "recoveries=0 longest_still_s=0.0 lv=0 pts=365/390 wc=[0, 0, 0] vc=[463, 0, 0] preset=single_plush\n"
+            "HOTSPOT seed=101 kind=wall t=14.10 lap=1 phase=LAP x=85.10 y=40.00 yaw_deg=146.0\n"
+            "RESULT seed=101 t=77.2 phase=DONE stop= laps=3 exch=done parked=true park_ov=94% "
+            "recoveries=0 longest_still_s=0.0 lv=0 pts=340/390 wc=[12, 0, 0] vc=[5, 0, 0] preset=single_plush\n"
+            "RESULT seed=102 t=67.8 phase=DONE stop= laps=3 exch=done parked=true park_ov=100% "
+            "recoveries=0 longest_still_s=0.0 lv=0 pts=390/390 wc=[0, 0, 0] vc=[0, 0, 0] preset=single_plush\n"
+        )
+        eps = bs.parse_multi_seed_sweep_output(multi_out)
+        self.assertEqual([ep.seed for ep in eps], [100, 101, 102])
+        self.assertEqual(len(eps[0].hotspots), 2)
+        self.assertEqual(eps[0].hotspots[0].kind, "wall")
+        self.assertEqual(eps[0].hotspots[1].kind, "vehicle")
+        self.assertEqual(len(eps[1].hotspots), 1)
+        self.assertEqual(eps[1].hotspots[0].zone, "east_hairpin")
+        self.assertEqual(len(eps[2].hotspots), 0)
+        self.assertEqual(eps[2].total_pts, 390)
+
+        with self.assertRaises(ValueError):
+            bs.parse_multi_seed_sweep_output("no result lines\n")
+
+    def test_build_multi_seed_sweep_cmd_and_partitioning(self) -> None:
+        spec = bs.SuiteSpec("s", "world-ccw-line-sq-adv-align", "single_plush", (100, 101, 102, 103, 104))
+        cmd_one = bs.build_multi_seed_sweep_cmd("/usr/bin/godot", spec, (100,))
+        self.assertIn("--seed=100", cmd_one)
+        self.assertFalse(any(tok.startswith("--seeds=") for tok in cmd_one))
+
+        cmd_many = bs.build_multi_seed_sweep_cmd("/usr/bin/godot", spec, (100, 101, 102))
+        self.assertIn("--seeds=100,101,102", cmd_many)
+        self.assertFalse(any(tok.startswith("--seed=") for tok in cmd_many))
+
+        chunks = bs._partition_seeds((100, 101, 102, 103, 104), 4)
+        self.assertEqual(chunks, [(100, 101), (102,), (103,), (104,)])
+
+    def test_e04_doe_csv_formatting_and_analyze_e04_v10_validation(self) -> None:
+        concepts = bs.build_default_e04_concepts(tire_mass_g=78.0, tire_ground_mu=0.65)
+        self.assertTrue(any(c.pit_fixture_enabled for c in concepts), "Includes 14 mm Pit Rails concept")
+        self.assertTrue(any(not c.pit_fixture_enabled for c in concepts), "Includes 0 mm Bare Floor concept")
+
+        cmd_rails = bs.build_e04_doe_cmd("/usr/bin/godot", concepts[0])
+        self.assertIn("--e04-doe", cmd_rails)
+        self.assertIn("--e04-pit-fixture=true", cmd_rails)
+        self.assertIn("--mechanism=fork_and_54mm_gate", cmd_rails)
+
+        def fake_concept_runner(c_spec: bs.E04ConceptSpec) -> list[bs.E04TrialResult]:
+            lines: list[str] = []
+            for cell, lat_mm, lon_mm, yaw_deg, reps in bs.E04_DOE_CELLS:
+                for rep in reps:
+                    ok = "true" if c_spec.pit_fixture_enabled else "false"
+                    lines.append(
+                        f"E04_RESULT concept={c_spec.concept} cell={cell} lat_mm={lat_mm:.1f} "
+                        f"lon_mm={lon_mm:.1f} yaw_deg={yaw_deg:.1f} repeat={rep} "
+                        f"acquired={ok} retained={ok} released={ok} bailout_clean=true cycle_time_s=4.20"
+                    )
+            return bs.parse_e04_output("\n".join(lines), c_spec)
+
+        report = bs.run_e04_doe(concepts=concepts[:2], workers=2, concept_runner=fake_concept_runner)
+        self.assertEqual(len(report["trials"]), 100)
+        self.assertTrue(report["concepts"][0]["e04_pass"])
+        self.assertFalse(report["concepts"][1]["e04_pass"])
+
+        csv_text = report["csv"]
+        rows = list(csv.DictReader(io.StringIO(csv_text)))
+        self.assertEqual(len(rows), 100)
+        for req_col in (
+            "concept",
+            "cell",
+            "lateral_offset_mm",
+            "longitudinal_offset_mm",
+            "approach_yaw_deg",
+            "acquired",
+            "retained_after_shake",
+            "released_in_box",
+        ):
+            self.assertIn(req_col, rows[0])
+
+        # Validate directly against read-only tools/analyze_e04_v10.py
+        spec_mod = importlib.util.spec_from_file_location("analyze_e04_v10", str(_ANALYZE_E04_PATH))
+        assert spec_mod is not None and spec_mod.loader is not None
+        analyze_mod = importlib.util.module_from_spec(spec_mod)
+        spec_mod.loader.exec_module(analyze_mod)
+
+        with tempfile.TemporaryDirectory() as td:
+            csv_path = Path(td) / "e04.csv"
+            bs.write_text_atomic(csv_path, csv_text)
+            with contextlib.redirect_stdout(io.StringIO()):
+                analyzed = analyze_mod.main(str(csv_path))
+
+        rails_key = concepts[0].concept
+        bare_key = concepts[1].concept
+        self.assertEqual(analyzed[rails_key]["runs"], 50)
+        self.assertEqual(len(analyzed[rails_key]["per_cell"]), 10)
+        self.assertTrue(analyzed[rails_key]["e04_pass"])
+        self.assertEqual(analyzed[bare_key]["runs"], 50)
+        self.assertFalse(analyzed[bare_key]["e04_pass"])
+
+        md = bs.format_e04_markdown(report)
+        self.assertIn("Virtual E04 50-Run Tire-Handling DOE Summary", md)
+        self.assertIn("14 mm Rails", md)
+        self.assertIn("0 mm Bare Floor", md)
 
 
 if __name__ == "__main__":

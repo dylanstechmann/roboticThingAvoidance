@@ -1,0 +1,248 @@
+extends RefCounted
+
+const ProceduralAudioScript := preload("res://scripts/runtime/procedural_audio.gd")
+
+
+func run(t: TestHarness) -> void:
+	var tree: SceneTree = t.tree
+	t.assert_not_null(tree, "TestHarness tree provided")
+	if tree == null:
+		return
+
+	var orphan_before := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))
+
+	var packed: PackedScene = load("res://scenes/main.tscn") as PackedScene
+	t.assert_not_null(packed, "res://scenes/main.tscn loads")
+	if packed == null:
+		return
+	var main: Main = packed.instantiate() as Main
+	t.assert_not_null(main, "Main scene instantiates")
+	if main == null:
+		return
+	tree.root.add_child(main)
+	await tree.process_frame
+	await tree.process_frame
+
+	# 1. Boot defaults strictly preserved
+	var boot_diag: Dictionary = main.get_diagnostics()
+	var boot_rc: Dictionary = boot_diag.get("robot_config", {}) as Dictionary
+	t.assert_eq(str(boot_rc.get("chassis_id", "")), "square_10in", "Boot chassis_id preserved")
+	t.assert_eq(str(boot_diag.get("world_id", "")), "world-ccw-line-sq-adv-align", "Boot world_id preserved")
+	t.assert_eq(str(boot_diag.get("obstacle_preset", "")), "single_plush", "Boot obstacle_preset preserved")
+	t.assert_true(bool(boot_diag.get("pit_fixture_enabled", false)), "Boot pit_fixture_enabled is true (14 mm rails)")
+	t.assert_near(float(boot_diag.get("g02_tolerance_in", -1.0)), 0.0, 0.001, "Boot g02_tolerance_in is 0.0")
+	t.assert_eq(str(boot_diag.get("hardware_noise_profile", "")), "nominal", "Boot hardware_noise_profile preserved")
+	t.assert_eq(str(boot_diag.get("lighting_mood", "")), "studio_bright", "Boot lighting_mood preserved")
+	t.assert_eq(str(boot_diag.get("active_drawer", "bad")), "", "Boot active_drawer is empty")
+	t.assert_false(bool(boot_diag.get("audio_enabled", true)), "Boot audio_enabled is false (muted)")
+	t.assert_false(bool(boot_diag.get("sensed_rl_enabled", true)), "Boot sensed_rl_enabled is false")
+	t.assert_false(bool(boot_diag.get("adaptive_fps_governor", true)), "Boot adaptive_fps_governor is false")
+	t.assert_false(bool(boot_diag.get("vault_auto_restored", true)), "Boot vault_auto_restored is false")
+	t.assert_contains(boot_diag.get("soft_contact_benches", []) as Array, "flat_floor_tire_acquisition_bench", "soft_contact_benches includes flat_floor_tire_acquisition_bench")
+
+	# 2. ProceduralAudio muted at boot, U hotkey toggle, safe synthesis under headless
+	t.assert_not_null(main.procedural_audio, "ProceduralAudio created on Main")
+	if main.procedural_audio != null:
+		t.assert_false(main.procedural_audio.enabled, "ProceduralAudio muted at boot")
+		var ke_u := InputEventKey.new()
+		ke_u.keycode = KEY_U
+		ke_u.pressed = true
+		t.assert_true(main._handle_hotkey(ke_u), "U hotkey handled")
+		t.assert_true(bool(main.get_diagnostics().get("audio_enabled", false)), "U hotkey enables telemetry audio")
+		main.procedural_audio.update_telemetry({
+			"left_pwm": 0.72,
+			"right_pwm": 0.68,
+			"speed_ips": 18.0,
+			"slip_ratio": 0.25,
+			"wall_contact": true,
+			"lap_count": 1,
+			"flag_raised": true,
+		})
+		var gen_n: int = main.procedural_audio.step_audio(256)
+		var a_st: Dictionary = main.procedural_audio.get_state()
+		t.assert_eq(gen_n, 256, "ProceduralAudio synthesized 256 frames")
+		t.assert_gt(float(a_st.get("last_peak", 0.0)), 0.0, "ProceduralAudio peak > 0 when enabled")
+		main._handle_hotkey(ke_u)
+		t.assert_false(bool(main.get_diagnostics().get("audio_enabled", true)), "Second U hotkey mutes telemetry audio")
+
+	# 3. Gamepad deadzone-filtered teleop + F hotkey preserved for gate
+	var gp_dead: Dictionary = main.apply_gamepad_sample(0.10, -0.12, 0.0, 0.0, false, false, 0.16)
+	t.assert_near(float(gp_dead.get("v_cmd", 1.0)), 0.0, 1e-5, "Gamepad deadzone zeros v_cmd")
+	t.assert_near(float(gp_dead.get("w_cmd", 1.0)), 0.0, 1e-5, "Gamepad deadzone zeros w_cmd")
+	var gp_live: Dictionary = main.apply_gamepad_sample(0.75, -0.60, 0.60, 0.0, true, false, 0.16)
+	t.assert_gt(float(gp_live.get("v_cmd", 0.0)), 0.5, "Gamepad drive forward outside deadzone")
+	t.assert_lt(float(gp_live.get("w_cmd", 0.0)), -0.4, "Gamepad steer outside deadzone")
+	t.assert_gt(float(gp_live.get("gate_open", 0.0)), 0.5, "Gamepad A button opens 54 mm gate")
+
+	main.set_controller("manual_teleop")
+	t.assert_true(InputMap.has_action("toggle_gate"), "InputMap preserves toggle_gate action (F)")
+	var ke_f := InputEventKey.new()
+	ke_f.keycode = KEY_F
+	ke_f.physical_keycode = KEY_F
+	ke_f.pressed = true
+	var gate_before := float(main._manual_gate_open)
+	t.assert_true(InputMap.event_is_action(ke_f, "toggle_gate"), "KEY_F still mapped to toggle_gate")
+	t.assert_true(main._handle_hotkey(ke_f), "KEY_F toggles manual gate in manual_teleop")
+	t.assert_ne(float(main._manual_gate_open), gate_before, "Manual gate toggled by F")
+	main.set_controller("classical")
+
+	# 4. Opt-in browser vault & SecurityError try/catch guard + Share URL params (?mode=st untouched)
+	for snippet in [
+		MainExportFacade.build_local_storage_save_js("{\"test\":1}"),
+		MainExportFacade.build_local_storage_load_js(),
+		MainExportFacade.build_local_storage_clear_js(),
+		MainExportFacade.build_local_storage_has_js(),
+	]:
+		t.assert_contains(snippet, "try {", "localStorage JS wrapped in try")
+		t.assert_contains(snippet, "catch (_e)", "localStorage JS catches SecurityError")
+
+	var save_v: Dictionary = main.save_workspace_to_vault()
+	t.assert_true(bool(save_v.get("ok", false)), "save_workspace_to_vault succeeds")
+	t.assert_true(bool(main.get_vault_state().get("has_saved", false)), "vault reports saved")
+	main.set_world("world-ccw-line-sq-adv-align", 109)
+	main.set_pit_fixture_enabled(false)
+	var rest_v: Dictionary = main.restore_workspace_from_vault()
+	t.assert_true(bool(rest_v.get("ok", false)), "restore_workspace_from_vault succeeds")
+	var d_after_rest: Dictionary = main.get_diagnostics()
+	t.assert_eq(int(d_after_rest.get("seed", -1)), 100, "vault restored seed 100")
+	t.assert_true(bool(d_after_rest.get("pit_fixture_enabled", false)), "vault restored pit_fixture_enabled=true")
+	main.clear_workspace_vault()
+	t.assert_false(bool(main.get_vault_state().get("has_saved", true)), "clear_workspace_vault clears saved state")
+
+	var sensor_list: Array = RobotConfig.list_sensor_presets()
+	var alt_sensor: String = str(sensor_list[1]) if sensor_list.size() > 1 else "tof_5ray_plus_cam"
+	var url_res: Dictionary = main._export_facade.apply_url_params(main, {
+		"mode": "st",
+		"noise": "harsh_floor",
+		"divider": "v3_1x2_on_edge_actual",
+		"wall_in": "0.75",
+		"sensors": alt_sensor,
+		"pit_fixture": "0",
+	})
+	t.assert_true(bool(url_res.get("ok", false)), "apply_url_params handles Wave 2-4 params + reserved ?mode=st")
+	var share_q: String = main.build_share_query()
+	t.assert_false(share_q.contains("mode="), "build_share_query never emits ?mode=")
+	for expected_tok in ["noise=harsh_floor", "divider=v3_1x2_on_edge_actual", "wall_in=0.75", "sensors=%s" % alt_sensor, "pit_fixture=0"]:
+		t.assert_contains(share_q, expected_tok, "build_share_query includes %s" % expected_tok)
+	main.set_pit_fixture_enabled(true)
+	main.set_hardware_noise_profile("nominal")
+	main.set_divider_variant("cad_1x1")
+	main.set_wall_thickness(1.0)
+	main.apply_robot_patch({"sensor_suite_id": "tof_5ray_plus_cam"})
+
+	# 5. Minimap dynamic geometry + click focus
+	main.set_minimap_enabled(true)
+	var mm: Dictionary = main._build_minimap_data()
+	for req_k in ["checker_band", "pit_boxes", "start_box", "pit_divider", "center_divider"]:
+		var val: Variant = mm.get(req_k, null)
+		var non_empty := ((val is Dictionary) and not (val as Dictionary).is_empty()) or ((val is Array) and not (val as Array).is_empty())
+		t.assert_true(non_empty, "minimap_data has %s" % req_k)
+	var foc: Dictionary = main.focus_camera_from_minimap(Vector2(64.0, 20.0), true)
+	t.assert_true(bool(foc.get("ok", false)), "focus_camera_from_minimap succeeds")
+	main.set_minimap_enabled(false)
+
+	# 6. Replay Fork Live K hotkey
+	for _i in range(4):
+		await tree.physics_frame
+	main.set_replay_active(true)
+	var ke_k := InputEventKey.new()
+	ke_k.keycode = KEY_K
+	ke_k.pressed = true
+	t.assert_true(main._handle_hotkey(ke_k), "K hotkey triggers Fork Live in replay mode")
+	t.assert_false(bool(main.get_diagnostics().get("replay_active", true)), "Fork Live exits replay into live physics")
+
+	# 7. Item 4 verify_batch_seeds_in_jolt (isolated 120 Hz SubViewport worker)
+	main.start_batch_sweep([100], "nominal", "test_1seed")
+	main.step_batch_sweep_budget(4000)
+	var jv_res: Dictionary = main.verify_batch_seeds_in_jolt([100], {"max_ticks": 180})
+	t.assert_true(bool(jv_res.get("ok", false)), "verify_batch_seeds_in_jolt queues seed 100")
+	for _t in range(200):
+		await tree.physics_frame
+		if not main._batch_cem.jolt_verify_active:
+			break
+	var bs_state: Dictionary = main.get_batch_sweep_state()
+	var jv_map: Dictionary = bs_state.get("jolt_verify_results", {}) as Dictionary
+	t.assert_true(jv_map.has(100), "Jolt verify results include seed 100")
+	if jv_map.has(100):
+		t.assert_not_null((jv_map[100] as Dictionary).get("jolt_120hz_score", null), "Jolt seed 100 has jolt_120hz_score")
+	t.assert_contains(main.export_batch_sweep_markdown(), "120 Hz 3D Jolt Verification vs 20 Hz Surrogate", "Markdown export includes Jolt verification table")
+
+	# 8. Waves 2-4 Toggles, Bare-Floor Mechanisms, Adaptive FPS, Pico 2 Bundle & Virtual E02/E03
+	main.set_controller("rl_single_plush_policy")
+	var srl_res: Dictionary = main.set_sensed_rl_enabled(true)
+	var zoa: Dictionary = srl_res.get("zero_oracle_audit", {}) as Dictionary
+	t.assert_true(bool(zoa.get("sensed_rl_enabled", false)) and bool(zoa.get("controller_oracle_free", false)), "Zero-Oracle Audit PASS when sensed_rl_enabled=true")
+	main.set_sensed_rl_enabled(false)
+	main.set_controller("classical")
+
+	main.set_adaptive_fps_governor(true)
+	for _g in range(12):
+		main._step_adaptive_fps_governor(0.045)
+	t.assert_gt(float(main.get_diagnostics().get("adaptive_governor_tier", 0)), 0.5, "Adaptive FPS governor steps down under >28 ms frames")
+	main.set_adaptive_fps_governor(false)
+
+	main.set_g02_tolerance_in(0.5)
+	main.set_quadrant_reading_mode("sixteen_from_wall")
+	main.set_apriltag_mount_variant("east_divider")
+	main.set_start_trigger_mode("switch_hold_5s")
+	main.set_pico2_firmware_loop_enabled(true)
+	main.set_sensor_realism_options({"reflectance_scuff_dropout": true, "realistic_i2c_tof": true})
+	var diag_w: Dictionary = main.get_diagnostics()
+	t.assert_near(float(diag_w.get("g02_tolerance_in", 0.0)), 0.5, 0.01, "g02_tolerance_in updated")
+	t.assert_eq(str(diag_w.get("quadrant_reading_mode", "")), "sixteen_from_wall", "quadrant_reading_mode updated")
+	t.assert_eq(str(diag_w.get("apriltag_mount_variant", "")), "east_divider", "apriltag_mount_variant updated")
+	t.assert_eq(str(diag_w.get("start_trigger_mode", "")), "switch_hold_5s", "start_trigger_mode updated")
+	t.assert_true(bool(diag_w.get("pico2_firmware_loop_enabled", false)), "pico2_firmware_loop_enabled updated")
+	t.assert_true(bool(diag_w.get("reflectance_scuff_dropout", false)), "reflectance_scuff_dropout updated")
+	t.assert_true(bool(diag_w.get("realistic_i2c_tof", false)), "realistic_i2c_tof updated")
+
+	for bare_mech in ["beveled_wedge_roller_scoop", "bore_mandrel_fork"]:
+		var mr: Dictionary = main.apply_robot_patch({"mechanism_id": bare_mech})
+		t.assert_true(bool(mr.get("ok", false)), "Bare-floor mechanism %s selectable" % bare_mech)
+
+	var fab_b64: String = main.export_fabrication_zip_base64()
+	var pico_b64: String = main.export_pico2_flash_bundle_zip_base64()
+	t.assert_gt(float(fab_b64.length()), 100.0, "9-file fabrication ZIP intact")
+	t.assert_gt(float(pico_b64.length()), 100.0, "Pico 2 Flash Bundle ZIP exported")
+	t.assert_ne(fab_b64, pico_b64, "Pico 2 Flash Bundle distinct from 9-file Fabrication ZIP")
+	var e02_e03: Dictionary = main.run_virtual_e02_e03_bench({})
+	t.assert_false(e02_e03.is_empty(), "Virtual E02/E03 bench returned metrics")
+	if main.hud != null:
+		var e_btn := main.hud.find_child("VirtualE02E03BenchBtn", true, false) as Button
+		var e_lbl := main.hud.find_child("VirtualE02E03ResultLabel", true, false) as Label
+		t.assert_not_null(e_btn, "VirtualE02E03BenchBtn exists in HudPartsTab")
+		t.assert_not_null(e_lbl, "VirtualE02E03ResultLabel exists in HudPartsTab")
+		if e_btn != null and e_lbl != null:
+			e_btn.pressed.emit()
+			t.assert_contains(e_lbl.text, "Virtual Lab (Synthetic): E02", "VirtualE02E03BenchBtn updates label cleanly without type error")
+			t.assert_contains(e_lbl.text, "steps", "VirtualE02E03ResultLabel displays e02_steps count")
+	var qcard: Dictionary = main.get_qual_card_summary()
+	t.assert_false(str(qcard.get("rule_ref", "")).is_empty(), "Qual Card summary returned GM1 rule_ref")
+
+	# 9. JS Bridge new methods & state keys
+	for js_tok in [
+		"verifyBatchSeedsInJolt",
+		"setAudioEnabled",
+		"setSensedRlEnabled",
+		"setAdaptiveFpsGovernor",
+		"setPitFixtureEnabled",
+		"saveWorkspaceToVault",
+		"restoreWorkspaceFromVault",
+		"clearWorkspaceVault",
+		"forkReplayLive",
+		"exportPico2FlashBundleZipBase64",
+		"runVirtualE02E03Bench",
+	]:
+		t.assert_contains(MainJsBridge.WEB_BRIDGE_BOOTSTRAP_JS, js_tok, "WEB_BRIDGE_BOOTSTRAP_JS exposes %s" % js_tok)
+	var js_state: Dictionary = main._build_js_bridge_state()
+	for js_k in ["pitFixtureEnabled", "g02ToleranceIn", "audioEnabled", "vaultAutoRestored", "softContactBenches"]:
+		t.assert_true(js_state.has(js_k), "JS bridge state exposes %s" % js_k)
+	var inv_aud: Variant = main.invoke_bridge_method("setAudioEnabled", [false])
+	t.assert_true((inv_aud is Dictionary) and bool((inv_aud as Dictionary).get("ok", false)), "invoke_bridge_method dispatches setAudioEnabled")
+
+	# Clean teardown & zero orphan node check
+	tree.root.remove_child(main)
+	main.free()
+	await tree.process_frame
+	var orphan_after := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))
+	t.assert_eq(orphan_after, orphan_before, "Zero orphan nodes leaked by M5A test")

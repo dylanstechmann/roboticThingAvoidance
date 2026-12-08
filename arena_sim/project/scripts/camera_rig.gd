@@ -215,6 +215,34 @@ func get_orbit_viewpoint() -> String:
 	return _active_orbit_viewpoint
 
 
+func get_orbit_target_goal() -> Vector3:
+	return _orbit_target_goal
+
+
+func get_orbit_target_current() -> Vector3:
+	return _orbit_target_cur
+
+
+func focus_arena_point(arena_pt_in: Vector2, snap: bool = false) -> Dictionary:
+	if not is_finite(arena_pt_in.x) or not is_finite(arena_pt_in.y):
+		return {"ok": false, "error": "Non-finite arena point"}
+	var clamped := Vector2(clampf(arena_pt_in.x, 0.0, 96.0), clampf(arena_pt_in.y, 0.0, 48.0))
+	var target := ArenaBuilder.arena_in_to_world(clamped.x, clamped.y, 2.0, ArenaBuilder.ARENA_SURFACE_Y)
+	if _mode != "orbit":
+		set_mode("orbit")
+	_active_orbit_viewpoint = "custom_focus"
+	_orbit_target_goal = target
+	if snap:
+		_orbit_target_cur = target
+		_apply_orbit_transforms()
+	return {
+		"ok": true,
+		"mode": _mode,
+		"arena_pt_in": [snappedf(clamped.x, 0.01), snappedf(clamped.y, 0.01)],
+		"target_world": [snappedf(target.x, 0.0001), snappedf(target.y, 0.0001), snappedf(target.z, 0.0001)],
+	}
+
+
 func reset_walk() -> void:
 	if _walk_body != null:
 		_walk_body.position = WALK_START_POS

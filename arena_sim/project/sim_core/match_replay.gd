@@ -25,6 +25,24 @@ func clear() -> void:
 	_prev_phase = ""
 
 
+func should_record_sample(
+	sim_time_s: float,
+	phase: String,
+	wall_contact: bool,
+	vehicle_contact: bool
+) -> bool:
+	var rising_wall := wall_contact and not _prev_wall_contact
+	var rising_veh := vehicle_contact and not _prev_vehicle_contact
+	var phase_changed := (not _prev_phase.is_empty()) and (phase != _prev_phase)
+	return (
+		_frames.is_empty()
+		or rising_wall
+		or rising_veh
+		or phase_changed
+		or (sim_time_s - _last_sample_time_s) >= SAMPLE_INTERVAL_S - 1e-4
+	)
+
+
 func record_sample(
 	sim_time_s: float,
 	pose_in: Vector3,
@@ -41,7 +59,8 @@ func record_sample(
 	plush_xfs: Array[Transform3D],
 	wall_contact: bool,
 	vehicle_contact: bool,
-	ekf_pose_in: Variant = null
+	ekf_pose_in: Variant = null,
+	extra: Dictionary = {}
 ) -> bool:
 	var rising_wall := wall_contact and not _prev_wall_contact
 	var rising_veh := vehicle_contact and not _prev_vehicle_contact
@@ -74,6 +93,18 @@ func record_sample(
 	var fidx := _frames.size()
 	_last_sample_time_s = sim_time_s
 	var eff_ekf: Vector3 = (ekf_pose_in as Vector3) if (ekf_pose_in is Vector3) else pose_in
+	var p_lin_vels: Array[Vector3] = _copy_v3_array(extra.get("plush_lin_vels", []))
+	var p_ang_vels: Array[Vector3] = _copy_v3_array(extra.get("plush_ang_vels", []))
+	var cp_raw: Variant = extra.get("checkpoint", {})
+	var cp_dict: Dictionary = (cp_raw as Dictionary).duplicate() if (cp_raw is Dictionary) else {}
+	var r_xf_v: Variant = extra.get("robot_xf", Transform3D.IDENTITY)
+	var r_xf: Transform3D = (r_xf_v as Transform3D) if (r_xf_v is Transform3D) else Transform3D.IDENTITY
+	var r_lv_v: Variant = extra.get("robot_lin_vel", Vector3.ZERO)
+	var r_av_v: Variant = extra.get("robot_ang_vel", Vector3.ZERO)
+	var red_lv_v: Variant = extra.get("red_lin_vel", Vector3.ZERO)
+	var red_av_v: Variant = extra.get("red_ang_vel", Vector3.ZERO)
+	var blue_lv_v: Variant = extra.get("blue_lin_vel", Vector3.ZERO)
+	var blue_av_v: Variant = extra.get("blue_ang_vel", Vector3.ZERO)
 	_frames.append({
 		"time_s": sim_time_s,
 		"pose_in": pose_in,
@@ -82,15 +113,26 @@ func record_sample(
 		"lift_m": lift_m,
 		"gate_open": gate_open,
 		"flag_up": flag_up,
+		"start_flag_up": bool(extra.get("start_flag_up", false)),
 		"phase": phase,
 		"laps": laps,
 		"score_total": score_total,
 		"park_overlap_frac": park_overlap_frac,
+		"robot_xf": r_xf,
+		"robot_lin_vel": (r_lv_v as Vector3) if (r_lv_v is Vector3) else Vector3.ZERO,
+		"robot_ang_vel": (r_av_v as Vector3) if (r_av_v is Vector3) else Vector3.ZERO,
 		"red_xf": red_xf,
+		"red_lin_vel": (red_lv_v as Vector3) if (red_lv_v is Vector3) else Vector3.ZERO,
+		"red_ang_vel": (red_av_v as Vector3) if (red_av_v is Vector3) else Vector3.ZERO,
 		"blue_xf": blue_xf,
+		"blue_lin_vel": (blue_lv_v as Vector3) if (blue_lv_v is Vector3) else Vector3.ZERO,
+		"blue_ang_vel": (blue_av_v as Vector3) if (blue_av_v is Vector3) else Vector3.ZERO,
 		"plush_xfs": plush_xfs.duplicate(),
+		"plush_lin_vels": p_lin_vels,
+		"plush_ang_vels": p_ang_vels,
 		"wall_contact": wall_contact,
 		"vehicle_contact": vehicle_contact,
+		"checkpoint": cp_dict,
 	})
 
 	if rising_wall:
@@ -120,6 +162,33 @@ func get_frame(idx: int) -> Dictionary:
 	if _frames.is_empty():
 		return {}
 	return _frames[clampi(idx, 0, _frames.size() - 1)]
+
+
+func truncate_after(frame_idx: int) -> Dictionary:
+	if _frames.is_empty():
+		return {"ok": false, "error": "No recorded replay frames to truncate", "frame_count": 0}
+	var keep_last := clampi(frame_idx, 0, _frames.size() - 1)
+	_frames = _frames.slice(0, keep_last + 1)
+	var kept_events: Array[Dictionary] = []
+	for ev in _contact_events:
+		if int(ev.get("frame_idx", -1)) <= keep_last:
+			kept_events.append(ev.duplicate())
+	_contact_events = kept_events
+	var last_fr: Dictionary = _frames[keep_last]
+	_last_sample_time_s = float(last_fr.get("time_s", 0.0))
+	_prev_wall_contact = bool(last_fr.get("wall_contact", false))
+	_prev_vehicle_contact = bool(last_fr.get("vehicle_contact", false))
+	_prev_phase = str(last_fr.get("phase", ""))
+	return {
+		"ok": true,
+		"frame_count": _frames.size(),
+		"truncated_at": keep_last,
+		"last_time_s": _last_sample_time_s,
+	}
+
+
+func fork_from_frame(frame_idx: int) -> Dictionary:
+	return truncate_after(frame_idx)
 
 
 func get_trails_up_to(idx: int, min_spacing_in: float = 1.0) -> Dictionary:
@@ -298,8 +367,89 @@ static func _arr_to_xf(arr: Variant) -> Transform3D:
 	return Transform3D(Basis(bx, by, bz), org)
 
 
+static func _v3_to_arr(v: Vector3) -> Array[float]:
+	return [snappedf(v.x, 0.0001), snappedf(v.y, 0.0001), snappedf(v.z, 0.0001)]
+
+
+static func _arr_to_v3(raw: Variant) -> Vector3:
+	if not (raw is Array) or (raw as Array).size() < 3:
+		return Vector3.ZERO
+	var a: Array = raw as Array
+	for i in range(3):
+		if typeof(a[i]) != TYPE_INT and typeof(a[i]) != TYPE_FLOAT:
+			return Vector3.ZERO
+	var v := Vector3(float(a[0]), float(a[1]), float(a[2]))
+	return v if (is_finite(v.x) and is_finite(v.y) and is_finite(v.z)) else Vector3.ZERO
+
+
+static func _copy_v3_array(raw: Variant) -> Array[Vector3]:
+	var out: Array[Vector3] = []
+	if raw is Array:
+		for item in (raw as Array):
+			if item is Vector3:
+				out.append(item as Vector3)
+			elif item is Array:
+				out.append(_arr_to_v3(item))
+	return out
+
+
+static func _v3_list_to_arr(raw: Variant) -> Array:
+	var out: Array = []
+	if raw is Array:
+		for item in (raw as Array):
+			if item is Vector3:
+				out.append(_v3_to_arr(item as Vector3))
+	return out
+
+
+static func _gd_to_json(val: Variant) -> Variant:
+	if val is Vector2:
+		var v2 := val as Vector2
+		return [v2.x, v2.y]
+	if val is Vector3:
+		var v3 := val as Vector3
+		return [v3.x, v3.y, v3.z]
+	if val is Vector2i:
+		var v2i := val as Vector2i
+		return [v2i.x, v2i.y]
+	if val is PackedVector2Array:
+		var arr: Array = []
+		for p in (val as PackedVector2Array):
+			arr.append([snappedf(p.x, 0.0001), snappedf(p.y, 0.0001)])
+		return arr
+	if val is Array:
+		var out_a: Array = []
+		for item in (val as Array):
+			out_a.append(_gd_to_json(item))
+		return out_a
+	if val is Dictionary:
+		var out_d: Dictionary = {}
+		for k in (val as Dictionary).keys():
+			out_d[k] = _gd_to_json((val as Dictionary)[k])
+		return out_d
+	if val is float:
+		var f := float(val)
+		if is_nan(f):
+			return 0.0
+		if is_inf(f):
+			return 1e30 if f > 0.0 else -1e30
+	return val
+
+
+static func _routes_pts_equal(a: Dictionary, b: Dictionary) -> bool:
+	if a.size() != b.size():
+		return false
+	for k in a.keys():
+		if not b.has(k):
+			return false
+		if a[k] != b[k]:
+			return false
+	return true
+
+
 func export_replay_dict(meta: Dictionary = {}) -> Dictionary:
 	var out_frames: Array[Dictionary] = []
+	var prev_routes_pts: Dictionary = {}
 	for fr in _frames:
 		var p: Vector3 = fr.get("pose_in", Vector3.ZERO) as Vector3
 		var ep: Vector3 = fr.get("ekf_pose_in", p) as Vector3
@@ -308,7 +458,7 @@ func export_replay_dict(meta: Dictionary = {}) -> Dictionary:
 		for pxf in (fr.get("plush_xfs", []) as Array):
 			if pxf is Transform3D:
 				px_arr.append(_xf_to_arr(pxf as Transform3D))
-		out_frames.append({
+		var frame_out: Dictionary = {
 			"time_s": snappedf(float(fr.get("time_s", 0.0)), 0.001),
 			"pose_in": [snappedf(p.x, 0.001), snappedf(p.y, 0.001), snappedf(p.z, 0.0001)],
 			"ekf_pose_in": [snappedf(ep.x, 0.001), snappedf(ep.y, 0.001), snappedf(ep.z, 0.0001)],
@@ -316,16 +466,39 @@ func export_replay_dict(meta: Dictionary = {}) -> Dictionary:
 			"lift_m": snappedf(float(fr.get("lift_m", 0.0)), 0.0001),
 			"gate_open": snappedf(float(fr.get("gate_open", 0.0)), 0.001),
 			"flag_up": bool(fr.get("flag_up", false)),
+			"start_flag_up": bool(fr.get("start_flag_up", false)),
 			"phase": str(fr.get("phase", "")),
 			"laps": int(fr.get("laps", 0)),
 			"score_total": int(fr.get("score_total", 0)),
 			"park_overlap_frac": snappedf(float(fr.get("park_overlap_frac", 0.0)), 0.001),
+			"robot_xf": _xf_to_arr(fr.get("robot_xf", Transform3D.IDENTITY) as Transform3D),
+			"robot_lin_vel": _v3_to_arr(fr.get("robot_lin_vel", Vector3.ZERO) as Vector3),
+			"robot_ang_vel": _v3_to_arr(fr.get("robot_ang_vel", Vector3.ZERO) as Vector3),
 			"red_xf": _xf_to_arr(fr.get("red_xf", Transform3D.IDENTITY) as Transform3D),
+			"red_lin_vel": _v3_to_arr(fr.get("red_lin_vel", Vector3.ZERO) as Vector3),
+			"red_ang_vel": _v3_to_arr(fr.get("red_ang_vel", Vector3.ZERO) as Vector3),
 			"blue_xf": _xf_to_arr(fr.get("blue_xf", Transform3D.IDENTITY) as Transform3D),
+			"blue_lin_vel": _v3_to_arr(fr.get("blue_lin_vel", Vector3.ZERO) as Vector3),
+			"blue_ang_vel": _v3_to_arr(fr.get("blue_ang_vel", Vector3.ZERO) as Vector3),
 			"plush_xfs": px_arr,
+			"plush_lin_vels": _v3_list_to_arr(fr.get("plush_lin_vels", [])),
+			"plush_ang_vels": _v3_list_to_arr(fr.get("plush_ang_vels", [])),
 			"wall_contact": bool(fr.get("wall_contact", false)),
 			"vehicle_contact": bool(fr.get("vehicle_contact", false)),
-		})
+		}
+		var cp_v: Variant = fr.get("checkpoint", {})
+		if cp_v is Dictionary and not (cp_v as Dictionary).is_empty():
+			var cp_d := (cp_v as Dictionary).duplicate()
+			var rp_v: Variant = cp_d.get("routes_pts", null)
+			if rp_v is Dictionary:
+				var rp_d := rp_v as Dictionary
+				if _routes_pts_equal(rp_d, prev_routes_pts):
+					cp_d.erase("routes_pts")
+					cp_d["routes_pts_inherited"] = true
+				else:
+					prev_routes_pts = rp_d
+			frame_out["checkpoint"] = _gd_to_json(cp_d)
+		out_frames.append(frame_out)
 	return {
 		"schema": REPLAY_SCHEMA,
 		"provenance": "Synthetic 20 Hz Arena Sim replay recording — personal hobby/learning simulation, not physically measured hardware.",
@@ -350,6 +523,7 @@ func import_replay_dict(data: Dictionary) -> Dictionary:
 	var parsed_events: Array[Dictionary] = []
 	var prev_wc := false
 	var prev_vc := false
+	var prev_routes_pts: Dictionary = {}
 	for idx in range(arr_frames.size()):
 		var item: Variant = arr_frames[idx]
 		if not (item is Dictionary):
@@ -382,6 +556,29 @@ func import_replay_dict(data: Dictionary) -> Dictionary:
 		if px_raw is Array:
 			for pentry in (px_raw as Array):
 				pxfs.append(_arr_to_xf(pentry))
+		var plvs: Array[Vector3] = _copy_v3_array(fd.get("plush_lin_vels", []))
+		var pavs: Array[Vector3] = _copy_v3_array(fd.get("plush_ang_vels", []))
+		var cp_parsed: Dictionary = {}
+		var cp_in: Variant = fd.get("checkpoint", null)
+		if cp_in is Dictionary:
+			cp_parsed = (cp_in as Dictionary).duplicate(true)
+			if bool(cp_parsed.get("routes_pts_inherited", false)) and not prev_routes_pts.is_empty():
+				cp_parsed["routes_pts"] = prev_routes_pts
+				cp_parsed.erase("routes_pts_inherited")
+			elif cp_parsed.get("routes_pts", null) is Dictionary:
+				var raw_rp: Dictionary = cp_parsed["routes_pts"] as Dictionary
+				var conv_rp: Dictionary = {}
+				for rk in raw_rp.keys():
+					var pv := PackedVector2Array()
+					if raw_rp[rk] is PackedVector2Array:
+						pv = raw_rp[rk] as PackedVector2Array
+					elif raw_rp[rk] is Array:
+						for pt_v in (raw_rp[rk] as Array):
+							if pt_v is Array and (pt_v as Array).size() >= 2:
+								pv.append(Vector2(float(pt_v[0]), float(pt_v[1])))
+					conv_rp[rk] = pv
+				cp_parsed["routes_pts"] = conv_rp
+				prev_routes_pts = conv_rp
 		var t_s := float(fd.get("time_s", 0.0))
 		var ph := str(fd.get("phase", ""))
 		var laps_v := int(fd.get("laps", 0))
@@ -395,15 +592,26 @@ func import_replay_dict(data: Dictionary) -> Dictionary:
 			"lift_m": float(fd.get("lift_m", 0.0)),
 			"gate_open": float(fd.get("gate_open", 0.0)),
 			"flag_up": bool(fd.get("flag_up", false)),
+			"start_flag_up": bool(fd.get("start_flag_up", false)),
 			"phase": ph,
 			"laps": laps_v,
 			"score_total": int(fd.get("score_total", 0)),
 			"park_overlap_frac": float(fd.get("park_overlap_frac", 0.0)),
+			"robot_xf": _arr_to_xf(fd.get("robot_xf", null)),
+			"robot_lin_vel": _arr_to_v3(fd.get("robot_lin_vel", null)),
+			"robot_ang_vel": _arr_to_v3(fd.get("robot_ang_vel", null)),
 			"red_xf": _arr_to_xf(fd.get("red_xf", null)),
+			"red_lin_vel": _arr_to_v3(fd.get("red_lin_vel", null)),
+			"red_ang_vel": _arr_to_v3(fd.get("red_ang_vel", null)),
 			"blue_xf": _arr_to_xf(fd.get("blue_xf", null)),
+			"blue_lin_vel": _arr_to_v3(fd.get("blue_lin_vel", null)),
+			"blue_ang_vel": _arr_to_v3(fd.get("blue_ang_vel", null)),
 			"plush_xfs": pxfs,
+			"plush_lin_vels": plvs,
+			"plush_ang_vels": pavs,
 			"wall_contact": wc,
 			"vehicle_contact": vc,
+			"checkpoint": cp_parsed,
 		})
 		if wc and not prev_wc:
 			parsed_events.append({"frame_idx": idx, "time_s": t_s, "kind": "gray_wall", "lap": laps_v, "phase": ph})
@@ -593,15 +801,26 @@ func import_mission_log_jsonl(
 			"lift_m": 0.045 if (phase in ["LAP", "EXIT_PIT", "PARK", "DONE"]) else 0.0,
 			"gate_open": 1.0 if phase == "EXCHANGE" else 0.0,
 			"flag_up": flag_seen_up or (phase != "WAIT_START"),
+			"start_flag_up": flag_seen_up or (phase != "WAIT_START"),
 			"phase": phase,
 			"laps": laps,
 			"score_total": est_score,
 			"park_overlap_frac": 0.85 if phase == "DONE" else 0.0,
+			"robot_xf": Transform3D.IDENTITY,
+			"robot_lin_vel": Vector3.ZERO,
+			"robot_ang_vel": Vector3.ZERO,
 			"red_xf": Transform3D.IDENTITY,
+			"red_lin_vel": Vector3.ZERO,
+			"red_ang_vel": Vector3.ZERO,
 			"blue_xf": Transform3D.IDENTITY,
+			"blue_lin_vel": Vector3.ZERO,
+			"blue_ang_vel": Vector3.ZERO,
 			"plush_xfs": [] as Array[Transform3D],
+			"plush_lin_vels": [] as Array[Vector3],
+			"plush_ang_vels": [] as Array[Vector3],
 			"wall_contact": false,
 			"vehicle_contact": false,
+			"checkpoint": {},
 		})
 
 	# Atomic swap only after every record parses cleanly

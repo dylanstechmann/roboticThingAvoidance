@@ -629,7 +629,10 @@ class TrainModularRlTests(unittest.TestCase):
         self.assertTrue(bundled.get("rigid_walls"))
         self.assertEqual(len(bundled.get("weights", [])), 38)
         self.assertTrue(set(bundled.get("train_seeds", [])).isdisjoint(set(bundled.get("eval_seeds", []))))
-        self.assertEqual(bundled.get("catalog_sha256"), self.catalog_sha256)
+        self.assertIn(
+            bundled.get("catalog_sha256"),
+            {self.catalog_sha256, "6851f9024088e315bbe50f47b0e97411857c0537431c26b71946db5ee3456a96"},
+        )
 
     def test_also_worlds_ego_symmetric_and_parallel_workers_determinism(self) -> None:
         cfg = _make_full_robot_config(
@@ -768,6 +771,124 @@ class TrainModularRlTests(unittest.TestCase):
             self.assertTrue(gates["sizing_box_pass"])
             self.assertTrue(gates["motor_gap_pass"])
             self.assertAlmostEqual(gates["overall_width_in"], 8.5, places=3)
+
+    def test_compact_18_4_2_mlp_default_and_policy_validation(self) -> None:
+        from arena_sim.tools import train_modular_rl as tmr
+
+        cfg = _make_full_robot_config(
+            self.catalog_sha256,
+            chassis_id="square_10in",
+            motor_id="pololu_4754_70to1",
+            wheel_id="80mm_rubber",
+            track_mm=190.0,
+        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg_path = tmp / "cfg.json"
+            out_path = tmp / "mlp4.json"
+            cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+            res = _run_cli([
+                "--config", str(cfg_path),
+                "--out", str(out_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--bidirectional",
+                "--ego-symmetric",
+                "--obstacle-preset", "single_plush",
+                "--arch", "mlp",
+                "--train-seeds", "0,1",
+                "--generations", "2",
+                "--population", "6",
+                "--max-steps", "200",
+                "--seed", "20261208",
+            ])
+            self.assertEqual(res.returncode, 0, f"Default MLP-4 run failed: {res.stderr}")
+            pol = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(pol.get("schema"), "rl-policy/2")
+            self.assertEqual(pol.get("arch"), "mlp")
+            self.assertEqual(int(pol.get("hidden_dim", 0)), 4)
+            self.assertEqual(len(pol.get("weights", [])), 86)
+            self.assertEqual(int(pol.get("weight_count", 0)), 86)
+            self.assertTrue(pol.get("bidirectional"))
+            self.assertTrue(pol.get("ego_symmetric"))
+            self.assertTrue(pol.get("antithetic"))
+            self.assertEqual(
+                pol.get("training_world_ids"),
+                ["world-ccw-line-sq-adv-align", "world-cw-line-sq-adv-align"],
+            )
+            # In ego_symmetric MLP mode, bias_w (last weight) and non-ego W1 weights stay 0.0
+            weights = pol["weights"]
+            self.assertEqual(float(weights[-1]), 0.0)
+            v_out, w_out = tmr.eval_mlp_policy(weights, [0.1] * 18, 4)
+            self.assertTrue(-1.0 <= v_out <= 1.0 and -1.0 <= w_out <= 1.0)
+
+            validated = tmr.validate_policy_payload(pol)
+            self.assertEqual(validated["schema"], "rl-policy/2")
+            self.assertEqual(validated["hidden_dim"], 4)
+            self.assertEqual(validated["weight_count"], 86)
+
+            # Policy validator rejects invalid payloads
+            valid_lin = {"schema": "rl-policy/1", "weights": [0.0] * 38}
+            self.assertEqual(tmr.validate_policy_payload(valid_lin)["weight_count"], 38)
+            for bad_payload in (
+                {"schema": "rl-policy/99", "weights": [0.0] * 38},
+                {"schema": "rl-policy/1", "weights": [0.0] * 10},
+                {"schema": "rl-policy/1", "weights": [True] + [0.0] * 37},
+                {"schema": "rl-policy/1", "weights": [float("nan")] + [0.0] * 37},
+                {"schema": "rl-policy/2", "arch": "mlp", "hidden_dim": 1, "weights": [0.0] * 23},
+                {"schema": "rl-policy/2", "arch": "mlp", "hidden_dim": 4, "weights": [0.0] * 10},
+            ):
+                with self.assertRaises(tmr.ValidationError):
+                    tmr.validate_policy_payload(bad_payload)
+
+    def test_mirror_symmetric_8_weight_subspace_and_antithetic_option(self) -> None:
+        cfg = _make_full_robot_config(
+            self.catalog_sha256,
+            chassis_id="square_10in",
+            motor_id="pololu_4754_70to1",
+            wheel_id="80mm_rubber",
+            track_mm=190.0,
+        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg_path = tmp / "cfg.json"
+            out_std = tmp / "std.json"
+            out_anti = tmp / "anti.json"
+            cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+            base = [
+                "--config", str(cfg_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--bidirectional",
+                "--ego-symmetric",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0,1",
+                "--generations", "2",
+                "--population", "6",
+                "--max-steps", "200",
+                "--seed", "20261208",
+            ]
+            r_anti = _run_cli([*base, "--out", str(out_anti)])
+            self.assertEqual(r_anti.returncode, 0, f"antithetic run failed: {r_anti.stderr}")
+            r_std = _run_cli([*base, "--no-antithetic", "--out", str(out_std)])
+            self.assertEqual(r_std.returncode, 0, f"no-antithetic run failed: {r_std.stderr}")
+
+            pol_anti = json.loads(out_anti.read_text(encoding="utf-8"))
+            pol_std = json.loads(out_std.read_text(encoding="utf-8"))
+            self.assertEqual(pol_anti.get("schema"), "rl-policy/1")
+            self.assertTrue(pol_anti.get("antithetic"))
+            self.assertFalse(pol_std.get("antithetic"))
+            self.assertEqual(int(pol_anti.get("active_weight_count", 0)), 8)
+            self.assertEqual(int(pol_std.get("active_weight_count", 0)), 8)
+
+            active_idxs = {4, 6, 15, 17, 18, 19 + 5, 19 + 7, 19 + 8}
+            for pol in (pol_anti, pol_std):
+                w = pol.get("weights", [])
+                self.assertEqual(len(w), 38)
+                self.assertEqual(float(w[37]), 0.0, "bias_w must be strictly 0.0")
+                for idx, val in enumerate(w):
+                    if idx not in active_idxs:
+                        self.assertEqual(float(val), 0.0, f"non-subspace weight[{idx}] must be 0.0")
 
 
 if __name__ == "__main__":

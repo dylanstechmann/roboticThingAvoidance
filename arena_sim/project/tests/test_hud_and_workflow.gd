@@ -52,6 +52,20 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	var prov := str(diag0.get("provenance_notice", "")).to_lower()
 	t.assert_contains(prov, "hobby", "provenance notice states personal hobby/learning framing")
 	t.assert_contains(prov, "not", "provenance notice discloses non-qualification")
+	# Wave 2-5 boot defaults & R01 compliance gates
+	t.assert_true(bool(diag0.get("pit_fixture_enabled", false)), "Wave 2-5 boot default: pit_fixture_enabled == true")
+	t.assert_near(float(diag0.get("g02_tolerance_in", -1.0)), 0.0, 1e-4, "Wave 2-5 boot default: g02_tolerance_in == 0.0")
+	t.assert_false(bool(diag0.get("audio_enabled", true)), "Wave 2-5 boot default: audio_enabled == false")
+	t.assert_false(bool(diag0.get("sensed_rl_enabled", true)), "Wave 2-5 boot default: sensed_rl_enabled == false")
+	t.assert_false(bool(diag0.get("adaptive_fps_governor", true)), "Wave 2-5 boot default: adaptive_fps_governor == false")
+	t.assert_false(bool(diag0.get("vault_auto_restored", true)), "Wave 2-5 boot default: vault_auto_restored == false")
+	t.assert_near(float(diag0.get("tire_mass_g", 0.0)), 78.0, 0.11, "Wave 2-5 boot default: tire_mass_g == 78.0")
+	var gates0: Dictionary = diag0.get("gates", {})
+	t.assert_true(bool(gates0.get("r01_max_start_cube_12in_pass", false)), "Wave 2-5 boot R01: r01_max_start_cube_12in_pass == true")
+	t.assert_eq(str(gates0.get("r01_min_base_10x10x3_status", "")), "PASS", "Wave 2-5 boot R01: r01_min_base_10x10x3_status == PASS")
+	var zoa0: Dictionary = diag0.get("zero_oracle_audit", {})
+	t.assert_false(bool(zoa0.get("active", true)), "Wave 2-5 boot default: zero_oracle_audit.active == false on classical")
+	t.assert_eq(str(zoa0.get("sensor_pipeline", "")), "oracle_pose_plus_layout", "Wave 2-5 boot default: classical sensor_pipeline")
 
 	var hud := main.get_node_or_null("HudLayer") as HudController
 	t.assert_not_null(hud, "Main scene contains HudLayer (HudController)")

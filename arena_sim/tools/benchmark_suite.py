@@ -79,6 +79,55 @@ _HOTSPOT_RE = re.compile(
     r"yaw_deg=(?P<yaw_deg>-?[0-9.]+)"
 )
 
+_E04_RESULT_RE = re.compile(
+    r"^E04_RESULT\s+"
+    r"concept=(?P<concept>\S+)\s+"
+    r"cell=(?P<cell>\S+)\s+"
+    r"lat_mm=(?P<lat_mm>-?[0-9.]+)\s+"
+    r"lon_mm=(?P<lon_mm>-?[0-9.]+)\s+"
+    r"yaw_deg=(?P<yaw_deg>-?[0-9.]+)\s+"
+    r"repeat=(?P<repeat>\d+)\s+"
+    r"acquired=(?P<acquired>true|false)\s+"
+    r"retained=(?P<retained>true|false)\s+"
+    r"released=(?P<released>true|false)\s+"
+    r"bailout_clean=(?P<bailout_clean>true|false)\s+"
+    r"cycle_time_s=(?P<cycle_time_s>[0-9.]+)"
+)
+
+E04_CSV_COLUMNS: tuple[str, ...] = (
+    "run_id",
+    "concept",
+    "cell",
+    "lateral_offset_mm",
+    "longitudinal_offset_mm",
+    "approach_yaw_deg",
+    "repeat",
+    "acquired",
+    "retained_after_shake",
+    "released_in_box",
+    "bailout_clean",
+    "cycle_time_s",
+    "tire_id",
+    "tire_mass_g",
+    "operator_id",
+    "recorded_at",
+    "notes",
+)
+
+# Exact 10-cell L9 + nominal DOE matrix matching derived/tire-fixture-v10/doe-round1.csv (50 runs/concept)
+E04_DOE_CELLS: tuple[tuple[str, float, float, float, tuple[int, ...]], ...] = (
+    ("L9-1", -12.7, -12.7, -10.0, (1, 2, 3, 4, 5)),
+    ("L9-2", -12.7, 0.0, 0.0, (1, 2, 3, 4, 5)),
+    ("L9-3", -12.7, 12.7, 10.0, (1, 2, 3, 4, 5)),
+    ("L9-4", 0.0, -12.7, 0.0, (1, 2, 3, 4, 5)),
+    ("L9-5", 0.0, 0.0, 10.0, (1, 2, 3, 4, 5)),
+    ("L9-6", 0.0, 12.7, -10.0, (1, 2, 3, 4, 5)),
+    ("L9-7", 12.7, -12.7, 10.0, (1, 2, 3, 4, 5)),
+    ("L9-8", 12.7, 0.0, -10.0, (1, 2, 3, 4, 5)),
+    ("L9-9", 12.7, 12.7, 0.0, (1, 2, 3, 4, 5)),
+    ("nominal", 0.0, 0.0, 0.0, (6, 7, 8, 9, 10)),
+)
+
 
 @dataclass(frozen=True)
 class SuiteSpec:
@@ -131,6 +180,40 @@ class EpisodeResult:
     vehicle_contacts: list[int]
     obstacle_preset: str
     hotspots: list[HotspotEvent] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class E04ConceptSpec:
+    concept: str
+    mechanism_id: str
+    pit_fixture_enabled: bool
+    chassis_id: str = "square_10in"
+    motor_id: str = ""
+    wheel_id: str = ""
+    track_mm: float = -1.0
+    tire_mass_g: float = 78.0
+    tire_ground_mu: float = 0.65
+
+
+@dataclass
+class E04TrialResult:
+    run_id: str
+    concept: str
+    cell: str
+    lateral_offset_mm: float
+    longitudinal_offset_mm: float
+    approach_yaw_deg: float
+    repeat: int
+    acquired: bool
+    retained_after_shake: bool
+    released_in_box: bool
+    bailout_clean: bool
+    cycle_time_s: float
+    tire_id: str = "hollow_annulus_68x40x28mm"
+    tire_mass_g: float = 78.0
+    operator_id: str = "virtual_jolt_120hz"
+    recorded_at: str = "2026-12-08"
+    notes: str = "synthetic_120hz_jolt_not_hardware"
 
 
 def parse_seeds(expr: str) -> list[int]:
@@ -249,6 +332,62 @@ def parse_sweep_output(stdout_text: str) -> EpisodeResult:
         obstacle_preset=result_match.group("preset"),
         hotspots=hotspots,
     )
+
+
+def parse_multi_seed_sweep_output(stdout_text: str) -> list[EpisodeResult]:
+    """Parse multiple RESULT lines from warm-process --seeds sweep output, grouping HOTSPOT events by seed."""
+    hotspots_by_seed: dict[int, list[HotspotEvent]] = {}
+    episodes: list[EpisodeResult] = []
+    for raw_line in stdout_text.splitlines():
+        line = raw_line.strip()
+        if line.startswith("HOTSPOT "):
+            hm = _HOTSPOT_RE.match(line)
+            if hm:
+                seed_val = int(hm.group("seed"))
+                x_v = float(hm.group("x"))
+                y_v = float(hm.group("y"))
+                ph = hm.group("phase")
+                hotspots_by_seed.setdefault(seed_val, []).append(
+                    HotspotEvent(
+                        seed=seed_val,
+                        kind=hm.group("kind"),
+                        t_s=float(hm.group("t")),
+                        lap=int(hm.group("lap")),
+                        phase=ph,
+                        x_in=x_v,
+                        y_in=y_v,
+                        yaw_deg=float(hm.group("yaw_deg")),
+                        zone=classify_arena_zone(x_v, y_v, ph),
+                    )
+                )
+        elif line.startswith("RESULT "):
+            rm = _RESULT_RE.match(line)
+            if rm:
+                seed_val = int(rm.group("seed"))
+                park_ov_str = rm.group("park_ov")
+                episodes.append(
+                    EpisodeResult(
+                        seed=seed_val,
+                        sim_time_s=float(rm.group("t")),
+                        phase=rm.group("phase"),
+                        stop_reason=rm.group("stop"),
+                        laps=int(rm.group("laps")),
+                        exchange_result=rm.group("exch"),
+                        parked=(rm.group("parked") == "true"),
+                        park_overlap_pct=int(park_ov_str) if park_ov_str is not None else 0,
+                        recoveries=int(rm.group("recoveries")),
+                        longest_still_s=float(rm.group("longest_still_s")),
+                        line_violations=int(rm.group("lv")),
+                        total_pts=int(rm.group("pts")),
+                        wall_contacts=_parse_int_list(rm.group("wc")),
+                        vehicle_contacts=_parse_int_list(rm.group("vc")),
+                        obstacle_preset=rm.group("preset"),
+                        hotspots=list(hotspots_by_seed.get(seed_val, [])),
+                    )
+                )
+    if not episodes:
+        raise ValueError("No valid RESULT line found in live_mission_sweep.gd output")
+    return episodes
 
 
 def aggregate_suite(spec: SuiteSpec, episodes: Sequence[EpisodeResult]) -> dict[str, Any]:
@@ -438,17 +577,24 @@ def resolve_godot_bin(explicit: str = "") -> str:
 
 
 def build_sweep_cmd(godot_bin: str, spec: SuiteSpec, seed: int) -> list[str]:
+    return build_multi_seed_sweep_cmd(godot_bin, spec, (seed,))
+
+
+def build_multi_seed_sweep_cmd(godot_bin: str, spec: SuiteSpec, seeds: Sequence[int]) -> list[str]:
+    if not seeds:
+        raise ValueError("seeds cannot be empty")
+    seed_arg = f"--seed={seeds[0]}" if len(seeds) == 1 else f"--seeds={','.join(str(s) for s in seeds)}"
     cmd = [
         godot_bin,
         "--headless",
         "--fixed-fps",
-        "120",
+        "10",
         "--path",
         str(PROJECT_DIR),
         "--script",
         str(SWEEP_SCRIPT),
         "--",
-        f"--seed={seed}",
+        seed_arg,
         f"--world={spec.world_id}",
     ]
     if spec.obstacle_preset:
@@ -480,25 +626,49 @@ def build_sweep_cmd(godot_bin: str, spec: SuiteSpec, seed: int) -> list[str]:
     return cmd
 
 
-def _run_one_godot_episode(godot_bin: str, spec: SuiteSpec, seed: int, timeout_s: float) -> EpisodeResult:
-    cmd = build_sweep_cmd(godot_bin, spec, seed)
+def _partition_seeds(seeds: Sequence[int], num_chunks: int) -> list[tuple[int, ...]]:
+    n = len(seeds)
+    k = max(1, min(num_chunks, n))
+    base, rem = divmod(n, k)
+    chunks: list[tuple[int, ...]] = []
+    idx = 0
+    for i in range(k):
+        sz = base + (1 if i < rem else 0)
+        chunks.append(tuple(seeds[idx : idx + sz]))
+        idx += sz
+    return chunks
+
+
+def _run_godot_seed_batch(godot_bin: str, spec: SuiteSpec, seeds: Sequence[int], timeout_s: float) -> list[EpisodeResult]:
+    cmd = build_multi_seed_sweep_cmd(godot_bin, spec, seeds)
+    batch_timeout = max(float(timeout_s), float(timeout_s) * len(seeds))
     proc = subprocess.run(
         cmd,
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
-        timeout=timeout_s,
+        timeout=batch_timeout,
         check=False,
     )
     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    seed_desc = str(seeds[0]) if len(seeds) == 1 else f"{seeds[0]}..{seeds[-1]} (n={len(seeds)})"
     if proc.returncode != 0:
         tail = "\n".join(combined.strip().splitlines()[-10:])
-        raise RuntimeError(f"Sweep failed for {spec.label} seed={seed} (rc={proc.returncode}):\n{tail}")
+        raise RuntimeError(f"Sweep failed for {spec.label} seeds={seed_desc} (rc={proc.returncode}):\n{tail}")
     try:
-        return parse_sweep_output(combined)
+        episodes = parse_multi_seed_sweep_output(combined)
     except ValueError as exc:
         tail = "\n".join(combined.strip().splitlines()[-10:])
-        raise ValueError(f"{exc} (suite={spec.label}, seed={seed}):\n{tail}") from exc
+        raise ValueError(f"{exc} (suite={spec.label}, seeds={seed_desc}):\n{tail}") from exc
+    got_seeds = {ep.seed for ep in episodes}
+    missing = [s for s in seeds if s not in got_seeds]
+    if missing:
+        raise ValueError(f"Missing RESULT lines for seeds {missing} in suite {spec.label}")
+    return episodes
+
+
+def _run_one_godot_episode(godot_bin: str, spec: SuiteSpec, seed: int, timeout_s: float) -> EpisodeResult:
+    return _run_godot_seed_batch(godot_bin, spec, (seed,), timeout_s)[0]
 
 
 def run_suites(
@@ -508,28 +678,54 @@ def run_suites(
     timeout_s: float = 240.0,
     episode_runner: Callable[[SuiteSpec, int], EpisodeResult] | None = None,
 ) -> dict[str, Any]:
-    """Execute one or more SuiteSpecs in parallel and assemble a benchmark report."""
+    """Execute one or more SuiteSpecs across one global worker pool with warm-process seed batching."""
     max_workers = max(1, int(workers))
     resolved_bin = "" if episode_runner is not None else resolve_godot_bin(godot_bin)
+    results_by_suite: list[list[EpisodeResult]] = [[] for _ in suites]
 
-    def _exec(spec: SuiteSpec, seed: int) -> EpisodeResult:
-        if episode_runner is not None:
-            return episode_runner(spec, seed)
-        return _run_one_godot_episode(resolved_bin, spec, seed, timeout_s)
-
-    suite_reports: list[dict[str, Any]] = []
-    for spec in suites:
-        results: list[EpisodeResult] = []
-        if max_workers == 1 or len(spec.seeds) <= 1:
+    if episode_runner is not None:
+        tasks: list[tuple[int, SuiteSpec, int]] = []
+        for idx, spec in enumerate(suites):
             for s in spec.seeds:
-                results.append(_exec(spec, s))
+                tasks.append((idx, spec, s))
+        if max_workers == 1 or len(tasks) <= 1:
+            for idx, spec, s in tasks:
+                results_by_suite[idx].append(episode_runner(spec, s))
         else:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, len(spec.seeds))) as pool:
-                fut_map = {pool.submit(_exec, spec, s): s for s in spec.seeds}
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, len(tasks))) as pool:
+                fut_map = {pool.submit(episode_runner, spec, s): idx for idx, spec, s in tasks}
                 for fut in concurrent.futures.as_completed(fut_map):
-                    results.append(fut.result())
-        suite_reports.append(aggregate_suite(spec, results))
+                    results_by_suite[fut_map[fut]].append(fut.result())
+    else:
+        total_seeds = sum(len(spec.seeds) for spec in suites)
+        ideal_chunk = max(1, (total_seeds + max_workers - 1) // max_workers) if total_seeds > 0 else 1
+        batch_tasks: list[tuple[int, SuiteSpec, tuple[int, ...]]] = []
+        for idx, spec in enumerate(suites):
+            n_s = len(spec.seeds)
+            if n_s == 0:
+                continue
+            if max_workers == 1:
+                num_chunks = 1
+            elif len(suites) == 1:
+                num_chunks = min(max_workers, n_s)
+            else:
+                num_chunks = min(n_s, max(1, (n_s + ideal_chunk - 1) // ideal_chunk))
+            for chunk in _partition_seeds(spec.seeds, num_chunks):
+                batch_tasks.append((idx, spec, chunk))
 
+        if max_workers == 1 or len(batch_tasks) <= 1:
+            for idx, spec, chunk in batch_tasks:
+                results_by_suite[idx].extend(_run_godot_seed_batch(resolved_bin, spec, chunk, timeout_s))
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, len(batch_tasks))) as pool:
+                fut_map = {
+                    pool.submit(_run_godot_seed_batch, resolved_bin, spec, chunk, timeout_s): idx
+                    for idx, spec, chunk in batch_tasks
+                }
+                for fut in concurrent.futures.as_completed(fut_map):
+                    results_by_suite[fut_map[fut]].extend(fut.result())
+
+    suite_reports = [aggregate_suite(spec, results_by_suite[idx]) for idx, spec in enumerate(suites)]
     return {
         "provenance": dict(PROVENANCE_META),
         "suites": suite_reports,
@@ -658,6 +854,263 @@ def format_csv_report(report: dict[str, Any]) -> str:
     return buf.getvalue()
 
 
+def build_default_e04_concepts(
+    tire_mass_g: float = 78.0,
+    tire_ground_mu: float = 0.65,
+) -> list[E04ConceptSpec]:
+    """Return default Virtual E04 concepts covering 14 mm Pit Rails vs 0 mm Bare Floor."""
+    return [
+        E04ConceptSpec(
+            concept="fork_and_54mm_gate_rails_14mm",
+            mechanism_id="fork_and_54mm_gate",
+            pit_fixture_enabled=True,
+            tire_mass_g=tire_mass_g,
+            tire_ground_mu=tire_ground_mu,
+        ),
+        E04ConceptSpec(
+            concept="beveled_wedge_roller_scoop_bare_0mm",
+            mechanism_id="beveled_wedge_roller_scoop",
+            pit_fixture_enabled=False,
+            tire_mass_g=tire_mass_g,
+            tire_ground_mu=tire_ground_mu,
+        ),
+        E04ConceptSpec(
+            concept="bore_mandrel_fork_bare_0mm",
+            mechanism_id="bore_mandrel_fork",
+            pit_fixture_enabled=False,
+            tire_mass_g=tire_mass_g,
+            tire_ground_mu=tire_ground_mu,
+        ),
+        E04ConceptSpec(
+            concept="fork_and_54mm_gate_bare_0mm",
+            mechanism_id="fork_and_54mm_gate",
+            pit_fixture_enabled=False,
+            tire_mass_g=tire_mass_g,
+            tire_ground_mu=tire_ground_mu,
+        ),
+    ]
+
+
+def build_e04_doe_cmd(godot_bin: str, concept: E04ConceptSpec) -> list[str]:
+    cmd = [
+        godot_bin,
+        "--headless",
+        "--fixed-fps",
+        "10",
+        "--path",
+        str(PROJECT_DIR),
+        "--script",
+        str(SWEEP_SCRIPT),
+        "--",
+        "--e04-doe",
+        f"--e04-concept={concept.concept}",
+        f"--e04-pit-fixture={'true' if concept.pit_fixture_enabled else 'false'}",
+        f"--e04-tire-mass-g={concept.tire_mass_g:.3f}",
+        f"--e04-tire-mu={concept.tire_ground_mu:.3f}",
+        f"--chassis={concept.chassis_id}",
+        f"--mechanism={concept.mechanism_id}",
+    ]
+    if concept.motor_id:
+        cmd.append(f"--motor={concept.motor_id}")
+    if concept.wheel_id:
+        cmd.append(f"--wheel={concept.wheel_id}")
+    if concept.track_mm > 0.0:
+        cmd.append(f"--track-mm={concept.track_mm:.3f}")
+    return cmd
+
+
+def parse_e04_output(
+    stdout_text: str,
+    concept_spec: E04ConceptSpec,
+) -> list[E04TrialResult]:
+    """Parse E04_RESULT lines emitted by live_mission_sweep.gd --e04-doe."""
+    trials: list[E04TrialResult] = []
+    idx = 0
+    for raw_line in stdout_text.splitlines():
+        line = raw_line.strip()
+        if not line.startswith("E04_RESULT "):
+            continue
+        m = _E04_RESULT_RE.match(line)
+        if not m:
+            continue
+        idx += 1
+        concept_name = m.group("concept") or concept_spec.concept
+        pit_str = "true" if concept_spec.pit_fixture_enabled else "false"
+        trials.append(
+            E04TrialResult(
+                run_id=f"{concept_name}-{idx:02d}",
+                concept=concept_name,
+                cell=m.group("cell"),
+                lateral_offset_mm=float(m.group("lat_mm")),
+                longitudinal_offset_mm=float(m.group("lon_mm")),
+                approach_yaw_deg=float(m.group("yaw_deg")),
+                repeat=int(m.group("repeat")),
+                acquired=(m.group("acquired") == "true"),
+                retained_after_shake=(m.group("retained") == "true"),
+                released_in_box=(m.group("released") == "true"),
+                bailout_clean=(m.group("bailout_clean") == "true"),
+                cycle_time_s=float(m.group("cycle_time_s")),
+                tire_mass_g=concept_spec.tire_mass_g,
+                notes=f"pit_fixture={pit_str};mech={concept_spec.mechanism_id};synthetic_120hz_jolt_not_hardware",
+            )
+        )
+    if not trials:
+        raise ValueError(f"No valid E04_RESULT lines found for concept {concept_spec.concept!r}")
+    return trials
+
+
+def _fmt_e04_num(val: float) -> str:
+    if abs(val) < 1e-9:
+        return "0"
+    if abs(val - round(val)) < 1e-6:
+        return str(int(round(val)))
+    return f"{val:.1f}"
+
+
+def format_e04_doe_csv(trials: Sequence[E04TrialResult]) -> str:
+    """Format E04 DOE trials as CSV directly consumable by tools/analyze_e04_v10.py."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(list(E04_CSV_COLUMNS))
+    for tr in trials:
+        writer.writerow(
+            [
+                tr.run_id,
+                tr.concept,
+                tr.cell,
+                _fmt_e04_num(tr.lateral_offset_mm),
+                _fmt_e04_num(tr.longitudinal_offset_mm),
+                _fmt_e04_num(tr.approach_yaw_deg),
+                int(tr.repeat),
+                "true" if tr.acquired else "false",
+                "true" if tr.retained_after_shake else "false",
+                "true" if tr.released_in_box else "false",
+                "true" if tr.bailout_clean else "false",
+                f"{tr.cycle_time_s:.2f}",
+                tr.tire_id,
+                f"{tr.tire_mass_g:.1f}",
+                tr.operator_id,
+                tr.recorded_at,
+                tr.notes,
+            ]
+        )
+    return buf.getvalue()
+
+
+def _run_e04_concept_godot(
+    godot_bin: str,
+    concept_spec: E04ConceptSpec,
+    timeout_s: float,
+) -> list[E04TrialResult]:
+    cmd = build_e04_doe_cmd(godot_bin, concept_spec)
+    proc = subprocess.run(
+        cmd,
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=max(float(timeout_s), 180.0),
+        check=False,
+    )
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    if proc.returncode != 0:
+        tail = "\n".join(combined.strip().splitlines()[-10:])
+        raise RuntimeError(f"E04 DOE failed for {concept_spec.concept} (rc={proc.returncode}):\n{tail}")
+    return parse_e04_output(combined, concept_spec)
+
+
+def run_e04_doe(
+    concepts: Sequence[E04ConceptSpec] | None = None,
+    workers: int = 4,
+    godot_bin: str = "",
+    timeout_s: float = 240.0,
+    concept_runner: Callable[[E04ConceptSpec], list[E04TrialResult]] | None = None,
+) -> dict[str, Any]:
+    """Run 50-trial-per-concept Virtual E04 Tire-Handling DOE across 14 mm rails & 0 mm bare floor."""
+    active_concepts = list(concepts) if concepts is not None else build_default_e04_concepts()
+    max_workers = max(1, int(workers))
+    resolved_bin = "" if concept_runner is not None else resolve_godot_bin(godot_bin)
+
+    def _exec_concept(spec: E04ConceptSpec) -> list[E04TrialResult]:
+        if concept_runner is not None:
+            return concept_runner(spec)
+        return _run_e04_concept_godot(resolved_bin, spec, timeout_s)
+
+    trials_by_idx: list[list[E04TrialResult]] = [[] for _ in active_concepts]
+    if max_workers == 1 or len(active_concepts) <= 1:
+        for idx, spec in enumerate(active_concepts):
+            trials_by_idx[idx] = _exec_concept(spec)
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, len(active_concepts))) as pool:
+            fut_map = {pool.submit(_exec_concept, spec): idx for idx, spec in enumerate(active_concepts)}
+            for fut in concurrent.futures.as_completed(fut_map):
+                trials_by_idx[fut_map[fut]] = fut.result()
+
+    all_trials: list[E04TrialResult] = []
+    summaries: list[dict[str, Any]] = []
+    for spec, trials in zip(active_concepts, trials_by_idx):
+        all_trials.extend(trials)
+        acq_rows = [t for t in trials if t.acquired]
+        n = len(trials)
+        n_acq = len(acq_rows)
+        n_ret = sum(1 for t in acq_rows if t.retained_after_shake)
+        n_rel = sum(1 for t in acq_rows if t.released_in_box)
+        n_bail = sum(1 for t in trials if t.bailout_clean)
+        by_cell: dict[str, list[E04TrialResult]] = {}
+        for t in trials:
+            by_cell.setdefault(t.cell, []).append(t)
+        cell_pass = bool(by_cell) and all(
+            len(rows) >= 5 and sum(1 for r in rows if r.acquired) >= 0.8 * len(rows)
+            for rows in by_cell.values()
+        )
+        e04_pass = (
+            n >= 50
+            and n_acq >= 48 * n / 50
+            and cell_pass
+            and n_acq >= 20
+            and n_ret == n_acq
+            and n_rel == n_acq
+        )
+        summaries.append(
+            {
+                "concept": spec.concept,
+                "mechanism_id": spec.mechanism_id,
+                "pit_fixture_enabled": spec.pit_fixture_enabled,
+                "runs": n,
+                "acquired": n_acq,
+                "retained": n_ret,
+                "released": n_rel,
+                "bailout_clean": n_bail,
+                "every_cell_4_of_5": cell_pass,
+                "e04_pass": e04_pass,
+            }
+        )
+
+    return {
+        "provenance": dict(PROVENANCE_META),
+        "concepts": summaries,
+        "trials": [asdict(t) for t in all_trials],
+        "csv": format_e04_doe_csv(all_trials),
+    }
+
+
+def format_e04_markdown(e04_report: dict[str, Any]) -> str:
+    lines: list[str] = [
+        "### Virtual E04 50-Run Tire-Handling DOE Summary (Synthetic 120 Hz Jolt — Not Physical Hardware)",
+        "",
+        "| Concept | Pit Fixture | Runs | Acquired | Retained | Released | Bailout Clean | Cell >=4/5 | E04 Pass |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |",
+    ]
+    for c in e04_report.get("concepts", []):
+        fix = "14 mm Rails" if c.get("pit_fixture_enabled") else "0 mm Bare Floor"
+        acq = int(c.get("acquired", 0))
+        lines.append(
+            f"| `{c['concept']}` | {fix} | {c['runs']} | {acq}/{c['runs']} | "
+            f"{c['retained']}/{acq} | {c['released']}/{acq} | {c['bailout_clean']}/{c['runs']} | "
+            f"{'YES' if c.get('every_cell_4_of_5') else 'NO'} | {'PASS' if c.get('e04_pass') else 'FAIL'} |"
+        )
+    return "\n".join(lines)
+
+
 def write_csv_atomic(path: Path, report: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".bench_", suffix=".csv.tmp", dir=str(path.parent))
@@ -728,11 +1181,42 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--csv-out", default="", help="Optional path to write per-episode RFC 4180 CSV report")
     p.add_argument("--md-out", default="", help="Optional path to write Markdown summary & CRN diff report")
     p.add_argument("--compare", default="", help="Optional baseline JSON report for paired CRN comparison")
+    p.add_argument("--e04-doe", action="store_true", help="Run Virtual E04 50-run tire-handling DOE across 14 mm rails and 0 mm bare floor")
+    p.add_argument("--e04-csv-out", default="", help="Optional path to write E04 DOE CSV (compatible with tools/analyze_e04_v10.py)")
+    p.add_argument("--e04-concepts", default="", help="Optional comma-separated subset of E04 concepts")
+    p.add_argument("--e04-tire-mass-g", type=float, default=78.0, help="E04 spare tire mass in grams (default: 78.0)")
+    p.add_argument("--e04-tire-mu", type=float, default=0.65, help="E04 tire-floor friction coefficient (default: 0.65)")
     return p
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
+    if args.e04_doe or args.e04_csv_out:
+        concepts = build_default_e04_concepts(
+            tire_mass_g=args.e04_tire_mass_g,
+            tire_ground_mu=args.e04_tire_mu,
+        )
+        if args.e04_concepts.strip():
+            wanted = {c.strip() for c in args.e04_concepts.split(",") if c.strip()}
+            concepts = [c for c in concepts if c.concept in wanted]
+            if not concepts:
+                raise SystemExit(f"No matching E04 concepts for {args.e04_concepts!r}")
+        e04_report = run_e04_doe(
+            concepts=concepts,
+            workers=args.workers,
+            godot_bin=args.godot_bin,
+            timeout_s=args.timeout_s,
+        )
+        md_text = format_e04_markdown(e04_report)
+        if args.e04_csv_out:
+            write_text_atomic(Path(args.e04_csv_out), e04_report["csv"])
+        if args.json_out:
+            write_json_atomic(Path(args.json_out), e04_report)
+        if args.md_out:
+            write_text_atomic(Path(args.md_out), md_text)
+        print(md_text)
+        return 0
+
     if args.preset:
         suites = build_preset_suites(args.preset, trace_contacts=args.trace_contacts)
     else:

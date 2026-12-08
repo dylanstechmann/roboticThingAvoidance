@@ -476,6 +476,271 @@
       "workpiece_body_name": "robot_chassis",
       "xml_path": "soft_contact/benches/drivetrain_traction_curb_bench/model.xml",
       "xml_sha256": "56b9b47a0f3da857026760114f7dd76526ea713fd10c51e5f0e338f858bb7c3e"
+    },
+    {
+      "actuator_names": [
+        "fork_lateral_servo",
+        "fork_approach_servo",
+        "fork_lift_motor",
+        "gate_pinch_motor",
+        "seam_height_servo"
+      ],
+      "contact_area_m2": 0.0011,
+      "default_command": {
+        "approach_speed_m_s": 0.22,
+        "curb_height_mm": 0.0,
+        "gate_force_n": 4.0,
+        "gate_stroke_mm": 54.0,
+        "lateral_offset_mm": 0.0,
+        "lift_force_n": 8.0,
+        "surface_mu": 0.65
+      },
+      "description": "Synthetic unmeasured bare-floor bench (0 mm rail height, zero pit rails): spring-loaded 1.5 mm tapered beveled-wedge scoop + bore/gate engagement acquiring a 0.078 kg hollow-annulus TPU spare tire (68.18 mm OD x 40.30 mm ID x 27.60 mm) resting directly on plywood.",
+      "effective_damping_ns_per_m": 79.6183,
+      "effective_stiffness_n_per_m": 7923.8519,
+      "gate_travel_mm": 54.0,
+      "hazard_thresholds": {
+        "lift_stall_force_n": 2.8,
+        "max_lateral_offset_mm": 20.0,
+        "max_tire_push_mm": 38.0,
+        "max_tire_tilt_deg": 18.0,
+        "min_approach_mm": 45.0,
+        "min_lift_height_mm": 12.0,
+        "pinch_force_limit_n": 15.0,
+        "scoop_bind_force_n": 12.0
+      },
+      "hazards": [
+        {
+          "id": "mujoco_tire_push_away",
+          "label": "Bare-Floor Tire Push-Away",
+          "severity": "red"
+        },
+        {
+          "id": "mujoco_scoop_floor_bind",
+          "label": "Spring Scoop Floor Bind",
+          "severity": "red"
+        },
+        {
+          "id": "mujoco_lift_stall",
+          "label": "Underpowered Lift Stall",
+          "severity": "red"
+        },
+        {
+          "id": "mujoco_gate_pinch_jam",
+          "label": "Gate Over-Pinch & Bore Jam",
+          "severity": "red"
+        }
+      ],
+      "id": "flat_floor_tire_acquisition_bench",
+      "joint_names": [
+        "seam_height_slide",
+        "spare_tire_x",
+        "spare_tire_y",
+        "spare_tire_z",
+        "spare_tire_rot",
+        "fork_lateral_y",
+        "fork_approach_x",
+        "fork_lift_z",
+        "scoop_spring_z",
+        "gate_stroke_slide"
+      ],
+      "mjcf_xml": "<mujoco model=\"flat_floor_tire_acquisition_bench\">\n  <compiler angle=\"radian\" autolimits=\"true\"/>\n  <option timestep=\"0.002\" gravity=\"0 0 -9.81\" integrator=\"implicitfast\" cone=\"elliptic\" impratio=\"10\"/>\n\n  <default>\n    <default class=\"flat_floor_tire_acquisition_bench\">\n      <joint damping=\"12.0\" armature=\"0.25\" frictionloss=\"0.05\" solreflimit=\"0.005 1\"/>\n      <default class=\"visual\">\n        <geom group=\"2\" contype=\"0\" conaffinity=\"0\" density=\"0\" mass=\"0\"/>\n      </default>\n      <default class=\"collision\">\n        <geom group=\"3\" contype=\"1\" conaffinity=\"1\" condim=\"4\" margin=\"0\" gap=\"0\"\n              friction=\"0.65 0.02 0.005\" solref=\"0.015 1\" solimp=\"0.88 0.96 0.002\"\n              rgba=\"0.20 0.70 0.90 0.45\"/>\n      </default>\n      <default class=\"site_anchor\">\n        <site group=\"4\"/>\n      </default>\n    </default>\n  </default>\n\n  <asset>\n    <material name=\"mat_bare_plywood\" rgba=\"0.34 0.30 0.25 1.0\" metallic=\"0.0\" roughness=\"0.78\"/>\n    <material name=\"mat_floor_seam\" rgba=\"0.56 0.46 0.30 1.0\" metallic=\"0.0\" roughness=\"0.68\"/>\n    <material name=\"mat_scoop_amber\" rgba=\"0.92 0.62 0.14 1.0\" metallic=\"0.40\" roughness=\"0.42\"/>\n    <material name=\"mat_stage_steel\" rgba=\"0.52 0.58 0.65 1.0\" metallic=\"0.65\" roughness=\"0.38\"/>\n    <material name=\"mat_gate_crimson\" rgba=\"0.88 0.24 0.24 1.0\" metallic=\"0.25\" roughness=\"0.45\"/>\n    <material name=\"mat_elastomer_hollow_tire\" rgba=\"0.16 0.46 0.86 1.0\" metallic=\"0.0\" roughness=\"0.70\"/>\n  </asset>\n\n  <worldbody>\n    <!-- Semantic root body at exact zero transform, static bare-floor bench frame (no pit rails) -->\n    <body name=\"flat_floor_tire_acquisition_bench_root\" pos=\"0 0 0\" quat=\"1 0 0 0\"\n          childclass=\"flat_floor_tire_acquisition_bench\">\n      <!-- Bare-floor plywood plinth (bottom flush z=0.000, top z=0.020, zero pit rails) -->\n      <geom name=\"bare_floor_plinth_vis\" class=\"visual\" type=\"box\"\n            pos=\"0.040 0 0.010\" size=\"0.360 0.340 0.010\" material=\"mat_bare_plywood\"/>\n      <geom name=\"bare_floor_plinth_col\" class=\"collision\" type=\"box\"\n            pos=\"0.040 0 0.010\" size=\"0.360 0.340 0.010\" mass=\"8.00\"\n            friction=\"0.65 0.01 0.002\" rgba=\"0.20 0.75 0.35 0.50\"/>\n\n      <!-- Recessed floor seam / lip at x=-0.032 (flush/below floor when curb_height_mm=0) -->\n      <body name=\"floor_seam_lip\" pos=\"-0.032 0 0.008\">\n        <joint name=\"seam_height_slide\" type=\"slide\" axis=\"0 0 1\" range=\"0.0 0.020\"\n               damping=\"45.0\" armature=\"1.0\" frictionloss=\"0.1\" solreflimit=\"0.005 1\"/>\n        <geom name=\"floor_seam_lip_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.004 0.140 0.010\" material=\"mat_floor_seam\"/>\n        <geom name=\"floor_seam_lip_col\" class=\"collision\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.004 0.140 0.010\" mass=\"0.25\"\n              solref=\"0.008 1\" solimp=\"0.92 0.98 0.001\" friction=\"0.85 0.01 0.002\"\n              rgba=\"0.25 0.55 0.90 0.45\"/>\n      </body>\n\n      <site name=\"bare_floor_spawn_site\" class=\"site_anchor\" type=\"box\"\n            pos=\"0 0 0.034\" size=\"0.036 0.036 0.015\" rgba=\"0.15 0.80 0.85 0.30\"/>\n\n      <!-- 0.078 kg hollow annulus spare tire (OD 68.18 mm, ID 40.30 mm, H 27.60 mm; 0.25 mm above plinth at qpos0) -->\n      <body name=\"spare_tire\" pos=\"0 0 0.03405\">\n        <joint name=\"spare_tire_x\" type=\"slide\" axis=\"1 0 0\" limited=\"false\" damping=\"0.02\" armature=\"0.0005\" frictionloss=\"0\"/>\n        <joint name=\"spare_tire_y\" type=\"slide\" axis=\"0 1 0\" limited=\"false\" damping=\"0.02\" armature=\"0.0005\" frictionloss=\"0\"/>\n        <joint name=\"spare_tire_z\" type=\"slide\" axis=\"0 0 1\" limited=\"false\" damping=\"0.02\" armature=\"0.0005\" frictionloss=\"0\"/>\n        <joint name=\"spare_tire_rot\" type=\"ball\" limited=\"false\" damping=\"0.001\" armature=\"0.0001\" frictionloss=\"0\"/>\n\n        <!-- 12-segment compound vertical capsules forming true hollow annulus (R_mid=27.12 mm, r=6.97 mm, H=27.60 mm) -->\n        <geom name=\"spare_tire_seg_00_vis\" class=\"visual\" type=\"capsule\" pos=\"0.027120 0.000000 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_00_col\" class=\"collision\" type=\"capsule\" pos=\"0.027120 0.000000 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_01_vis\" class=\"visual\" type=\"capsule\" pos=\"0.023487 0.013560 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_01_col\" class=\"collision\" type=\"capsule\" pos=\"0.023487 0.013560 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_02_vis\" class=\"visual\" type=\"capsule\" pos=\"0.013560 0.023487 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_02_col\" class=\"collision\" type=\"capsule\" pos=\"0.013560 0.023487 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_03_vis\" class=\"visual\" type=\"capsule\" pos=\"0.000000 0.027120 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_03_col\" class=\"collision\" type=\"capsule\" pos=\"0.000000 0.027120 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_04_vis\" class=\"visual\" type=\"capsule\" pos=\"-0.013560 0.023487 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_04_col\" class=\"collision\" type=\"capsule\" pos=\"-0.013560 0.023487 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_05_vis\" class=\"visual\" type=\"capsule\" pos=\"-0.023487 0.013560 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_05_col\" class=\"collision\" type=\"capsule\" pos=\"-0.023487 0.013560 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_06_vis\" class=\"visual\" type=\"capsule\" pos=\"-0.027120 0.000000 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_06_col\" class=\"collision\" type=\"capsule\" pos=\"-0.027120 0.000000 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_07_vis\" class=\"visual\" type=\"capsule\" pos=\"-0.023487 -0.013560 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_07_col\" class=\"collision\" type=\"capsule\" pos=\"-0.023487 -0.013560 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_08_vis\" class=\"visual\" type=\"capsule\" pos=\"-0.013560 -0.023487 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_08_col\" class=\"collision\" type=\"capsule\" pos=\"-0.013560 -0.023487 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_09_vis\" class=\"visual\" type=\"capsule\" pos=\"0.000000 -0.027120 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_09_col\" class=\"collision\" type=\"capsule\" pos=\"0.000000 -0.027120 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_10_vis\" class=\"visual\" type=\"capsule\" pos=\"0.013560 -0.023487 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_10_col\" class=\"collision\" type=\"capsule\" pos=\"0.013560 -0.023487 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_11_vis\" class=\"visual\" type=\"capsule\" pos=\"0.023487 -0.013560 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_11_col\" class=\"collision\" type=\"capsule\" pos=\"0.023487 -0.013560 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n\n        <site name=\"tire_center_site\" class=\"site_anchor\" type=\"cylinder\"\n              pos=\"0 0 0\" size=\"0.0350 0.0145\" rgba=\"0.15 0.80 0.85 0.30\"/>\n      </body>\n\n      <!-- Scoop lateral alignment stage -->\n      <body name=\"fork_lateral_stage\" pos=\"-0.082 0 0.0212\">\n        <joint name=\"fork_lateral_y\" type=\"slide\" axis=\"0 1 0\" range=\"-0.060 0.060\"\n               damping=\"18.0\" armature=\"0.4\" frictionloss=\"0.02\" solreflimit=\"0.005 1\"/>\n        <geom name=\"lateral_slider_vis\" class=\"visual\" type=\"box\"\n              pos=\"-0.068 0 0.055\" size=\"0.008 0.050 0.008\" material=\"mat_stage_steel\"/>\n        <geom name=\"lateral_slider_col\" class=\"collision\" type=\"box\"\n              pos=\"-0.068 0 0.055\" size=\"0.008 0.050 0.008\" mass=\"0.08\"\n              rgba=\"0.25 0.55 0.90 0.45\"/>\n\n        <!-- Longitudinal insertion slide (advances scoop under tire on bare floor) -->\n        <body name=\"fork_approach_carriage\" pos=\"0 0 0\">\n          <joint name=\"fork_approach_x\" type=\"slide\" axis=\"1 0 0\" range=\"-0.010 0.090\"\n                 damping=\"2.0\" armature=\"0.05\" frictionloss=\"0.01\" solreflimit=\"0.005 1\"/>\n          <geom name=\"approach_mast_vis\" class=\"visual\" type=\"box\"\n                pos=\"-0.048 0 0.050\" size=\"0.006 0.030 0.045\" material=\"mat_stage_steel\"/>\n          <geom name=\"approach_mast_col\" class=\"collision\" type=\"box\"\n                pos=\"-0.048 0 0.050\" size=\"0.006 0.030 0.045\" mass=\"0.12\"\n                rgba=\"0.25 0.55 0.90 0.45\"/>\n\n          <!-- Vertical lift carriage (lower stop at 0.0 keeps scoop above floor datum) -->\n          <body name=\"fork_lift_carriage\" pos=\"0 0 0\">\n            <joint name=\"fork_lift_z\" type=\"slide\" axis=\"0 0 1\" range=\"0.0 0.055\"\n                   damping=\"42.0\" armature=\"0.45\" frictionloss=\"0.55\" solreflimit=\"0.010 1\"/>\n            <geom name=\"lift_carriage_plate_vis\" class=\"visual\" type=\"box\"\n                  pos=\"-0.042 0 0.024\" size=\"0.004 0.036 0.020\" material=\"mat_stage_steel\"/>\n            <geom name=\"lift_carriage_plate_col\" class=\"collision\" type=\"box\"\n                  pos=\"-0.042 0 0.024\" size=\"0.004 0.036 0.020\" mass=\"0.045\"\n                  rgba=\"0.25 0.55 0.90 0.45\"/>\n\n            <!-- Spring-loaded 1.5 mm tapered beveled-wedge scoop -->\n            <body name=\"scoop_spring_wedge\" pos=\"0 0 0\">\n              <joint name=\"scoop_spring_z\" type=\"slide\" axis=\"0 0 1\" range=\"-0.0012 0.012\"\n                     stiffness=\"160.0\" springref=\"-0.0007\" damping=\"10.0\" armature=\"0.04\"\n                     frictionloss=\"0.01\" solreflimit=\"0.005 1\"/>\n\n              <!-- 0.5 mm tapered leading toe entering 1.5 mm beveled wedge (32 mm wide) -->\n              <geom name=\"scoop_toe_vis\" class=\"visual\" type=\"capsule\"\n                    pos=\"0.038 0 -0.0004\" euler=\"1.5707963 0 0\" size=\"0.00025 0.016\" material=\"mat_scoop_amber\"/>\n              <geom name=\"scoop_toe_col\" class=\"collision\" type=\"capsule\"\n                    pos=\"0.038 0 -0.0004\" euler=\"1.5707963 0 0\" size=\"0.00025 0.016\" mass=\"0.010\"\n                    friction=\"0.16 0.005 0.001\" solref=\"0.010 1\" solimp=\"0.90 0.97 0.001\"\n                    rgba=\"0.95 0.55 0.15 0.50\"/>\n\n              <!-- 1.5 mm tapered beveled ramp (~8.0 deg rise from toe to cradle tray) -->\n              <geom name=\"scoop_ramp_vis\" class=\"visual\" type=\"box\"\n                    pos=\"0.022 0 0.0018\" euler=\"0 0.140 0\" size=\"0.016 0.016 0.00045\" material=\"mat_scoop_amber\"/>\n              <geom name=\"scoop_ramp_col\" class=\"collision\" type=\"box\"\n                    pos=\"0.022 0 0.0018\" euler=\"0 0.140 0\" size=\"0.016 0.016 0.00045\" mass=\"0.022\"\n                    friction=\"0.18 0.005 0.001\" solref=\"0.014 1\" solimp=\"0.88 0.96 0.002\"\n                    rgba=\"0.95 0.55 0.15 0.50\"/>\n\n              <!-- Scoop cradle tray -->\n              <geom name=\"scoop_tray_vis\" class=\"visual\" type=\"box\"\n                    pos=\"-0.006 0 0.0038\" size=\"0.016 0.018 0.0009\" material=\"mat_scoop_amber\"/>\n              <geom name=\"scoop_tray_col\" class=\"collision\" type=\"box\"\n                    pos=\"-0.006 0 0.0038\" size=\"0.016 0.018 0.0009\" mass=\"0.035\"\n                    friction=\"0.55 0.02 0.005\" solref=\"0.015 1\" solimp=\"0.88 0.96 0.002\"\n                    rgba=\"0.95 0.55 0.15 0.50\"/>\n\n              <!-- Rear backstop plate -->\n              <geom name=\"scoop_backstop_vis\" class=\"visual\" type=\"box\"\n                    pos=\"-0.032 0 0.018\" size=\"0.003 0.022 0.016\" material=\"mat_scoop_amber\"/>\n              <geom name=\"scoop_backstop_col\" class=\"collision\" type=\"box\"\n                    pos=\"-0.032 0 0.018\" size=\"0.003 0.022 0.016\" mass=\"0.030\"\n                    rgba=\"0.95 0.55 0.15 0.50\"/>\n\n              <!-- Side guides (rear cradle cheeks) -->\n              <geom name=\"scoop_guide_left_vis\" class=\"visual\" type=\"box\"\n                    pos=\"-0.024 0.024 0.020\" size=\"0.008 0.003 0.015\" material=\"mat_scoop_amber\"/>\n              <geom name=\"scoop_guide_left_col\" class=\"collision\" type=\"box\"\n                    pos=\"-0.024 0.024 0.020\" size=\"0.008 0.003 0.015\" mass=\"0.025\"\n                    rgba=\"0.95 0.55 0.15 0.50\"/>\n              <geom name=\"scoop_guide_right_vis\" class=\"visual\" type=\"box\"\n                    pos=\"-0.024 -0.024 0.020\" size=\"0.008 0.003 0.015\" material=\"mat_scoop_amber\"/>\n              <geom name=\"scoop_guide_right_col\" class=\"collision\" type=\"box\"\n                    pos=\"-0.024 -0.024 0.020\" size=\"0.008 0.003 0.015\" mass=\"0.025\"\n                    rgba=\"0.95 0.55 0.15 0.50\"/>\n\n              <site name=\"scoop_wedge_touch_site\" class=\"site_anchor\" type=\"box\"\n                    pos=\"0.012 0 0.003\" size=\"0.026 0.020 0.003\" rgba=\"0.95 0.25 0.25 0.35\"/>\n            </body>\n\n            <!-- Continuous 54 mm front retention gate + bore engagement pin -->\n            <body name=\"front_retention_gate\" pos=\"0.056 0 0.050\">\n              <joint name=\"gate_stroke_slide\" type=\"slide\" axis=\"-0.40 0 -0.9165\" range=\"-0.005 0.054\"\n                     stiffness=\"40.0\" springref=\"0.0\" damping=\"18.0\" armature=\"0.2\"\n                     frictionloss=\"0.05\" solreflimit=\"0.005 1\"/>\n              <geom name=\"gate_bar_vis\" class=\"visual\" type=\"box\"\n                    pos=\"0 0 0.010\" size=\"0.004 0.042 0.014\" material=\"mat_gate_crimson\"/>\n              <geom name=\"gate_bar_col\" class=\"collision\" type=\"box\"\n                    pos=\"0 0 0.010\" size=\"0.004 0.042 0.014\" mass=\"0.025\"\n                    solref=\"0.015 1\" solimp=\"0.88 0.96 0.002\" friction=\"0.75 0.02 0.005\"\n                    rgba=\"0.95 0.55 0.15 0.50\"/>\n              <geom name=\"gate_pad_vis\" class=\"visual\" type=\"box\"\n                    pos=\"-0.004 0 0.004\" size=\"0.003 0.028 0.008\" material=\"mat_gate_crimson\"/>\n              <geom name=\"gate_pad_col\" class=\"collision\" type=\"box\"\n                    pos=\"-0.004 0 0.004\" size=\"0.003 0.028 0.008\" mass=\"0.010\"\n                    solref=\"0.014 1\" solimp=\"0.86 0.96 0.002\" friction=\"0.85 0.02 0.005\"\n                    rgba=\"0.90 0.80 0.15 0.55\"/>\n              <!-- Bore engagement mandrel finger (drops inside hollow 40.30 mm tire bore) -->\n              <geom name=\"gate_bore_pin_vis\" class=\"visual\" type=\"cylinder\"\n                    pos=\"-0.036 0 -0.001\" size=\"0.008 0.008\" material=\"mat_gate_crimson\"/>\n              <geom name=\"gate_bore_pin_col\" class=\"collision\" type=\"cylinder\"\n                    pos=\"-0.036 0 -0.001\" size=\"0.008 0.008\" mass=\"0.012\"\n                    solref=\"0.014 1\" solimp=\"0.88 0.96 0.002\" friction=\"0.60 0.02 0.005\"\n                    rgba=\"0.90 0.80 0.15 0.55\"/>\n              <site name=\"gate_pad_touch_site\" class=\"site_anchor\" type=\"box\"\n                    pos=\"-0.004 0 0.004\" size=\"0.005 0.030 0.010\" rgba=\"0.95 0.25 0.25 0.35\"/>\n            </body>\n          </body>\n        </body>\n      </body>\n    </body>\n  </worldbody>\n\n  <contact>\n    <exclude name=\"root_seam_exclude\" body1=\"flat_floor_tire_acquisition_bench_root\" body2=\"floor_seam_lip\"/>\n    <exclude name=\"root_lateral_exclude\" body1=\"flat_floor_tire_acquisition_bench_root\" body2=\"fork_lateral_stage\"/>\n    <exclude name=\"root_approach_exclude\" body1=\"flat_floor_tire_acquisition_bench_root\" body2=\"fork_approach_carriage\"/>\n    <exclude name=\"lateral_lift_exclude\" body1=\"fork_lateral_stage\" body2=\"fork_lift_carriage\"/>\n    <exclude name=\"lateral_scoop_exclude\" body1=\"fork_lateral_stage\" body2=\"scoop_spring_wedge\"/>\n    <exclude name=\"approach_scoop_exclude\" body1=\"fork_approach_carriage\" body2=\"scoop_spring_wedge\"/>\n    <exclude name=\"approach_gate_exclude\" body1=\"fork_approach_carriage\" body2=\"front_retention_gate\"/>\n    <exclude name=\"lateral_gate_exclude\" body1=\"fork_lateral_stage\" body2=\"front_retention_gate\"/>\n    <exclude name=\"scoop_gate_exclude\" body1=\"scoop_spring_wedge\" body2=\"front_retention_gate\"/>\n  </contact>\n\n  <actuator>\n    <position name=\"fork_lateral_servo\" joint=\"fork_lateral_y\" kp=\"800.0\" kv=\"45.0\"\n              ctrllimited=\"true\" ctrlrange=\"-0.060 0.060\" forcelimited=\"true\" forcerange=\"-80 80\"/>\n    <position name=\"fork_approach_servo\" joint=\"fork_approach_x\" kp=\"900.0\" kv=\"15.0\"\n              ctrllimited=\"true\" ctrlrange=\"-0.010 0.090\" forcelimited=\"true\" forcerange=\"-60 60\"/>\n    <motor name=\"fork_lift_motor\" joint=\"fork_lift_z\" gear=\"1.0\"\n           ctrllimited=\"true\" ctrlrange=\"0 100\" forcelimited=\"true\" forcerange=\"-100 100\"/>\n    <motor name=\"gate_pinch_motor\" joint=\"gate_stroke_slide\" gear=\"1.0\"\n           ctrllimited=\"true\" ctrlrange=\"-20 120\" forcelimited=\"true\" forcerange=\"-120 120\"/>\n    <position name=\"seam_height_servo\" joint=\"seam_height_slide\" kp=\"2500.0\" kv=\"90.0\"\n              ctrllimited=\"true\" ctrlrange=\"0 0.020\" forcelimited=\"true\" forcerange=\"-200 200\"/>\n  </actuator>\n\n  <sensor>\n    <touch name=\"scoop_wedge_touch\" site=\"scoop_wedge_touch_site\"/>\n    <touch name=\"gate_pad_touch\" site=\"gate_pad_touch_site\"/>\n    <force name=\"tire_reaction_force\" site=\"tire_center_site\"/>\n  </sensor>\n</mujoco>\n",
+      "provenance": "synthetic_unmeasured_bare_floor_cad",
+      "rail_span_mm": 0.0,
+      "scoop_toe_mm": 1.5,
+      "sensor_names": [
+        "scoop_wedge_touch",
+        "gate_pad_touch",
+        "tire_reaction_force"
+      ],
+      "specimen_mass_kg": 0.078,
+      "substeps_per_tick": 25,
+      "timestep_s": 0.002,
+      "tire_id_mm": 40.3,
+      "tire_od_mm": 68.18,
+      "tire_thickness_mm": 27.6,
+      "title": "0 mm Bare-Floor Beveled-Wedge Hollow Tire Acquisition Bench",
+      "verified_reference": {
+        "gate_pinch_jam": {
+          "active_contacts": 8,
+          "active_hazards": [
+            "mujoco_gate_pinch_jam"
+          ],
+          "all_finite": true,
+          "approach_mm": 62.003,
+          "command": {
+            "approach_speed_m_s": 0.22,
+            "curb_height_mm": 0.0,
+            "gate_force_n": 28.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 0.0,
+            "lift_force_n": 8.0,
+            "surface_mu": 0.65
+          },
+          "compression_mm": 3.5284,
+          "contact_force_n": 55.8765,
+          "displacement_mm": 41.0198,
+          "fork_lift_mm": 45.4699,
+          "gate_stroke_actual_mm": 25.5012,
+          "hazard_triggered": true,
+          "peak_force_n": 111.1354,
+          "scoop_floor_force_n": 6.3433,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 9.3345,
+          "tire_push_mm": 29.7304,
+          "yaw_kick_deg": 0.0
+        },
+        "lift_stall": {
+          "active_contacts": 7,
+          "active_hazards": [
+            "mujoco_lift_stall"
+          ],
+          "all_finite": true,
+          "approach_mm": 62.4288,
+          "command": {
+            "approach_speed_m_s": 0.22,
+            "curb_height_mm": 0.0,
+            "gate_force_n": 4.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 0.0,
+            "lift_force_n": 0.4,
+            "surface_mu": 0.65
+          },
+          "compression_mm": 1.3712,
+          "contact_force_n": 9.3615,
+          "displacement_mm": 0.7626,
+          "fork_lift_mm": 0.8471,
+          "gate_stroke_actual_mm": 15.8528,
+          "hazard_triggered": true,
+          "peak_force_n": 13.6033,
+          "scoop_floor_force_n": 6.3433,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 2.5261,
+          "tire_push_mm": 30.3178,
+          "yaw_kick_deg": 0.0
+        },
+        "nominal": {
+          "active_contacts": 2,
+          "active_hazards": [],
+          "all_finite": true,
+          "approach_mm": 62.0022,
+          "command": {
+            "approach_speed_m_s": 0.22,
+            "curb_height_mm": 0.0,
+            "gate_force_n": 4.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 0.0,
+            "lift_force_n": 8.0,
+            "surface_mu": 0.65
+          },
+          "compression_mm": 1.1911,
+          "contact_force_n": 0.5862,
+          "displacement_mm": 35.7423,
+          "fork_lift_mm": 42.1254,
+          "gate_stroke_actual_mm": 19.2807,
+          "hazard_triggered": false,
+          "peak_force_n": 9.4381,
+          "scoop_floor_force_n": 6.3433,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 16.3678,
+          "tire_push_mm": 32.1999,
+          "yaw_kick_deg": 0.0
+        },
+        "rest": {
+          "active_contacts": 12,
+          "active_hazards": [],
+          "all_finite": true,
+          "approach_mm": 0.0023,
+          "command": {
+            "approach_speed_m_s": 0.22,
+            "curb_height_mm": 0.0,
+            "gate_force_n": 0.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 0.0,
+            "lift_force_n": 0.0,
+            "surface_mu": 0.65
+          },
+          "compression_mm": 0.4292,
+          "contact_force_n": 0.7652,
+          "displacement_mm": -0.2761,
+          "fork_lift_mm": -0.0167,
+          "gate_stroke_actual_mm": 8.0993,
+          "hazard_triggered": false,
+          "peak_force_n": 1.6407,
+          "scoop_floor_force_n": 2.5192,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 0.0,
+          "tire_push_mm": 0.0001,
+          "yaw_kick_deg": 0.0
+        },
+        "scoop_floor_bind": {
+          "active_contacts": 9,
+          "active_hazards": [
+            "mujoco_scoop_floor_bind"
+          ],
+          "all_finite": true,
+          "approach_mm": 8.3366,
+          "command": {
+            "approach_speed_m_s": 0.22,
+            "curb_height_mm": 4.0,
+            "gate_force_n": 4.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 0.0,
+            "lift_force_n": 8.0,
+            "surface_mu": 0.65
+          },
+          "compression_mm": 1.0603,
+          "contact_force_n": 7.6135,
+          "displacement_mm": 1.6926,
+          "fork_lift_mm": 3.5323,
+          "gate_stroke_actual_mm": 21.4237,
+          "hazard_triggered": true,
+          "peak_force_n": 11.2111,
+          "scoop_floor_force_n": 48.8266,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 4.2889,
+          "tire_push_mm": 1.0008,
+          "yaw_kick_deg": 0.0
+        },
+        "tire_push_away": {
+          "active_contacts": 12,
+          "active_hazards": [
+            "mujoco_tire_push_away"
+          ],
+          "all_finite": true,
+          "approach_mm": 62.0036,
+          "command": {
+            "approach_speed_m_s": 0.55,
+            "curb_height_mm": 0.0,
+            "gate_force_n": 4.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 0.0,
+            "lift_force_n": 8.0,
+            "surface_mu": 0.15
+          },
+          "compression_mm": 0.8136,
+          "contact_force_n": 0.7652,
+          "displacement_mm": -0.2761,
+          "fork_lift_mm": 48.4645,
+          "gate_stroke_actual_mm": 54.0259,
+          "hazard_triggered": true,
+          "peak_force_n": 3.1363,
+          "scoop_floor_force_n": 7.2739,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 0.0,
+          "tire_push_mm": 54.571,
+          "yaw_kick_deg": 0.0
+        }
+      },
+      "workpiece_body_name": "spare_tire",
+      "xml_path": "soft_contact/benches/flat_floor_tire_acquisition_bench/model.xml",
+      "xml_sha256": "866f6f4aebf5ac95a213ae149f2df6709a828c14eaf5c16123767622aea6f2f0"
     }
   ],
   "disclaimer": "AI-assisted personal hobby and learning simulation models verified with MuJoCo 4.1.0. Models are not physically measured or competition-qualified hardware; excessive operator commands are intentionally unclamped to expose honest simulated failure consequences.",

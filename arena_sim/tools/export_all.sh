@@ -19,7 +19,8 @@ Exports Arena Sim builds using the pinned Godot 4.7.2-stable binary
 and export presets in arena_sim/project/export_presets.cfg.
 
 Targets:
-  web       Export dual WebAssembly bundles: Web_ST (dist/web/st/) + Web_MT (dist/web/mt/),
+  web       Export dual WebAssembly bundles: Web_ST (dist/web/st/) + Web_MT (dist/web/mt/)
+            with deduplicated shared pack (dist/web/shared/index.pck),
             install & verify pinned @mujoco/mujoco@4.1.0 WASM (dist/web/vendor/mujoco/) +
             web/mujoco-worker.js, copy web/index.html + web/coi-serviceworker.js,
             and write .nojekyll & build-manifest.json.
@@ -112,6 +113,7 @@ export_web() {
   local web_dir="${DIST_ROOT}/web"
   local st_dir="${web_dir}/st"
   local mt_dir="${web_dir}/mt"
+  local shared_dir="${web_dir}/shared"
   local mj_vendor_dir="${web_dir}/vendor/mujoco"
 
   echo "[export_all] Installing & verifying self-hosted @mujoco/mujoco@4.1.0 WASM runtime..."
@@ -119,13 +121,24 @@ export_web() {
   bash "${SCRIPT_DIR}/install_mujoco_wasm.sh" --check >/dev/null
 
   rm -rf "${web_dir}"
-  mkdir -p "${st_dir}" "${mt_dir}" "${mj_vendor_dir}"
+  mkdir -p "${st_dir}" "${mt_dir}" "${shared_dir}" "${mj_vendor_dir}"
 
   echo "[export_all] Exporting Web_ST (single-threaded WASM-SIMD) -> ${st_dir}/index.html..."
   "${GODOT_BIN}" --headless --path "${PROJECT_DIR}" --export-release "Web_ST" "${st_dir}/index.html"
 
   echo "[export_all] Exporting Web_MT (multi-threaded WASM) -> ${mt_dir}/index.html..."
   "${GODOT_BIN}" --headless --path "${PROJECT_DIR}" --export-release "Web_MT" "${mt_dir}/index.html"
+
+  for raw_pck in "${st_dir}/index.pck" "${mt_dir}/index.pck"; do
+    if [[ ! -s "${raw_pck}" ]]; then
+      echo "ERROR: Missing or empty exported PCK before deduplication: ${raw_pck}" >&2
+      exit 1
+    fi
+  done
+
+  echo "[export_all] Deduplicating index.pck -> ${shared_dir}/index.pck..."
+  cp "${st_dir}/index.pck" "${shared_dir}/index.pck"
+  rm -f "${st_dir}/index.pck" "${mt_dir}/index.pck"
 
   cp "${WEB_SRC_DIR}/index.html" "${web_dir}/index.html"
   cp "${WEB_SRC_DIR}/coi-serviceworker.js" "${web_dir}/coi-serviceworker.js"
@@ -143,14 +156,13 @@ export_web() {
     "mujoco-worker.js" \
     "vendor/mujoco/mujoco.js" \
     "vendor/mujoco/mujoco.wasm" \
+    "shared/index.pck" \
     "st/index.html" \
     "st/index.js" \
     "st/index.wasm" \
-    "st/index.pck" \
     "mt/index.html" \
     "mt/index.js" \
-    "mt/index.wasm" \
-    "mt/index.pck"
+    "mt/index.wasm"
   do
     if [[ ! -s "${web_dir}/${required}" ]]; then
       echo "ERROR: Missing or empty web build artifact: ${web_dir}/${required}" >&2
@@ -158,29 +170,94 @@ export_web() {
     fi
   done
 
+  if [[ -e "${st_dir}/index.pck" || -e "${mt_dir}/index.pck" ]]; then
+    echo "ERROR: Duplicate index.pck was not removed from st/ or mt/" >&2
+    exit 1
+  fi
+
   if find "${st_dir}" -maxdepth 1 -name '*.worker.js' | grep -q .; then
     echo "ERROR: Unexpected .worker.js file in Web_ST export (thread_support must remain false)" >&2
     exit 1
   fi
 
   python3 -B - "${web_dir}" <<'PY'
-import json, os, sys
+import hashlib, json, os, sys
+
 web_dir = sys.argv[1]
-manifest = {}
+shared_pack_rel = "./shared/index.pck"
+shared_pack_full = os.path.join(web_dir, "shared", "index.pck")
+shared_pack_size = os.path.getsize(shared_pack_full)
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+shared_pack_sha256 = sha256_file(shared_pack_full)
+precache_rel_paths = [
+    "index.html",
+    "mujoco-worker.js",
+    "vendor/mujoco/mujoco.js",
+    "vendor/mujoco/mujoco.wasm",
+    "shared/index.pck",
+]
+for subdir in ("st", "mt"):
+    sub_full = os.path.join(web_dir, subdir)
+    for fname in sorted(os.listdir(sub_full)):
+        if fname.endswith((".html", ".js", ".wasm")):
+            precache_rel_paths.append(f"{subdir}/{fname}")
+
+asset_hashes = {}
+for rel in sorted(precache_rel_paths):
+    full = os.path.join(web_dir, rel)
+    if os.path.isfile(full):
+        asset_hashes[f"./{rel}"] = {
+            "bytes": os.path.getsize(full),
+            "sha256": sha256_file(full),
+        }
+
+manifest_hash = hashlib.sha256(
+    json.dumps(asset_hashes, sort_keys=True, separators=(",", ":")).encode("utf-8")
+).hexdigest()
+
+file_sizes = {
+    shared_pack_rel: shared_pack_size,
+    "./st/index.wasm": os.path.getsize(os.path.join(web_dir, "st", "index.wasm")),
+    "./mt/index.wasm": os.path.getsize(os.path.join(web_dir, "mt", "index.wasm")),
+}
+
+manifest = {
+    "schema": "arena-sim/web-build-manifest/2",
+    "manifestHash": manifest_hash,
+    "sharedPack": shared_pack_rel,
+    "sharedPackSha256": shared_pack_sha256,
+    "sharedPackBytes": shared_pack_size,
+    "fileSizes": file_sizes,
+    "assets": asset_hashes,
+    "precacheUrls": ["./", "./build-manifest.json"] + [f"./{r}" for r in precache_rel_paths],
+}
 for mode in ("st", "mt"):
-    sizes = {}
-    for suffix in ("index.wasm", "index.pck"):
-        rel = f"./{mode}/{suffix}"
-        full = os.path.join(web_dir, mode, suffix)
-        sizes[rel] = os.path.getsize(full)
-    manifest[mode] = {"fileSizes": sizes}
+    manifest[mode] = {
+        "fileSizes": {
+            f"./{mode}/index.wasm": file_sizes[f"./{mode}/index.wasm"],
+            shared_pack_rel: shared_pack_size,
+        }
+    }
+
 with open(os.path.join(web_dir, "build-manifest.json"), "w", encoding="utf-8") as f:
     json.dump(manifest, f, indent=2, sort_keys=True)
     f.write("\n")
 PY
 
-  echo "[export_all] OK: Dual WebAssembly bundle ready at ${web_dir}"
-  ls -lh "${web_dir}" "${st_dir}" "${mt_dir}" "${mj_vendor_dir}"
+  echo "[export_all] OK: Dual WebAssembly bundle ready at ${web_dir} (shared index.pck)"
+  ls -lh "${web_dir}" "${shared_dir}" "${st_dir}" "${mt_dir}" "${mj_vendor_dir}"
 }
 
 export_linux() {

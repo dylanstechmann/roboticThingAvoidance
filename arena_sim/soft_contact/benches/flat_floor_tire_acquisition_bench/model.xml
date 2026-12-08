@@ -1,0 +1,240 @@
+<mujoco model="flat_floor_tire_acquisition_bench">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast" cone="elliptic" impratio="10"/>
+
+  <default>
+    <default class="flat_floor_tire_acquisition_bench">
+      <joint damping="12.0" armature="0.25" frictionloss="0.05" solreflimit="0.005 1"/>
+      <default class="visual">
+        <geom group="2" contype="0" conaffinity="0" density="0" mass="0"/>
+      </default>
+      <default class="collision">
+        <geom group="3" contype="1" conaffinity="1" condim="4" margin="0" gap="0"
+              friction="0.65 0.02 0.005" solref="0.015 1" solimp="0.88 0.96 0.002"
+              rgba="0.20 0.70 0.90 0.45"/>
+      </default>
+      <default class="site_anchor">
+        <site group="4"/>
+      </default>
+    </default>
+  </default>
+
+  <asset>
+    <material name="mat_bare_plywood" rgba="0.34 0.30 0.25 1.0" metallic="0.0" roughness="0.78"/>
+    <material name="mat_floor_seam" rgba="0.56 0.46 0.30 1.0" metallic="0.0" roughness="0.68"/>
+    <material name="mat_scoop_amber" rgba="0.92 0.62 0.14 1.0" metallic="0.40" roughness="0.42"/>
+    <material name="mat_stage_steel" rgba="0.52 0.58 0.65 1.0" metallic="0.65" roughness="0.38"/>
+    <material name="mat_gate_crimson" rgba="0.88 0.24 0.24 1.0" metallic="0.25" roughness="0.45"/>
+    <material name="mat_elastomer_hollow_tire" rgba="0.16 0.46 0.86 1.0" metallic="0.0" roughness="0.70"/>
+  </asset>
+
+  <worldbody>
+    <!-- Semantic root body at exact zero transform, static bare-floor bench frame (no pit rails) -->
+    <body name="flat_floor_tire_acquisition_bench_root" pos="0 0 0" quat="1 0 0 0"
+          childclass="flat_floor_tire_acquisition_bench">
+      <!-- Bare-floor plywood plinth (bottom flush z=0.000, top z=0.020, zero pit rails) -->
+      <geom name="bare_floor_plinth_vis" class="visual" type="box"
+            pos="0.040 0 0.010" size="0.360 0.340 0.010" material="mat_bare_plywood"/>
+      <geom name="bare_floor_plinth_col" class="collision" type="box"
+            pos="0.040 0 0.010" size="0.360 0.340 0.010" mass="8.00"
+            friction="0.65 0.01 0.002" rgba="0.20 0.75 0.35 0.50"/>
+
+      <!-- Recessed floor seam / lip at x=-0.032 (flush/below floor when curb_height_mm=0) -->
+      <body name="floor_seam_lip" pos="-0.032 0 0.008">
+        <joint name="seam_height_slide" type="slide" axis="0 0 1" range="0.0 0.020"
+               damping="45.0" armature="1.0" frictionloss="0.1" solreflimit="0.005 1"/>
+        <geom name="floor_seam_lip_vis" class="visual" type="box"
+              pos="0 0 0" size="0.004 0.140 0.010" material="mat_floor_seam"/>
+        <geom name="floor_seam_lip_col" class="collision" type="box"
+              pos="0 0 0" size="0.004 0.140 0.010" mass="0.25"
+              solref="0.008 1" solimp="0.92 0.98 0.001" friction="0.85 0.01 0.002"
+              rgba="0.25 0.55 0.90 0.45"/>
+      </body>
+
+      <site name="bare_floor_spawn_site" class="site_anchor" type="box"
+            pos="0 0 0.034" size="0.036 0.036 0.015" rgba="0.15 0.80 0.85 0.30"/>
+
+      <!-- 0.078 kg hollow annulus spare tire (OD 68.18 mm, ID 40.30 mm, H 27.60 mm; 0.25 mm above plinth at qpos0) -->
+      <body name="spare_tire" pos="0 0 0.03405">
+        <joint name="spare_tire_x" type="slide" axis="1 0 0" limited="false" damping="0.02" armature="0.0005" frictionloss="0"/>
+        <joint name="spare_tire_y" type="slide" axis="0 1 0" limited="false" damping="0.02" armature="0.0005" frictionloss="0"/>
+        <joint name="spare_tire_z" type="slide" axis="0 0 1" limited="false" damping="0.02" armature="0.0005" frictionloss="0"/>
+        <joint name="spare_tire_rot" type="ball" limited="false" damping="0.001" armature="0.0001" frictionloss="0"/>
+
+        <!-- 12-segment compound vertical capsules forming true hollow annulus (R_mid=27.12 mm, r=6.97 mm, H=27.60 mm) -->
+        <geom name="spare_tire_seg_00_vis" class="visual" type="capsule" pos="0.027120 0.000000 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_00_col" class="collision" type="capsule" pos="0.027120 0.000000 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_01_vis" class="visual" type="capsule" pos="0.023487 0.013560 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_01_col" class="collision" type="capsule" pos="0.023487 0.013560 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_02_vis" class="visual" type="capsule" pos="0.013560 0.023487 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_02_col" class="collision" type="capsule" pos="0.013560 0.023487 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_03_vis" class="visual" type="capsule" pos="0.000000 0.027120 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_03_col" class="collision" type="capsule" pos="0.000000 0.027120 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_04_vis" class="visual" type="capsule" pos="-0.013560 0.023487 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_04_col" class="collision" type="capsule" pos="-0.013560 0.023487 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_05_vis" class="visual" type="capsule" pos="-0.023487 0.013560 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_05_col" class="collision" type="capsule" pos="-0.023487 0.013560 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_06_vis" class="visual" type="capsule" pos="-0.027120 0.000000 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_06_col" class="collision" type="capsule" pos="-0.027120 0.000000 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_07_vis" class="visual" type="capsule" pos="-0.023487 -0.013560 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_07_col" class="collision" type="capsule" pos="-0.023487 -0.013560 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_08_vis" class="visual" type="capsule" pos="-0.013560 -0.023487 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_08_col" class="collision" type="capsule" pos="-0.013560 -0.023487 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_09_vis" class="visual" type="capsule" pos="0.000000 -0.027120 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_09_col" class="collision" type="capsule" pos="0.000000 -0.027120 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_10_vis" class="visual" type="capsule" pos="0.013560 -0.023487 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_10_col" class="collision" type="capsule" pos="0.013560 -0.023487 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_11_vis" class="visual" type="capsule" pos="0.023487 -0.013560 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_11_col" class="collision" type="capsule" pos="0.023487 -0.013560 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+
+        <site name="tire_center_site" class="site_anchor" type="cylinder"
+              pos="0 0 0" size="0.0350 0.0145" rgba="0.15 0.80 0.85 0.30"/>
+      </body>
+
+      <!-- Scoop lateral alignment stage -->
+      <body name="fork_lateral_stage" pos="-0.082 0 0.0212">
+        <joint name="fork_lateral_y" type="slide" axis="0 1 0" range="-0.060 0.060"
+               damping="18.0" armature="0.4" frictionloss="0.02" solreflimit="0.005 1"/>
+        <geom name="lateral_slider_vis" class="visual" type="box"
+              pos="-0.068 0 0.055" size="0.008 0.050 0.008" material="mat_stage_steel"/>
+        <geom name="lateral_slider_col" class="collision" type="box"
+              pos="-0.068 0 0.055" size="0.008 0.050 0.008" mass="0.08"
+              rgba="0.25 0.55 0.90 0.45"/>
+
+        <!-- Longitudinal insertion slide (advances scoop under tire on bare floor) -->
+        <body name="fork_approach_carriage" pos="0 0 0">
+          <joint name="fork_approach_x" type="slide" axis="1 0 0" range="-0.010 0.090"
+                 damping="2.0" armature="0.05" frictionloss="0.01" solreflimit="0.005 1"/>
+          <geom name="approach_mast_vis" class="visual" type="box"
+                pos="-0.048 0 0.050" size="0.006 0.030 0.045" material="mat_stage_steel"/>
+          <geom name="approach_mast_col" class="collision" type="box"
+                pos="-0.048 0 0.050" size="0.006 0.030 0.045" mass="0.12"
+                rgba="0.25 0.55 0.90 0.45"/>
+
+          <!-- Vertical lift carriage (lower stop at 0.0 keeps scoop above floor datum) -->
+          <body name="fork_lift_carriage" pos="0 0 0">
+            <joint name="fork_lift_z" type="slide" axis="0 0 1" range="0.0 0.055"
+                   damping="42.0" armature="0.45" frictionloss="0.55" solreflimit="0.010 1"/>
+            <geom name="lift_carriage_plate_vis" class="visual" type="box"
+                  pos="-0.042 0 0.024" size="0.004 0.036 0.020" material="mat_stage_steel"/>
+            <geom name="lift_carriage_plate_col" class="collision" type="box"
+                  pos="-0.042 0 0.024" size="0.004 0.036 0.020" mass="0.045"
+                  rgba="0.25 0.55 0.90 0.45"/>
+
+            <!-- Spring-loaded 1.5 mm tapered beveled-wedge scoop -->
+            <body name="scoop_spring_wedge" pos="0 0 0">
+              <joint name="scoop_spring_z" type="slide" axis="0 0 1" range="-0.0012 0.012"
+                     stiffness="160.0" springref="-0.0007" damping="10.0" armature="0.04"
+                     frictionloss="0.01" solreflimit="0.005 1"/>
+
+              <!-- 0.5 mm tapered leading toe entering 1.5 mm beveled wedge (32 mm wide) -->
+              <geom name="scoop_toe_vis" class="visual" type="capsule"
+                    pos="0.038 0 -0.0004" euler="1.5707963 0 0" size="0.00025 0.016" material="mat_scoop_amber"/>
+              <geom name="scoop_toe_col" class="collision" type="capsule"
+                    pos="0.038 0 -0.0004" euler="1.5707963 0 0" size="0.00025 0.016" mass="0.010"
+                    friction="0.16 0.005 0.001" solref="0.010 1" solimp="0.90 0.97 0.001"
+                    rgba="0.95 0.55 0.15 0.50"/>
+
+              <!-- 1.5 mm tapered beveled ramp (~8.0 deg rise from toe to cradle tray) -->
+              <geom name="scoop_ramp_vis" class="visual" type="box"
+                    pos="0.022 0 0.0018" euler="0 0.140 0" size="0.016 0.016 0.00045" material="mat_scoop_amber"/>
+              <geom name="scoop_ramp_col" class="collision" type="box"
+                    pos="0.022 0 0.0018" euler="0 0.140 0" size="0.016 0.016 0.00045" mass="0.022"
+                    friction="0.18 0.005 0.001" solref="0.014 1" solimp="0.88 0.96 0.002"
+                    rgba="0.95 0.55 0.15 0.50"/>
+
+              <!-- Scoop cradle tray -->
+              <geom name="scoop_tray_vis" class="visual" type="box"
+                    pos="-0.006 0 0.0038" size="0.016 0.018 0.0009" material="mat_scoop_amber"/>
+              <geom name="scoop_tray_col" class="collision" type="box"
+                    pos="-0.006 0 0.0038" size="0.016 0.018 0.0009" mass="0.035"
+                    friction="0.55 0.02 0.005" solref="0.015 1" solimp="0.88 0.96 0.002"
+                    rgba="0.95 0.55 0.15 0.50"/>
+
+              <!-- Rear backstop plate -->
+              <geom name="scoop_backstop_vis" class="visual" type="box"
+                    pos="-0.032 0 0.018" size="0.003 0.022 0.016" material="mat_scoop_amber"/>
+              <geom name="scoop_backstop_col" class="collision" type="box"
+                    pos="-0.032 0 0.018" size="0.003 0.022 0.016" mass="0.030"
+                    rgba="0.95 0.55 0.15 0.50"/>
+
+              <!-- Side guides (rear cradle cheeks) -->
+              <geom name="scoop_guide_left_vis" class="visual" type="box"
+                    pos="-0.024 0.024 0.020" size="0.008 0.003 0.015" material="mat_scoop_amber"/>
+              <geom name="scoop_guide_left_col" class="collision" type="box"
+                    pos="-0.024 0.024 0.020" size="0.008 0.003 0.015" mass="0.025"
+                    rgba="0.95 0.55 0.15 0.50"/>
+              <geom name="scoop_guide_right_vis" class="visual" type="box"
+                    pos="-0.024 -0.024 0.020" size="0.008 0.003 0.015" material="mat_scoop_amber"/>
+              <geom name="scoop_guide_right_col" class="collision" type="box"
+                    pos="-0.024 -0.024 0.020" size="0.008 0.003 0.015" mass="0.025"
+                    rgba="0.95 0.55 0.15 0.50"/>
+
+              <site name="scoop_wedge_touch_site" class="site_anchor" type="box"
+                    pos="0.012 0 0.003" size="0.026 0.020 0.003" rgba="0.95 0.25 0.25 0.35"/>
+            </body>
+
+            <!-- Continuous 54 mm front retention gate + bore engagement pin -->
+            <body name="front_retention_gate" pos="0.056 0 0.050">
+              <joint name="gate_stroke_slide" type="slide" axis="-0.40 0 -0.9165" range="-0.005 0.054"
+                     stiffness="40.0" springref="0.0" damping="18.0" armature="0.2"
+                     frictionloss="0.05" solreflimit="0.005 1"/>
+              <geom name="gate_bar_vis" class="visual" type="box"
+                    pos="0 0 0.010" size="0.004 0.042 0.014" material="mat_gate_crimson"/>
+              <geom name="gate_bar_col" class="collision" type="box"
+                    pos="0 0 0.010" size="0.004 0.042 0.014" mass="0.025"
+                    solref="0.015 1" solimp="0.88 0.96 0.002" friction="0.75 0.02 0.005"
+                    rgba="0.95 0.55 0.15 0.50"/>
+              <geom name="gate_pad_vis" class="visual" type="box"
+                    pos="-0.004 0 0.004" size="0.003 0.028 0.008" material="mat_gate_crimson"/>
+              <geom name="gate_pad_col" class="collision" type="box"
+                    pos="-0.004 0 0.004" size="0.003 0.028 0.008" mass="0.010"
+                    solref="0.014 1" solimp="0.86 0.96 0.002" friction="0.85 0.02 0.005"
+                    rgba="0.90 0.80 0.15 0.55"/>
+              <!-- Bore engagement mandrel finger (drops inside hollow 40.30 mm tire bore) -->
+              <geom name="gate_bore_pin_vis" class="visual" type="cylinder"
+                    pos="-0.036 0 -0.001" size="0.008 0.008" material="mat_gate_crimson"/>
+              <geom name="gate_bore_pin_col" class="collision" type="cylinder"
+                    pos="-0.036 0 -0.001" size="0.008 0.008" mass="0.012"
+                    solref="0.014 1" solimp="0.88 0.96 0.002" friction="0.60 0.02 0.005"
+                    rgba="0.90 0.80 0.15 0.55"/>
+              <site name="gate_pad_touch_site" class="site_anchor" type="box"
+                    pos="-0.004 0 0.004" size="0.005 0.030 0.010" rgba="0.95 0.25 0.25 0.35"/>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <contact>
+    <exclude name="root_seam_exclude" body1="flat_floor_tire_acquisition_bench_root" body2="floor_seam_lip"/>
+    <exclude name="root_lateral_exclude" body1="flat_floor_tire_acquisition_bench_root" body2="fork_lateral_stage"/>
+    <exclude name="root_approach_exclude" body1="flat_floor_tire_acquisition_bench_root" body2="fork_approach_carriage"/>
+    <exclude name="lateral_lift_exclude" body1="fork_lateral_stage" body2="fork_lift_carriage"/>
+    <exclude name="lateral_scoop_exclude" body1="fork_lateral_stage" body2="scoop_spring_wedge"/>
+    <exclude name="approach_scoop_exclude" body1="fork_approach_carriage" body2="scoop_spring_wedge"/>
+    <exclude name="approach_gate_exclude" body1="fork_approach_carriage" body2="front_retention_gate"/>
+    <exclude name="lateral_gate_exclude" body1="fork_lateral_stage" body2="front_retention_gate"/>
+    <exclude name="scoop_gate_exclude" body1="scoop_spring_wedge" body2="front_retention_gate"/>
+  </contact>
+
+  <actuator>
+    <position name="fork_lateral_servo" joint="fork_lateral_y" kp="800.0" kv="45.0"
+              ctrllimited="true" ctrlrange="-0.060 0.060" forcelimited="true" forcerange="-80 80"/>
+    <position name="fork_approach_servo" joint="fork_approach_x" kp="900.0" kv="15.0"
+              ctrllimited="true" ctrlrange="-0.010 0.090" forcelimited="true" forcerange="-60 60"/>
+    <motor name="fork_lift_motor" joint="fork_lift_z" gear="1.0"
+           ctrllimited="true" ctrlrange="0 100" forcelimited="true" forcerange="-100 100"/>
+    <motor name="gate_pinch_motor" joint="gate_stroke_slide" gear="1.0"
+           ctrllimited="true" ctrlrange="-20 120" forcelimited="true" forcerange="-120 120"/>
+    <position name="seam_height_servo" joint="seam_height_slide" kp="2500.0" kv="90.0"
+              ctrllimited="true" ctrlrange="0 0.020" forcelimited="true" forcerange="-200 200"/>
+  </actuator>
+
+  <sensor>
+    <touch name="scoop_wedge_touch" site="scoop_wedge_touch_site"/>
+    <touch name="gate_pad_touch" site="gate_pad_touch_site"/>
+    <force name="tire_reaction_force" site="tire_center_site"/>
+  </sensor>
+</mujoco>

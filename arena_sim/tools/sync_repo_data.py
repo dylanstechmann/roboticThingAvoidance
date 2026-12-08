@@ -307,6 +307,111 @@ def build_catalog(repo_root: pathlib.Path | str) -> dict[str, Any]:
     motor_md = (root / "docs/motor-dimensions-published.md").read_text(encoding="utf-8")
     motor_published_section = _parse_motor_published(motor_md)
 
+    qa_variants_section = {
+        "quadrant_reading_modes": _json_safe(
+            field_raw["features"]["obstacle_quadrants"].get("interpretations", [])
+        ),
+        "apriltag_mount_variants": [
+            {
+                "id": "pit_post",
+                "pose_in": [float(v) for v in sensors_cam.TAG_POSE],
+                "open_question": "QA02",
+                "note": "Default overhead/post mount near pit divider & start area (GM2 §3.4.1 / App. G).",
+            },
+            {
+                "id": "east_divider",
+                "pose_in": [28.0, 24.0],
+                "open_question": "QA02",
+                "note": "East face of pit divider wall separating pit area from racecourse (GM2 §3.3).",
+            },
+            {
+                "id": "west_wall",
+                "pose_in": [1.1, 39.0],
+                "open_question": "QA02",
+                "note": "West pit-area perimeter wall behind start/pit boxes.",
+            },
+        ],
+        "start_trigger_modes": [
+            {
+                "id": "flag_raise",
+                "open_question": "QA08",
+                "note": "GM2 V3 §3.4.2: flag secured down, referee raises flag to start match (boot default).",
+            },
+            {
+                "id": "flag_lower",
+                "open_question": "QA08",
+                "note": "GM2 V3 §3.1: alternate wording ('when the green flag is lowered').",
+            },
+            {
+                "id": "switch_hold_5s",
+                "hold_s": 5.0,
+                "open_question": "QA08",
+                "note": "GM1 V3 R03 / QA08 fallback: 5.0 s static hold after start-switch actuation.",
+            },
+        ],
+        "g02_tolerance_options_in": [0.0, 0.5, 1.0],
+        "pit_fixture_options": [
+            {
+                "id": "proposed_14mm_rails",
+                "pit_fixture_enabled": True,
+                "rail_height_mm": 14.0,
+                "note": "Proposed 14 mm pit-box guide rails (boot default).",
+            },
+            {
+                "id": "organizer_bare_floor_0mm",
+                "pit_fixture_enabled": False,
+                "rail_height_mm": 0.0,
+                "note": "0 mm organizer bare plywood floor without pit-box rails.",
+            },
+        ],
+        "r01_chassis_notes": {
+            "square_10in": {"status": "PASS", "note": "Full 10x10x3 in minimum lower base; fits 12x12x12 in start cube."},
+            "round_10in": {"status": "QA01_ROUND_10IN", "note": "10 in circle; contingent on QA01 ruling on corner footprint."},
+            "round_8_5in": {"status": "QA01_COMPACT_STUDY", "note": "8.5 in < 10x10 in minimum base; strictly QA01-contingent study."},
+            "square_8_5in": {"status": "QA01_COMPACT_STUDY", "note": "8.5 in < 10x10 in minimum base; strictly QA01-contingent study."},
+        },
+        "provenance": "open_qa_assumption",
+    }
+
+    mechanisms_extended_section = {
+        "beveled_wedge_roller_scoop": {
+            "id": "beveled_wedge_roller_scoop",
+            "label": "Beveled-Wedge Roller Scoop (0 mm Bare-Floor Study)",
+            "mechanism_mass_kg": 0.34,
+            "mechanism_length_extra_in": 0.0,
+            "mechanism_height_in": 6.4,
+            "has_pickup": True,
+            "gate_travel_mm": 0.0,
+            "lift_max_force_n": 20.0,
+            "intake_width_mm": 152.0,
+            "mechanism_com_x_m": 0.040,
+            "mechanism_com_y_m": 0.055,
+            "bare_floor_capable": True,
+            "toe_clearance_mm": 1.5,
+            "bevel_deg": 11.5,
+            "provenance": "synthetic_bare_floor_study",
+            "note": "Unmeasured synthetic bare-floor scoop concept with 1.5 mm toe skim and top roller.",
+        },
+        "bore_mandrel_fork": {
+            "id": "bore_mandrel_fork",
+            "label": "34 mm Bore-Mandrel Fork (0 mm Bare-Floor Study)",
+            "mechanism_mass_kg": 0.28,
+            "mechanism_length_extra_in": 0.0,
+            "mechanism_height_in": 8.2,
+            "has_pickup": True,
+            "gate_travel_mm": 54.0,
+            "lift_max_force_n": 19.0,
+            "intake_width_mm": 126.0,
+            "mechanism_com_x_m": 0.034,
+            "mechanism_com_y_m": 0.072,
+            "bare_floor_capable": True,
+            "mandrel_od_mm": 34.0,
+            "tire_bore_id_mm": 40.30,
+            "provenance": "synthetic_bare_floor_study",
+            "note": "Unmeasured synthetic bore-engaging 34 mm tapered mandrel sized for the 40.30 mm tire bore.",
+        },
+    }
+
     policies_section = {
         "rl_v2": _load_policy(
             root,
@@ -379,6 +484,8 @@ def build_catalog(repo_root: pathlib.Path | str) -> dict[str, Any]:
             "scoring": scoring_section,
             "motor_published": motor_published_section,
             "policies": policies_section,
+            "qa_variants": qa_variants_section,
+            "mechanisms_extended": mechanisms_extended_section,
         }
     )
 
