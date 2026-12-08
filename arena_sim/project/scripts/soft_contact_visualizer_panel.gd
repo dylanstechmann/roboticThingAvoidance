@@ -2,7 +2,7 @@ class_name SoftContactVisualizerPanel
 extends Control
 
 ## Pure Control._draw() 2D live physics cross-section & force gauge visualizer
-## for the 3 MuJoCo 4.1.0 Soft-Contact Focus Benches.
+## for the 4 MuJoCo 4.1.0 Soft-Contact Focus Benches.
 ## Zero extra 3D viewports, zero child nodes, MOUSE_FILTER_IGNORE.
 
 const COL_BG := Color(0.043, 0.067, 0.102, 0.96)
@@ -73,6 +73,8 @@ func _draw() -> void:
 		short_title = "PLUSH CONTACT"
 	elif bench_id == "drivetrain_traction_curb_bench":
 		short_title = "TRACTION & CURB"
+	elif bench_id == "flat_floor_tire_acquisition_bench":
+		short_title = "BARE-FLOOR TIRE"
 
 	var bk_tag := "Analytical"
 	var bk_col := COL_AMBER
@@ -111,6 +113,8 @@ func _draw() -> void:
 		_draw_plush_contact_bench(left_rect, right_rect, font)
 	elif bench_id == "drivetrain_traction_curb_bench":
 		_draw_traction_curb_bench(left_rect, right_rect, font)
+	elif bench_id == "flat_floor_tire_acquisition_bench":
+		_draw_flat_floor_tire_bench(left_rect, right_rect, font)
 	else:
 		_draw_tire_acquisition_bench(left_rect, right_rect, font)
 
@@ -281,6 +285,94 @@ func _draw_traction_curb_bench(left: Rect2, right: Rect2, font: Font) -> void:
 	_draw_metric_bar(right, 0, "Wheel Slip", "%.2f" % slip, slip, 1.0, nom_slip, 0.45, slip > 0.45, font)
 	_draw_metric_bar(right, 1, "Pitch / Tip", "%.1f°" % tip_deg, tip_deg, 25.0, nom_tip, 12.0, tip_deg > 12.0, font)
 	_draw_metric_bar(right, 2, "Peak Impact", "%.1f N" % peak_n, peak_n, 45.0, nom_peak, -1.0, false, font)
+
+
+func _draw_flat_floor_tire_bench(left: Rect2, right: Rect2, font: Font) -> void:
+	var comp_mm := maxf(0.0, float(_state.get("compression_mm", 0.0)))
+	var disp_mm := maxf(0.0, float(_state.get("displacement_mm", 0.0)))
+	var peak_n := maxf(0.0, float(_state.get("peak_force_n", 0.0)))
+	var contact_n := maxf(0.0, float(_state.get("contact_force_n", 0.0)))
+	var tip_deg := float(_state.get("tip_deg", 0.0))
+	var haz: Variant = _state.get("active_hazards", [])
+	var haz_arr: Array = haz if haz is Array else []
+	var cmd: Dictionary = _state.get("current_cmd", {}) as Dictionary
+	var nom: Dictionary = _state.get("nominal_reference", {}) as Dictionary
+	var lat_mm := float(cmd.get("lateral_offset_mm", 0.0))
+	var mu := float(cmd.get("surface_mu", 0.65))
+	var curb_mm := maxf(0.0, float(cmd.get("curb_height_mm", 0.0)))
+	var gate_stroke := float(cmd.get("gate_stroke_mm", 54.0))
+	var steps := int(_state.get("step_count", 0))
+
+	# Bare plywood datum line (0 mm rails - NO pit rails!)
+	var floor_y := left.end.y - 12.0
+	draw_line(Vector2(left.position.x + 6.0, floor_y), Vector2(left.end.x - 6.0, floor_y), COL_STEEL, 2.0)
+
+	# Optional floor seam irregularity when testing scoop_floor_bind
+	var seam_x := left.position.x + left.size.x * 0.28
+	if curb_mm > 0.2:
+		var seam_h := clampf(curb_mm * 1.4, 2.0, 9.0)
+		var seam_col := COL_RED if haz_arr.has("mujoco_scoop_floor_bind") else COL_AMBER
+		draw_rect(Rect2(Vector2(seam_x - 2.0, floor_y - seam_h), Vector2(4.0, seam_h)), seam_col, true)
+
+	# Spring-loaded 1.5 mm tapered beveled-wedge scoop skimming bare floor
+	var lift_frac := clampf(disp_mm / 42.0, 0.0, 1.0)
+	var approach_frac := clampf(float(steps) / 140.0, 0.15, 1.0)
+	if haz_arr.has("mujoco_scoop_floor_bind"):
+		approach_frac = 0.25
+	var mast_x := left.position.x + 10.0 + approach_frac * (left.size.x * 0.18)
+	draw_rect(Rect2(Vector2(mast_x - 2.0, left.position.y + 10.0), Vector2(4.0, floor_y - left.position.y - 12.0)), COL_STEEL, true)
+
+	var scoop_y := floor_y - 1.5 - lift_frac * (left.size.y * 0.34)
+	var tray_w := left.size.x * 0.36
+	var wedge_w := 14.0
+	var wedge_pts := PackedVector2Array([
+		Vector2(mast_x, scoop_y - 4.0),
+		Vector2(mast_x + tray_w, scoop_y - 4.0),
+		Vector2(mast_x + tray_w + wedge_w, scoop_y),
+		Vector2(mast_x, scoop_y),
+	])
+	draw_colored_polygon(wedge_pts, COL_CYAN)
+	# Rear backstop on scoop carriage
+	draw_rect(Rect2(Vector2(mast_x, scoop_y - 22.0), Vector2(4.0, 22.0)), COL_CYAN, true)
+
+	# Hollow annulus spare tire cross-section (OD 68.18 mm / ID 40.30 mm / H 27.60 mm)
+	var pushed := haz_arr.has("mujoco_tire_push_away")
+	var push_px := 22.0 if pushed else 0.0
+	var tire_cx := left.position.x + left.size.x * 0.56 + push_px + clampf(lat_mm / 35.0, -1.0, 1.0) * 10.0
+	var outer_half_w := 24.0 + clampf(comp_mm * 0.35, 0.0, 4.0)
+	var inner_half_w := 13.5
+	var tire_h := maxf(10.0, 18.0 - clampf(comp_mm * 0.65, 0.0, 5.0))
+	var tire_base_y := floor_y if pushed else (scoop_y - 3.5)
+	var tire_cy := tire_base_y - tire_h * 0.5
+	var ang := deg_to_rad(clampf(tip_deg, -24.0, 24.0))
+	var wall_w := maxf(5.0, outer_half_w - inner_half_w)
+	var wall_offset := (outer_half_w + inner_half_w) * 0.5
+	_draw_rotated_box(Vector2(tire_cx - wall_offset * cos(ang), tire_cy - wall_offset * sin(ang)), Vector2(wall_w, tire_h), ang, COL_TIRE_BLUE, COL_RUBBER)
+	_draw_rotated_box(Vector2(tire_cx + wall_offset * cos(ang), tire_cy + wall_offset * sin(ang)), Vector2(wall_w, tire_h), ang, COL_TIRE_BLUE, COL_RUBBER)
+
+	# Retention gate + bore engagement mandrel descending into hollow bore
+	var close_frac := clampf(float(steps) / 220.0, 0.08, 1.0) * clampf(gate_stroke / 54.0, 0.3, 1.2)
+	var gate_col := COL_RED if (haz_arr.has("mujoco_gate_pinch_jam") or peak_n > 15.0) else COL_EMERALD
+	var bore_pin_x := tire_cx if not pushed else (mast_x + tray_w - 6.0)
+	var bore_pin_y := scoop_y - 26.0 + close_frac * 18.0
+	draw_rect(Rect2(Vector2(bore_pin_x - 3.0, bore_pin_y), Vector2(6.0, 14.0)), gate_col, true)
+	var front_gate_x := clampf(left.end.x - 10.0 - close_frac * (left.size.x * 0.14), bore_pin_x + 14.0, left.end.x - 8.0)
+	draw_rect(Rect2(Vector2(front_gate_x, bore_pin_y - 4.0), Vector2(4.0, 20.0)), gate_col, true)
+	draw_line(Vector2(bore_pin_x, bore_pin_y), Vector2(front_gate_x + 2.0, bore_pin_y - 4.0), gate_col, 2.0)
+
+	if contact_n > 0.5:
+		var arrow_len := clampf(contact_n * 1.1, 6.0, 22.0)
+		draw_line(Vector2(front_gate_x, tire_cy), Vector2(front_gate_x - arrow_len, tire_cy), gate_col, 2.0)
+
+	if font != null:
+		draw_string(font, Vector2(left.position.x + 5.0, left.position.y + 12.0), "0mm Bare Floor | mu=%.2f | Lat %+.0fmm" % [mu, lat_mm], HORIZONTAL_ALIGNMENT_LEFT, left.size.x - 10.0, 9, COL_MUTED)
+
+	var nom_peak := float(nom.get("peak_force_n", -1.0))
+	var nom_comp := float(nom.get("compression_mm", -1.0))
+	var nom_disp := float(nom.get("displacement_mm", -1.0))
+	_draw_metric_bar(right, 0, "Peak Force", "%.1f N" % peak_n, peak_n, 25.0, nom_peak, 15.0, peak_n > 15.0, font)
+	_draw_metric_bar(right, 1, "Elastomer Comp", "%.2f mm" % comp_mm, comp_mm, 8.0, nom_comp, 5.0, comp_mm > 5.0, font)
+	_draw_metric_bar(right, 2, "Lift Height", "%.1f mm" % disp_mm, disp_mm, 45.0, nom_disp, 12.0, steps > 240 and disp_mm < 12.0, font)
 
 
 func _draw_metric_bar(

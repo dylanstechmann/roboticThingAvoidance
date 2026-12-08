@@ -12,6 +12,13 @@ const CARRIAGE_BASE_Y_M := 0.002
 const FRONT_SKIRT_CLEARANCE_M := 0.018
 const SIZING_BOX_M := 0.254
 const PHYSICAL_CONTACT_SEP_TOL_M := 0.0015  # 1.5 mm physical-touch cutoff (filters Jolt's 20 mm speculative contact halo)
+const DEFAULT_LIFT_MAX_FORCE_N := 19.0
+const DEFAULT_TIRE_MASS_KG := 0.078
+const WEDGE_TOE_SKIM_M := 0.0015
+const WEDGE_BEVEL_DEG := 10.0
+const MANDREL_PIN_DIAMETER_M := 0.034
+const MANDREL_PIN_HEIGHT_M := 0.032
+const MANDREL_COLLAR_DIAMETER_M := 0.056
 
 @export var auto_build_on_ready: bool = false
 
@@ -36,9 +43,28 @@ var _cmd_gate_target_open: float = 0.0
 var _cmd_updated_this_tick: bool = false
 
 var _wheel_angles_rad: Vector2 = Vector2.ZERO
+var _encoder_angles_rad: Vector2 = Vector2.ZERO
+var _encoder_tick_accum: Vector2 = Vector2.ZERO
+var _encoder_ticks: Vector2i = Vector2i.ZERO
+var _last_encoder_delta: Vector2 = Vector2.ZERO
 var _roller_angle_rad: float = 0.0
 var _last_drive_forces: Dictionary = {}
 var _hw_noise: Dictionary = {}
+var _prev_v_m_s: float = 0.0
+var _prev_duty_lr: Vector2 = Vector2.ZERO
+var _energy_mwh: float = 0.0
+var _thermal_delta_t_c: float = 0.0
+var _lift_stalled: bool = false
+var _gate_stalled: bool = false
+var _lift_external_load_n: float = 0.0
+var _gate_external_load_n: float = 0.0
+var _last_lift_load_n: float = 0.0
+var _base_mass_kg: float = 1.0
+var _base_com_local_m: Vector3 = Vector3(0.0, 0.04, 0.0)
+var _effective_com_local_m: Vector3 = Vector3(0.0, 0.04, 0.0)
+var _carried_tire_mass_kg: float = 0.0
+var _carried_tire_override: int = -1
+var _carried_tire_override_mass_kg: float = DEFAULT_TIRE_MASS_KG
 
 var _carriage: AnimatableBody3D = null
 var _gate: AnimatableBody3D = null
@@ -90,6 +116,69 @@ func set_arena_refs(arena: ArenaBuilder) -> void:
 
 func set_hardware_noise(realization: Dictionary) -> void:
 	_hw_noise = realization.duplicate(true) if realization != null else {}
+
+
+func set_lift_external_load_n(load_n: float) -> void:
+	_lift_external_load_n = maxf(0.0, load_n) if is_finite(load_n) else 0.0
+
+
+func set_gate_external_load_n(load_n: float) -> void:
+	_gate_external_load_n = maxf(0.0, load_n) if is_finite(load_n) else 0.0
+
+
+func set_carried_tire_state(carried: bool, tire_mass_kg: float = DEFAULT_TIRE_MASS_KG) -> void:
+	_carried_tire_override = 1 if carried else 0
+	_carried_tire_override_mass_kg = clampf(tire_mass_kg, 0.01, 1.0) if is_finite(tire_mass_kg) else DEFAULT_TIRE_MASS_KG
+	_refresh_carried_tire_com()
+
+
+func clear_carried_tire_override() -> void:
+	_carried_tire_override = -1
+	_refresh_carried_tire_com()
+
+
+func get_encoder_ticks() -> Vector2i:
+	return _encoder_ticks
+
+
+func get_last_encoder_delta() -> Vector2:
+	return _last_encoder_delta
+
+
+func get_encoder_angles_rad() -> Vector2:
+	return _encoder_angles_rad
+
+
+func get_wheel_slip_metrics() -> Dictionary:
+	var max_lift_n := _resolve_lift_max_force_n()
+	return {
+		"slip_ratio": float(_last_drive_forces.get("slip_ratio", 0.0)),
+		"slip_ratio_l": float(_last_drive_forces.get("slip_ratio_l", 0.0)),
+		"slip_ratio_r": float(_last_drive_forces.get("slip_ratio_r", 0.0)),
+		"normal_l_n": float(_last_drive_forces.get("normal_l_n", 0.0)),
+		"normal_r_n": float(_last_drive_forces.get("normal_r_n", 0.0)),
+		"long_cap_l_n": float(_last_drive_forces.get("long_cap_l_n", 0.0)),
+		"long_cap_r_n": float(_last_drive_forces.get("long_cap_r_n", 0.0)),
+		"lat_force_l_n": float(_last_drive_forces.get("lat_force_l_n", 0.0)),
+		"lat_force_r_n": float(_last_drive_forces.get("lat_force_r_n", 0.0)),
+		"omega_ground_l": float(_last_drive_forces.get("omega_ground_l", 0.0)),
+		"omega_ground_r": float(_last_drive_forces.get("omega_ground_r", 0.0)),
+		"omega_enc_l": float(_last_drive_forces.get("omega_enc_l", 0.0)),
+		"omega_enc_r": float(_last_drive_forces.get("omega_enc_r", 0.0)),
+		"encoder_ticks": _encoder_ticks,
+		"encoder_delta": _last_encoder_delta,
+		"encoder_angles_rad": _encoder_angles_rad,
+		"power_w": float(_last_drive_forces.get("power_w", 0.0)),
+		"energy_mwh": _energy_mwh,
+		"thermal_delta_t_c": _thermal_delta_t_c,
+		"lift_stalled": _lift_stalled,
+		"gate_stalled": _gate_stalled,
+		"lift_load_n": _last_lift_load_n,
+		"lift_max_force_n": max_lift_n,
+		"carried_tire_mass_kg": _carried_tire_mass_kg,
+		"com_local_m": _effective_com_local_m,
+		"base_com_local_m": _base_com_local_m,
+	}
 
 
 func get_config() -> RobotConfig:
@@ -171,9 +260,15 @@ func rebuild_from_config(cfg: RobotConfig, spawn_pose_in: Vector3, arena_y: floa
 	_clear_robot_children()
 
 	var gates := _cfg.evaluate_gates()
-	mass = maxf(0.1, _cfg.get_total_mass_kg())
+	_base_mass_kg = maxf(0.1, _cfg.get_total_mass_kg())
+	mass = _base_mass_kg
+	var raw_com: Variant = gates.get("com_local_m", Vector3(0.0, 0.04, 0.0))
+	_base_com_local_m = raw_com as Vector3 if (raw_com is Vector3) else Vector3(0.0, 0.04, 0.0)
+	_carried_tire_mass_kg = 0.0
+	_carried_tire_override = -1
+	_effective_com_local_m = _base_com_local_m
 	center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
-	center_of_mass = gates.get("com_local_m", Vector3(0.0, 0.04, 0.0))
+	center_of_mass = _base_com_local_m
 	inertia = Vector3.ZERO
 	contact_monitor = true
 	max_contacts_reported = 64
@@ -215,8 +310,21 @@ func rebuild_from_config(cfg: RobotConfig, spawn_pose_in: Vector3, arena_y: floa
 	_cmd_gate_target_open = 0.0
 	_cmd_updated_this_tick = false
 	_wheel_angles_rad = Vector2.ZERO
+	_encoder_angles_rad = Vector2.ZERO
+	_encoder_tick_accum = Vector2.ZERO
+	_encoder_ticks = Vector2i.ZERO
+	_last_encoder_delta = Vector2.ZERO
 	_roller_angle_rad = 0.0
 	_last_drive_forces = {}
+	_prev_v_m_s = 0.0
+	_prev_duty_lr = Vector2.ZERO
+	_energy_mwh = 0.0
+	_thermal_delta_t_c = 0.0
+	_lift_stalled = false
+	_gate_stalled = false
+	_lift_external_load_n = 0.0
+	_gate_external_load_n = 0.0
+	_last_lift_load_n = 0.0
 
 	_build_chassis_colliders()
 	_build_visual_parts()
@@ -262,6 +370,85 @@ func _physics_process(delta: float) -> void:
 	_sync_mechanism_transforms(false)
 
 
+func _resolve_pickup_mechanism() -> String:
+	if _cfg == null:
+		return "none_race_only"
+	if _cfg.mechanism_id in ["beveled_wedge_roller_scoop", "bore_mandrel_fork"]:
+		return _cfg.mechanism_id
+	var pm: Variant = _cfg.get("pickup_mechanism")
+	if pm is String and not str(pm).is_empty():
+		return str(pm)
+	return _cfg.mechanism_id
+
+
+func _resolve_lift_max_force_n() -> float:
+	if _cfg != null and _cfg.lift_max_force_n > 0.0:
+		return _cfg.lift_max_force_n
+	return DEFAULT_LIFT_MAX_FORCE_N
+
+
+func _detect_carriage_jam_force_n(max_lift_n: float) -> float:
+	if not is_inside_tree() or _carriage == null or not is_instance_valid(_carriage) or not _carriage.is_inside_tree():
+		return 0.0
+	if _cmd_lift_target_m <= _current_lift_m + 1e-4:
+		return 0.0
+	var cds := PhysicsServer3D.body_get_direct_state(_carriage.get_rid())
+	if cds == null:
+		return 0.0
+	for k in range(cds.get_contact_count()):
+		var col_obj := cds.get_contact_collider_object(k)
+		if col_obj == null or not is_instance_valid(col_obj):
+			continue
+		if col_obj is RigidBody3D:
+			var rb := col_obj as RigidBody3D
+			var tds := PhysicsServer3D.body_get_direct_state(rb.get_rid())
+			if tds == null:
+				continue
+			for tk in range(tds.get_contact_count()):
+				var tcol := tds.get_contact_collider_object(tk)
+				if tcol is StaticBody3D:
+					var nrm := tds.get_contact_local_normal(tk)
+					if nrm.y < -0.5:
+						return max_lift_n + 5.0
+	return 0.0
+
+
+func _refresh_carried_tire_com() -> void:
+	var carried_mass := 0.0
+	if _carried_tire_override == 1:
+		carried_mass = _carried_tire_override_mass_kg
+	elif _carried_tire_override == 0:
+		carried_mass = 0.0
+	else:
+		var arena := _resolve_arena_ref()
+		if arena != null and is_inside_tree():
+			for tire_v in [arena.get_red_tire(), arena.get_blue_tire()]:
+				if not (tire_v is RigidBody3D):
+					continue
+				var tire := tire_v as RigidBody3D
+				if tire == null or not is_instance_valid(tire) or not tire.is_inside_tree():
+					continue
+				var tp: Vector3 = tire.global_position
+				var t_height_m := maxf(0.0, tp.y - _arena_y - 0.5 * ArenaBuilder.TIRE_THICKNESS_M)
+				var t_dist := Vector2(tp.x - global_position.x, tp.z - global_position.z).length()
+				if t_height_m >= 0.018 and t_dist < 0.25:
+					var touching := false
+					for cb in tire.get_colliding_bodies():
+						if cb == self or cb == _carriage or cb == _gate:
+							touching = true
+							break
+					if touching:
+						carried_mass += maxf(0.01, tire.mass)
+	_carried_tire_mass_kg = carried_mass
+	if _carried_tire_mass_kg > 0.0:
+		var pocket_pos := Vector3(_pocket_x_m(), _current_lift_m + CARRIAGE_BASE_Y_M + 0.5 * ArenaBuilder.TIRE_THICKNESS_M, 0.0)
+		var total_m := maxf(0.1, _base_mass_kg + _carried_tire_mass_kg)
+		_effective_com_local_m = (_base_mass_kg * _base_com_local_m + _carried_tire_mass_kg * pocket_pos) / total_m
+	else:
+		_effective_com_local_m = _base_com_local_m
+	center_of_mass = _effective_com_local_m
+
+
 func _advance_mechanism_actuators(dt: float) -> void:
 	var flag_target := 1.0 if _victory_flag_up else 0.0
 	_victory_flag_blend = move_toward(_victory_flag_blend, flag_target, 3.5 * dt)
@@ -269,9 +456,25 @@ func _advance_mechanism_actuators(dt: float) -> void:
 	if _cfg == null or not _cfg.has_pickup:
 		_current_lift_m = 0.0
 		_current_gate_open = 0.0
+		_lift_stalled = false
+		_gate_stalled = false
+		_last_lift_load_n = 0.0
 		return
-	_current_lift_m = move_toward(_current_lift_m, _cmd_lift_target_m, LIFT_SPEED_M_S * dt)
-	_current_gate_open = move_toward(_current_gate_open, _cmd_gate_target_open, GATE_SPEED_OPEN_S * dt)
+	_refresh_carried_tire_com()
+	var max_lift_n := _resolve_lift_max_force_n()
+	var jam_force_n := _detect_carriage_jam_force_n(max_lift_n)
+	_last_lift_load_n = _carried_tire_mass_kg * RobotConfig.G_MPS2 + maxf(0.0, _lift_external_load_n) + jam_force_n
+	var trying_lift_up := _cmd_lift_target_m > _current_lift_m + 1e-4
+	var lift_overloaded := (_last_lift_load_n > max_lift_n) and (trying_lift_up or _lift_external_load_n > max_lift_n)
+	var gate_load_n := maxf(0.0, _gate_external_load_n)
+	var trying_gate_move := absf(_cmd_gate_target_open - _current_gate_open) > 1e-3
+	_gate_stalled = (gate_load_n > max_lift_n) and (trying_gate_move or _gate_external_load_n > max_lift_n)
+	_lift_stalled = lift_overloaded or _gate_stalled
+
+	if not lift_overloaded:
+		_current_lift_m = move_toward(_current_lift_m, _cmd_lift_target_m, LIFT_SPEED_M_S * dt)
+	if not _gate_stalled:
+		_current_gate_open = move_toward(_current_gate_open, _cmd_gate_target_open, GATE_SPEED_OPEN_S * dt)
 
 
 func _sync_victory_flag_transform() -> void:
@@ -296,11 +499,25 @@ func _apply_wheel_dynamics_and_grip(dt: float) -> void:
 	var current_v := linear_velocity.dot(fwd_dir)
 	var current_w := angular_velocity.dot(up_dir)
 	var current_lat := linear_velocity.dot(right_dir)
+	var ax_m_s2 := clampf((current_v - _prev_v_m_s) / maxf(1e-4, dt), -25.0, 25.0)
+	_prev_v_m_s = current_v
+
+	_refresh_carried_tire_com()
+	var eff_mass := _base_mass_kg + _carried_tire_mass_kg
 
 	var mu_eff := _cfg.surface_mu
 	if not _hw_noise.is_empty() and not bool(_hw_noise.get("is_nominal", true)):
 		mu_eff = maxf(0.05, _cfg.surface_mu * float(_hw_noise.get("surface_mu_scale", 1.0)))
 
+	var dyn_state := {
+		"ax_m_s2": ax_m_s2,
+		"current_lat_m_s": current_lat,
+		"carried_tire_mass_kg": _carried_tire_mass_kg,
+		"com_local_m": _effective_com_local_m,
+		"prev_duty_l": _prev_duty_lr.x,
+		"prev_duty_r": _prev_duty_lr.y,
+		"dt": dt,
+	}
 	var dyn := RobotDynamics.wheel_commands_to_forces(
 		_cfg,
 		_cmd_v,
@@ -308,32 +525,57 @@ func _apply_wheel_dynamics_and_grip(dt: float) -> void:
 		current_v,
 		current_w,
 		mu_eff,
-		_hw_noise
+		_hw_noise,
+		dyn_state
 	)
 	_last_drive_forces = dyn
+	_prev_duty_lr = Vector2(float(dyn.get("lagged_duty_l", 0.0)), float(dyn.get("lagged_duty_r", 0.0)))
+
+	# Accumulate electrical energy (mWh) & 1st-order winding thermal rise (delta_T_c)
+	_energy_mwh = RobotDynamics.step_energy_mwh(_energy_mwh, float(dyn.get("power_w", 0.0)), dt)
+	var r_arm := RobotDynamics.compute_winding_armature_ohm(_cfg)
+	_thermal_delta_t_c = RobotDynamics.step_thermal_delta_c(
+		_thermal_delta_t_c,
+		float(dyn.get("left_current_a", 0.0)),
+		float(dyn.get("right_current_a", 0.0)),
+		r_arm,
+		dt
+	)
 
 	var fwd_force := float(dyn.get("forward_force_n", 0.0))
 	var yaw_torque := float(dyn.get("yaw_torque_nm", 0.0))
 
 	# Rolling resistance + parking hold when command is zero and nearly at rest
-	var roll_n := _cfg.rolling_resistance_coeff * mass * RobotConfig.G_MPS2 * tanh(current_v / 0.03)
+	var roll_n := _cfg.rolling_resistance_coeff * eff_mass * RobotConfig.G_MPS2 * tanh(current_v / 0.03)
 	if absf(_cmd_v) < 1e-4 and absf(current_v) < 0.04:
-		fwd_force -= current_v * mass * 16.0
+		fwd_force -= current_v * eff_mass * 16.0
 	if absf(_cmd_w) < 1e-4 and absf(current_w) < 0.08:
 		yaw_torque -= current_w * 0.25
 
-	# Anisotropic lateral wheel grip capped at Coulomb tire friction
-	var max_lat_force := mu_eff * _cfg.driven_weight_fraction * mass * RobotConfig.G_MPS2
-	var lat_force := clampf(-current_lat * mass * 28.0, -max_lat_force, max_lat_force)
+	# Anisotropic lateral wheel grip capped at elliptic friction circle lateral capacity
+	var max_lat_force := float(dyn.get("lat_cap_total_n", mu_eff * _cfg.driven_weight_fraction * eff_mass * RobotConfig.G_MPS2))
+	var lat_force := clampf(-current_lat * eff_mass * 28.0, -max_lat_force, max_lat_force)
 
 	apply_central_force(fwd_dir * (fwd_force - roll_n) + right_dir * lat_force)
 	apply_torque(up_dir * yaw_torque)
 
-	# Spin visual wheels proportionally to wheel kinematics
+	# Spin visual wheels with ground kinematics and advance slipped quadrature encoders
 	var wheel_r := maxf(0.005, (_cfg.wheel_diameter_mm * 0.5) * 0.001)
 	var half_track := (_cfg.track_mm * 0.5) * 0.001
 	var omega_l := (current_v - half_track * current_w) / wheel_r
 	var omega_r := (current_v + half_track * current_w) / wheel_r
+	var omega_enc_l := float(dyn.get("omega_enc_l", omega_l))
+	var omega_enc_r := float(dyn.get("omega_enc_r", omega_r))
+	var cpr_x1 := maxf(1.0, float(_cfg.motor_output_cpr) * 0.25)
+	_encoder_angles_rad.x += omega_enc_l * dt
+	_encoder_angles_rad.y += omega_enc_r * dt
+	_encoder_tick_accum.x += (omega_enc_l * dt / TAU) * cpr_x1
+	_encoder_tick_accum.y += (omega_enc_r * dt / TAU) * cpr_x1
+	var new_tl := int(floor(_encoder_tick_accum.x))
+	var new_tr := int(floor(_encoder_tick_accum.y))
+	_last_encoder_delta = Vector2(float(new_tl - _encoder_ticks.x), float(new_tr - _encoder_ticks.y))
+	_encoder_ticks = Vector2i(new_tl, new_tr)
+
 	_wheel_angles_rad.x = wrapf(_wheel_angles_rad.x + omega_l * dt, -PI, PI)
 	_wheel_angles_rad.y = wrapf(_wheel_angles_rad.y + omega_r * dt, -PI, PI)
 	if _part_nodes.has("wheel_left") and is_instance_valid(_part_nodes["wheel_left"]):
@@ -553,6 +795,16 @@ func get_state_snapshot() -> Dictionary:
 		"blue_tire_in_intake": blue_in_intake,
 		"blue_tire_source_box": blue_source_box,
 		"wheel_angles_rad": _wheel_angles_rad,
+		"encoder_angles_rad": _encoder_angles_rad,
+		"encoder_ticks": _encoder_ticks,
+		"encoder_delta": _last_encoder_delta,
+		"energy_mwh": _energy_mwh,
+		"thermal_delta_t_c": _thermal_delta_t_c,
+		"lift_stalled": _lift_stalled,
+		"gate_stalled": _gate_stalled,
+		"carried_tire_mass_kg": _carried_tire_mass_kg,
+		"com_local_m": _effective_com_local_m,
+		"wheel_slip_metrics": get_wheel_slip_metrics(),
 		"last_drive_forces": _last_drive_forces.duplicate(true),
 	}
 
@@ -760,22 +1012,24 @@ func _build_chassis_colliders() -> void:
 				add_child(wcs)
 				_chassis_colliders.append(wcs)
 
-	# Front gate nose blocker: clears 14 mm pit rails (y >= 18 mm) and blocks 1.0 in (25.4 mm) dividers at front face.
-	# On compact round decks (< 9.5 in), clamp chord half-width inside circular radius so nose corners never protrude.
-	var compact_round_nose := _cfg.chassis_shape == "round" and width_m < 0.240
-	var nose_x := minf(gate_x, half_len - (0.004 if compact_round_nose else 0.002))
-	var nose_half_z := side_z + 0.006
-	if compact_round_nose:
-		var chord_lim := sqrt(maxf(0.0001, half_wid * half_wid - (nose_x + 0.003) * (nose_x + 0.003)))
-		nose_half_z = minf(nose_half_z, maxf(0.014, chord_lim))
-	_front_nose_gate_col = CollisionShape3D.new()
-	_front_nose_gate_col.name = "Col_FrontNoseGate"
-	var ng_box := BoxShape3D.new()
-	ng_box.size = Vector3(0.006, 0.046, 2.0 * nose_half_z)
-	_front_nose_gate_col.shape = ng_box
-	_front_nose_gate_col.position = Vector3(nose_x, FRONT_SKIRT_CLEARANCE_M + 0.023, 0.0)
-	add_child(_front_nose_gate_col)
-	_chassis_colliders.append(_front_nose_gate_col)
+	var mech_id := _resolve_pickup_mechanism()
+	if mech_id == "fork_and_54mm_gate" or mech_id == "compliant_roller_scoop":
+		# Front gate nose blocker: clears 14 mm pit rails (y >= 18 mm) and blocks 1.0 in (25.4 mm) dividers at front face.
+		# On compact round decks (< 9.5 in), clamp chord half-width inside circular radius so nose corners never protrude.
+		var compact_round_nose := _cfg.chassis_shape == "round" and width_m < 0.240
+		var nose_x := minf(gate_x, half_len - (0.004 if compact_round_nose else 0.002))
+		var nose_half_z := side_z + 0.006
+		if compact_round_nose:
+			var chord_lim := sqrt(maxf(0.0001, half_wid * half_wid - (nose_x + 0.003) * (nose_x + 0.003)))
+			nose_half_z = minf(nose_half_z, maxf(0.014, chord_lim))
+		_front_nose_gate_col = CollisionShape3D.new()
+		_front_nose_gate_col.name = "Col_FrontNoseGate"
+		var ng_box := BoxShape3D.new()
+		ng_box.size = Vector3(0.006, 0.046, 2.0 * nose_half_z)
+		_front_nose_gate_col.shape = ng_box
+		_front_nose_gate_col.position = Vector3(nose_x, FRONT_SKIRT_CLEARANCE_M + 0.023, 0.0)
+		add_child(_front_nose_gate_col)
+		_chassis_colliders.append(_front_nose_gate_col)
 
 
 func _build_visual_parts() -> void:
@@ -1021,10 +1275,183 @@ func _build_mechanism() -> void:
 
 	var half_intake := 0.5 * (_cfg.intake_width_mm * 0.001)
 	var side_z := clampf(half_intake - 0.018, 0.044, 0.052 if (_cfg.chassis_width_in * IN_TO_M) < 0.240 else 0.074)
+	var mech_id := _resolve_pickup_mechanism()
+
+	if mech_id == "beveled_wedge_roller_scoop":
+		# Bare-floor preset: low-profile tapered wedge box (1.5 mm floor skim at toe, bevel <= 12 deg) + compliant front roller cylinder
+		var bevel_rad := deg_to_rad(WEDGE_BEVEL_DEG)
+		var wedge_len := 0.072
+		var wedge_thick := 0.0025
+		var wedge_w := clampf(side_z * 1.4, 0.056, 0.110)
+		var toe_offset_y := (0.5 * wedge_len) * sin(-bevel_rad) - (0.5 * wedge_thick) * cos(bevel_rad)
+		var wedge_local_y := (WEDGE_TOE_SKIM_M - CARRIAGE_BASE_Y_M) - toe_offset_y
+
+		var wcs := CollisionShape3D.new()
+		wcs.name = "Col_BeveledWedgeScoop"
+		var wbox := BoxShape3D.new()
+		wbox.size = Vector3(wedge_len, wedge_thick, wedge_w)
+		wcs.shape = wbox
+		wcs.position = Vector3(pocket_x + 0.004, wedge_local_y, 0.0)
+		wcs.rotation = Vector3(0.0, 0.0, -bevel_rad)
+		wcs.set_meta("bevel_deg", WEDGE_BEVEL_DEG)
+		wcs.set_meta("toe_skim_mm", WEDGE_TOE_SKIM_M * 1000.0)
+		_carriage.add_child(wcs)
+		_mech_colliders.append(wcs)
+
+		var bcs := CollisionShape3D.new()
+		bcs.name = "Col_WedgeBackstop"
+		var bbox := BoxShape3D.new()
+		bbox.size = Vector3(0.006, 0.036, side_z * 2.0 + 0.006)
+		bcs.shape = bbox
+		bcs.position = Vector3(backstop_x, 0.020, 0.0)
+		_carriage.add_child(bcs)
+		_mech_colliders.append(bcs)
+
+		for side in [-1.0, 1.0]:
+			var scs := CollisionShape3D.new()
+			scs.name = "Col_WedgeSide_%s" % ("L" if side < 0.0 else "R")
+			var sbox := BoxShape3D.new()
+			sbox.size = Vector3(0.084, 0.036, 0.006)
+			scs.shape = sbox
+			scs.position = Vector3(pocket_x, 0.020, side * side_z)
+			_carriage.add_child(scs)
+			_mech_colliders.append(scs)
+
+		var wedge_vis := MeshInstance3D.new()
+		wedge_vis.name = "BeveledWedgeVisual"
+		var wmesh := BoxMesh.new()
+		wmesh.size = Vector3(wedge_len, wedge_thick, wedge_w)
+		wedge_vis.mesh = wmesh
+		wedge_vis.rotation = Vector3(0.0, 0.0, -bevel_rad)
+		var wmat := StandardMaterial3D.new()
+		wmat.albedo_color = Color.html("#f59e0b")
+		wmat.roughness = 0.38
+		wmat.metallic = 0.55
+		wedge_vis.material_override = wmat
+		_register_part(_carriage, "wedge_scoop", wedge_vis, Vector3(pocket_x + 0.004, wedge_local_y, 0.0), Vector3(0.14, 0.04, 0.0))
+		add_child(_carriage)
+
+		_gate = AnimatableBody3D.new()
+		_gate.name = "FrontRetentionGate"
+		_gate.top_level = true
+		_gate.sync_to_physics = true
+		_gate.collision_layer = ArenaBuilder.LAYER_MECHANISM
+		_gate.collision_mask = ArenaBuilder.LAYER_TIRE
+
+		var rcs := CollisionShape3D.new()
+		rcs.name = "Col_CompliantRoller"
+		var rcyl := CylinderShape3D.new()
+		rcyl.radius = 0.011
+		rcyl.height = side_z * 2.0
+		rcs.shape = rcyl
+		rcs.position = Vector3(gate_x, 0.022, 0.0)
+		rcs.rotation = Vector3(PI * 0.5, 0.0, 0.0)
+		_gate.add_child(rcs)
+		_mech_colliders.append(rcs)
+
+		var r_wrap := Node3D.new()
+		r_wrap.name = "Part_roller_scoop"
+		var scoop_vis := _asset_library.instantiate_visual(
+			"roller_scoop_intake",
+			Vector3(0.022, side_z * 2.0, 0.022),
+			Color.html("#10b981"),
+			"medium",
+			"cylinder",
+			0.68,
+			0.08
+		)
+		scoop_vis.position = Vector3(0.0, -side_z, 0.0)
+		var r_inner := Node3D.new()
+		r_inner.rotation = Vector3(PI * 0.5, 0.0, 0.0)
+		r_inner.add_child(scoop_vis)
+		r_wrap.add_child(r_inner)
+		_register_part(_gate, "roller_scoop", r_wrap, Vector3(gate_x, 0.022, 0.0), Vector3(0.18, 0.06, 0.0))
+		add_child(_gate)
+		return
+
+	if mech_id == "bore_mandrel_fork":
+		# Bare-floor preset: centered vertical Ø34 mm tapered mandrel pin sized for Ø40.30 mm hollow tire bore + shoulder collar
+		var collar_r := 0.5 * MANDREL_COLLAR_DIAMETER_M
+		var collar_h := 0.004
+		var pin_r := 0.5 * MANDREL_PIN_DIAMETER_M
+		var pin_base_h := 0.018
+		var pin_tip_h := MANDREL_PIN_HEIGHT_M - pin_base_h
+
+		var ccs := CollisionShape3D.new()
+		ccs.name = "Col_MandrelCollar"
+		var ccyl := CylinderShape3D.new()
+		ccyl.radius = collar_r
+		ccyl.height = collar_h
+		ccs.shape = ccyl
+		ccs.position = Vector3(pocket_x, 0.5 * collar_h, 0.0)
+		_carriage.add_child(ccs)
+		_mech_colliders.append(ccs)
+
+		var pcs := CollisionShape3D.new()
+		pcs.name = "Col_MandrelPin"
+		var pcyl := CylinderShape3D.new()
+		pcyl.radius = pin_r
+		pcyl.height = pin_base_h
+		pcs.shape = pcyl
+		pcs.position = Vector3(pocket_x, collar_h + 0.5 * pin_base_h, 0.0)
+		_carriage.add_child(pcs)
+		_mech_colliders.append(pcs)
+
+		var tcs := CollisionShape3D.new()
+		tcs.name = "Col_MandrelPinTip"
+		var tcyl := CylinderShape3D.new()
+		tcyl.radius = 0.012
+		tcyl.height = pin_tip_h
+		tcs.shape = tcyl
+		tcs.position = Vector3(pocket_x, collar_h + pin_base_h + 0.5 * pin_tip_h, 0.0)
+		_carriage.add_child(tcs)
+		_mech_colliders.append(tcs)
+
+		var collar_vis := MeshInstance3D.new()
+		collar_vis.name = "MandrelCollarVisual"
+		var cmesh := CylinderMesh.new()
+		cmesh.top_radius = collar_r
+		cmesh.bottom_radius = collar_r
+		cmesh.height = collar_h
+		cmesh.radial_segments = 24
+		collar_vis.mesh = cmesh
+		var mmat := StandardMaterial3D.new()
+		mmat.albedo_color = Color.html("#38bdf8")
+		mmat.roughness = 0.35
+		mmat.metallic = 0.65
+		collar_vis.material_override = mmat
+		_register_part(_carriage, "mandrel_collar", collar_vis, Vector3(pocket_x, 0.5 * collar_h, 0.0), Vector3(0.12, 0.03, 0.0))
+
+		var pin_vis := MeshInstance3D.new()
+		pin_vis.name = "MandrelPinVisual"
+		var pmesh := CylinderMesh.new()
+		pmesh.bottom_radius = pin_r
+		pmesh.top_radius = 0.011
+		pmesh.height = MANDREL_PIN_HEIGHT_M
+		pmesh.radial_segments = 24
+		pin_vis.mesh = pmesh
+		var pmat := StandardMaterial3D.new()
+		pmat.albedo_color = Color.html("#f59e0b")
+		pmat.roughness = 0.30
+		pmat.metallic = 0.70
+		pin_vis.material_override = pmat
+		_register_part(_carriage, "mandrel_pin", pin_vis, Vector3(pocket_x, collar_h + 0.5 * MANDREL_PIN_HEIGHT_M, 0.0), Vector3(0.12, 0.07, 0.0))
+
+		var arm_vis := MeshInstance3D.new()
+		arm_vis.name = "MandrelArmVisual"
+		var amesh := BoxMesh.new()
+		amesh.size = Vector3(0.068, 0.005, 0.026)
+		arm_vis.mesh = amesh
+		arm_vis.material_override = mmat
+		_register_part(_carriage, "forks", arm_vis, Vector3(pocket_x - 0.022, 0.0025, 0.0), Vector3(0.10, 0.04, 0.0))
+
+		add_child(_carriage)
+		_gate = null
+		return
 
 	# Dual inner lifting tines (pass between 52 mm pit rails; roller scoop uses 14 mm cradle tines
 	# staying 5 mm clear inside the +-23 mm rail gap so the 68 mm tire cannot tip sideways in turns)
-	var tine_w := 0.014 if _cfg.mechanism_id == "compliant_roller_scoop" else 0.008
+	var tine_w := 0.014 if mech_id == "compliant_roller_scoop" else 0.008
 	for z_tine in [-0.011, 0.011]:
 		var fcs := CollisionShape3D.new()
 		var fbox := BoxShape3D.new()
@@ -1244,7 +1671,7 @@ func _sync_mechanism_transforms(snap: bool) -> void:
 		_front_nose_gate_col.position.y = FRONT_SKIRT_CLEARANCE_M + 0.023 + _current_gate_open * gate_travel_m
 
 	var release_blend := clampf((0.003 - _current_lift_m) / 0.003, 0.0, 1.0) * clampf((_current_gate_open - 0.5) / 0.5, 0.0, 1.0)
-	var pitch_rad := -deg_to_rad(14.0) * release_blend
+	var pitch_rad := 0.0 if _resolve_pickup_mechanism() == "bore_mandrel_fork" else (-deg_to_rad(14.0) * release_blend)
 	var tip_x := _pocket_x_m() + 0.039
 	var pivot := Vector3(tip_x, _current_lift_m + CARRIAGE_BASE_Y_M, 0.0)
 	var fork_local := Transform3D(Basis(Vector3.BACK, pitch_rad), pivot) * Transform3D(Basis.IDENTITY, Vector3(-tip_x, 0.0, 0.0))

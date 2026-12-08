@@ -214,6 +214,69 @@ BENCH_SPECS: tuple[BenchSpec, ...] = (
             "robot_total_mass_kg": 1.330,
         },
     ),
+    BenchSpec(
+        id="flat_floor_tire_acquisition_bench",
+        title="0 mm Bare-Floor Beveled-Wedge Hollow Tire Acquisition Bench",
+        description=(
+            "Synthetic unmeasured bare-floor bench (0 mm rail height, zero pit rails): "
+            "spring-loaded 1.5 mm tapered beveled-wedge scoop + bore/gate engagement "
+            "acquiring a 0.078 kg hollow-annulus TPU spare tire (68.18 mm OD x 40.30 mm ID x 27.60 mm) "
+            "resting directly on plywood."
+        ),
+        provenance="synthetic_unmeasured_bare_floor_cad",
+        workpiece_body_name="spare_tire",
+        specimen_mass_kg=0.078,
+        contact_area_m2=0.0011,
+        hazards=(
+            {
+                "id": "mujoco_tire_push_away",
+                "label": "Bare-Floor Tire Push-Away",
+                "severity": "red",
+            },
+            {
+                "id": "mujoco_scoop_floor_bind",
+                "label": "Spring Scoop Floor Bind",
+                "severity": "red",
+            },
+            {
+                "id": "mujoco_lift_stall",
+                "label": "Underpowered Lift Stall",
+                "severity": "red",
+            },
+            {
+                "id": "mujoco_gate_pinch_jam",
+                "label": "Gate Over-Pinch & Bore Jam",
+                "severity": "red",
+            },
+        ),
+        hazard_thresholds={
+            "min_lift_height_mm": 12.0,
+            "lift_stall_force_n": 2.8,
+            "pinch_force_limit_n": 15.0,
+            "max_lateral_offset_mm": 20.0,
+            "max_tire_push_mm": 38.0,
+            "scoop_bind_force_n": 12.0,
+            "min_approach_mm": 45.0,
+            "max_tire_tilt_deg": 18.0,
+        },
+        default_command={
+            "lift_force_n": 8.0,
+            "gate_force_n": 4.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 0.0,
+            "approach_speed_m_s": 0.22,
+            "surface_mu": 0.65,
+            "curb_height_mm": 0.0,
+        },
+        extra_metadata={
+            "tire_od_mm": 68.18,
+            "tire_id_mm": 40.30,
+            "tire_thickness_mm": 27.6,
+            "rail_span_mm": 0.0,
+            "scoop_toe_mm": 1.5,
+            "gate_travel_mm": 54.0,
+        },
+    ),
 )
 
 
@@ -795,6 +858,185 @@ def run_drivetrain_sweep(
     }
 
 
+def run_flat_floor_tire_sweep(
+    model: mujoco.MjModel,
+    spec: BenchSpec,
+    lift_force_n: float = 8.0,
+    gate_force_n: float = 4.0,
+    gate_stroke_mm: float = 54.0,
+    lateral_offset_mm: float = 0.0,
+    approach_speed_m_s: float = 0.22,
+    surface_mu: float = 0.65,
+    curb_height_mm: float = 0.0,
+    steps: int = 450,
+    active_mode: bool = True,
+) -> dict[str, Any]:
+    m = mujoco.MjModel.from_xml_path(str(BENCHES_DIR / spec.id / "model.xml"))
+    mu = max(0.05, float(surface_mu))
+    for g in range(int(m.ngeom)):
+        gname = m.geom(g).name
+        if gname == "bare_floor_plinth_col" or gname.startswith("spare_tire_seg_"):
+            m.geom_friction[g][0] = mu
+    data = mujoco.MjData(m)
+    mujoco.mj_forward(m, data)
+
+    tire_bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "spare_tire")
+    gate_bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "front_retention_gate")
+    scoop_bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "scoop_spring_wedge")
+    root_bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "flat_floor_tire_acquisition_bench_root")
+    seam_bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "floor_seam_lip")
+
+    tire_pos0 = data.body("spare_tire").xpos.copy()
+    tire_z0 = float(tire_pos0[2])
+    tire_x0 = float(tire_pos0[0])
+    c_vec = np.zeros(6, dtype=np.float64)
+
+    peak_force_n = 0.0
+    peak_gate_pinch_n = 0.0
+    peak_scoop_floor_n = 0.0
+    steady_force_n = 0.0
+    max_comp_mm = 0.0
+    active_contacts = 0
+    all_finite = True
+
+    lat_m = max(-0.055, min(0.055, float(lateral_offset_mm) * 0.001))
+    gate_frac = max(0.0, min(1.0, float(gate_stroke_mm) / 54.0))
+    spd = max(0.05, float(approach_speed_m_s))
+    curb_mm = max(0.0, float(curb_height_mm))
+    seam_ctrl = 0.0 if curb_mm <= 0.0 else min(0.020, 0.002 + curb_mm * 0.001)
+
+    for step_idx in range(steps):
+        data.actuator("seam_height_servo").ctrl = seam_ctrl
+        if not active_mode:
+            data.actuator("fork_lateral_servo").ctrl = 0.0
+            data.actuator("fork_approach_servo").ctrl = 0.0
+            data.actuator("fork_lift_motor").ctrl = 0.0
+            data.actuator("gate_pinch_motor").ctrl = 0.0
+        else:
+            data.actuator("fork_lateral_servo").ctrl = lat_m
+            if step_idx >= 30:
+                t_app = float(step_idx - 30) * 0.002
+                data.actuator("fork_approach_servo").ctrl = min(0.062, spd * t_app)
+            else:
+                data.actuator("fork_approach_servo").ctrl = 0.0
+
+            if step_idx >= 240:
+                data.actuator("fork_lift_motor").ctrl = float(lift_force_n)
+                data.actuator("gate_pinch_motor").ctrl = float(gate_force_n) * gate_frac
+            elif step_idx >= 210:
+                data.actuator("fork_lift_motor").ctrl = 0.0
+                data.actuator("gate_pinch_motor").ctrl = float(gate_force_n) * gate_frac
+            else:
+                data.actuator("fork_lift_motor").ctrl = 0.0
+                data.actuator("gate_pinch_motor").ctrl = -4.0
+
+        mujoco.mj_step(m, data)
+        if not (np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel))):
+            all_finite = False
+            break
+
+        total_fn = 0.0
+        gate_fn = 0.0
+        scoop_floor_fn = 0.0
+        pen_m = 0.0
+        ncon_t = 0
+        for i in range(int(data.ncon)):
+            c = data.contact[i]
+            b1 = int(m.geom_bodyid[c.geom1])
+            b2 = int(m.geom_bodyid[c.geom2])
+            mujoco.mj_contactForce(m, data, i, c_vec)
+            fn = abs(float(c_vec[0]))
+            if b1 == tire_bid or b2 == tire_bid:
+                other_b = b2 if b1 == tire_bid else b1
+                total_fn += fn
+                if other_b == gate_bid:
+                    gate_fn += fn
+                pen_m = max(pen_m, max(0.0, -float(c.dist)))
+                ncon_t += 1
+            if (b1 == scoop_bid and b2 in (root_bid, seam_bid)) or (
+                b2 == scoop_bid and b1 in (root_bid, seam_bid)
+            ):
+                scoop_floor_fn += fn
+
+        steady_force_n = total_fn
+        peak_force_n = max(peak_force_n, total_fn)
+        peak_gate_pinch_n = max(peak_gate_pinch_n, gate_fn)
+        if step_idx < 210:
+            peak_scoop_floor_n = max(peak_scoop_floor_n, scoop_floor_fn)
+        max_comp_mm = max(max_comp_mm, pen_m * 1000.0)
+        active_contacts = ncon_t
+
+    tire_pos = data.body("spare_tire").xpos.copy()
+    tire_quat = data.body("spare_tire").xquat.copy()
+    tire_lift_mm = (float(tire_pos[2]) - tire_z0) * 1000.0
+    tire_push_mm = (float(tire_pos[0]) - tire_x0) * 1000.0
+    approach_mm = float(data.joint("fork_approach_x").qpos[0]) * 1000.0
+    fork_lift_mm = float(data.joint("fork_lift_z").qpos[0]) * 1000.0
+    gate_pos_mm = float(data.joint("gate_stroke_slide").qpos[0]) * 1000.0
+    tire_tilt_deg = _quat_tilt_deg(tire_quat)
+
+    hazards: list[str] = []
+    if active_mode:
+        thr = spec.hazard_thresholds
+        floor_bound = (
+            peak_scoop_floor_n > thr["scoop_bind_force_n"]
+            or approach_mm < thr["min_approach_mm"]
+        )
+        if floor_bound:
+            hazards.append("mujoco_scoop_floor_bind")
+        if abs(lateral_offset_mm) > thr["max_lateral_offset_mm"] or (
+            not floor_bound
+            and (
+                (fork_lift_mm > 15.0 and tire_lift_mm < 5.0)
+                or tire_push_mm > thr["max_tire_push_mm"]
+                or tire_tilt_deg > thr["max_tire_tilt_deg"]
+            )
+        ):
+            hazards.append("mujoco_tire_push_away")
+        if peak_gate_pinch_n > thr["pinch_force_limit_n"] or (
+            abs(lateral_offset_mm) <= thr["max_lateral_offset_mm"]
+            and peak_force_n > thr["pinch_force_limit_n"] * 2.0
+        ):
+            hazards.append("mujoco_gate_pinch_jam")
+        if not floor_bound and (
+            lift_force_n < thr["lift_stall_force_n"]
+            or (
+                abs(lateral_offset_mm) <= thr["max_lateral_offset_mm"]
+                and fork_lift_mm < thr["min_lift_height_mm"]
+            )
+        ):
+            hazards.append("mujoco_lift_stall")
+
+    return {
+        "command": {
+            "lift_force_n": round(float(lift_force_n), 4),
+            "gate_force_n": round(float(gate_force_n), 4),
+            "gate_stroke_mm": round(float(gate_stroke_mm), 4),
+            "lateral_offset_mm": round(float(lateral_offset_mm), 4),
+            "approach_speed_m_s": round(float(approach_speed_m_s), 4),
+            "surface_mu": round(float(mu), 4),
+            "curb_height_mm": round(float(curb_mm), 4),
+        },
+        "contact_force_n": round(float(steady_force_n), 4),
+        "peak_force_n": round(float(peak_force_n), 4),
+        "compression_mm": round(float(max_comp_mm), 4),
+        "displacement_mm": round(float(tire_lift_mm), 4),
+        "tire_push_mm": round(float(tire_push_mm), 4),
+        "approach_mm": round(float(approach_mm), 4),
+        "fork_lift_mm": round(float(fork_lift_mm), 4),
+        "gate_stroke_actual_mm": round(float(gate_pos_mm), 4),
+        "scoop_floor_force_n": round(float(peak_scoop_floor_n), 4),
+        "tip_deg": round(float(tire_tilt_deg), 4),
+        "yaw_kick_deg": 0.0,
+        "slip_ratio": 0.0,
+        "active_contacts": int(active_contacts),
+        "active_hazards": hazards,
+        "hazard_triggered": len(hazards) > 0,
+        "steps_run": int(steps),
+        "all_finite": bool(all_finite),
+    }
+
+
 def verify_and_build_payload() -> dict[str, Any]:
     benches_out: list[dict[str, Any]] = []
 
@@ -872,6 +1114,48 @@ def verify_and_build_payload() -> dict[str, Any]:
             }
             eff_stiffness = 6500.0
             eff_damping = 2.0 * math.sqrt(eff_stiffness * 1.33)
+
+        elif spec.id == "flat_floor_tire_acquisition_bench":
+            rest = run_flat_floor_tire_sweep(model, spec, lift_force_n=0.0, gate_force_n=0.0, active_mode=False)
+            nominal = run_flat_floor_tire_sweep(
+                model, spec, lift_force_n=8.0, gate_force_n=4.0, gate_stroke_mm=54.0,
+                lateral_offset_mm=0.0, approach_speed_m_s=0.22, surface_mu=0.65, curb_height_mm=0.0
+            )
+            push_away = run_flat_floor_tire_sweep(
+                model, spec, lift_force_n=8.0, gate_force_n=4.0, gate_stroke_mm=54.0,
+                lateral_offset_mm=0.0, approach_speed_m_s=0.55, surface_mu=0.15, curb_height_mm=0.0
+            )
+            floor_bind = run_flat_floor_tire_sweep(
+                model, spec, lift_force_n=8.0, gate_force_n=4.0, gate_stroke_mm=54.0,
+                lateral_offset_mm=0.0, approach_speed_m_s=0.22, surface_mu=0.65, curb_height_mm=4.0
+            )
+            stall = run_flat_floor_tire_sweep(
+                model, spec, lift_force_n=0.4, gate_force_n=4.0, gate_stroke_mm=54.0,
+                lateral_offset_mm=0.0, approach_speed_m_s=0.22, surface_mu=0.65, curb_height_mm=0.0
+            )
+            pinch = run_flat_floor_tire_sweep(
+                model, spec, lift_force_n=8.0, gate_force_n=28.0, gate_stroke_mm=54.0,
+                lateral_offset_mm=0.0, approach_speed_m_s=0.22, surface_mu=0.65, curb_height_mm=0.0
+            )
+
+            assert nominal["all_finite"] and not nominal["hazard_triggered"], f"flat_floor nominal failed: {nominal}"
+            assert nominal["displacement_mm"] >= 12.0, f"flat_floor nominal did not lift: {nominal}"
+            assert push_away["all_finite"] and "mujoco_tire_push_away" in push_away["active_hazards"], f"flat_floor push_away failed: {push_away}"
+            assert floor_bind["all_finite"] and "mujoco_scoop_floor_bind" in floor_bind["active_hazards"], f"flat_floor floor_bind failed: {floor_bind}"
+            assert stall["all_finite"] and "mujoco_lift_stall" in stall["active_hazards"], f"flat_floor stall failed: {stall}"
+            assert pinch["all_finite"] and "mujoco_gate_pinch_jam" in pinch["active_hazards"], f"flat_floor pinch failed: {pinch}"
+
+            sweeps = {
+                "rest": rest,
+                "nominal": nominal,
+                "tire_push_away": push_away,
+                "scoop_floor_bind": floor_bind,
+                "lift_stall": stall,
+                "gate_pinch_jam": pinch,
+            }
+            comp_m = max(1e-4, nominal["compression_mm"] * 1e-3)
+            eff_stiffness = max(1200.0, nominal["peak_force_n"] / comp_m)
+            eff_damping = 2.0 * math.sqrt(eff_stiffness * max(spec.specimen_mass_kg, 0.20))
 
         else:
             raise ValueError(f"Unhandled bench {spec.id}")

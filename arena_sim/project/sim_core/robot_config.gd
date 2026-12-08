@@ -6,6 +6,9 @@ const IN_TO_M := 0.0254
 const M_TO_IN := 1.0 / 0.0254
 const G_MPS2 := 9.81
 const SIZING_BOX_LIMIT_IN := 10.0
+const R01_MAX_START_CUBE_IN := 12.0
+const PRELOAD_TIRE_FRONT_OVERHANG_IN := 1.34
+const HISTORICAL_STEP_SHAFT_L_MM := 22.0
 const MOTOR_GAP_MIN_MM := 8.0
 const DEFAULT_UTURN_RADIUS_IN := 7.5
 const USABLE_SPEED_FRACTION := 0.8
@@ -136,6 +139,28 @@ const MECHANISM_PRESETS := {
 		"intake_width_mm": 152.0,
 		"mechanism_com_x_m": 0.038,
 		"mechanism_com_y_m": 0.060,
+	},
+	"beveled_wedge_roller_scoop": {
+		"mechanism_mass_kg": 0.34,
+		"mechanism_length_extra_in": 0.0,
+		"mechanism_height_in": 6.4,
+		"has_pickup": true,
+		"gate_travel_mm": 0.0,
+		"lift_max_force_n": 20.0,
+		"intake_width_mm": 152.0,
+		"mechanism_com_x_m": 0.040,
+		"mechanism_com_y_m": 0.055,
+	},
+	"bore_mandrel_fork": {
+		"mechanism_mass_kg": 0.28,
+		"mechanism_length_extra_in": 0.0,
+		"mechanism_height_in": 8.2,
+		"has_pickup": true,
+		"gate_travel_mm": 54.0,
+		"lift_max_force_n": 19.0,
+		"intake_width_mm": 126.0,
+		"mechanism_com_x_m": 0.034,
+		"mechanism_com_y_m": 0.072,
 	},
 	"none_race_only": {
 		"mechanism_mass_kg": 0.0,
@@ -380,7 +405,28 @@ static func list_wheel_presets() -> Array[String]:
 
 
 static func list_mechanism_presets() -> Array[String]:
-	return ["fork_and_54mm_gate", "compliant_roller_scoop", "none_race_only"]
+	return [
+		"fork_and_54mm_gate",
+		"compliant_roller_scoop",
+		"beveled_wedge_roller_scoop",
+		"bore_mandrel_fork",
+		"none_race_only",
+	]
+
+
+static func get_extended_mechanism_spec(mech_id: String, catalog: ArenaCatalog = null) -> Dictionary:
+	if catalog != null and catalog.is_valid():
+		var raw_root: Dictionary = catalog._data
+		if raw_root.has("mechanisms_extended") and raw_root["mechanisms_extended"] is Dictionary:
+			var ext_map: Dictionary = raw_root["mechanisms_extended"]
+			if ext_map.has(mech_id) and ext_map[mech_id] is Dictionary:
+				return (ext_map[mech_id] as Dictionary).duplicate(true)
+	if MECHANISM_PRESETS.has(mech_id):
+		var out: Dictionary = (MECHANISM_PRESETS[mech_id] as Dictionary).duplicate(true)
+		out["id"] = mech_id
+		out["bare_floor_capable"] = (mech_id == "beveled_wedge_roller_scoop" or mech_id == "bore_mandrel_fork")
+		return out
+	return {}
 
 
 static func list_sensor_presets() -> Array[String]:
@@ -492,6 +538,39 @@ func evaluate_gates() -> Dictionary:
 	var motor_gap_mm := track_mm - 2.0 * hub_offset_mm - 2.0 * motor_l_mm
 	var motor_gap_pass := motor_gap_mm >= MOTOR_GAP_MIN_MM - 1e-6
 
+	# GM1 V3 R01 dual gates (additive; sizing_box_pass <= 10.0 in preserved identically)
+	var preload_tire_overhang_in := PRELOAD_TIRE_FRONT_OVERHANG_IN if has_pickup else 0.0
+	var gate_protrusion_in := 0.25 if (has_pickup and gate_travel_mm > 0.0) else 0.0
+	var stowed_flag_height_in := (deck_height_mm + 96.0) * 0.001 * M_TO_IN
+	var start_cube_width_in := overall_width_in
+	var start_cube_length_in := overall_length_in + preload_tire_overhang_in + gate_protrusion_in
+	var start_cube_height_in := maxf(overall_height_in, stowed_flag_height_in)
+	var r01_max_start_cube_12in_pass := (
+		start_cube_width_in <= R01_MAX_START_CUBE_IN + 1e-6
+		and start_cube_length_in <= R01_MAX_START_CUBE_IN + 1e-6
+		and start_cube_height_in <= R01_MAX_START_CUBE_IN + 1e-6
+	)
+
+	var r01_min_base_10x10x3_status := "QA01_COMPACT_STUDY"
+	if chassis_shape == "square" and chassis_width_in >= 10.0 - 1e-6 and chassis_length_in >= 10.0 - 1e-6 and overall_height_in >= 3.0 - 1e-6:
+		r01_min_base_10x10x3_status = "PASS"
+	elif chassis_shape == "round" and chassis_width_in >= 10.0 - 1e-6 and chassis_length_in >= 10.0 - 1e-6:
+		r01_min_base_10x10x3_status = "QA01_ROUND_10IN"
+
+	var shaft_short_for_hub := motor_shaft_l_mm < hub_offset_mm - 0.5
+	var shaft_protrudes_wheel := motor_shaft_l_mm > hub_offset_mm + 0.5 * wheel_width_mm
+	var compact_track_conflict := track_mm < 202.0 and motor_l_mm >= 68.0
+	var motor_hub_conflict := shaft_short_for_hub or shaft_protrudes_wheel or compact_track_conflict
+	var conflict_tag := "CONFLICT" if motor_hub_conflict else "CLEARED"
+	var d_shaft_conflict_note := "%s: Pololu #4754 D-shaft 16 mm (published) vs %.0f mm (historical STEP); shaft=%.1f mm, hub_offset=%.1f mm, track=%.1f mm, gap=%.1f mm." % [
+		conflict_tag,
+		HISTORICAL_STEP_SHAFT_L_MM,
+		motor_shaft_l_mm,
+		hub_offset_mm,
+		track_mm,
+		motor_gap_mm,
+	]
+
 	var no_load_omega := motor_no_load_rpm * TAU / 60.0
 	var voltage_ratio := source_voltage_v / maxf(1e-6, motor_voltage_v)
 	var max_wheel_speed_m_s := no_load_omega * wheel_radius_m * voltage_ratio
@@ -521,6 +600,13 @@ func evaluate_gates() -> Dictionary:
 
 	return {
 		"sizing_box_pass": sizing_box_pass,
+		"r01_max_start_cube_12in_pass": r01_max_start_cube_12in_pass,
+		"r01_start_cube_width_in": start_cube_width_in,
+		"r01_start_cube_length_in": start_cube_length_in,
+		"r01_start_cube_height_in": start_cube_height_in,
+		"r01_min_base_10x10x3_status": r01_min_base_10x10x3_status,
+		"d_shaft_conflict_note": d_shaft_conflict_note,
+		"motor_hub_conflict": motor_hub_conflict,
 		"overall_width_in": overall_width_in,
 		"overall_length_in": overall_length_in,
 		"overall_height_in": overall_height_in,
@@ -534,7 +620,7 @@ func evaluate_gates() -> Dictionary:
 	}
 
 
-func to_mujoco_params() -> Dictionary:
+func to_mujoco_params(overrides: Dictionary = {}) -> Dictionary:
 	var gates := evaluate_gates()
 	var total_mass := float(gates["total_mass_kg"])
 	var com: Vector3 = gates["com_local_m"]
@@ -551,6 +637,9 @@ func to_mujoco_params() -> Dictionary:
 		body_inertia = (1.0 / 12.0) * body_mass * (width_m * width_m + length_m * length_m)
 	var wheel_and_motor_inertia := 2.0 * ((motor_mass_g + wheel_mass_g) * 0.001) * half_track_m * half_track_m
 	var wheel_inertia := 0.5 * (wheel_mass_g * 0.001) * wheel_radius_m * wheel_radius_m
+	var pit_fixture_on := bool(overrides.get("pit_fixture_enabled", true))
+	var tire_mass_g := clampf(float(overrides.get("tire_mass_g", 78.0)), 60.0, 160.0)
+	var tire_ground_mu := clampf(float(overrides.get("tire_ground_mu", 0.65)), 0.35, 0.90)
 
 	return {
 		"chassis_id": chassis_id,
@@ -587,11 +676,18 @@ func to_mujoco_params() -> Dictionary:
 		"tof_ray_count": tof_ray_count,
 		"has_camera": has_camera,
 		"sizing_box_pass": bool(gates["sizing_box_pass"]),
+		"r01_max_start_cube_12in_pass": bool(gates["r01_max_start_cube_12in_pass"]),
+		"r01_min_base_10x10x3_status": str(gates["r01_min_base_10x10x3_status"]),
+		"motor_hub_conflict": bool(gates["motor_hub_conflict"]),
 		"motor_gap_mm": float(gates["motor_gap_mm"]),
 		"motor_gap_pass": bool(gates["motor_gap_pass"]),
 		"max_wheel_speed_m_s": float(gates["max_wheel_speed_m_s"]),
 		"max_accel_m_s2": float(gates["max_accel_m_s2"]),
 		"uturn_speed_limit_m_s": float(gates["uturn_speed_limit_m_s"]),
+		"pit_fixture_enabled": pit_fixture_on,
+		"tire_mass_g": tire_mass_g,
+		"tire_mass_kg": tire_mass_g * 0.001,
+		"tire_ground_mu": tire_ground_mu,
 	}
 
 

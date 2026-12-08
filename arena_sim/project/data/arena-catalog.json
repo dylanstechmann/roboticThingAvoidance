@@ -320,6 +320,44 @@
     "status": "agent-derived CAD geometry from the organizer June 2026 Fusion file; not a measured field, not a rules ruling",
     "version": "0.10.0"
   },
+  "mechanisms_extended": {
+    "beveled_wedge_roller_scoop": {
+      "bare_floor_capable": true,
+      "bevel_deg": 11.5,
+      "gate_travel_mm": 0.0,
+      "has_pickup": true,
+      "id": "beveled_wedge_roller_scoop",
+      "intake_width_mm": 152.0,
+      "label": "Beveled-Wedge Roller Scoop (0 mm Bare-Floor Study)",
+      "lift_max_force_n": 20.0,
+      "mechanism_com_x_m": 0.04,
+      "mechanism_com_y_m": 0.055,
+      "mechanism_height_in": 6.4,
+      "mechanism_length_extra_in": 0.0,
+      "mechanism_mass_kg": 0.34,
+      "note": "Unmeasured synthetic bare-floor scoop concept with 1.5 mm toe skim and top roller.",
+      "provenance": "synthetic_bare_floor_study",
+      "toe_clearance_mm": 1.5
+    },
+    "bore_mandrel_fork": {
+      "bare_floor_capable": true,
+      "gate_travel_mm": 54.0,
+      "has_pickup": true,
+      "id": "bore_mandrel_fork",
+      "intake_width_mm": 126.0,
+      "label": "34 mm Bore-Mandrel Fork (0 mm Bare-Floor Study)",
+      "lift_max_force_n": 19.0,
+      "mandrel_od_mm": 34.0,
+      "mechanism_com_x_m": 0.034,
+      "mechanism_com_y_m": 0.072,
+      "mechanism_height_in": 8.2,
+      "mechanism_length_extra_in": 0.0,
+      "mechanism_mass_kg": 0.28,
+      "note": "Unmeasured synthetic bore-engaging 34 mm tapered mandrel sized for the 40.30 mm tire bore.",
+      "provenance": "synthetic_bare_floor_study",
+      "tire_bore_id_mm": 40.3
+    }
+  },
   "motor_published": {
     "gear_ratio": 70.0,
     "gearbox_d_mm": 37.0,
@@ -499,6 +537,131 @@
       "sensors": "open_qa_assumption",
       "worlds": "open_qa_assumption"
     }
+  },
+  "qa_variants": {
+    "apriltag_mount_variants": [
+      {
+        "id": "pit_post",
+        "note": "Default overhead/post mount near pit divider & start area (GM2 \u00a73.4.1 / App. G).",
+        "open_question": "QA02",
+        "pose_in": [
+          28.0,
+          39.0
+        ]
+      },
+      {
+        "id": "east_divider",
+        "note": "East face of pit divider wall separating pit area from racecourse (GM2 \u00a73.3).",
+        "open_question": "QA02",
+        "pose_in": [
+          28.0,
+          24.0
+        ]
+      },
+      {
+        "id": "west_wall",
+        "note": "West pit-area perimeter wall behind start/pit boxes.",
+        "open_question": "QA02",
+        "pose_in": [
+          1.1,
+          39.0
+        ]
+      }
+    ],
+    "g02_tolerance_options_in": [
+      0.0,
+      0.5,
+      1.0
+    ],
+    "pit_fixture_options": [
+      {
+        "id": "proposed_14mm_rails",
+        "note": "Proposed 14 mm pit-box guide rails (boot default).",
+        "pit_fixture_enabled": true,
+        "rail_height_mm": 14.0
+      },
+      {
+        "id": "organizer_bare_floor_0mm",
+        "note": "0 mm organizer bare plywood floor without pit-box rails.",
+        "pit_fixture_enabled": false,
+        "rail_height_mm": 0.0
+      }
+    ],
+    "provenance": "open_qa_assumption",
+    "quadrant_reading_modes": [
+      {
+        "high_side_y": [
+          26.5,
+          45
+        ],
+        "id": "offsets",
+        "low_side_y": [
+          3,
+          21.5
+        ],
+        "note": "2 in from the side wall face and 2 in from the divider face; width 18.5 in, not the stated 16 in"
+      },
+      {
+        "high_side_y": [
+          29,
+          45
+        ],
+        "id": "sixteen_from_wall",
+        "low_side_y": [
+          3,
+          19
+        ],
+        "note": "16 in wide starting 2 in from the side wall face"
+      },
+      {
+        "high_side_y": [
+          26.5,
+          42.5
+        ],
+        "id": "sixteen_from_divider",
+        "low_side_y": [
+          5.5,
+          21.5
+        ],
+        "note": "16 in wide ending 2 in from the divider face"
+      }
+    ],
+    "r01_chassis_notes": {
+      "round_10in": {
+        "note": "10 in circle; contingent on QA01 ruling on corner footprint.",
+        "status": "QA01_ROUND_10IN"
+      },
+      "round_8_5in": {
+        "note": "8.5 in < 10x10 in minimum base; strictly QA01-contingent study.",
+        "status": "QA01_COMPACT_STUDY"
+      },
+      "square_10in": {
+        "note": "Full 10x10x3 in minimum lower base; fits 12x12x12 in start cube.",
+        "status": "PASS"
+      },
+      "square_8_5in": {
+        "note": "8.5 in < 10x10 in minimum base; strictly QA01-contingent study.",
+        "status": "QA01_COMPACT_STUDY"
+      }
+    },
+    "start_trigger_modes": [
+      {
+        "id": "flag_raise",
+        "note": "GM2 V3 \u00a73.4.2: flag secured down, referee raises flag to start match (boot default).",
+        "open_question": "QA08"
+      },
+      {
+        "id": "flag_lower",
+        "note": "GM2 V3 \u00a73.1: alternate wording ('when the green flag is lowered').",
+        "open_question": "QA08"
+      },
+      {
+        "hold_s": 5.0,
+        "id": "switch_hold_5s",
+        "note": "GM1 V3 R03 / QA08 fallback: 5.0 s static hold after start-switch actuation.",
+        "open_question": "QA08"
+      }
+    ]
   },
   "schema": "arena-sim/catalog/1",
   "scoring": {

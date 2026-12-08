@@ -130,8 +130,8 @@ func _test_arena_builder_geometry_plush_humans_and_tires(t: TestHarness) -> void
 	if red_tire != null and blue_tire != null:
 		t.assert_true(red_tire is RigidBody3D, "red tire is RigidBody3D")
 		t.assert_true(blue_tire is RigidBody3D, "blue tire is RigidBody3D")
-		t.assert_near(red_tire.mass, 0.08, 1e-4, "red tire mass == 0.08 kg")
-		t.assert_near(blue_tire.mass, 0.08, 1e-4, "blue tire mass == 0.08 kg")
+		t.assert_near(red_tire.mass, 0.078, 1e-4, "red tire mass == 0.078 kg")
+		t.assert_near(blue_tire.mass, 0.078, 1e-4, "blue tire mass == 0.078 kg")
 		t.assert_true(red_tire.continuous_cd, "red tire has continuous_cd")
 		t.assert_true(blue_tire.continuous_cd, "blue tire has continuous_cd")
 		t.assert_eq(_count_nodes_of_type(arena, "Joint3D"), 0, "zero pickup welds (Joint3D) in arena")

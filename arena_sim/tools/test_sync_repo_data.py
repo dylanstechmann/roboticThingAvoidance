@@ -154,6 +154,27 @@ class SyncRepoDataTests(unittest.TestCase):
             "arena_sim/README.md must keep the live GitHub Pages simulation link",
         )
 
+    def test_qa_variants_and_mechanisms_extended_deterministic(self) -> None:
+        catalog = sync_repo_data.build_catalog(REPO_ROOT)
+        self.assertIn("qa_variants", catalog)
+        self.assertIn("mechanisms_extended", catalog)
+
+        qa = catalog["qa_variants"]
+        reading_ids = [item["id"] for item in qa["quadrant_reading_modes"]]
+        self.assertEqual(reading_ids, ["offsets", "sixteen_from_wall", "sixteen_from_divider"])
+        tag_ids = [item["id"] for item in qa["apriltag_mount_variants"]]
+        self.assertEqual(tag_ids, ["pit_post", "east_divider", "west_wall"])
+        trigger_ids = [item["id"] for item in qa["start_trigger_modes"]]
+        self.assertEqual(trigger_ids, ["flag_raise", "flag_lower", "switch_hold_5s"])
+        self.assertEqual(qa["g02_tolerance_options_in"], [0.0, 0.5, 1.0])
+
+        mechs = catalog["mechanisms_extended"]
+        self.assertIn("beveled_wedge_roller_scoop", mechs)
+        self.assertIn("bore_mandrel_fork", mechs)
+        self.assertTrue(mechs["beveled_wedge_roller_scoop"]["bare_floor_capable"])
+        self.assertTrue(mechs["bore_mandrel_fork"]["bare_floor_capable"])
+        self.assertEqual(mechs["bore_mandrel_fork"]["tire_bore_id_mm"], 40.30)
+
 
 if __name__ == "__main__":
     unittest.main()

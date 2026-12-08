@@ -6,6 +6,7 @@ func run(t: TestHarness) -> void:
 	_test_tire_acquisition_nominal_and_hazards(t)
 	_test_plush_obstacle_nominal_and_wedge_stall(t)
 	_test_drivetrain_nominal_slip_and_tip_hazards(t)
+	_test_flat_floor_tire_acquisition_nominal_and_hazards(t)
 	_test_loopback_sidecar_url_guard(t)
 	_test_mujoco_bridge_robot_config_propagation_and_snapshots(t)
 	await _test_main_and_hud_soft_contact_integration(t)
@@ -14,10 +15,11 @@ func run(t: TestHarness) -> void:
 func _test_catalog_loading_and_mjcf_hashes(t: TestHarness) -> void:
 	var adapter := SoftContactSolverAdapter.new()
 	var ids := adapter.get_bench_ids()
-	t.assert_eq(ids.size(), 3, "soft-contact-benches.json provides 3 verified benches")
+	t.assert_eq(ids.size(), 4, "soft-contact-benches.json provides 4 verified benches")
 	t.assert_contains(ids, "tire_acquisition_bench", "tire_acquisition_bench present")
 	t.assert_contains(ids, "plush_obstacle_contact_bench", "plush_obstacle_contact_bench present")
 	t.assert_contains(ids, "drivetrain_traction_curb_bench", "drivetrain_traction_curb_bench present")
+	t.assert_contains(ids, "flat_floor_tire_acquisition_bench", "flat_floor_tire_acquisition_bench present")
 	t.assert_eq(adapter.get_mujoco_version(), "4.1.0", "MuJoCo version == 4.1.0")
 
 	for bid in ids:
@@ -194,6 +196,92 @@ func _test_drivetrain_nominal_slip_and_tip_hazards(t: TestHarness) -> void:
 	t.assert_true(bool(tip.get("all_finite", false)), "drivetrain tip all_finite == true")
 	t.assert_contains(tip.get("active_hazards", []), "mujoco_chassis_tip_risk", "hard curb impact triggers mujoco_chassis_tip_risk")
 	t.assert_gt(float(tip.get("tip_deg", 0.0)), 4.0, "hard curb impact tilts chassis")
+
+
+func _test_flat_floor_tire_acquisition_nominal_and_hazards(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	var cfg := RobotConfig.default_config(catalog)
+	var adapter := SoftContactSolverAdapter.new()
+	adapter.load_bench("flat_floor_tire_acquisition_bench", cfg.to_mujoco_params())
+
+	var spec := adapter.get_bench_spec("flat_floor_tire_acquisition_bench")
+	t.assert_near(float(spec.get("rail_span_mm", -1.0)), 0.0, 1e-6, "flat_floor bench has 0 mm pit rails")
+	t.assert_near(float(spec.get("tire_id_mm", 0.0)), 40.30, 1e-2, "flat_floor bench models 40.30 mm hollow bore")
+
+	# 1. Nominal bare-floor beveled-wedge acquisition (0.22 m/s, mu=0.65, 8 N lift, 4 N gate)
+	var nom := adapter.step_analytical({
+		"lift_force_n": 8.0,
+		"gate_force_n": 4.0,
+		"gate_stroke_mm": 54.0,
+		"lateral_offset_mm": 0.0,
+		"approach_speed_m_s": 0.22,
+		"surface_mu": 0.65,
+		"curb_height_mm": 0.0,
+	}, 450)
+	t.assert_true(bool(nom.get("all_finite", false)), "flat_floor nominal all_finite == true")
+	t.assert_gt(float(nom.get("displacement_mm", 0.0)), 12.0, "flat_floor nominal lifts > 12 mm")
+	t.assert_gt(float(nom.get("contact_force_n", 0.0)), 0.5, "flat_floor nominal produces positive contact force")
+	t.assert_gt(float(nom.get("compression_mm", 0.0)), 0.0, "flat_floor nominal produces elastomer compression")
+	t.assert_eq((nom.get("active_hazards", []) as Array).size(), 0, "flat_floor nominal raises zero hazards")
+
+	# 2. Low-traction fast push-away -> mujoco_tire_push_away
+	var push_away := adapter.step_analytical({
+		"lift_force_n": 8.0,
+		"gate_force_n": 4.0,
+		"gate_stroke_mm": 54.0,
+		"lateral_offset_mm": 0.0,
+		"approach_speed_m_s": 0.55,
+		"surface_mu": 0.15,
+		"curb_height_mm": 0.0,
+	}, 450, true)
+	t.assert_true(bool(push_away.get("all_finite", false)), "flat_floor push_away all_finite == true")
+	t.assert_contains(push_away.get("active_hazards", []), "mujoco_tire_push_away", "low-mu push triggers mujoco_tire_push_away")
+	t.assert_lt(float(push_away.get("displacement_mm", 99.0)), 5.0, "push_away fails to lift tire")
+
+	# 3. Floor seam lip bind -> mujoco_scoop_floor_bind
+	var bind := adapter.step_analytical({
+		"lift_force_n": 8.0,
+		"gate_force_n": 4.0,
+		"gate_stroke_mm": 54.0,
+		"lateral_offset_mm": 0.0,
+		"approach_speed_m_s": 0.22,
+		"surface_mu": 0.65,
+		"curb_height_mm": 4.0,
+	}, 450, true)
+	t.assert_true(bool(bind.get("all_finite", false)), "flat_floor bind all_finite == true")
+	t.assert_contains(bind.get("active_hazards", []), "mujoco_scoop_floor_bind", "4 mm floor lip triggers mujoco_scoop_floor_bind")
+	t.assert_lt(float(bind.get("displacement_mm", 99.0)), 5.0, "floor bind fails to lift tire")
+
+	# 4. Underpowered lift -> mujoco_lift_stall
+	var stall := adapter.step_analytical({
+		"lift_force_n": 0.4,
+		"gate_force_n": 4.0,
+		"gate_stroke_mm": 54.0,
+		"lateral_offset_mm": 0.0,
+		"approach_speed_m_s": 0.22,
+		"surface_mu": 0.65,
+		"curb_height_mm": 0.0,
+	}, 450, true)
+	t.assert_true(bool(stall.get("all_finite", false)), "flat_floor stall all_finite == true")
+	t.assert_contains(stall.get("active_hazards", []), "mujoco_lift_stall", "0.4 N lift triggers mujoco_lift_stall")
+	t.assert_lt(float(stall.get("displacement_mm", 99.0)), 5.0, "0.4 N lift stall fails to lift tire")
+
+	# 5. Excessive gate pinch -> mujoco_gate_pinch_jam
+	var pinch := adapter.step_analytical({
+		"lift_force_n": 8.0,
+		"gate_force_n": 28.0,
+		"gate_stroke_mm": 54.0,
+		"lateral_offset_mm": 0.0,
+		"approach_speed_m_s": 0.22,
+		"surface_mu": 0.65,
+		"curb_height_mm": 0.0,
+	}, 450, true)
+	t.assert_true(bool(pinch.get("all_finite", false)), "flat_floor pinch all_finite == true")
+	t.assert_contains(pinch.get("active_hazards", []), "mujoco_gate_pinch_jam", "28 N gate pinch triggers mujoco_gate_pinch_jam")
+	t.assert_gt(float(pinch.get("peak_force_n", 0.0)), 15.0, "28 N pinch peak_force_n > 15 N")
+
+	var rst := adapter.reset_bench()
+	t.assert_eq((rst.get("active_hazards", ["x"]) as Array).size(), 0, "reset_bench clears flat_floor hazards")
 
 
 func _test_loopback_sidecar_url_guard(t: TestHarness) -> void:

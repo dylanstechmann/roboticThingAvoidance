@@ -3,6 +3,15 @@ extends RefCounted
 
 const QUADRANT_ORDER: Array[String] = ["low_west", "low_east", "high_west", "high_east"]
 const VALID_OBSTACLE_PRESETS: Array[String] = ["single_plush", "guide_4pack", "world_default"]
+const VALID_QUADRANT_READING_MODES: Array[String] = ["offsets", "sixteen_from_wall", "sixteen_from_divider"]
+const VALID_APRILTAG_MOUNT_VARIANTS: Array[String] = ["pit_post", "east_divider", "west_wall"]
+const VALID_G02_TOLERANCES_IN: Array[float] = [0.0, 0.5, 1.0]
+const TIRE_MASS_MIN_G := 60.0
+const TIRE_MASS_MAX_G := 160.0
+const TIRE_MASS_DEFAULT_G := 78.0
+const TIRE_GROUND_MU_MIN := 0.35
+const TIRE_GROUND_MU_MAX := 0.90
+const TIRE_GROUND_MU_DEFAULT := 0.65
 const SINGLE_PLUSH_SHAPE := {
 	"id": "single_plush",
 	"length_in": 5.0,
@@ -31,7 +40,16 @@ var body_shape: String = "square"
 var footprint_in: float = 10.0
 var lane_rule: String = "advisory"
 var reading: String = "offsets"
+var quadrant_reading_mode: String = "offsets"
+var apriltag_mount_variant: String = "pit_post"
 var yaw_mode: String = "aligned"
+
+var pit_fixture_enabled: bool = true
+var tire_mass_g: float = TIRE_MASS_DEFAULT_G
+var tire_ground_mu: float = TIRE_GROUND_MU_DEFAULT
+var g02_tolerance_in: float = 0.0
+var physical_perturbations: Dictionary = {}
+var _nominal_tag_pose_in: Vector2 = Vector2(28.0, 39.0)
 
 var divider_variant: String = "cad_1x1"
 var divider_width_in: float = 1.0
@@ -90,13 +108,26 @@ static func list_obstacle_presets() -> Array[String]:
 	return VALID_OBSTACLE_PRESETS.duplicate()
 
 
+static func list_quadrant_reading_modes() -> Array[String]:
+	return VALID_QUADRANT_READING_MODES.duplicate()
+
+
+static func list_apriltag_mount_variants() -> Array[String]:
+	return VALID_APRILTAG_MOUNT_VARIANTS.duplicate()
+
+
+static func list_g02_tolerances_in() -> Array[float]:
+	return VALID_G02_TOLERANCES_IN.duplicate()
+
+
 static func build(
 	catalog: ArenaCatalog,
 	p_world_id: String,
 	p_divider_variant: String = "cad_1x1",
 	p_wall_thickness_in: float = 1.0,
 	p_seed: int = 100,
-	p_obstacle_preset: String = "world_default"
+	p_obstacle_preset: String = "world_default",
+	p_options: Dictionary = {}
 ) -> RulesetWorld:
 	if catalog == null or not catalog.is_valid():
 		return null
@@ -138,15 +169,36 @@ static func build(
 	world.footprint_in = float(spec.get("footprint_in", 10.0))
 	world.lane_rule = str(spec.get("lane_rule", "advisory"))
 	world.reading = str(spec.get("reading", "offsets"))
+	world.quadrant_reading_mode = world.reading
 	world.yaw_mode = str(spec.get("yaw_mode", "aligned"))
 
 	var tag_arr: Array = spec.get("tag_pose", [28.0, 39.0])
 	if tag_arr.size() >= 2:
-		world.tag_pose_in = Vector2(float(tag_arr[0]), float(tag_arr[1]))
+		world._nominal_tag_pose_in = Vector2(float(tag_arr[0]), float(tag_arr[1]))
+		world.tag_pose_in = world._nominal_tag_pose_in
 	var flag_arr: Array = spec.get("flag_pose", [30.0, 39.0])
 	if flag_arr.size() >= 2:
 		world.flag_pose_in = Vector2(float(flag_arr[0]), float(flag_arr[1]))
 	world.pit_fraction = float(spec.get("pit_fraction", 0.75))
+
+	if p_options.has("pit_fixture_enabled"):
+		world.pit_fixture_enabled = bool(p_options["pit_fixture_enabled"])
+	if p_options.has("tire_mass_g") and is_finite(float(p_options["tire_mass_g"])):
+		world.tire_mass_g = clampf(float(p_options["tire_mass_g"]), TIRE_MASS_MIN_G, TIRE_MASS_MAX_G)
+	if p_options.has("tire_ground_mu") and is_finite(float(p_options["tire_ground_mu"])):
+		world.tire_ground_mu = clampf(float(p_options["tire_ground_mu"]), TIRE_GROUND_MU_MIN, TIRE_GROUND_MU_MAX)
+	if p_options.has("g02_tolerance_in") and is_finite(float(p_options["g02_tolerance_in"])):
+		world.g02_tolerance_in = clampf(float(p_options["g02_tolerance_in"]), 0.0, 1.0)
+	if p_options.has("quadrant_reading_mode"):
+		var qm := str(p_options["quadrant_reading_mode"]).strip_edges().to_lower()
+		if qm in VALID_QUADRANT_READING_MODES:
+			world.quadrant_reading_mode = qm
+			world.reading = qm
+	if p_options.has("apriltag_mount_variant"):
+		var tv := str(p_options["apriltag_mount_variant"]).strip_edges().to_lower()
+		if tv in VALID_APRILTAG_MOUNT_VARIANTS:
+			world.apriltag_mount_variant = tv
+			world._apply_apriltag_mount_variant_pose()
 
 	world.divider_variant = p_divider_variant
 	world.divider_width_in = float(chosen_variant.get("width_in", 1.0))
@@ -285,6 +337,7 @@ static func build(
 	else:
 		world.shape = spec_shape.duplicate(true)
 	world._generate_deterministic_layout()
+	world._recompute_physical_perturbations()
 
 	return world
 
@@ -469,3 +522,144 @@ static func _make_rect_dict(x0: float, y0: float, x1: float, y1: float, height_i
 		"height_in": height_in,
 		"rect_in": Rect2(x0, y0, x1 - x0, y1 - y0),
 	}
+
+
+func set_pit_fixture_enabled(enabled: bool) -> void:
+	pit_fixture_enabled = enabled
+
+
+func set_tire_mass_g(mass_g: float) -> void:
+	if is_finite(mass_g):
+		tire_mass_g = clampf(mass_g, TIRE_MASS_MIN_G, TIRE_MASS_MAX_G)
+
+
+func set_tire_ground_mu(mu: float) -> void:
+	if is_finite(mu):
+		tire_ground_mu = clampf(mu, TIRE_GROUND_MU_MIN, TIRE_GROUND_MU_MAX)
+
+
+func set_g02_tolerance_in(tol_in: float) -> void:
+	if not is_finite(tol_in):
+		return
+	g02_tolerance_in = clampf(tol_in, 0.0, 1.0)
+	_recompute_physical_perturbations()
+
+
+func set_quadrant_reading_mode(mode: String) -> bool:
+	var clean := mode.strip_edges().to_lower()
+	if not (clean in VALID_QUADRANT_READING_MODES):
+		return false
+	quadrant_reading_mode = clean
+	reading = clean
+	_generate_deterministic_layout()
+	_recompute_physical_perturbations()
+	return true
+
+
+func set_apriltag_mount_variant(variant: String) -> bool:
+	var clean := variant.strip_edges().to_lower()
+	if not (clean in VALID_APRILTAG_MOUNT_VARIANTS):
+		return false
+	apriltag_mount_variant = clean
+	_apply_apriltag_mount_variant_pose()
+	_recompute_physical_perturbations()
+	return true
+
+
+func _apply_apriltag_mount_variant_pose() -> void:
+	if apriltag_mount_variant == "east_divider":
+		tag_pose_in = Vector2(28.0, 24.0)
+	elif apriltag_mount_variant == "west_wall":
+		tag_pose_in = Vector2(maxf(_wall_x0 + 0.1, 1.1), 39.0)
+	else:
+		tag_pose_in = _nominal_tag_pose_in
+
+
+func _sample_g02_shift(rng: RandomNumberGenerator, tol_in: float, max_yaw_rad: float) -> Dictionary:
+	if tol_in <= 0.0:
+		return {"dx_in": 0.0, "dy_in": 0.0, "dyaw_rad": 0.0}
+	return {
+		"dx_in": rng.randf_range(-tol_in, tol_in),
+		"dy_in": rng.randf_range(-tol_in, tol_in),
+		"dyaw_rad": rng.randf_range(-max_yaw_rad, max_yaw_rad),
+	}
+
+
+func _recompute_physical_perturbations() -> void:
+	var tol := clampf(g02_tolerance_in, 0.0, 1.0) if is_finite(g02_tolerance_in) else 0.0
+	var rng := RandomNumberGenerator.new()
+	rng.seed = (seed * 73856093) ^ 0x473032
+	var max_yaw := deg_to_rad(2.5 * tol)
+
+	var cd_shift := _sample_g02_shift(rng, tol, max_yaw)
+	var pd_shift := _sample_g02_shift(rng, tol, max_yaw)
+	var tire_shift := _sample_g02_shift(rng, tol, deg_to_rad(15.0) if tol > 0.0 else 0.0)
+	var tag_shift := _sample_g02_shift(rng, tol, max_yaw)
+	var flag_shift := _sample_g02_shift(rng, tol, max_yaw)
+
+	var phys_barriers: Array[Dictionary] = []
+	for b in barriers_in:
+		var bid := str(b.get("id", ""))
+		if tol > 0.0 and (bid == "center_divider" or bid == "pit_divider"):
+			var sh := cd_shift if bid == "center_divider" else pd_shift
+			var dx := float(sh["dx_in"])
+			var dy := float(sh["dy_in"])
+			var nx0 := float(b["x0"]) + dx
+			var ny0 := float(b["y0"]) + dy
+			var nx1 := float(b["x1"]) + dx
+			var ny1 := float(b["y1"]) + dy
+			var nb := _make_barrier(bid, str(b.get("kind", "divider")), nx0, ny0, nx1, ny1, float(b.get("height_in", 1.0)))
+			nb["dyaw_rad"] = float(sh["dyaw_rad"])
+			phys_barriers.append(nb)
+		else:
+			var nb2 := b.duplicate(true)
+			nb2["dyaw_rad"] = 0.0
+			phys_barriers.append(nb2)
+
+	var phys_tag := tag_pose_in + Vector2(float(tag_shift["dx_in"]), float(tag_shift["dy_in"]))
+	var phys_flag := flag_pose_in + Vector2(float(flag_shift["dx_in"]), float(flag_shift["dy_in"]))
+	var phys_tire_off := Vector2(float(tire_shift["dx_in"]), float(tire_shift["dy_in"]))
+
+	physical_perturbations = {
+		"enabled": tol > 0.0,
+		"tolerance_in": tol,
+		"seed": seed,
+		"center_divider": cd_shift,
+		"pit_divider": pd_shift,
+		"spare_tire_spawn": tire_shift,
+		"tag_post": tag_shift,
+		"flag_post": flag_shift,
+		"physical_barriers_in": phys_barriers,
+		"physical_tag_pose_in": phys_tag,
+		"physical_flag_pose_in": phys_flag,
+		"physical_blue_tire_offset_in": phys_tire_off,
+	}
+
+
+func get_physical_barriers_in() -> Array[Dictionary]:
+	if g02_tolerance_in > 0.0 and physical_perturbations.has("physical_barriers_in"):
+		var raw: Array = physical_perturbations["physical_barriers_in"]
+		var out: Array[Dictionary] = []
+		for item in raw:
+			if item is Dictionary:
+				out.append((item as Dictionary).duplicate(true))
+		return out
+	return barriers_in.duplicate(true)
+
+
+func get_physical_tag_pose_in() -> Vector2:
+	if g02_tolerance_in > 0.0 and physical_perturbations.has("physical_tag_pose_in"):
+		return physical_perturbations["physical_tag_pose_in"] as Vector2
+	return tag_pose_in
+
+
+func get_physical_flag_pose_in() -> Vector2:
+	if g02_tolerance_in > 0.0 and physical_perturbations.has("physical_flag_pose_in"):
+		return physical_perturbations["physical_flag_pose_in"] as Vector2
+	return flag_pose_in
+
+
+func get_physical_blue_tire_offset_in() -> Vector2:
+	if g02_tolerance_in > 0.0 and physical_perturbations.has("physical_blue_tire_offset_in"):
+		return physical_perturbations["physical_blue_tire_offset_in"] as Vector2
+	return Vector2.ZERO

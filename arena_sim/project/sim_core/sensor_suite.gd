@@ -10,6 +10,10 @@ const CENTRE_Y_IN := 24.0
 const CAMERA_FORWARD_IN := 4.5
 const CAMERA_FOV_RAD := PI * 0.25
 const CAMERA_MAX_RANGE_IN := 36.0
+const TAG_INNER_QUAD_MM := 37.8
+const TAG_INNER_QUAD_IN := 37.8 / 25.4
+const TAG_OBLIQUE_COS_MIN := 0.25
+const CAMERA_MOTION_BLUR_W_RAD_S := 2.2
 
 const VEHICLE_RAYS_5 := [
 	{"index": 0, "forward_in": 5.0, "lateral_in": 0.0, "angle_rad": 0.0},
@@ -73,6 +77,14 @@ const DEFAULT_INNER_RING: Array = [
 
 
 class VehicleMap extends RefCounted:
+	const MAX_TRACK_POINTS := 28
+	const AGE_DECAY := 0.94
+	const OUTLIER_GATE_IN := 8.5
+	const OBB_MIN_HITS := 5
+	const OBB_MIN_EIG_RATIO := 1.6
+	const OBB_MIN_ORTHO_SPAN_IN := 1.4
+	const OBB_FACE_TOL_IN := 0.55
+
 	var min_hits: int = 3
 	var cluster_in: float = 6.0
 	var guide_length_in: float = 8.55
@@ -81,6 +93,11 @@ class VehicleMap extends RefCounted:
 	var estimate_center: bool = false
 	var clusters: Array[Dictionary] = []
 	var last_pose_in: Vector3 = Vector3.ZERO
+
+	static func compute_cov_clearance_inflate_in(ekf_cov_xy_trace: float) -> float:
+		if not is_finite(ekf_cov_xy_trace):
+			return 0.0
+		return clampf(sqrt(maxf(0.0, ekf_cov_xy_trace)), 0.0, 2.5)
 
 	func _init(
 		p_min_hits: int = 3,
@@ -204,13 +221,90 @@ class VehicleMap extends RefCounted:
 					ci["min_y"] = minf(float(ci["min_y"]), float(cj["min_y"]))
 					ci["max_y"] = maxf(float(ci["max_y"]), float(cj["max_y"]))
 					var pts_i: Array = ci["points"]
-					pts_i.append_array(cj.get("points", []))
+					var w_i: Array = _ensure_weight_array(ci, pts_i.size())
+					var d_i: Array = _ensure_dir_array(ci, pts_i.size())
+					var pts_j: Array = cj.get("points", [])
+					var w_j: Array = _ensure_weight_array(cj, pts_j.size())
+					var d_j: Array = _ensure_dir_array(cj, pts_j.size())
+					pts_i.append_array(pts_j)
+					w_i.append_array(w_j)
+					d_i.append_array(d_j)
+					_trim_track_window(ci)
 					var ec := _cluster_estimated_center(ci)
 					ci["cx"] = ec.x
 					ci["cy"] = ec.y
+					ci.erase("_obb_cache")
+					ci.erase("_obb_cached_cnt")
 					clusters.remove_at(merged_j)
 					changed = true
 					break
+
+	static func _ensure_weight_array(c: Dictionary, target_len: int) -> Array:
+		var arr: Array = c.get("point_weights", [])
+		if not (arr is Array):
+			arr = []
+		while arr.size() < target_len:
+			arr.append(1.0)
+		if arr.size() > target_len:
+			arr = arr.slice(arr.size() - target_len)
+		c["point_weights"] = arr
+		return arr
+
+	static func _ensure_dir_array(c: Dictionary, target_len: int) -> Array:
+		var arr: Array = c.get("point_dirs", [])
+		if not (arr is Array):
+			arr = []
+		while arr.size() < target_len:
+			arr.append(Vector2.ZERO)
+		if arr.size() > target_len:
+			arr = arr.slice(arr.size() - target_len)
+		c["point_dirs"] = arr
+		return arr
+
+	static func _trim_track_window(c: Dictionary) -> void:
+		var pts: Array = c.get("points", [])
+		if pts.size() <= MAX_TRACK_POINTS:
+			return
+		var start_idx := pts.size() - MAX_TRACK_POINTS
+		pts = pts.slice(start_idx)
+		c["points"] = pts
+		var weights: Array = _ensure_weight_array(c, start_idx + pts.size())
+		c["point_weights"] = weights.slice(weights.size() - pts.size())
+		var dirs: Array = _ensure_dir_array(c, start_idx + pts.size())
+		c["point_dirs"] = dirs.slice(dirs.size() - pts.size())
+		var min_x := INF
+		var max_x := -INF
+		var min_y := INF
+		var max_y := -INF
+		for p_v in pts:
+			if p_v is Vector2:
+				var p: Vector2 = p_v
+				min_x = minf(min_x, p.x)
+				max_x = maxf(max_x, p.x)
+				min_y = minf(min_y, p.y)
+				max_y = maxf(max_y, p.y)
+		if is_finite(min_x):
+			c["min_x"] = min_x
+			c["max_x"] = max_x
+			c["min_y"] = min_y
+			c["max_y"] = max_y
+
+	static func _cluster_cloud_centroid(c: Dictionary) -> Vector2:
+		var pts: Array = c.get("points", [])
+		if pts.is_empty():
+			return Vector2(float(c.get("cx", 0.0)), float(c.get("cy", 0.0)))
+		var sx := 0.0
+		var sy := 0.0
+		var n := 0
+		for p_v in pts:
+			if p_v is Vector2:
+				var p: Vector2 = p_v
+				sx += p.x
+				sy += p.y
+				n += 1
+		if n == 0:
+			return Vector2(float(c.get("cx", 0.0)), float(c.get("cy", 0.0)))
+		return Vector2(sx / float(n), sy / float(n))
 
 	func clear() -> void:
 		clusters.clear()
@@ -218,6 +312,8 @@ class VehicleMap extends RefCounted:
 
 	func add(hits: Array, pose_in: Vector3) -> void:
 		last_pose_in = pose_in
+		var decayed_clusters: Dictionary = {}
+		var assoc_gate := minf(cluster_in, OUTLIER_GATE_IN)
 		for h in hits:
 			if not (h is Dictionary):
 				continue
@@ -252,8 +348,22 @@ class VehicleMap extends RefCounted:
 					best_dist = d
 					best_idx = idx
 
-			if best_idx >= 0 and best_dist <= cluster_in:
+			var joins_existing := best_idx >= 0 and best_dist <= assoc_gate
+			if joins_existing:
+				var c_chk: Dictionary = clusters[best_idx]
+				var pts_chk: Array = c_chk.get("points", [])
+				if pts_chk.size() >= 3 and pt.distance_to(_cluster_cloud_centroid(c_chk)) > OUTLIER_GATE_IN:
+					joins_existing = false
+
+			if joins_existing:
 				var c: Dictionary = clusters[best_idx]
+				var pts: Array = c["points"]
+				var weights: Array = _ensure_weight_array(c, pts.size())
+				var dirs: Array = _ensure_dir_array(c, pts.size())
+				if not decayed_clusters.has(best_idx):
+					decayed_clusters[best_idx] = true
+					for wi in range(weights.size()):
+						weights[wi] = float(weights[wi]) * AGE_DECAY
 				var count := int(c["count"]) + 1
 				var sx := float(c["sx"]) + pt.x
 				var sy := float(c["sy"]) + pt.y
@@ -267,6 +377,12 @@ class VehicleMap extends RefCounted:
 				c["max_x"] = maxf(float(c.get("max_x", pt.x)), pt.x)
 				c["min_y"] = minf(float(c.get("min_y", pt.y)), pt.y)
 				c["max_y"] = maxf(float(c.get("max_y", pt.y)), pt.y)
+				pts.append(pt)
+				weights.append(1.0)
+				dirs.append(ray_dir)
+				_trim_track_window(c)
+				c.erase("_obb_cache")
+				c.erase("_obb_cached_cnt")
 				if estimate_center:
 					var ec := _cluster_estimated_center(c)
 					c["cx"] = ec.x
@@ -274,8 +390,6 @@ class VehicleMap extends RefCounted:
 				else:
 					c["cx"] = sx / float(count)
 					c["cy"] = sy / float(count)
-				var pts: Array = c["points"]
-				pts.append(pt)
 			else:
 				var nc := {
 					"cx": pt.x,
@@ -291,11 +405,14 @@ class VehicleMap extends RefCounted:
 					"count": 1,
 					"clear_hits": 0,
 					"points": [pt],
+					"point_weights": [1.0],
+					"point_dirs": [ray_dir],
 				}
 				if estimate_center:
 					var ec0 := _cluster_estimated_center(nc)
 					nc["cx"] = ec0.x
 					nc["cy"] = ec0.y
+				decayed_clusters[clusters.size()] = true
 				clusters.append(nc)
 		if estimate_center and clusters.size() >= 2:
 			_merge_overlapping_clusters()
@@ -341,30 +458,272 @@ class VehicleMap extends RefCounted:
 			clusters = kept
 		return removed
 
-	func vehicles() -> Array[Dictionary]:
+	func _fit_cluster_obb(c: Dictionary) -> Dictionary:
+		var cnt := int(c.get("count", 0))
+		var raw_pts: Array = c.get("points", [])
+		if cnt < OBB_MIN_HITS or raw_pts.size() < OBB_MIN_HITS:
+			return {}
+		var raw_weights: Array = _ensure_weight_array(c, raw_pts.size())
+		var pts0: Array[Vector2] = []
+		var w0: Array[float] = []
+		var w_tot0 := 0.0
+		var mu0 := Vector2.ZERO
+		for i in range(raw_pts.size()):
+			var pv: Variant = raw_pts[i]
+			if not (pv is Vector2):
+				continue
+			var p: Vector2 = pv
+			if not is_finite(p.x) or not is_finite(p.y):
+				continue
+			var wi := maxf(1e-4, float(raw_weights[i]))
+			pts0.append(p)
+			w0.append(wi)
+			mu0 += p * wi
+			w_tot0 += wi
+		if pts0.size() < OBB_MIN_HITS or w_tot0 <= 1e-9:
+			return {}
+		mu0 /= w_tot0
+
+		# Outlier gate (8.5 in)
+		var pts: Array[Vector2] = []
+		var weights: Array[float] = []
+		var w_tot := 0.0
+		var mu := Vector2.ZERO
+		for i in range(pts0.size()):
+			if pts0[i].distance_to(mu0) <= OUTLIER_GATE_IN:
+				pts.append(pts0[i])
+				weights.append(w0[i])
+				mu += pts0[i] * w0[i]
+				w_tot += w0[i]
+		if pts.size() < OBB_MIN_HITS or w_tot <= 1e-9:
+			return {}
+		mu /= w_tot
+
+		# Weighted 2x2 PCA covariance
+		var cxx := 0.0
+		var cyy := 0.0
+		var cxy := 0.0
+		for i in range(pts.size()):
+			var d := pts[i] - mu
+			var wi := weights[i]
+			cxx += wi * d.x * d.x
+			cyy += wi * d.y * d.y
+			cxy += wi * d.x * d.y
+		cxx /= w_tot
+		cyy /= w_tot
+		cxy /= w_tot
+
+		var tr := cxx + cyy
+		var diff := cxx - cyy
+		var disc := sqrt(maxf(0.0, diff * diff + 4.0 * cxy * cxy))
+		var lam1 := 0.5 * (tr + disc)
+		var lam2 := maxf(0.0, 0.5 * (tr - disc))
+		var eig_ratio := lam1 / maxf(lam2, 1e-6)
+		if eig_ratio < OBB_MIN_EIG_RATIO:
+			return {}
+
+		var e1 := Vector2(1.0, 0.0)
+		if disc > 1e-9:
+			if absf(cxy) > 1e-9:
+				e1 = Vector2(lam1 - cyy, cxy).normalized()
+			else:
+				e1 = Vector2(1.0, 0.0) if cxx >= cyy else Vector2(0.0, 1.0)
+		var e2 := Vector2(-e1.y, e1.x)
+
+		var u_pca_min := INF
+		var u_pca_max := -INF
+		var v_pca_min := INF
+		var v_pca_max := -INF
+		for p in pts:
+			var d := p - mu
+			var u := d.dot(e1)
+			var v := d.dot(e2)
+			u_pca_min = minf(u_pca_min, u)
+			u_pca_max = maxf(u_pca_max, u)
+			v_pca_min = minf(v_pca_min, v)
+			v_pca_max = maxf(v_pca_max, v)
+		var ortho_span := v_pca_max - v_pca_min
+
+		# L-shape rectangle search over theta in [0, PI/2) minimizing edge closeness residual
+		var best_theta := 0.0
+		var best_cost := INF
+		for step_i in range(18):
+			var th := deg_to_rad(float(step_i) * 5.0)
+			var cost := _obb_edge_cost(pts, weights, mu, th)
+			if cost < best_cost:
+				best_cost = cost
+				best_theta = th
+		var med_center := best_theta
+		for sub_deg in range(-4, 5):
+			var th := med_center + deg_to_rad(float(sub_deg))
+			var cost := _obb_edge_cost(pts, weights, mu, th)
+			if cost < best_cost:
+				best_cost = cost
+				best_theta = th
+		var fine_center := best_theta
+		for sub_q in range(-3, 4):
+			var th := fine_center + deg_to_rad(float(sub_q) * 0.25)
+			var cost := _obb_edge_cost(pts, weights, mu, th)
+			if cost < best_cost:
+				best_cost = cost
+				best_theta = th
+
+		var ax := Vector2(cos(best_theta), sin(best_theta))
+		var ay := Vector2(-ax.y, ax.x)
+		var u_min := INF
+		var u_max := -INF
+		var v_min := INF
+		var v_max := -INF
+		var us: Array[float] = []
+		var vs: Array[float] = []
+		for p in pts:
+			var d := p - mu
+			var u := d.dot(ax)
+			var v := d.dot(ay)
+			us.append(u)
+			vs.append(v)
+			u_min = minf(u_min, u)
+			u_max = maxf(u_max, u)
+			v_min = minf(v_min, v)
+			v_max = maxf(v_max, v)
+
+		var su := u_max - u_min
+		var sv := v_max - v_min
+		if minf(su, sv) < 1.2:
+			return {}
+
+		# Verify non-collinear multi-face / L-shape corner evidence
+		var boundary_hits := 0
+		var u0_vs: Array[float] = []
+		var u1_vs: Array[float] = []
+		var v0_us: Array[float] = []
+		var v1_us: Array[float] = []
+		for i in range(pts.size()):
+			var du0 := us[i] - u_min
+			var du1 := u_max - us[i]
+			var dv0 := vs[i] - v_min
+			var dv1 := v_max - vs[i]
+			var d_edge := minf(minf(du0, du1), minf(dv0, dv1))
+			if d_edge <= OBB_FACE_TOL_IN:
+				boundary_hits += 1
+			if du0 <= OBB_FACE_TOL_IN and du0 <= du1:
+				u0_vs.append(vs[i])
+			elif du1 <= OBB_FACE_TOL_IN and du1 < du0:
+				u1_vs.append(vs[i])
+			if dv0 <= OBB_FACE_TOL_IN and dv0 <= dv1:
+				v0_us.append(us[i])
+			elif dv1 <= OBB_FACE_TOL_IN and dv1 < dv0:
+				v1_us.append(us[i])
+
+		var boundary_frac := float(boundary_hits) / float(pts.size())
+		if boundary_frac < 0.70:
+			return {}
+
+		var u_face_ok := _face_supported(u0_vs, 0.85) or _face_supported(u1_vs, 0.85)
+		var v_face_ok := _face_supported(v0_us, 0.85) or _face_supported(v1_us, 0.85)
+		if not (u_face_ok and v_face_ok):
+			return {}
+		if ortho_span < OBB_MIN_ORTHO_SPAN_IN and minf(su, sv) < OBB_MIN_ORTHO_SPAN_IN:
+			return {}
+
+		var obb_center := mu + ax * (0.5 * (u_min + u_max)) + ay * (0.5 * (v_min + v_max))
+		var eff_len := su
+		var eff_wid := sv
+		var eff_yaw := best_theta
+		if sv > su:
+			eff_len = sv
+			eff_wid = su
+			eff_yaw = best_theta + PI * 0.5
+		eff_yaw = SensorSuite.wrap_angle(eff_yaw)
+		if eff_yaw >= PI * 0.5:
+			eff_yaw -= PI
+		elif eff_yaw < -PI * 0.5:
+			eff_yaw += PI
+
+		return {
+			"cx": obb_center.x,
+			"cy": obb_center.y,
+			"yaw_rad": eff_yaw,
+			"length_in": maxf(1.4, eff_len),
+			"width_in": maxf(1.4, eff_wid),
+		}
+
+	static func _face_supported(coords: Array[float], min_span: float) -> bool:
+		if coords.size() < 2:
+			return false
+		var cmin := INF
+		var cmax := -INF
+		for v in coords:
+			cmin = minf(cmin, v)
+			cmax = maxf(cmax, v)
+		return (cmax - cmin) >= min_span
+
+	static func _obb_edge_cost(pts: Array[Vector2], weights: Array[float], mu: Vector2, theta: float) -> float:
+		var ax := Vector2(cos(theta), sin(theta))
+		var ay := Vector2(-ax.y, ax.x)
+		var u_min := INF
+		var u_max := -INF
+		var v_min := INF
+		var v_max := -INF
+		var us: Array[float] = []
+		var vs: Array[float] = []
+		for p in pts:
+			var d := p - mu
+			var u := d.dot(ax)
+			var v := d.dot(ay)
+			us.append(u)
+			vs.append(v)
+			u_min = minf(u_min, u)
+			u_max = maxf(u_max, u)
+			v_min = minf(v_min, v)
+			v_max = maxf(v_max, v)
+		var cost := 0.0
+		for i in range(pts.size()):
+			var d_edge := minf(minf(us[i] - u_min, u_max - us[i]), minf(vs[i] - v_min, v_max - vs[i]))
+			cost += weights[i] * d_edge * d_edge
+		var area := (u_max - u_min) * (v_max - v_min)
+		return cost + 1e-3 * area
+
+	func vehicles(inflate_in: float = 0.0) -> Array[Dictionary]:
+		var eff_inflate := maxf(0.0, inflate_in) if is_finite(inflate_in) else 0.0
 		var out: Array[Dictionary] = []
 		for idx in range(clusters.size()):
 			var c: Dictionary = clusters[idx]
 			var cnt := int(c.get("count", 0))
 			if cnt < min_hits:
 				continue
-			var cx := snappedf(float(c["cx"]), 0.01)
-			var cy := snappedf(float(c["cy"]), 0.01)
 			var pts: Array = c.get("points", [])
+			var obb: Dictionary
+			if c.has("_obb_cache") and int(c.get("_obb_cached_cnt", -1)) == cnt:
+				obb = c["_obb_cache"]
+			else:
+				obb = _fit_cluster_obb(c)
+				c["_obb_cache"] = obb
+				c["_obb_cached_cnt"] = cnt
+			var obb_fitted := not obb.is_empty()
+			var cx := snappedf(float(obb["cx"]) if obb_fitted else float(c["cx"]), 0.01)
+			var cy := snappedf(float(obb["cy"]) if obb_fitted else float(c["cy"]), 0.01)
+			var yaw := snappedf(float(obb["yaw_rad"]), 0.0001) if obb_fitted else 0.0
+			var base_len := snappedf(float(obb["length_in"]), 0.01) if obb_fitted else guide_length_in
+			var base_wid := snappedf(float(obb["width_in"]), 0.01) if obb_fitted else guide_width_in
+			var eff_len := base_len + 2.0 * eff_inflate
+			var eff_wid := base_wid + 2.0 * eff_inflate
 			out.append({
 				"id": "vmap_%d" % idx,
 				"cx_in": cx,
 				"cy_in": cy,
 				"cx": cx,
 				"cy": cy,
-				"yaw_rad": 0.0,
-				"yaw": 0.0,
+				"yaw_rad": yaw,
+				"yaw": yaw,
 				"side": "low" if cy < centre_y_in else "high",
 				"hits": cnt,
 				"seen_extent_in": snappedf(_extent_in(pts), 0.01),
-				"assumed_depth_in": guide_length_in,
-				"length_in": guide_length_in,
-				"width_in": guide_width_in,
+				"assumed_depth_in": eff_len,
+				"length_in": eff_len,
+				"width_in": eff_wid,
+				"inflate_in": eff_inflate,
+				"obb_fitted": obb_fitted,
 			})
 		return out
 
@@ -438,9 +797,19 @@ static func barrier_to_polygon(barrier: Dictionary) -> PackedVector2Array:
 	)
 
 
-static func obstacle_to_polygon(obs: Variant) -> PackedVector2Array:
+static func compute_cov_clearance_inflate_in(ekf_cov_xy_trace: float) -> float:
+	if not is_finite(ekf_cov_xy_trace):
+		return 0.0
+	return clampf(sqrt(maxf(0.0, ekf_cov_xy_trace)), 0.0, 2.5)
+
+
+static func obstacle_to_polygon(obs: Variant, inflate_in: float = 0.0) -> PackedVector2Array:
+	var eff_inflate := maxf(0.0, inflate_in) if is_finite(inflate_in) else 0.0
 	if obs is PackedVector2Array:
-		return obs
+		var poly_in: PackedVector2Array = obs
+		if eff_inflate <= 0.0 or poly_in.size() < 3:
+			return poly_in
+		return _inflate_polygon(poly_in, eff_inflate)
 	if obs is Array:
 		var pts := PackedVector2Array()
 		for item in obs:
@@ -448,21 +817,44 @@ static func obstacle_to_polygon(obs: Variant) -> PackedVector2Array:
 				pts.append(item)
 			elif item is Array and item.size() >= 2:
 				pts.append(Vector2(float(item[0]), float(item[1])))
-		return pts
+		if eff_inflate <= 0.0 or pts.size() < 3:
+			return pts
+		return _inflate_polygon(pts, eff_inflate)
 	if obs is Dictionary:
 		var d: Dictionary = obs
 		var cx := float(d.get("cx_in", d.get("cx", 0.0)))
 		var cy := float(d.get("cy_in", d.get("cy", 0.0)))
 		if d.has("x0") and d.has("y0") and d.has("x1") and d.has("y1"):
-			return axis_rect_polygon(float(d["x0"]), float(d["y0"]), float(d["x1"]), float(d["y1"]))
+			return axis_rect_polygon(
+				float(d["x0"]) - eff_inflate,
+				float(d["y0"]) - eff_inflate,
+				float(d["x1"]) + eff_inflate,
+				float(d["y1"]) + eff_inflate
+			)
 		if str(d.get("kind", "")) == "human_disc" or (d.has("radius_in") and float(d.get("radius_in", 0.0)) > 0.0):
-			var r := float(d.get("radius_in", 5.0))
+			var r := float(d.get("radius_in", 5.0)) + eff_inflate
 			return regular_polygon(cx, cy, r, 24)
 		var yaw := float(d.get("yaw_rad", d.get("yaw", 0.0)))
-		var len_in := float(d.get("length_in", 8.55))
-		var wid_in := float(d.get("width_in", 8.2))
+		var len_in := float(d.get("length_in", 8.55)) + 2.0 * eff_inflate
+		var wid_in := float(d.get("width_in", 8.2)) + 2.0 * eff_inflate
 		return RulesetWorld.obstacle_footprint(len_in, wid_in, cx, cy, yaw)
 	return PackedVector2Array()
+
+
+static func _inflate_polygon(poly: PackedVector2Array, inflate_in: float) -> PackedVector2Array:
+	var n := poly.size()
+	if n < 3 or inflate_in <= 0.0:
+		return poly
+	var c := Vector2.ZERO
+	for p in poly:
+		c += p
+	c /= float(n)
+	var out := PackedVector2Array()
+	for p in poly:
+		var dv := p - c
+		var dl := dv.length()
+		out.append(p + (dv / dl) * inflate_in if dl > 1e-6 else p)
+	return out
 
 
 static func barriers_to_polygons(barriers_in: Array) -> Array[PackedVector2Array]:
@@ -475,10 +867,10 @@ static func barriers_to_polygons(barriers_in: Array) -> Array[PackedVector2Array
 	return polys
 
 
-static func obstacles_to_polygons(obstacles: Array) -> Array[PackedVector2Array]:
+static func obstacles_to_polygons(obstacles: Array, inflate_in: float = 0.0) -> Array[PackedVector2Array]:
 	var polys: Array[PackedVector2Array] = []
 	for obs in obstacles:
-		var poly := obstacle_to_polygon(obs)
+		var poly := obstacle_to_polygon(obs, inflate_in)
 		if poly.size() >= 3:
 			polys.append(poly)
 	return polys
@@ -890,6 +1282,34 @@ static func _camera_visible(
 	return {"visible": true, "range_in": r, "bearing_rad": bearing, "origin_in": Vector2(ox, oy)}
 
 
+static func _is_sightline_occluded(
+	origin: Vector2,
+	target: Vector2,
+	barrier_polys: Array[PackedVector2Array],
+	plush_polys: Array[PackedVector2Array],
+	skip_plush_idx: int = -1
+) -> String:
+	var delta := target - origin
+	var dist := delta.length()
+	if not is_finite(dist) or dist <= 1e-6:
+		return ""
+	var max_d := maxf(0.0, dist - 0.15)
+	if max_d <= 1e-6:
+		return ""
+	var ray_ang := atan2(delta.y, delta.x)
+	if not barrier_polys.is_empty():
+		var bd := ray_cast_polygons(origin, ray_ang, barrier_polys, max_d)
+		if bd >= 0.0 and bd < max_d:
+			return "barrier"
+	for pi in range(plush_polys.size()):
+		if pi == skip_plush_idx:
+			continue
+		var pd := ray_cast_polygons(origin, ray_ang, [plush_polys[pi]], max_d)
+		if pd >= 0.0 and pd < max_d:
+			return "plush"
+	return ""
+
+
 static func read_camera(
 	pose_in: Vector3,
 	tag_pose_in: Vector2,
@@ -898,23 +1318,169 @@ static func read_camera(
 	flag_up: bool,
 	forward_in: float = CAMERA_FORWARD_IN,
 	fov_rad: float = CAMERA_FOV_RAD,
-	max_range_in: float = CAMERA_MAX_RANGE_IN
+	max_range_in: float = CAMERA_MAX_RANGE_IN,
+	opts: Dictionary = {}
 ) -> Dictionary:
 	var tag_vis := _camera_visible(pose_in, tag_pose_in, forward_in, fov_rad, max_range_in)
 	var flag_vis := _camera_visible(pose_in, flag_pose_in, forward_in, fov_rad, max_range_in)
+	var cam_origin: Vector2 = tag_vis["origin_in"]
 	var tag_ok := bool(tag_vis["visible"])
 	var flag_ok := bool(flag_vis["visible"])
+	var tag_range := float(tag_vis["range_in"]) if tag_ok else -1.0
+	var tag_bearing := float(tag_vis["bearing_rad"]) if tag_ok else 0.0
+	var flag_range := float(flag_vis["range_in"]) if flag_ok else -1.0
+	var flag_bearing := float(flag_vis["bearing_rad"]) if flag_ok else 0.0
+
+	# 1. cos(incidence) foreshortening of the 37.8 mm inner tagStandard41h12 quad
+	var tag_normal := Vector2(-1.0, 0.0)
+	var tn_v: Variant = opts.get("tag_normal_in", null)
+	if tn_v is Vector2 and (tn_v as Vector2).length_squared() > 1e-8:
+		tag_normal = (tn_v as Vector2).normalized()
+	elif opts.has("tag_yaw_rad"):
+		var tyaw := float(opts.get("tag_yaw_rad", 0.0))
+		tag_normal = Vector2(-cos(tyaw), -sin(tyaw))
+	var to_cam := cam_origin - tag_pose_in
+	var abs_cos := 1.0
+	if to_cam.length_squared() > 1e-9:
+		abs_cos = clampf(absf(to_cam.normalized().dot(tag_normal)), 0.0, 1.0)
+	var foreshorten_on := bool(opts.get("foreshortening_enabled", true))
+	var oblique_t := clampf(abs_cos / TAG_OBLIQUE_COS_MIN, 0.0, 1.0) if foreshorten_on else 1.0
+	var eff_max_range := max_range_in * oblique_t
+	var tag_range_sigma := (0.20 + 0.80 * (1.0 - oblique_t) / maxf(abs_cos, 0.05)) if foreshorten_on else 0.20
+	var tag_apparent_mm := TAG_INNER_QUAD_MM * abs_cos
+	var foreshortened_lost := false
+	if foreshorten_on and tag_ok and tag_range > eff_max_range:
+		tag_ok = false
+		tag_range = -1.0
+		tag_bearing = 0.0
+		foreshortened_lost = true
+
+	# 2. 2D sightline raycast occlusion against walls/barriers and intervening plush obstacles
+	var world_v: Variant = opts.get("world", null)
+	var world_obj: RulesetWorld = world_v as RulesetWorld if world_v is RulesetWorld else null
+	var has_occ_inputs := (world_obj != null) or opts.has("barriers_in") or opts.has("plush_obstacles") or opts.has("obstacles")
+	var occlusion_enabled := bool(opts.get("camera_occlusion_enabled", has_occ_inputs))
+	var barrier_polys: Array[PackedVector2Array] = []
+	var plush_list: Array = []
+	var plush_polys: Array[PackedVector2Array] = []
+	if occlusion_enabled:
+		var barriers_raw: Array = opts.get("barriers_in", world_obj.barriers_in if world_obj != null else [])
+		barrier_polys = barriers_to_polygons(barriers_raw)
+		if opts.has("plush_obstacles"):
+			plush_list = opts.get("plush_obstacles", [])
+		elif opts.has("obstacles"):
+			plush_list = opts.get("obstacles", [])
+		elif world_obj != null:
+			plush_list = world_obj.obstacles
+		plush_polys = obstacles_to_polygons(plush_list)
+
+	var tag_occluded := false
+	var tag_occ_reason := ""
+	if occlusion_enabled and tag_ok:
+		tag_occ_reason = _is_sightline_occluded(cam_origin, tag_pose_in, barrier_polys, plush_polys)
+		if not tag_occ_reason.is_empty():
+			tag_occluded = true
+			tag_ok = false
+			tag_range = -1.0
+			tag_bearing = 0.0
+
+	var flag_occluded := false
+	var flag_occ_reason := ""
+	if occlusion_enabled and flag_ok:
+		flag_occ_reason = _is_sightline_occluded(cam_origin, flag_pose_in, barrier_polys, plush_polys)
+		if not flag_occ_reason.is_empty():
+			flag_occluded = true
+			flag_ok = false
+			flag_range = -1.0
+			flag_bearing = 0.0
+
+	# 3. High-yaw-rate motion-blur dropout gate
+	var w_raw := float(opts.get("w_rad_s", 0.0))
+	var w_abs := absf(w_raw) if is_finite(w_raw) else 0.0
+	var motion_blur_active := w_abs > CAMERA_MOTION_BLUR_W_RAD_S
+	var blur_sev := clampf((w_abs - CAMERA_MOTION_BLUR_W_RAD_S) / 2.8, 0.0, 1.0) if motion_blur_active else 0.0
+	var blur_drop_prob := clampf(0.15 + 0.70 * blur_sev, 0.0, 0.90) if motion_blur_active else 0.0
+	var blur_bearing_sigma := (0.03 + 0.10 * blur_sev) if motion_blur_active else 0.0
+	var motion_blur_dropped := false
+	var rng_v: Variant = opts.get("rng", null)
+	var rng_obj: RandomNumberGenerator = rng_v as RandomNumberGenerator if rng_v is RandomNumberGenerator else null
+
+	if motion_blur_active:
+		if rng_obj != null:
+			if rng_obj.randf() < blur_drop_prob:
+				motion_blur_dropped = true
+				tag_ok = false
+				tag_range = -1.0
+				tag_bearing = 0.0
+				flag_ok = false
+				flag_range = -1.0
+				flag_bearing = 0.0
+			else:
+				if tag_ok:
+					tag_bearing = wrap_angle(tag_bearing + rng_obj.randfn(0.0, blur_bearing_sigma))
+					if absf(tag_bearing) > fov_rad:
+						tag_ok = false
+						tag_range = -1.0
+						tag_bearing = 0.0
+				if flag_ok:
+					flag_bearing = wrap_angle(flag_bearing + rng_obj.randfn(0.0, blur_bearing_sigma))
+					if absf(flag_bearing) > fov_rad:
+						flag_ok = false
+						flag_range = -1.0
+						flag_bearing = 0.0
+
+	if tag_ok and rng_obj != null and bool(opts.get("apply_range_noise", false)):
+		tag_range = maxf(0.1, tag_range + rng_obj.randfn(0.0, tag_range_sigma))
+
+	# Optional plush target sightline visibility
+	var plush_targets: Array[Dictionary] = []
+	if occlusion_enabled and not plush_list.is_empty():
+		for pi in range(plush_list.size()):
+			var pitem: Variant = plush_list[pi]
+			if not (pitem is Dictionary):
+				continue
+			var pd: Dictionary = pitem as Dictionary
+			var pt := Vector2(float(pd.get("cx_in", pd.get("cx", 0.0))), float(pd.get("cy_in", pd.get("cy", 0.0))))
+			var pv := _camera_visible(pose_in, pt, forward_in, fov_rad, max_range_in)
+			var p_in_fov := bool(pv["visible"])
+			var p_occ := ""
+			if p_in_fov:
+				p_occ = _is_sightline_occluded(cam_origin, pt, barrier_polys, plush_polys, pi)
+			var p_vis := p_in_fov and p_occ.is_empty() and not motion_blur_dropped
+			plush_targets.append({
+				"id": str(pd.get("id", "plush_%d" % pi)),
+				"visible": p_vis,
+				"occluded": not p_occ.is_empty(),
+				"occlusion_reason": p_occ,
+				"range_in": float(pv["range_in"]) if p_vis else -1.0,
+				"bearing_rad": float(pv["bearing_rad"]) if p_vis else 0.0,
+			})
+
 	return {
-		"camera_origin_in": tag_vis["origin_in"],
+		"camera_origin_in": cam_origin,
 		"tag_visible": tag_ok,
 		"tag_id": tag_id if tag_ok else 0,
-		"tag_range_in": float(tag_vis["range_in"]) if tag_ok else -1.0,
-		"tag_bearing_rad": float(tag_vis["bearing_rad"]) if tag_ok else 0.0,
+		"tag_range_in": tag_range if tag_ok else -1.0,
+		"tag_bearing_rad": tag_bearing if tag_ok else 0.0,
+		"tag_cos_incidence": snappedf(abs_cos, 0.0001),
+		"tag_apparent_width_mm": snappedf(tag_apparent_mm, 0.01),
+		"tag_range_sigma_in": snappedf(tag_range_sigma, 0.001),
+		"tag_effective_max_range_in": snappedf(eff_max_range, 0.01),
+		"tag_foreshortened_lost": foreshortened_lost,
+		"tag_occluded": tag_occluded,
+		"tag_occlusion_reason": tag_occ_reason,
 		"flag_visible": flag_ok,
 		"flag_known": flag_ok,
 		"flag_up": flag_up if flag_ok else false,
-		"flag_range_in": float(flag_vis["range_in"]) if flag_ok else -1.0,
-		"flag_bearing_rad": float(flag_vis["bearing_rad"]) if flag_ok else 0.0,
+		"flag_range_in": flag_range if flag_ok else -1.0,
+		"flag_bearing_rad": flag_bearing if flag_ok else 0.0,
+		"flag_occluded": flag_occluded,
+		"flag_occlusion_reason": flag_occ_reason,
+		"motion_blur_active": motion_blur_active,
+		"motion_blur_dropped": motion_blur_dropped,
+		"motion_blur_drop_prob": snappedf(blur_drop_prob, 0.001),
+		"motion_blur_bearing_sigma_rad": snappedf(blur_bearing_sigma, 0.001),
+		"plush_targets": plush_targets,
 	}
 
 
