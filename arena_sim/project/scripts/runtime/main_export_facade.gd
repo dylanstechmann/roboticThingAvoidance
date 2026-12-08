@@ -1,0 +1,757 @@
+class_name MainExportFacade
+extends RefCounted
+
+## Run-ledger CSV/MD, save/restore JSON, URL query parse/build, demo scenario
+## presets, telemetry export, and fabrication/firmware ZIP dispatch for Main.
+
+const DEMO_SCENARIOS: Dictionary = {
+	"rl_cem_single": {
+		"label": "RL CEM (Single Plush)",
+		"toast": "Demo: 3D-safe RL CEM policy on Single Plush (seed 108, 202 mm mule).",
+		"params": {"world": "world-ccw-line-sq-adv-align", "seed": "108", "obs": "single_plush", "ctrl": "rl_single_plush_policy", "profile": "mule_202", "cam": "orbit", "speed": "2", "paused": "0"},
+	},
+	"sensed_map_live": {
+		"label": "Sensed Map (ToF+EKF)",
+		"toast": "Demo: Online ToF VehicleMap + 3D magenta Sensed Map wireframes (seed 102).",
+		"params": {"world": "world-ccw-line-sq-adv-align", "seed": "102", "obs": "single_plush", "ctrl": "sensed_recovery", "profile": "mule_202", "cam": "orbit", "speed": "2", "paused": "0"},
+		"overlays": {"sensed_map": true, "tof_rays": true},
+	},
+	"cw_tangential": {
+		"label": "CW Tangential Race",
+		"toast": "Demo: Clockwise arena with tangential pit routing & CW floor chevrons (seed 102).",
+		"params": {"world": "world-cw-line-sq-adv-align", "seed": "102", "obs": "single_plush", "ctrl": "classical", "profile": "mule_202", "cam": "orbit", "speed": "2", "paused": "0"},
+	},
+	"round_scoop_fpv": {
+		"label": "Round+Scoop FPV",
+		"toast": "Demo: Round 10 in + Roller Scoop 202 mm in Onboard FPV (live AprilTag lock).",
+		"params": {"world": "world-ccw-line-sq-adv-align", "seed": "102", "obs": "single_plush", "ctrl": "rl_single_plush_policy", "profile": "round_scoop_202", "cam": "onboard", "speed": "1", "paused": "0"},
+	},
+	"guide_4pack_stress": {
+		"label": "4-Pack Stress Box",
+		"toast": "Demo: Build Guide p.11 oversized 8.55 x 8.2 in 4-pack obstacle stress test.",
+		"params": {"world": "world-ccw-line-sq-adv-align", "seed": "100", "obs": "guide_4pack", "ctrl": "classical", "profile": "baseline_190", "cam": "orbit", "speed": "2", "paused": "0"},
+	},
+	"compact_8_5_round": {
+		"label": "Compact 8.5\" 390",
+		"toast": "Demo: Rulebook-legal 8.5 in round chassis (202 mm track) + dedicated bidirectional compact RL CEM policy on seed 104.",
+		"params": {"world": "world-ccw-line-sq-adv-align", "seed": "104", "obs": "single_plush", "ctrl": "rl_compact_8_5_policy", "profile": "compact_round_8_5", "cam": "orbit", "speed": "2", "paused": "0"},
+	},
+}
+
+
+static func csv_escape(raw: String) -> String:
+	if raw.find(",") >= 0 or raw.find("\"") >= 0 or raw.find("\n") >= 0 or raw.find("\r") >= 0:
+		return "\"" + raw.replace("\"", "\"\"") + "\""
+	return raw
+
+
+static func format_run_ledger_csv(history: Array) -> String:
+	var lines: PackedStringArray = PackedStringArray([
+		"run_num,world_id,obstacle_preset,seed,controller_mode,chassis_id,mechanism_id,track_mm,phase,stop_reason,sim_time_s,laps,total_pts,park_overlap_pct,wall_contact_laps,vehicle_contact_laps,line_violations,stall_recoveries,provenance"
+	])
+	for item in history:
+		if not (item is Dictionary):
+			continue
+		var r: Dictionary = item as Dictionary
+		var row: PackedStringArray = PackedStringArray([
+			str(int(r.get("run_num", 0))),
+			csv_escape(str(r.get("world_id", ""))),
+			csv_escape(str(r.get("obstacle_preset", ""))),
+			str(int(r.get("seed", 0))),
+			csv_escape(str(r.get("controller_mode", ""))),
+			csv_escape(str(r.get("chassis_id", ""))),
+			csv_escape(str(r.get("mechanism_id", ""))),
+			"%.1f" % float(r.get("track_mm", 190.0)),
+			csv_escape(str(r.get("phase", ""))),
+			csv_escape(str(r.get("stop_reason", ""))),
+			"%.1f" % float(r.get("sim_time_s", 0.0)),
+			str(int(r.get("laps", 0))),
+			str(int(r.get("total_pts", 0))),
+			str(int(r.get("park_overlap_pct", 0))),
+			str(int(r.get("wall_contact_laps", 0))),
+			str(int(r.get("vehicle_contact_laps", 0))),
+			str(int(r.get("line_violations", 0))),
+			str(int(r.get("stall_recoveries", 0))),
+			"synthetic_120hz_jolt_not_hardware",
+		])
+		lines.append(",".join(row))
+	return "\n".join(lines) + "\n"
+
+
+static func format_run_ledger_markdown(history: Array) -> String:
+	var lines: PackedStringArray = PackedStringArray([
+		"### Arena Sim Session Run Ledger (Synthetic 120 Hz Jolt — Not Physical Hardware)",
+		"",
+		"| Run | World | Seed | Controller | Build | Phase | Score | Δ vs #1 | Time | Park | W/V Laps | Rec |",
+		"| --- | --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | --- | ---: |",
+	])
+	if history.is_empty():
+		lines.append("| — | *(no completed runs yet)* | — | — | — | — | — | — | — | — | — | — |")
+		return "\n".join(lines) + "\n"
+	var base_pts := int((history[0] as Dictionary).get("total_pts", 0)) if history[0] is Dictionary else 0
+	var first_row := true
+	for item in history:
+		if not (item is Dictionary):
+			continue
+		var r: Dictionary = item as Dictionary
+		var pts := int(r.get("total_pts", 0))
+		var delta_str := "—"
+		if not first_row:
+			var dp := pts - base_pts
+			delta_str = ("+%d" % dp) if dp > 0 else ("%d" % dp)
+		first_row = false
+		var wid_short := str(r.get("world_id", "")).trim_prefix("world-")
+		var build_str := "%s / %.0fmm" % [str(r.get("chassis_id", "square_10in")), float(r.get("track_mm", 190.0))]
+		lines.append(
+			"| `#%d` | `%s` | %d | `%s` | `%s` | %s | %d/390 | %s | %.1fs | %d%% | %d/%d | %d |" % [
+				int(r.get("run_num", 0)),
+				wid_short,
+				int(r.get("seed", 0)),
+				str(r.get("controller_mode", "")),
+				build_str,
+				str(r.get("phase", "")),
+				pts,
+				delta_str,
+				float(r.get("sim_time_s", 0.0)),
+				int(r.get("park_overlap_pct", 0)),
+				int(r.get("wall_contact_laps", 0)),
+				int(r.get("vehicle_contact_laps", 0)),
+				int(r.get("stall_recoveries", 0)),
+			]
+		)
+	return "\n".join(lines) + "\n"
+
+
+static func parse_query_string(query: String) -> Dictionary:
+	var out: Dictionary = {}
+	var cleaned := query.strip_edges()
+	if cleaned.begins_with("?") or cleaned.begins_with("#"):
+		cleaned = cleaned.substr(1)
+	if cleaned.is_empty():
+		return out
+	for part in cleaned.split("&", false):
+		var eq_idx := part.find("=")
+		var raw_k := part if eq_idx < 0 else part.substr(0, eq_idx)
+		var raw_v := "" if eq_idx < 0 else part.substr(eq_idx + 1)
+		var k := raw_k.replace("+", " ").uri_decode().strip_edges().to_lower()
+		var v := raw_v.replace("+", " ").uri_decode().strip_edges()
+		if not k.is_empty():
+			out[k] = v
+	return out
+
+
+func apply_demo_scenario(main: Node, demo_id: String) -> Dictionary:
+	var key := demo_id.strip_edges().to_lower()
+	if not DEMO_SCENARIOS.has(key):
+		return {"ok": false, "error": "Unknown demo scenario: %s" % demo_id}
+	var spec: Dictionary = DEMO_SCENARIOS[key] as Dictionary
+	var params: Dictionary = spec.get("params", {}) as Dictionary
+	main.set_build_mode(false)
+	main.set_exploded_factor(0.0)
+	var res := apply_url_params(main, params)
+	if spec.has("overlays") and spec["overlays"] is Dictionary:
+		main.set_overlay_flags(spec["overlays"] as Dictionary)
+	if main.hud != null:
+		main.hud.set_active_demo_highlight(key)
+		main.hud.show_toast(str(spec.get("toast", "Loaded demo scenario.")), false)
+	return {"ok": true, "demo_id": key, "applied": res.get("applied", [])}
+
+
+func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
+	var applied: Array[String] = []
+	var ignored: Array[String] = []
+	if params.is_empty():
+		return {"ok": true, "applied": applied, "ignored": ignored}
+
+	# 0. Optional curated demo scenario base (explicit params below can still override it)
+	if params.has("demo"):
+		var req_demo := str(params.get("demo", "")).strip_edges().to_lower()
+		if DEMO_SCENARIOS.has(req_demo):
+			var dspec: Dictionary = DEMO_SCENARIOS[req_demo] as Dictionary
+			apply_url_params(main, dspec.get("params", {}) as Dictionary)
+			if dspec.has("overlays") and dspec["overlays"] is Dictionary:
+				main.set_overlay_flags(dspec["overlays"] as Dictionary)
+			if main.hud != null:
+				main.hud.set_active_demo_highlight(req_demo)
+			applied.append("demo=%s" % req_demo)
+		else:
+			ignored.append("demo")
+
+	# 1. World and/or eval seed
+	var has_world := params.has("world")
+	var has_seed := params.has("seed")
+	var world = main._world
+	var catalog = main._catalog
+	var target_world: String = world.world_id if world != null else "world-ccw-line-sq-adv-align"
+	var target_seed: int = world.seed if world != null else 100
+	var world_seed_changed := false
+	if has_world:
+		var req_w := str(params.get("world", "")).strip_edges()
+		if catalog != null and catalog.has_world(req_w):
+			target_world = req_w
+			world_seed_changed = true
+			applied.append("world=%s" % req_w)
+		else:
+			ignored.append("world")
+	if has_seed:
+		var raw_s := str(params.get("seed", "")).strip_edges()
+		if raw_s.is_valid_int():
+			var parsed_s := clampi(int(raw_s), 0, 999)
+			target_seed = parsed_s
+			world_seed_changed = true
+			applied.append("seed=%d" % parsed_s)
+		else:
+			ignored.append("seed")
+	if world_seed_changed:
+		main.set_world(target_world, target_seed)
+
+	# 2. Obstacle scale preset
+	var obs_key := "obs" if params.has("obs") else ("obstacle" if params.has("obstacle") else "")
+	if not obs_key.is_empty():
+		var req_obs := str(params.get(obs_key, "")).strip_edges().to_lower()
+		if req_obs in ["single_plush", "guide_4pack", "world_default"]:
+			main.set_obstacle_preset(req_obs)
+			applied.append("obs=%s" % req_obs)
+		else:
+			ignored.append(obs_key)
+
+	# 3. Quick build profile
+	if params.has("profile"):
+		var req_prof := str(params.get("profile", "")).strip_edges().to_lower()
+		match req_prof:
+			"baseline_190":
+				main.apply_robot_patch({"chassis_id": "square_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "fork_and_54mm_gate", "track_mm": 190.0})
+				applied.append("profile=baseline_190")
+			"mule_202":
+				main.apply_robot_patch({"chassis_id": "square_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "fork_and_54mm_gate", "track_mm": 202.0})
+				applied.append("profile=mule_202")
+			"round_scoop_202":
+				main.apply_robot_patch({"chassis_id": "round_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0})
+				applied.append("profile=round_scoop_202")
+			"compact_round_8_5":
+				main.apply_robot_patch({"chassis_id": "round_8_5in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0})
+				applied.append("profile=compact_round_8_5")
+			_:
+				ignored.append("profile")
+
+	# 4. Controller mode
+	var ctrl_key := "ctrl" if params.has("ctrl") else ("controller" if params.has("controller") else "")
+	if not ctrl_key.is_empty():
+		var req_ctrl := str(params.get(ctrl_key, "")).strip_edges().to_lower()
+		if req_ctrl in ["classical", "sensed_recovery", "rl_single_plush_policy", "rl_compact_8_5_policy", "rl_v2_policy", "rl_v3_primary_policy", "manual_teleop"]:
+			main.set_controller(req_ctrl)
+			applied.append("ctrl=%s" % req_ctrl)
+		else:
+			ignored.append(ctrl_key)
+
+	# 5. Top-level preset
+	if params.has("preset"):
+		var req_pre := str(params.get("preset", "")).strip_edges().to_lower()
+		if req_pre in ["run_match", "swap_parts", "exploded_assembly", "soft_contact_bench", "edit_arena", "drive_manually"]:
+			main.apply_preset(req_pre)
+			applied.append("preset=%s" % req_pre)
+		else:
+			ignored.append("preset")
+
+	# 6. Camera mode (applied after preset so ?preset=run_match&cam=onboard works cleanly)
+	var cam_key := "cam" if params.has("cam") else ("camera" if params.has("camera") else "")
+	if not cam_key.is_empty():
+		var req_cam := str(params.get(cam_key, "")).strip_edges().to_lower()
+		if req_cam in ["orbit", "chase", "onboard", "walk"]:
+			main.set_camera_mode(req_cam)
+			applied.append("cam=%s" % req_cam)
+		else:
+			ignored.append(cam_key)
+
+	# 7. Sim speed multiplier
+	if params.has("speed"):
+		var raw_sp := str(params.get("speed", "")).strip_edges()
+		if raw_sp.is_valid_float():
+			var sp_v := float(raw_sp)
+			if sp_v >= 0.25 and sp_v <= 8.0:
+				main.set_sim_speed(sp_v)
+				applied.append("speed=%s" % raw_sp)
+			else:
+				ignored.append("speed")
+		else:
+			ignored.append("speed")
+
+	# 8. Paused toggle
+	if params.has("paused"):
+		var raw_p := str(params.get("paused", "")).strip_edges().to_lower()
+		if raw_p in ["1", "true", "yes"]:
+			main.set_paused(true)
+			applied.append("paused=1")
+		elif raw_p in ["0", "false", "no"]:
+			main.set_paused(false)
+			applied.append("paused=0")
+		else:
+			ignored.append("paused")
+
+	return {"ok": true, "applied": applied, "ignored": ignored}
+
+
+func build_share_query(main: Node) -> String:
+	var parts: Array[String] = []
+	var world = main._world
+	var cfg = main._robot_cfg
+	var wid: String = world.world_id if world != null else "world-ccw-line-sq-adv-align"
+	var sd: int = world.seed if world != null else 100
+	var cam_m: String = main.camera_rig.get_mode() if main.camera_rig != null else "orbit"
+	parts.append("world=%s" % wid.uri_encode())
+	parts.append("seed=%d" % sd)
+	parts.append("obs=%s" % str(main._obstacle_preset).uri_encode())
+	parts.append("ctrl=%s" % str(main._controller_mode).uri_encode())
+	parts.append("cam=%s" % cam_m.uri_encode())
+	if cfg != null:
+		if cfg.chassis_id == "round_8_5in" and cfg.mechanism_id == "compliant_roller_scoop" and absf(cfg.track_mm - 202.0) < 0.2:
+			parts.append("profile=compact_round_8_5")
+		elif cfg.chassis_id == "round_10in" and cfg.mechanism_id == "compliant_roller_scoop" and absf(cfg.track_mm - 202.0) < 0.2:
+			parts.append("profile=round_scoop_202")
+		elif cfg.chassis_id == "square_10in" and cfg.mechanism_id == "fork_and_54mm_gate" and absf(cfg.track_mm - 202.0) < 0.2:
+			parts.append("profile=mule_202")
+	var sim_sp := float(main._sim_speed)
+	if not is_equal_approx(sim_sp, 1.0):
+		var sp_txt := ("%.1f" % sim_sp) if sim_sp < 1.0 else ("%d" % int(roundf(sim_sp)))
+		parts.append("speed=%s" % sp_txt)
+	return "?" + "&".join(parts)
+
+
+func export_soft_contact_json(main: Node, provenance_notice: String) -> String:
+	var catalog = main._catalog
+	var cfg = main._robot_cfg
+	var payload := {
+		"schema": "arena-sim/soft-contact-snapshot/1",
+		"catalog_sha256": catalog.get_catalog_sha256() if catalog != null else "",
+		"robot_config_sha256": main.get_robot_config_sha256(),
+		"robot_config": cfg.to_dict() if cfg != null else {},
+		"soft_contact_state": main.get_soft_contact_state(),
+		"provenance_notice": provenance_notice,
+	}
+	return JSON.stringify(payload, "  ")
+
+
+func export_robot_config_json(main: Node) -> String:
+	var cfg = main._robot_cfg
+	if cfg == null:
+		return "{}"
+	return JSON.stringify(to_json_safe(cfg.to_dict()), "\t")
+
+
+func export_save_json(main: Node, provenance_notice: String) -> String:
+	var layout = main._layout
+	if layout == null:
+		return "{}"
+	var cfg = main._robot_cfg
+	var meta := {
+		"robot_config": cfg.to_dict() if cfg != null else {},
+		"controller_mode": str(main._controller_mode),
+		"hardware_noise_profile": str(main._hardware_noise_profile),
+		"physical_exchange": bool(main._physical_exchange),
+		"movable_plush": bool(main._movable_plush),
+		"visual_tier": str(main._visual_tier),
+		"quality_preset": str(main._quality_preset),
+		"camera_mode": main.camera_rig.get_mode() if main.camera_rig != null else "orbit",
+		"overlay_flags": main.get_overlay_flags(),
+		"exploded_factor": float(main._exploded_factor),
+		"provenance_notice": provenance_notice,
+	}
+	return JSON.stringify(to_json_safe(layout.export_save_v1(meta)), "\t")
+
+
+func import_save_json(main: Node, text: String) -> Dictionary:
+	if text.strip_edges().is_empty():
+		return {"ok": false, "error": "Save JSON text cannot be empty"}
+	var json := JSON.new()
+	if json.parse(text) != OK or not (json.data is Dictionary):
+		return {"ok": false, "error": "Invalid save JSON at line %d: %s" % [json.get_error_line(), json.get_error_message()]}
+	var data := json.data as Dictionary
+	var imp_res: Dictionary = main._layout.import_save_v1(data, main._catalog)
+	if not bool(imp_res.get("ok", false)):
+		return {"ok": false, "error": str(imp_res.get("error", "Import failed"))}
+	if main.build_mode != null:
+		main.build_mode.clear_undo_history()
+
+	var new_world := imp_res.get("world", null) as RulesetWorld
+	if new_world != null:
+		main._world = new_world
+		main._obstacle_preset = new_world.obstacle_preset
+	var new_cfg := imp_res.get("robot_config", null) as RobotConfig
+	if new_cfg != null:
+		main._robot_cfg = new_cfg
+	if main.mujoco_bridge != null and main._robot_cfg != null:
+		main.mujoco_bridge.update_robot_config(main._robot_cfg)
+	if data.has("physical_exchange") and typeof(data["physical_exchange"]) == TYPE_BOOL:
+		main._physical_exchange = bool(data["physical_exchange"])
+	if data.has("movable_plush") and typeof(data["movable_plush"]) == TYPE_BOOL:
+		main._movable_plush = bool(data["movable_plush"])
+	if data.has("controller_mode") and str(data["controller_mode"]) in MissionController.VALID_MODES:
+		main._controller_mode = str(data["controller_mode"])
+	if data.has("hardware_noise_profile") and HardwareNoiseProfile.is_valid_profile(str(data["hardware_noise_profile"])):
+		main._hardware_noise_profile = HardwareNoiseProfile.normalize_profile_id(str(data["hardware_noise_profile"]))
+	if data.has("visual_tier") and data["visual_tier"] is String:
+		main._visual_tier = AssetLibrary.normalize_visual_tier(str(data["visual_tier"]))
+		if main._asset_library != null:
+			main._asset_library.set_visual_tier(main._visual_tier)
+	if data.has("quality_preset") and data["quality_preset"] is String:
+		main._quality_preset = str(data["quality_preset"]).strip_edges().to_lower()
+	if data.has("overlay_flags") and data["overlay_flags"] is Dictionary:
+		var saved_flags: Dictionary = data["overlay_flags"]
+		if saved_flags.has("ekf_ghost"):
+			main._ekf_ghost_visible = bool(saved_flags["ekf_ghost"])
+		if saved_flags.has("sizing_box"):
+			main._sizing_box_visible = bool(saved_flags["sizing_box"])
+		if main.sensor_overlay != null:
+			main.sensor_overlay.set_flags(saved_flags)
+	if data.has("exploded_factor") and is_finite_num(data["exploded_factor"]):
+		main._exploded_factor = clampf(float(data["exploded_factor"]), 0.0, 1.0)
+	if data.has("camera_mode") and str(data["camera_mode"]) in CameraRig.VALID_MODES and main.camera_rig != null:
+		main.camera_rig.set_mode(str(data["camera_mode"]))
+
+	main._rebuild_simulation_state(true, true, true)
+	return {
+		"ok": true,
+		"error": "",
+		"world_id": main._world.world_id if main._world != null else "",
+		"item_count": main._layout.get_items().size(),
+	}
+
+
+func export_run_telemetry_json(main: Node, provenance_notice: String) -> String:
+	var diag: Dictionary = main.get_diagnostics()
+	var last_out: Dictionary = main._last_mission_out
+	var payload := {
+		"schema": "arena-sim/telemetry/1",
+		"provenance_notice": provenance_notice,
+		"disclaimer": "Synthetic simulation telemetry only — not physical hardware measurements or competition qualification.",
+		"world_id": diag.get("world_id", ""),
+		"experimental_placeholder": diag.get("experimental_placeholder", false),
+		"placeholder_reason": diag.get("placeholder_reason", ""),
+		"divider_variant": diag.get("divider_variant", "cad_1x1"),
+		"wall_thickness_in": diag.get("wall_thickness_in", 1.0),
+		"obstacle_preset": diag.get("obstacle_preset", "single_plush"),
+		"seed": diag.get("seed", 100),
+		"seed_split": diag.get("seed_split", "eval"),
+		"assigned_box": diag.get("assigned_box", 1),
+		"catalog_sha256": diag.get("catalog_sha256", ""),
+		"controller_mode": diag.get("controller_mode", "classical"),
+		"hardware_noise_profile": diag.get("hardware_noise_profile", "nominal"),
+		"hardware_noise_realized": diag.get("hardware_noise_realized", {}),
+		"physical_exchange": diag.get("physical_exchange", true),
+		"movable_plush": diag.get("movable_plush", true),
+		"sim_time_s": diag.get("sim_time_s", 0.0),
+		"sim_ticks": diag.get("sim_ticks", 0),
+		"phase": diag.get("phase", "WAIT_START"),
+		"stop_reason": diag.get("stop_reason", ""),
+		"stall_recoveries": diag.get("stall_recoveries", 0),
+		"laps": diag.get("laps", 0),
+		"pose_in": diag.get("pose_in", [0.0, 0.0, 0.0]),
+		"ekf_pose_in": diag.get("ekf_pose_in", [0.0, 0.0, 0.0]),
+		"score_breakdown": diag.get("score_breakdown", {}),
+		"ekf_errors": diag.get("ekf_errors", {}),
+		"events": last_out.get("events", {}),
+		"band_crossings": last_out.get("band_crossings", []),
+		"gates": diag.get("gates", {}),
+		"robot_config": diag.get("robot_config", {}),
+		"robot_config_sha256": diag.get("robot_config_sha256", ""),
+		"custom_policy_meta": diag.get("custom_policy_meta", {}),
+		"clearance_warnings": diag.get("clearance_warnings", []),
+		"clearance_margins": diag.get("clearance_margins", {}),
+		"soft_contact_state": diag.get("soft_contact_state", {}),
+		"session_run_history": main._run_history.duplicate(true),
+	}
+	return JSON.stringify(to_json_safe(payload), "\t")
+
+
+func import_caliper_bench_json(main: Node, text: String) -> Dictionary:
+	var cfg = main._robot_cfg
+	var parsed := HardwareBridge.parse_caliper_or_bench_json(text, cfg)
+	if not bool(parsed.get("ok", false)):
+		return parsed
+	var r_patch: Dictionary = parsed.get("robot_patch", {}) as Dictionary
+	var obs_sz: Variant = parsed.get("obstacle_size_in", null)
+	if not r_patch.is_empty():
+		var p_res: Dictionary = main.apply_robot_patch(r_patch)
+		if not bool(p_res.get("ok", false)):
+			return p_res
+	var obs_updated := 0
+	if obs_sz is Vector2:
+		var osz := obs_sz as Vector2
+		var o_res: Dictionary = main.resize_all_obstacles(osz.x, osz.y)
+		if bool(o_res.get("ok", false)):
+			obs_updated = int(o_res.get("updated_count", 0))
+	cfg = main._robot_cfg
+	var out := {
+		"ok": true,
+		"schema": str(parsed.get("schema", "")),
+		"summary": str(parsed.get("summary", "")),
+		"robot_patch": r_patch,
+		"obstacles_updated": obs_updated,
+		"gates": cfg.evaluate_gates() if cfg != null else {},
+		"robot_config": cfg.to_dict() if cfg != null else {},
+	}
+	if main.hud != null:
+		main.hud.show_toast("Imported %s (%s)." % [str(parsed.get("schema", "bench")), str(parsed.get("summary", "applied"))], false)
+	return out
+
+
+func export_caliper_bench_json(main: Node) -> String:
+	var obs_sz := Vector2(5.0, 4.2)
+	if main._layout != null:
+		var obs_list: Array = main._layout.get_plush_obstacles()
+		if not obs_list.is_empty():
+			var o0: Dictionary = obs_list[0]
+			obs_sz = Vector2(float(o0.get("length_in", 5.0)), float(o0.get("width_in", 4.2)))
+	return HardwareBridge.format_caliper_bench_json(main._robot_cfg, obs_sz)
+
+
+func export_pico2_config_py(main: Node) -> String:
+	var cat_sha: String = main._catalog.get_catalog_sha256() if main._catalog != null else ""
+	return HardwareBridge.format_pico2_config_py(main._robot_cfg, str(main._hardware_noise_profile), cat_sha)
+
+
+func export_firmware_params_json(main: Node) -> String:
+	var cat_sha: String = main._catalog.get_catalog_sha256() if main._catalog != null else ""
+	var payload := HardwareBridge.build_firmware_params_v1(main._robot_cfg, str(main._hardware_noise_profile), cat_sha)
+	return JSON.stringify(to_json_safe(payload), "\t")
+
+
+func export_fabrication_zip_bytes(main: Node) -> PackedByteArray:
+	var cat_sha: String = main._catalog.get_catalog_sha256() if main._catalog != null else ""
+	return HardwareBridge.build_fabrication_zip_bytes(main._robot_cfg, str(main._hardware_noise_profile), cat_sha)
+
+
+func export_fabrication_zip_base64(main: Node) -> String:
+	var cat_sha: String = main._catalog.get_catalog_sha256() if main._catalog != null else ""
+	return HardwareBridge.build_fabrication_zip_base64(main._robot_cfg, str(main._hardware_noise_profile), cat_sha)
+
+
+func build_workspace_vault_dict(main: Node, provenance_notice: String) -> Dictionary:
+	return {
+		"schema": "arena-sim/browser-vault/1",
+		"save_json": export_save_json(main, provenance_notice),
+		"run_history": main._run_history.duplicate(true),
+		"caliper_bench_json": export_caliper_bench_json(main),
+		"cem_snapshots": main.list_browser_cem_snapshots() if main.has_method("list_browser_cem_snapshots") else [],
+	}
+
+
+func apply_workspace_vault_dict(main: Node, vault: Dictionary) -> Dictionary:
+	if vault.is_empty():
+		return {"ok": false, "error": "Empty workspace vault"}
+	var save_txt := str(vault.get("save_json", ""))
+	if not save_txt.is_empty():
+		var imp := import_save_json(main, save_txt)
+		if not bool(imp.get("ok", false)):
+			return imp
+	var rh_raw: Variant = vault.get("run_history", [])
+	if rh_raw is Array:
+		main._run_history.clear()
+		for item in (rh_raw as Array):
+			if item is Dictionary:
+				main._run_history.append((item as Dictionary).duplicate(true))
+	return {"ok": true}
+
+
+func maybe_record_run_history(main: Node, max_run_history: int) -> void:
+	if bool(main._run_recorded_this_match) or int(main._sim_ticks) <= 0 or main._mission == null:
+		return
+	var last_out: Dictionary = main._last_mission_out
+	var ph := str(last_out.get("phase", ""))
+	if not (ph in ["DONE", "STOPPED"]):
+		return
+	main._run_recorded_this_match = true
+	main._run_history_seq = int(main._run_history_seq) + 1
+	var sc: Dictionary = last_out.get("score_breakdown", {})
+	var wc_arr: Array = sc.get("wall_contacts", [0, 0, 0])
+	var vc_arr: Array = sc.get("vehicle_contacts", [0, 0, 0])
+	var w_laps := 0
+	var v_laps := 0
+	for c in wc_arr:
+		if int(c) > 0:
+			w_laps += 1
+	for c in vc_arr:
+		if int(c) > 0:
+			v_laps += 1
+	var world = main._world
+	var cfg = main._robot_cfg
+	var rec := {
+		"run_num": int(main._run_history_seq),
+		"world_id": world.world_id if world != null else "",
+		"obstacle_preset": str(main._obstacle_preset),
+		"seed": world.seed if world != null else 100,
+		"controller_mode": str(main._controller_mode),
+		"chassis_id": cfg.chassis_id if cfg != null else "square_10in",
+		"mechanism_id": cfg.mechanism_id if cfg != null else "fork_and_54mm_gate",
+		"track_mm": snappedf(cfg.track_mm, 0.1) if cfg != null else 190.0,
+		"phase": ph,
+		"stop_reason": str(last_out.get("stop_reason", "")),
+		"sim_time_s": snappedf(float(main._sim_time_s), 0.1),
+		"laps": int(last_out.get("laps", 0)),
+		"total_pts": int(sc.get("total_pts", 0)),
+		"park_overlap_pct": int(roundf(float(sc.get("park_overlap_frac", 0.0)) * 100.0)),
+		"wall_contact_laps": w_laps,
+		"vehicle_contact_laps": v_laps,
+		"line_violations": int(sc.get("line_violations", 0)),
+		"stall_recoveries": int(last_out.get("stall_recoveries", 0)),
+		"min_wall_clearance_in": float((last_out.get("clearance_margins", {}) as Dictionary).get("min_wall_in", -1.0)),
+		"min_veh_clearance_in": float((last_out.get("clearance_margins", {}) as Dictionary).get("min_veh_in", -1.0)),
+	}
+	main._run_history.append(rec)
+	if main._run_history.size() > max_run_history:
+		main._run_history.remove_at(0)
+	var cached_g: Dictionary = main._build_current_replay_ghost_dict("completed", "")
+	if not cached_g.is_empty():
+		main._last_completed_ghost = cached_g
+	if main.hud != null and not bool(main._headless_stepping):
+		var pts_i := int(rec["total_pts"])
+		var t_s := float(rec["sim_time_s"])
+		if ph == "DONE":
+			var ov_pct := int(rec["park_overlap_pct"])
+			var bonus_txt := ", +30 speed bonus" if int(sc.get("speed_bonus_pts", 0)) > 0 else ""
+			var perf_txt := " (PERFECT 390!)" if pts_i >= 390 else ""
+			main.hud.show_toast("Match DONE — %d/390 pts%s in %.1fs (Park %d%%%s)." % [pts_i, perf_txt, t_s, ov_pct, bonus_txt], false)
+		else:
+			var sr := str(rec["stop_reason"])
+			var sr_txt := (" (%s)" % sr) if not sr.is_empty() else ""
+			main.hud.show_toast("Match STOPPED%s — %d/390 pts at %.1fs." % [sr_txt, pts_i, t_s], true)
+
+
+func build_minimap_data(main: Node) -> Dictionary:
+	var rig = main.robot_rig
+	var arena = main.arena_builder
+	var overlay = main.sensor_overlay
+	var layout = main._layout
+	var world = main._world
+	var cfg = main._robot_cfg
+	var last_out: Dictionary = main._last_mission_out
+	var pose_v: Vector3 = rig.get_pose_in() if (rig != null and is_instance_valid(rig)) else Vector3.ZERO
+	var ekf_p: Vector3 = main._get_active_ekf_pose_in(pose_v)
+	var obs_arr: Array[Dictionary] = []
+	if arena != null:
+		for po in arena.get_live_plush_obstacles():
+			if po is Dictionary:
+				var d: Dictionary = po as Dictionary
+				obs_arr.append({
+					"x": snappedf(float(d.get("cx_in", 0.0)), 0.1),
+					"y": snappedf(float(d.get("cy_in", 0.0)), 0.1),
+					"l": snappedf(float(d.get("length_in", 5.0)), 0.1),
+					"w": snappedf(float(d.get("width_in", 4.2)), 0.1),
+				})
+	var hum_arr: Array[Dictionary] = []
+	if layout != null:
+		for hd in layout.get_human_discs():
+			if hd is Dictionary:
+				var hdict: Dictionary = hd as Dictionary
+				hum_arr.append({
+					"x": snappedf(float(hdict.get("cx_in", 0.0)), 0.1),
+					"y": snappedf(float(hdict.get("cy_in", 0.0)), 0.1),
+					"r": snappedf(float(hdict.get("radius_in", 5.0)), 0.1),
+				})
+	var sv_arr: Array[Dictionary] = []
+	var raw_sv: Variant = last_out.get("sensed_vehicles", [])
+	if raw_sv is Array and str(main._controller_mode) == "sensed_recovery":
+		for sv in (raw_sv as Array):
+			if sv is Dictionary:
+				var sd: Dictionary = sv as Dictionary
+				sv_arr.append({
+					"x": snappedf(float(sd.get("cx_in", 0.0)), 0.1),
+					"y": snappedf(float(sd.get("cy_in", 0.0)), 0.1),
+					"l": snappedf(float(sd.get("length_in", 5.0)), 0.1),
+					"w": snappedf(float(sd.get("width_in", 4.2)), 0.1),
+				})
+	var plan_arr: Array = []
+	var raw_plan: Variant = last_out.get("planned_path_in", last_out.get("planned_path", PackedVector2Array()))
+	if raw_plan is PackedVector2Array:
+		var pp: PackedVector2Array = raw_plan as PackedVector2Array
+		var p_step := maxi(1, int(ceilf(float(pp.size()) / 48.0)))
+		for i in range(0, pp.size(), p_step):
+			plan_arr.append([snappedf(pp[i].x, 0.1), snappedf(pp[i].y, 0.1)])
+	var trail_arr: Array = []
+	var ekf_trail_arr: Array = []
+	var pins_arr: Array[Dictionary] = []
+	if overlay != null:
+		var tp: PackedVector2Array = overlay.get_trail_points()
+		var t_step := maxi(1, int(ceilf(float(tp.size()) / 64.0)))
+		for i in range(0, tp.size(), t_step):
+			trail_arr.append([snappedf(tp[i].x, 0.1), snappedf(tp[i].y, 0.1)])
+		if bool(main._ekf_ghost_visible) or bool(main._replay_active):
+			var etp: PackedVector2Array = overlay.get_ekf_trail_points()
+			var et_step := maxi(1, int(ceilf(float(etp.size()) / 64.0)))
+			for i in range(0, etp.size(), et_step):
+				ekf_trail_arr.append([snappedf(etp[i].x, 0.1), snappedf(etp[i].y, 0.1)])
+		var raw_pins: Array = overlay.get_contact_pins()
+		var start_p := maxi(0, raw_pins.size() - 40)
+		for i in range(start_p, raw_pins.size()):
+			var pin: Dictionary = raw_pins[i]
+			var pv: Vector2 = pin.get("pos", Vector2.ZERO) as Vector2
+			pins_arr.append({"x": snappedf(pv.x, 0.1), "y": snappedf(pv.y, 0.1), "kind": str(pin.get("kind", "vehicle"))})
+	var ref_ghost_trail_arr: Array = []
+	var ref_ghost_pose_arr: Array = []
+	var ref_ghost_rad_in: float = 4.25
+	var ref_ghost: Dictionary = main._reference_ghost
+	if bool(main._reference_ghost_visible) and not ref_ghost.is_empty():
+		var rg_pts: PackedVector2Array = ref_ghost.get("trail_points", PackedVector2Array()) as PackedVector2Array
+		var rg_step := maxi(1, int(ceilf(float(rg_pts.size()) / 64.0)))
+		for i in range(0, rg_pts.size(), rg_step):
+			ref_ghost_trail_arr.append([snappedf(rg_pts[i].x, 0.1), snappedf(rg_pts[i].y, 0.1)])
+		var active_t_mm := float(main._replay_play_time_s) if bool(main._replay_active) else float(main._sim_time_s)
+		var matched_mm := MatchReplay.sample_ghost_at_time(ref_ghost, active_t_mm)
+		if matched_mm.has("pose_in") and matched_mm["pose_in"] is Vector3:
+			var gp_mm: Vector3 = matched_mm["pose_in"] as Vector3
+			ref_ghost_pose_arr = [snappedf(gp_mm.x, 0.1), snappedf(gp_mm.y, 0.1), snappedf(gp_mm.z, 0.01)]
+		var rg_ch := str(ref_ghost.get("chassis_id", ""))
+		var rg_w_def := 8.5 if rg_ch.contains("8_5") else 10.0
+		ref_ghost_rad_in = 0.5 * float(ref_ghost.get("chassis_width_in", rg_w_def))
+	var sc_d: Dictionary = last_out.get("score_breakdown", {}) as Dictionary
+	return {
+		"robot_pose": [snappedf(pose_v.x, 0.1), snappedf(pose_v.y, 0.1), snappedf(pose_v.z, 0.01)],
+		"ekf_pose": [snappedf(ekf_p.x, 0.1), snappedf(ekf_p.y, 0.1), snappedf(ekf_p.z, 0.01)],
+		"chassis_shape": cfg.chassis_shape if cfg != null else "square",
+		"chassis_w_in": snappedf(cfg.chassis_width_in, 0.05) if cfg != null else 10.0,
+		"chassis_l_in": snappedf(cfg.chassis_length_in, 0.05) if cfg != null else 10.0,
+		"assigned_box": int(last_out.get("resolved_box", world.assigned_box if world != null else 1)),
+		"parked": bool(sc_d.get("parked", false)),
+		"direction": world.direction if world != null else "ccw",
+		"obstacles": obs_arr,
+		"human_discs": hum_arr,
+		"sensed_vehicles": sv_arr,
+		"planned_path": plan_arr,
+		"driven_trail": trail_arr,
+		"ekf_trail": ekf_trail_arr,
+		"reference_ghost_trail": ref_ghost_trail_arr,
+		"reference_ghost_pose": ref_ghost_pose_arr,
+		"reference_ghost_radius_in": snappedf(ref_ghost_rad_in, 0.02),
+		"contact_pins": pins_arr,
+	}
+
+
+static func is_finite_num(v: Variant) -> bool:
+	return (typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT) and is_finite(float(v))
+
+
+static func to_json_safe(v: Variant) -> Variant:
+	if v is Vector3:
+		var vec := v as Vector3
+		return [vec.x, vec.y, vec.z]
+	if v is Vector2:
+		var vec2 := v as Vector2
+		return [vec2.x, vec2.y]
+	if v is PackedVector2Array:
+		var out_pv2: Array = []
+		for p in (v as PackedVector2Array):
+			out_pv2.append([p.x, p.y])
+		return out_pv2
+	if v is Color:
+		return (v as Color).to_html(true)
+	if v is Dictionary:
+		var out_d: Dictionary = {}
+		for k in (v as Dictionary).keys():
+			out_d[str(k)] = to_json_safe((v as Dictionary)[k])
+		return out_d
+	if v is Array:
+		var out_a: Array = []
+		for item in (v as Array):
+			out_a.append(to_json_safe(item))
+		return out_a
+	return v

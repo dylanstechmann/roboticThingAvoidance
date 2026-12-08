@@ -1,0 +1,565 @@
+class_name HudSaveRlTab
+extends RefCounted
+
+## Save / RL / Browser CEM Trainer / Telemetry drawer tab builder and presenter.
+
+
+func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
+	var page := HudThemeHelpers.make_drawer_page(parent, "save_rl", refs)
+
+	var rl_insp_card := HudThemeHelpers.make_section_card(page, "Live RL Observation & Action Inspector (18 Features)")
+	var rl_inspector_panel := RlInspectorPanel.new()
+	rl_insp_card.add_child(rl_inspector_panel)
+	refs["rl_inspector_panel"] = rl_inspector_panel
+
+	# Wave 70 + 79: Live In-Browser CEM RL Policy Trainer (Synthetic 20 Hz Surrogate, Presets & Snapshots)
+	var cem_card := HudThemeHelpers.make_section_card(page, "In-Browser RL Trainer (Synthetic 20 Hz CEM · Disjoint Seeds 0-3)")
+	var preset_row := HBoxContainer.new()
+	preset_row.add_theme_constant_override("separation", 6)
+	cem_card.add_child(preset_row)
+	preset_row.add_child(HudThemeHelpers.make_label("Preset:", HudThemeHelpers.COL_MUTED, 11))
+
+	var cem_preset_opt := OptionButton.new()
+	cem_preset_opt.name = "BrowserCemPresetOption"
+	cem_preset_opt.custom_minimum_size = Vector2(60.0, 0.0)
+	cem_preset_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cem_preset_opt.fit_to_longest_item = false
+	cem_preset_opt.clip_text = true
+	cem_preset_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	cem_preset_opt.focus_mode = Control.FOCUS_NONE
+	cem_preset_opt.add_theme_font_size_override("font_size", 11)
+	var cem_preset_ids: Array[String] = []
+	for pdef in BrowserCemTrainer.list_presets():
+		var pid_c := str(pdef.get("id", "quick_demo"))
+		cem_preset_ids.append(pid_c)
+		cem_preset_opt.add_item(str(pdef.get("label", pid_c)))
+	cem_preset_opt.select(0)
+	preset_row.add_child(cem_preset_opt)
+	refs["cem_preset_opt"] = cem_preset_opt
+	refs["cem_preset_ids"] = cem_preset_ids
+
+	var cem_btn_row := HFlowContainer.new()
+	cem_btn_row.add_theme_constant_override("h_separation", 6)
+	cem_btn_row.add_theme_constant_override("v_separation", 4)
+	cem_card.add_child(cem_btn_row)
+
+	var cem_train_btn := HudThemeHelpers.make_chip_button("Train Custom RL", "BrowserCemTrainBtn", HudThemeHelpers.COL_EMERALD, false)
+	cem_train_btn.tooltip_text = "Evolve a 38-weight ego-symmetric rl-policy/1 live in-browser using the selected synthetic 20 Hz preset (strictly disjoint train seeds 0-3; eval 100-119 held out)"
+	cem_train_btn.pressed.connect(func() -> void:
+		var p_idx := cem_preset_opt.selected if cem_preset_opt != null else 0
+		var sel_pid := cem_preset_ids[clampi(p_idx, 0, maxi(0, cem_preset_ids.size() - 1))] if not cem_preset_ids.is_empty() else "quick_demo"
+		var m_seed := 42 + int(refs.get("cem_ui_run_counter", 0))
+		refs["cem_ui_run_counter"] = int(refs.get("cem_ui_run_counter", 0)) + 1
+		call_main.call("start_browser_cem_preset", [sel_pid, m_seed])
+		var toast_cb: Variant = refs.get("show_toast")
+		if toast_cb is Callable:
+			(toast_cb as Callable).call("Started synthetic 20 Hz CEM preset '%s' (master seed %d)." % [sel_pid, m_seed], false)
+	)
+	cem_btn_row.add_child(cem_train_btn)
+	refs["cem_train_btn"] = cem_train_btn
+
+	var cem_load_btn := HudThemeHelpers.make_chip_button("Load Trained Policy", "BrowserCemLoadBtn", HudThemeHelpers.COL_CYAN, false)
+	cem_load_btn.disabled = true
+	cem_load_btn.tooltip_text = "Load the best evolved in-browser CEM policy into live 3D Jolt and RL Inspector (also ready for Batch Duel on eval seeds 100-104)"
+	cem_load_btn.pressed.connect(func() -> void:
+		var m_node := refs.get("main") as Node
+		if m_node != null and m_node.has_method("load_browser_cem_policy"):
+			var res: Variant = m_node.call("load_browser_cem_policy")
+			if res is Dictionary and not bool((res as Dictionary).get("ok", false)):
+				var toast_cb: Variant = refs.get("show_toast")
+				if toast_cb is Callable:
+					(toast_cb as Callable).call("Load failed: %s" % str((res as Dictionary).get("error", "no policy")), true)
+	)
+	cem_btn_row.add_child(cem_load_btn)
+	refs["cem_load_btn"] = cem_load_btn
+
+	var cem_duel_btn := HudThemeHelpers.make_chip_button("Duel vs Classical (100-104)", "BrowserCemDuelBtn", HudThemeHelpers.COL_AMBER, false)
+	cem_duel_btn.disabled = true
+	cem_duel_btn.tooltip_text = "Load the evolved browser CEM policy and run a held-out paired-CRN A/B duel vs Classical on unseen eval seeds 100-104 (20 Hz synthetic)"
+	cem_duel_btn.pressed.connect(func() -> void:
+		var m_node := refs.get("main") as Node
+		if m_node != null and m_node.has_method("duel_browser_cem_vs_classical"):
+			var res: Variant = m_node.call("duel_browser_cem_vs_classical", [100, 101, 102, 103, 104], "")
+			if res is Dictionary and not bool((res as Dictionary).get("ok", false)):
+				var toast_cb: Variant = refs.get("show_toast")
+				if toast_cb is Callable:
+					(toast_cb as Callable).call("Held-out duel failed: %s" % str((res as Dictionary).get("error", "not ready")), true)
+	)
+	cem_btn_row.add_child(cem_duel_btn)
+	refs["cem_duel_btn"] = cem_duel_btn
+
+	var cem_export_btn := HudThemeHelpers.make_chip_button("Export Trained JSON", "BrowserCemExportBtn", HudThemeHelpers.COL_BORDER, false)
+	cem_export_btn.disabled = true
+	cem_export_btn.tooltip_text = "Download the evolved rl-policy/1 JSON (synthetic 20 Hz browser CEM)"
+	cem_export_btn.pressed.connect(func() -> void: _invoke_cb(refs, "on_export_browser_cem"))
+	cem_btn_row.add_child(cem_export_btn)
+	refs["cem_export_btn"] = cem_export_btn
+
+	var cem_cancel_btn := HudThemeHelpers.make_chip_button("Cancel", "BrowserCemCancelBtn", HudThemeHelpers.COL_RED, false)
+	cem_cancel_btn.visible = false
+	cem_cancel_btn.pressed.connect(func() -> void:
+		call_main.call("cancel_browser_cem_train", [])
+		var toast_cb: Variant = refs.get("show_toast")
+		if toast_cb is Callable:
+			(toast_cb as Callable).call("Cancelled in-browser CEM RL training.", false)
+	)
+	cem_btn_row.add_child(cem_cancel_btn)
+	refs["cem_cancel_btn"] = cem_cancel_btn
+
+	var cem_progress := ProgressBar.new()
+	cem_progress.name = "BrowserCemProgress"
+	cem_progress.min_value = 0.0
+	cem_progress.max_value = 100.0
+	cem_progress.value = 0.0
+	cem_progress.show_percentage = false
+	cem_progress.custom_minimum_size = Vector2(0.0, 8.0)
+	cem_progress.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cem_card.add_child(cem_progress)
+	refs["cem_progress"] = cem_progress
+
+	var cem_status_lbl := HudThemeHelpers.make_label("Idle — click Train Custom RL to evolve an ego-symmetric rl-policy/1 live in-browser.", HudThemeHelpers.COL_MUTED, 11)
+	cem_status_lbl.name = "BrowserCemStatusLabel"
+	cem_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	cem_status_lbl.custom_minimum_size = Vector2(40.0, 0.0)
+	cem_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cem_card.add_child(cem_status_lbl)
+	refs["cem_status_lbl"] = cem_status_lbl
+
+	var cem_chart_panel := CemFitnessChartPanel.new()
+	cem_card.add_child(cem_chart_panel)
+	refs["cem_chart_panel"] = cem_chart_panel
+
+	var cem_duel_lbl := HudThemeHelpers.make_label("Held-out A/B eval (100-104): train first to duel vs Classical.", HudThemeHelpers.COL_MUTED, 11)
+	cem_duel_lbl.name = "BrowserCemDuelStatusLabel"
+	cem_duel_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	cem_duel_lbl.custom_minimum_size = Vector2(40.0, 0.0)
+	cem_duel_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cem_card.add_child(cem_duel_lbl)
+	refs["cem_duel_lbl"] = cem_duel_lbl
+
+	# Wave 79: In-Session Browser-Trained Policy Snapshot Switcher & Head-to-Head Compare
+	var snap_row := HBoxContainer.new()
+	snap_row.add_theme_constant_override("separation", 6)
+	cem_card.add_child(snap_row)
+	snap_row.add_child(HudThemeHelpers.make_label("Snapshots:", HudThemeHelpers.COL_MUTED, 11))
+	var cem_snapshot_opt := OptionButton.new()
+	cem_snapshot_opt.name = "BrowserCemSnapshotOption"
+	cem_snapshot_opt.custom_minimum_size = Vector2(60.0, 0.0)
+	cem_snapshot_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cem_snapshot_opt.fit_to_longest_item = false
+	cem_snapshot_opt.clip_text = true
+	cem_snapshot_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	cem_snapshot_opt.focus_mode = Control.FOCUS_NONE
+	cem_snapshot_opt.add_theme_font_size_override("font_size", 11)
+	cem_snapshot_opt.disabled = true
+	cem_snapshot_opt.add_item("(no snapshots yet)")
+	cem_snapshot_opt.item_selected.connect(func(idx: int) -> void:
+		var snap_ids: Array = refs.get("cem_snapshot_ids", []) as Array
+		if bool(refs.get("syncing_ui", false)) or idx < 0 or idx >= snap_ids.size():
+			return
+		call_main.call("select_browser_cem_snapshot", [snap_ids[idx], false])
+	)
+	snap_row.add_child(cem_snapshot_opt)
+	refs["cem_snapshot_opt"] = cem_snapshot_opt
+	refs["cem_snapshot_ids"] = []
+
+	var snap_btn_row := HFlowContainer.new()
+	snap_btn_row.add_theme_constant_override("h_separation", 6)
+	snap_btn_row.add_theme_constant_override("v_separation", 4)
+	cem_card.add_child(snap_btn_row)
+
+	var cem_snap_load_btn := HudThemeHelpers.make_chip_button("Load Snap", "BrowserCemSnapLoadBtn", HudThemeHelpers.COL_CYAN, false)
+	cem_snap_load_btn.disabled = true
+	cem_snap_load_btn.tooltip_text = "Load selected in-session browser CEM snapshot into live 3D Jolt & RL Inspector"
+	cem_snap_load_btn.pressed.connect(func() -> void:
+		var snap_ids: Array = refs.get("cem_snapshot_ids", []) as Array
+		var idx := cem_snapshot_opt.selected if cem_snapshot_opt != null else -1
+		if idx >= 0 and idx < snap_ids.size():
+			call_main.call("select_browser_cem_snapshot", [snap_ids[idx], true])
+	)
+	snap_btn_row.add_child(cem_snap_load_btn)
+	refs["cem_snap_load_btn"] = cem_snap_load_btn
+
+	var cem_snap_duel_btn := HudThemeHelpers.make_chip_button("Compare 2 Snapshots", "BrowserCemSnapCompareBtn", HudThemeHelpers.COL_AMBER, false)
+	cem_snap_duel_btn.disabled = true
+	cem_snap_duel_btn.tooltip_text = "Run held-out paired-CRN A/B duel (seeds 100-104) comparing two browser-trained snapshots"
+	cem_snap_duel_btn.pressed.connect(func() -> void:
+		var snap_ids: Array = refs.get("cem_snapshot_ids", []) as Array
+		if snap_ids.size() >= 2:
+			var id_b := str(snap_ids[snap_ids.size() - 1])
+			var id_a := str(snap_ids[snap_ids.size() - 2])
+			var sel_i := cem_snapshot_opt.selected if cem_snapshot_opt != null else -1
+			if sel_i >= 0 and sel_i < snap_ids.size() and str(snap_ids[sel_i]) != id_b:
+				id_a = str(snap_ids[sel_i])
+			call_main.call("duel_browser_cem_snapshots", [id_a, id_b, [100, 101, 102, 103, 104], ""])
+	)
+	snap_btn_row.add_child(cem_snap_duel_btn)
+	refs["cem_snap_duel_btn"] = cem_snap_duel_btn
+
+	var cem_snapshots_lbl := HudThemeHelpers.make_label("Session snapshots (synthetic 20 Hz): train 1+ presets to switch or duel policies in-browser.", HudThemeHelpers.COL_MUTED, 10)
+	cem_snapshots_lbl.name = "BrowserCemSnapshotsLabel"
+	cem_snapshots_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	cem_snapshots_lbl.custom_minimum_size = Vector2(40.0, 0.0)
+	cem_snapshots_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cem_card.add_child(cem_snapshots_lbl)
+	refs["cem_snapshots_lbl"] = cem_snapshots_lbl
+
+	var act_card := HudThemeHelpers.make_section_card(page, "Save Scenario, Custom RL Policy & Telemetry")
+	var btn_row := HFlowContainer.new()
+	btn_row.add_theme_constant_override("h_separation", 6)
+	btn_row.add_theme_constant_override("v_separation", 4)
+	act_card.add_child(btn_row)
+
+	var exp_save := HudThemeHelpers.make_chip_button("Export Save/1", "ExportSaveBtn", HudThemeHelpers.COL_CYAN, false)
+	exp_save.pressed.connect(func() -> void: _invoke_cb(refs, "on_export_save"))
+	btn_row.add_child(exp_save)
+
+	var imp_save := HudThemeHelpers.make_chip_button("Import Save/1", "ImportSaveBtn", HudThemeHelpers.COL_EMERALD, false)
+	imp_save.pressed.connect(func() -> void: _invoke_cb(refs, "on_import_save"))
+	btn_row.add_child(imp_save)
+
+	var imp_rl := HudThemeHelpers.make_chip_button("Import rl-policy/1", "ImportRlBtn", HudThemeHelpers.COL_EMERALD, false)
+	imp_rl.pressed.connect(func() -> void: _invoke_cb(refs, "on_import_rl"))
+	btn_row.add_child(imp_rl)
+
+	var run_single_rl := HudThemeHelpers.make_chip_button("Run Single-Plush RL CEM", "RunSinglePlushRlBtn", HudThemeHelpers.COL_CYAN, false)
+	run_single_rl.pressed.connect(func() -> void:
+		call_main.call("set_obstacle_preset", ["single_plush"])
+		call_main.call("set_controller", ["rl_single_plush_policy"])
+		call_main.call("set_paused", [false])
+		var toast_cb: Variant = refs.get("show_toast")
+		if toast_cb is Callable:
+			(toast_cb as Callable).call("Activated synthetic 3D-safe single_plush RL CEM policy.", false)
+	)
+	btn_row.add_child(run_single_rl)
+
+	var exp_cfg := HudThemeHelpers.make_chip_button("Export robot-config/1", "ExportCfgSaveTabBtn", HudThemeHelpers.COL_BORDER, false)
+	exp_cfg.pressed.connect(func() -> void: _invoke_cb(refs, "on_export_robot_config"))
+	btn_row.add_child(exp_cfg)
+
+	var exp_telem := HudThemeHelpers.make_chip_button("Download Telemetry JSON", "ExportTelemetryBtn", HudThemeHelpers.COL_AMBER, false)
+	exp_telem.pressed.connect(func() -> void: _invoke_cb(refs, "on_export_telemetry"))
+	btn_row.add_child(exp_telem)
+
+	var copy_link := HudThemeHelpers.make_chip_button("Copy Share Link", "CopyShareLinkBtn", HudThemeHelpers.COL_CYAN, false)
+	copy_link.tooltip_text = "Copy a direct URL linking to the active world, seed, controller, and camera"
+	copy_link.pressed.connect(func() -> void: _invoke_cb(refs, "on_copy_share_link"))
+	btn_row.add_child(copy_link)
+
+	var imp_bench := HudThemeHelpers.make_chip_button("Import Bench JSON", "ImportBenchJsonBtn", HudThemeHelpers.COL_AMBER, false)
+	imp_bench.tooltip_text = "Import caliper-bench/1 or tools/bench/fit_motor.py motor-calibration/v1 JSON"
+	imp_bench.pressed.connect(func() -> void: _invoke_cb(refs, "on_import_bench_json"))
+	btn_row.add_child(imp_bench)
+
+	var json_text_edit := TextEdit.new()
+	json_text_edit.name = "SaveRlJsonTextEdit"
+	json_text_edit.custom_minimum_size = Vector2(40.0, 200.0)
+	json_text_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	json_text_edit.placeholder_text = "Paste arena-sim/save/1 or rl-policy/1 JSON here, or click Export..."
+	json_text_edit.add_theme_font_size_override("font_size", 11)
+	refs["json_text_edit"] = json_text_edit
+
+	var tpl_bench := HudThemeHelpers.make_chip_button("Bench Template", "SampleBenchJsonBtn", HudThemeHelpers.COL_BORDER, false)
+	tpl_bench.tooltip_text = "Populate editor with an example caliper-bench/1 JSON template"
+	tpl_bench.pressed.connect(func() -> void:
+		if json_text_edit != null:
+			json_text_edit.text = HardwareBridge.sample_caliper_bench_json()
+		var toast_cb: Variant = refs.get("show_toast")
+		if toast_cb is Callable:
+			(toast_cb as Callable).call("Loaded caliper-bench/1 template into editor.", false)
+	)
+	btn_row.add_child(tpl_bench)
+
+	var exp_pico_save := HudThemeHelpers.make_chip_button("Export Pico 2 (.py)", "SaveExportPico2Btn", HudThemeHelpers.COL_EMERALD, false)
+	exp_pico_save.pressed.connect(func() -> void: _invoke_cb(refs, "on_export_pico2_config"))
+	btn_row.add_child(exp_pico_save)
+
+	var exp_rep_btn := HudThemeHelpers.make_chip_button("Export Replay JSON", "SaveExportReplayBtn", HudThemeHelpers.COL_AMBER, false)
+	exp_rep_btn.tooltip_text = "Export recorded 20 Hz arena-sim/replay/1 JSON trace"
+	exp_rep_btn.pressed.connect(func() -> void: _invoke_cb(refs, "on_export_replay_json"))
+	btn_row.add_child(exp_rep_btn)
+
+	var imp_rep_btn := HudThemeHelpers.make_chip_button("Import Replay JSON", "ImportReplayJsonBtn", HudThemeHelpers.COL_CYAN, false)
+	imp_rep_btn.tooltip_text = "Load an arena-sim/replay/1 JSON trace from the editor and open Replay Scrubber"
+	imp_rep_btn.pressed.connect(func() -> void: _invoke_cb(refs, "on_import_replay_json"))
+	btn_row.add_child(imp_rep_btn)
+
+	var exp_mlog_btn := HudThemeHelpers.make_chip_button("Export Mission Log (.jsonl)", "ExportMissionLogBtn", HudThemeHelpers.COL_EMERALD, false)
+	exp_mlog_btn.tooltip_text = "Download canonical schemas/mission-log-v1.json JSONL compatible with software/stockcar/replay.py & tools/replay-log.py"
+	exp_mlog_btn.pressed.connect(func() -> void: _invoke_cb(refs, "on_export_mission_log"))
+	btn_row.add_child(exp_mlog_btn)
+
+	var imp_mlog_btn := HudThemeHelpers.make_chip_button("Import Mission Log (.jsonl)", "ImportMissionLogBtn", HudThemeHelpers.COL_CYAN, false)
+	imp_mlog_btn.tooltip_text = "Reconstruct and scrub a canonical schemas/mission-log-v1.json JSONL run in 3D via EKF replay"
+	imp_mlog_btn.pressed.connect(func() -> void: _invoke_cb(refs, "on_import_mission_log"))
+	btn_row.add_child(imp_mlog_btn)
+
+	var lbl_custom_policy_meta := HudThemeHelpers.make_label("Custom RL: none loaded", HudThemeHelpers.COL_MUTED, 11)
+	lbl_custom_policy_meta.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_custom_policy_meta.custom_minimum_size = Vector2(40.0, 0.0)
+	lbl_custom_policy_meta.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	act_card.add_child(lbl_custom_policy_meta)
+	refs["lbl_custom_policy_meta"] = lbl_custom_policy_meta
+
+	var rl_hint := HudThemeHelpers.make_label(
+		"Built-in synthetic CEM policies (disjoint train seeds 0-5, agent-run 120 Hz Jolt eval 100-119): rl_single_plush_cem.json (10\" sq: 20/20 DONE, mean 320.8/390) & rl_compact_8_5_cem.json (8.5\" round bidir: 20/20 DONE, 20/20 390/390, 63.0s). Train via train_modular_rl.py or sweep via benchmark_suite.py.",
+		HudThemeHelpers.COL_MUTED,
+		11
+	)
+	rl_hint.name = "RlTrainerHintLabel"
+	rl_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rl_hint.custom_minimum_size = Vector2(40.0, 0.0)
+	rl_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	act_card.add_child(rl_hint)
+
+	act_card.add_child(json_text_edit)
+
+	var lbl_save_status := HudThemeHelpers.make_label("", HudThemeHelpers.COL_CYAN, 11)
+	lbl_save_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_save_status.custom_minimum_size = Vector2(40.0, 0.0)
+	lbl_save_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	act_card.add_child(lbl_save_status)
+	refs["lbl_save_status"] = lbl_save_status
+
+
+func _invoke_cb(refs: Dictionary, key: String) -> void:
+	var cb: Variant = refs.get(key)
+	if cb is Callable:
+		(cb as Callable).call()
+
+
+func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
+	var rl_inspector_panel := refs.get("rl_inspector_panel") as RlInspectorPanel
+	if rl_inspector_panel != null:
+		var insp_raw: Variant = diag.get("policy_inspection", {})
+		if insp_raw is Dictionary:
+			rl_inspector_panel.update_inspection(insp_raw as Dictionary)
+
+	var cem_status_lbl := refs.get("cem_status_lbl") as Label
+	var cem_progress := refs.get("cem_progress") as ProgressBar
+	if cem_status_lbl != null and cem_progress != null:
+		var bc_raw: Variant = diag.get("browser_cem", {})
+		var bc: Dictionary = (bc_raw as Dictionary) if (bc_raw is Dictionary) else {}
+		var bd_raw: Variant = diag.get("batch_duel", {})
+		var bd: Dictionary = (bd_raw as Dictionary) if (bd_raw is Dictionary) else {}
+		var bs_raw: Variant = diag.get("batch_sweep", {})
+		var bs_active := bool((bs_raw as Dictionary).get("active", false)) if (bs_raw is Dictionary) else false
+		var bc_act := bool(bc.get("active", false))
+		var bc_fin := bool(bc.get("finished", false))
+		var bc_has := bool(bc.get("has_policy", false))
+		var bc_hist_raw: Variant = bc.get("history", [])
+		var bc_has_gen := (bc_hist_raw is Array) and not (bc_hist_raw as Array).is_empty()
+		var bd_act := bool(bd.get("active", false))
+		var raw_snaps: Variant = diag.get("browser_cem_snapshots", [])
+		var snaps: Array = (raw_snaps as Array) if (raw_snaps is Array) else []
+		var sel_id := str(diag.get("selected_cem_snapshot_id", ""))
+		var has_selected_snap := (not snaps.is_empty()) and (not sel_id.is_empty())
+		cem_progress.value = float(bc.get("progress_frac", 0.0)) * 100.0
+
+		var cem_preset_opt := refs.get("cem_preset_opt") as OptionButton
+		var cem_preset_ids: Array = refs.get("cem_preset_ids", []) as Array
+		if cem_preset_opt != null:
+			cem_preset_opt.disabled = bc_act
+			var active_preset := str(bc.get("preset_id", ""))
+			var p_match := cem_preset_ids.find(active_preset)
+			if p_match >= 0 and p_match < cem_preset_opt.item_count and cem_preset_opt.selected != p_match and bc_act:
+				cem_preset_opt.select(p_match)
+
+		var cem_cancel_btn := refs.get("cem_cancel_btn") as Button
+		if cem_cancel_btn != null:
+			cem_cancel_btn.visible = bc_act
+		var cem_train_btn := refs.get("cem_train_btn") as Button
+		if cem_train_btn != null:
+			cem_train_btn.disabled = bc_act
+		var cem_load_btn := refs.get("cem_load_btn") as Button
+		if cem_load_btn != null:
+			cem_load_btn.disabled = (not bc_has and not has_selected_snap) or bc_act
+		var cem_duel_btn := refs.get("cem_duel_btn") as Button
+		if cem_duel_btn != null:
+			cem_duel_btn.disabled = (not (bc_has and bc_has_gen) and not has_selected_snap) or bc_act or bd_act or bs_active
+		var cem_export_btn := refs.get("cem_export_btn") as Button
+		if cem_export_btn != null:
+			cem_export_btn.disabled = (not bc_has and not has_selected_snap) or bc_act
+
+		if bc_act:
+			cem_status_lbl.text = "Training Gen %d/%d · Cand %d/%d (%d/%d evals) · Best %.1f/390..." % [
+				int(bc.get("current_generation", 0)) + 1,
+				int(bc.get("generations", 4)),
+				int(bc.get("current_candidate", 0)) + 1,
+				int(bc.get("pop_size", 8)),
+				int(bc.get("completed_evals", 0)),
+				int(bc.get("total_evals", 1)),
+				float(bc.get("best_score", 0.0)),
+			]
+			cem_status_lbl.add_theme_color_override("font_color", HudThemeHelpers.COL_CYAN)
+		elif bc_fin and bc_has:
+			cem_status_lbl.text = "Done (%d gen): Best %.1f/390 (fit %.1f, DONE %d%%) — ready to Load & Duel!" % [
+				int(bc.get("generations", 4)),
+				float(bc.get("best_score", 0.0)),
+				float(bc.get("best_fitness", 0.0)),
+				int(roundf(float(bc.get("best_done_rate", 0.0)) * 100.0)),
+			]
+			cem_status_lbl.add_theme_color_override("font_color", HudThemeHelpers.COL_EMERALD)
+		elif bc_has:
+			cem_status_lbl.text = "Paused/Stopped — Best %.1f/390 (fit %.1f) available to Load." % [
+				float(bc.get("best_score", 0.0)),
+				float(bc.get("best_fitness", 0.0)),
+			]
+			cem_status_lbl.add_theme_color_override("font_color", HudThemeHelpers.COL_AMBER)
+		else:
+			cem_status_lbl.text = "Idle — click Train Custom RL to evolve an ego-symmetric rl-policy/1 live in-browser."
+			cem_status_lbl.add_theme_color_override("font_color", HudThemeHelpers.COL_MUTED)
+
+		var cem_chart_panel := refs.get("cem_chart_panel") as CemFitnessChartPanel
+		if cem_chart_panel != null:
+			cem_chart_panel.update_trainer_state(bc)
+
+		var cem_duel_lbl := refs.get("cem_duel_lbl") as Label
+		if cem_duel_lbl != null:
+			var bc_pid := str(bc.get("policy_id", ""))
+			var sel_snap_id := str(diag.get("selected_cem_snapshot_id", ""))
+			var active_cem_pid := sel_snap_id if not sel_snap_id.is_empty() else bc_pid
+			var bd_src_pid := str(bd.get("source_policy_id", ""))
+			var bd_src_pid_a := str(bd.get("source_policy_id_a", ""))
+			var is_cem_duel := (
+				bool(bd.get("is_duel", false))
+				and str(bd.get("controller_b", "")) == "custom_rl_policy"
+				and not bd_src_pid.is_empty()
+				and (bd_src_pid == bc_pid or bd_src_pid == active_cem_pid)
+			)
+			if is_cem_duel and bd_act:
+				var vs_tag := "Snap A vs Snap B" if not bd_src_pid_a.is_empty() else "Classical vs Browser CEM"
+				cem_duel_lbl.text = "Held-Out Duel (%s, 20 Hz): %d/%d unseen pairs complete..." % [
+					vs_tag,
+					int(bd.get("completed_pairs", 0)),
+					int(bd.get("total_pairs", 5)),
+				]
+				cem_duel_lbl.add_theme_color_override("font_color", HudThemeHelpers.COL_CYAN)
+			elif is_cem_duel and int(bd.get("completed_pairs", 0)) > 0:
+				var d_mean := float(bd.get("delta_mean", 0.0))
+				var pair_tokens: PackedStringArray = PackedStringArray()
+				for p_item in (bd.get("pairs", []) as Array):
+					if p_item is Dictionary:
+						var pd: Dictionary = p_item as Dictionary
+						pair_tokens.append("%d:%d/%d" % [int(pd.get("seed", 0)), int(pd.get("pts_a", 0)), int(pd.get("pts_b", 0))])
+				var per_seed_str := (" | Seeds(A/B): " + " · ".join(pair_tokens)) if not pair_tokens.is_empty() else ""
+				var lbl_a := "SnapA" if not bd_src_pid_a.is_empty() else "Cls"
+				var lbl_b := "SnapB" if not bd_src_pid_a.is_empty() else "CEM"
+				cem_duel_lbl.text = "Held-Out Eval (%d seeds) [20 Hz]: %s %.1f vs %s %.1f (Δ %+.1f · W/T/L %d/%d/%d)%s" % [
+					int(bd.get("completed_pairs", 0)),
+					lbl_a,
+					float(bd.get("mean_a", 0.0)),
+					lbl_b,
+					float(bd.get("mean_b", 0.0)),
+					d_mean,
+					int(bd.get("wins_b", 0)),
+					int(bd.get("ties", 0)),
+					int(bd.get("losses_b", 0)),
+					per_seed_str,
+				]
+				cem_duel_lbl.add_theme_color_override("font_color", HudThemeHelpers.COL_EMERALD if d_mean >= 0.0 else HudThemeHelpers.COL_AMBER)
+			elif (bc_has and bc_has_gen) or has_selected_snap:
+				cem_duel_lbl.text = "Held-out eval seeds 100-104 ready — click Duel vs Classical (100-104)."
+				cem_duel_lbl.add_theme_color_override("font_color", HudThemeHelpers.COL_MUTED)
+			else:
+				cem_duel_lbl.text = "Held-out A/B eval (100-104): train first to duel vs Classical."
+				cem_duel_lbl.add_theme_color_override("font_color", HudThemeHelpers.COL_MUTED)
+
+		var cem_snapshot_opt := refs.get("cem_snapshot_opt") as OptionButton
+		var cem_snapshot_ids: Array = refs.get("cem_snapshot_ids", []) as Array
+		if cem_snapshot_opt != null:
+			var new_ids: Array[String] = []
+			var sig_parts: PackedStringArray = PackedStringArray()
+			for sn_v in snaps:
+				if sn_v is Dictionary:
+					var sn_d: Dictionary = sn_v as Dictionary
+					var pid_s := str(sn_d.get("policy_id", ""))
+					var ev_s0: Dictionary = sn_d.get("eval_summary", {}) as Dictionary
+					new_ids.append(pid_s)
+					sig_parts.append("%s|%.1f|%d|%.1f|%s|%s" % [
+						pid_s,
+						float(sn_d.get("best_score", 0.0)),
+						int(ev_s0.get("completed_pairs", 0)),
+						float(ev_s0.get("mean_b", 0.0)),
+						"1" if bool(sn_d.get("world_mismatch", false)) else "0",
+						"1" if bool(sn_d.get("chassis_mismatch", false)) else "0",
+					])
+			var snap_sig := ";".join(sig_parts)
+			if new_ids != cem_snapshot_ids or snap_sig != str(refs.get("cem_snapshot_sig", "")) or (cem_snapshot_opt.item_count == 0):
+				refs["cem_snapshot_ids"] = new_ids
+				cem_snapshot_ids = new_ids
+				refs["cem_snapshot_sig"] = snap_sig
+				cem_snapshot_opt.clear()
+				if snaps.is_empty():
+					cem_snapshot_opt.add_item("(no snapshots yet)")
+				else:
+					for sn_v in snaps:
+						if sn_v is Dictionary:
+							var sn: Dictionary = sn_v as Dictionary
+							var ev_s: Dictionary = sn.get("eval_summary", {}) as Dictionary
+							var ev_tag := (" · eval %.0f" % float(ev_s.get("mean_b", 0.0))) if int(ev_s.get("completed_pairs", 0)) > 0 else ""
+							var mis_tag := ""
+							if bool(sn.get("chassis_mismatch", false)) and bool(sn.get("world_mismatch", false)):
+								mis_tag = " [diff chassis+world]"
+							elif bool(sn.get("chassis_mismatch", false)):
+								mis_tag = " [diff chassis]"
+							elif bool(sn.get("world_mismatch", false)):
+								mis_tag = " [diff world]"
+							cem_snapshot_opt.add_item("%s s%d (%.0f%s)%s" % [
+								str(sn.get("preset_id", "cem")),
+								int(sn.get("master_seed", 42)),
+								float(sn.get("best_score", 0.0)),
+								ev_tag,
+								mis_tag,
+							])
+			cem_snapshot_opt.disabled = snaps.is_empty() or bc_act
+			var sel_idx := cem_snapshot_ids.find(sel_id)
+			if sel_idx >= 0 and sel_idx < cem_snapshot_opt.item_count:
+				cem_snapshot_opt.select(sel_idx)
+			var cem_snap_load_btn := refs.get("cem_snap_load_btn") as Button
+			if cem_snap_load_btn != null:
+				cem_snap_load_btn.disabled = snaps.is_empty() or bc_act
+			var cem_snap_duel_btn := refs.get("cem_snap_duel_btn") as Button
+			if cem_snap_duel_btn != null:
+				cem_snap_duel_btn.disabled = snaps.size() < 2 or bc_act or bd_act or bs_active
+			var cem_snapshots_lbl := refs.get("cem_snapshots_lbl") as Label
+			if cem_snapshots_lbl != null:
+				if snaps.is_empty():
+					cem_snapshots_lbl.text = "Session snapshots (synthetic 20 Hz): train 1+ presets to switch or duel policies in-browser."
+				else:
+					var lines_sn: PackedStringArray = PackedStringArray()
+					for sn_v in snaps:
+						if sn_v is Dictionary:
+							var sn: Dictionary = sn_v as Dictionary
+							var mark := "*" if str(sn.get("policy_id", "")) == sel_id else " "
+							var ev_d: Dictionary = sn.get("eval_summary", {}) as Dictionary
+							var ev_txt := (" | eval %.1f (Δ%+.1f)" % [float(ev_d.get("mean_b", 0.0)), float(ev_d.get("delta_mean", 0.0))]) if int(ev_d.get("completed_pairs", 0)) > 0 else ""
+							var mis_s := ""
+							if bool(sn.get("chassis_mismatch", false)) or bool(sn.get("world_mismatch", false)):
+								mis_s = " [diff]"
+							lines_sn.append("%s%s s%d %s train=%.0f%s%s" % [
+								mark,
+								str(sn.get("preset_id", "cem")),
+								int(sn.get("master_seed", 42)),
+								str(sn.get("train_seeds", [])),
+								float(sn.get("best_score", 0.0)),
+								ev_txt,
+								mis_s,
+							])
+					cem_snapshots_lbl.text = "Snapshots (%d, 20 Hz synthetic): %s" % [snaps.size(), " ; ".join(lines_sn)]
+
+	var lbl_custom_policy_meta := refs.get("lbl_custom_policy_meta") as Label
+	if lbl_custom_policy_meta == null:
+		return
+	var loaded := bool(diag.get("custom_policy_loaded", false))
+	if not loaded:
+		lbl_custom_policy_meta.text = "Custom RL: none loaded (rl_single_plush, rl_compact_8_5, rl_v2 & rl_v3_primary built in)"
+		lbl_custom_policy_meta.add_theme_color_override("font_color", HudThemeHelpers.COL_MUTED)
+	else:
+		var meta: Dictionary = diag.get("custom_policy_meta", {})
+		lbl_custom_policy_meta.text = "Custom RL Loaded: %s | World: %s | robot_config_sha256: %s" % [
+			str(meta.get("policy_id", "custom_rl")),
+			str(meta.get("training_world_id", "")),
+			str(meta.get("robot_config_sha256", "")),
+		]
+		lbl_custom_policy_meta.add_theme_color_override("font_color", HudThemeHelpers.COL_EMERALD)

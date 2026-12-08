@@ -1,0 +1,490 @@
+class_name MissionExchangeSm
+extends RefCounted
+
+const EXCHANGE_S := 8.0
+const EXCHANGE_BUDGET_S := 20.0
+const EXCHANGE_TILT_ABORT_DEG := 12.0
+const BLUE_BACKOFF_S := 0.6
+const FORK_POCKET_OFFSET_IN := 0.082 * RobotConfig.M_TO_IN
+const BLUE_STAGE_X_IN := 15.2
+const PIT_LANE_X := 16.6
+const MIN_DRIVE_CMD := 0.12
+
+var world: RulesetWorld = null
+var cfg: RobotConfig = null
+
+var physical_exchange: bool = true
+var pit_align_entry: bool = false
+var attempt_exchange: bool = true
+var max_exchange_attempts: int = 2
+var exchange_success_sim: bool = true
+var resolved_box: int = 1
+
+var cruise_in_s: float = 12.0
+var v_max_in_s: float = 15.0
+var w_max_rad_s: float = 2.5
+var a_max_in_s2: float = 24.0
+
+var exchange_started_s: float = -1.0
+var exchange_attempt: int = 0
+var align_retries: int = 0
+var exchange_result: String = ""
+var exchange_subphase: String = "none"
+var subphase_t: float = 0.0
+var exchange_drop_anchor_in: Vector2 = Vector2.ZERO
+
+var red_tire_carried: bool = true
+var red_dropped: bool = false
+var red_drop_location: String = "none"
+var red_tire_last_pos_in: Vector2 = Vector2.ZERO
+
+var blue_tire_carried: bool = false
+var blue_acquired: bool = false
+var blue_source_location: String = "none"
+var blue_revoked: bool = false
+
+
+func configure(p_world: RulesetWorld, p_cfg: RobotConfig, opts: Dictionary) -> void:
+	world = p_world
+	cfg = p_cfg
+	physical_exchange = bool(opts.get("physical_exchange", physical_exchange))
+	pit_align_entry = bool(opts.get("pit_align_entry", pit_align_entry))
+	attempt_exchange = bool(opts.get("attempt_exchange", attempt_exchange))
+	max_exchange_attempts = int(opts.get("max_exchange_attempts", max_exchange_attempts))
+	exchange_success_sim = bool(opts.get("exchange_success", exchange_success_sim))
+	resolved_box = int(opts.get("resolved_box", resolved_box))
+	cruise_in_s = float(opts.get("cruise_in_s", cruise_in_s))
+	v_max_in_s = float(opts.get("v_max_in_s", v_max_in_s))
+	w_max_rad_s = float(opts.get("w_max_rad_s", w_max_rad_s))
+	a_max_in_s2 = float(opts.get("a_max_in_s2", a_max_in_s2))
+
+
+func reset_state(start_c: Vector2) -> void:
+	exchange_started_s = -1.0
+	exchange_attempt = 0
+	align_retries = 0
+	exchange_result = ""
+	exchange_subphase = "none"
+	subphase_t = 0.0
+	exchange_drop_anchor_in = Vector2.ZERO
+
+	var has_pickup := cfg.has_pickup if cfg != null else true
+	red_tire_carried = has_pickup and physical_exchange
+	red_dropped = false
+	red_drop_location = "none"
+	red_tire_last_pos_in = start_c
+
+	blue_tire_carried = false
+	blue_acquired = false
+	blue_source_location = "none"
+	blue_revoked = false
+
+
+func pit_corner_and_goal(phase_name: String) -> Array:
+	var box := {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0, "center_in": Vector2(7.0, 9.0)}
+	if world != null:
+		var found := world.get_pit_box(resolved_box)
+		if not found.is_empty():
+			box = found
+	var box_cy := 0.5 * (float(box["y0"]) + float(box["y1"]))
+	if pit_align_entry:
+		if phase_name == "TO_PIT" and attempt_exchange and physical_exchange and (cfg == null or cfg.has_pickup):
+			var drop_x := float(box["x0"]) + 10.8
+			var compact_round := cfg != null and cfg.chassis_shape == "round" and cfg.chassis_width_in < 9.5
+			var drop_y := (box_cy + 1.5) if (resolved_box != 3 or compact_round) else minf(box_cy + 0.25, 39.25)
+			return [Vector2(PIT_LANE_X, drop_y), Vector2(drop_x, drop_y)]
+		if phase_name == "PARK":
+			var wide_scoop := cfg != null and cfg.mechanism_id == "compliant_roller_scoop" and resolved_box != 3
+			var park_y := (box_cy - 0.5) if wide_scoop else (box_cy - 2.0)
+			var park_x := float(box["x0"]) + 6.4
+			return [Vector2(PIT_LANE_X, park_y), Vector2(park_x, park_y)]
+	var goal := Vector2(float(box["x0"]) + 7.6, box_cy)
+	var corner := Vector2(PIT_LANE_X, box_cy)
+	return [corner, goal]
+
+
+func drive_to_pit_corner(pose_in: Vector3, c_pt: Vector2, lift: float, gate: float) -> Dictionary:
+	var pos := Vector2(pose_in.x, pose_in.y)
+	var d := pos.distance_to(c_pt)
+	var alpha := SensorSuite.wrap_angle(atan2(c_pt.y - pose_in.y, c_pt.x - pose_in.x) - pose_in.z)
+	if absf(alpha) > deg_to_rad(60.0):
+		return {
+			"v_cmd": 0.0,
+			"w_cmd": 1.0 if alpha >= 0.0 else -1.0,
+			"lift_target_m": lift,
+			"gate_target_open": gate,
+		}
+	var v_in := minf(0.4 * cruise_in_s, sqrt(2.0 * a_max_in_s2 * 0.5 * d) + 0.5)
+	var v_cmd := maxf(MIN_DRIVE_CMD, clampf(v_in / maxf(1e-6, v_max_in_s), -1.0, 1.0))
+	var w_cmd := clampf((2.0 * v_in * sin(alpha) / maxf(d, 1.5)) / maxf(1e-6, w_max_rad_s), -1.0, 1.0)
+	return {
+		"v_cmd": v_cmd,
+		"w_cmd": w_cmd,
+		"lift_target_m": lift,
+		"gate_target_open": gate,
+	}
+
+
+func pit_entry_command(pose_in: Vector3, lift: float, gate: float, phase_name: String, pit_stage_in: String) -> Dictionary:
+	var pit_stage := pit_stage_in
+	var pos := Vector2(pose_in.x, pose_in.y)
+	var hv := Vector2(cos(pose_in.z), sin(pose_in.z))
+	var cg := pit_corner_and_goal(phase_name)
+	var c_pt: Vector2 = cg[0]
+	var g_pt: Vector2 = cg[1]
+
+	if pit_stage == "approach":
+		if pos.distance_to(c_pt) < 6.0:
+			pit_stage = "to_corner"
+		else:
+			return {"cmd": {}, "pit_stage": pit_stage, "route_done": false}
+
+	if pit_stage == "to_corner":
+		var d := pos.distance_to(c_pt)
+		if d < 1.5 or (d < 3.0 and hv.dot(c_pt - pos) < 0.0):
+			pit_stage = "align"
+		else:
+			return {
+				"cmd": drive_to_pit_corner(pose_in, c_pt, lift, gate),
+				"pit_stage": pit_stage,
+				"route_done": false,
+			}
+
+	if pit_stage == "align":
+		var h := atan2(g_pt.y - c_pt.y, g_pt.x - c_pt.x)
+		var err := SensorSuite.wrap_angle(h - pose_in.z)
+		if absf(err) < 0.08:
+			pit_stage = "enter"
+		else:
+			var w_align := signf(err) * clampf(2.0 * absf(err), 0.35, 0.8)
+			return {
+				"cmd": {
+					"v_cmd": 0.0,
+					"w_cmd": w_align,
+					"lift_target_m": lift,
+					"gate_target_open": gate,
+				},
+				"pit_stage": pit_stage,
+				"route_done": false,
+			}
+
+	if pit_stage == "enter":
+		var u := (g_pt - c_pt).normalized()
+		var along := (pos - c_pt).dot(u)
+		var lateral := absf((pos - c_pt).cross(u))
+		if lateral > 1.8:
+			pit_stage = "to_corner"
+			return {
+				"cmd": drive_to_pit_corner(pose_in, c_pt, lift, gate),
+				"pit_stage": pit_stage,
+				"route_done": false,
+			}
+		var dist_g := pos.distance_to(g_pt)
+		var stop_d := 0.55 if phase_name == "PARK" else 1.25
+		if dist_g < stop_d:
+			return {
+				"cmd": {
+					"v_cmd": 0.0,
+					"w_cmd": 0.0,
+					"lift_target_m": lift,
+					"gate_target_open": gate,
+				},
+				"pit_stage": pit_stage,
+				"route_done": true,
+			}
+		var t_pt := c_pt + u * minf(along + 3.0, (g_pt - c_pt).length())
+		var alpha_e := SensorSuite.wrap_angle(atan2(t_pt.y - pose_in.y, t_pt.x - pose_in.x) - pose_in.z)
+		var v_in_e := minf(0.4 * cruise_in_s, sqrt(2.0 * a_max_in_s2 * 0.5 * dist_g) + 0.5)
+		var v_cmd_e := maxf(MIN_DRIVE_CMD, clampf(v_in_e / maxf(1e-6, v_max_in_s), -1.0, 1.0))
+		var w_cmd_e := clampf((2.0 * v_in_e * sin(alpha_e) / 3.0) / maxf(1e-6, w_max_rad_s), -1.0, 1.0)
+		return {
+			"cmd": {
+				"v_cmd": v_cmd_e,
+				"w_cmd": w_cmd_e,
+				"lift_target_m": lift,
+				"gate_target_open": gate,
+			},
+			"pit_stage": pit_stage,
+			"route_done": false,
+		}
+
+	return {"cmd": {}, "pit_stage": pit_stage, "route_done": false}
+
+
+func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
+	var state: Dictionary = ctx.get("state", {}) as Dictionary
+	var pose_in: Vector3 = ctx.get("pose_in", ctx.get("sensed_pose_in", Vector3.ZERO)) as Vector3
+	var lift_m := float(ctx.get("lift_m", 0.0))
+	var gate_open := float(ctx.get("gate_open", 0.0))
+	var t_s := float(ctx.get("t_s", 0.0))
+	var sim_v_in_s := float(ctx.get("sim_v_in_s", 0.0))
+	var next_phase := str(ctx.get("phase", "EXCHANGE"))
+	var out_events: Dictionary = {}
+
+	if not physical_exchange:
+		if (t_s - exchange_started_s) >= EXCHANGE_S:
+			exchange_result = "done" if exchange_success_sim else "bailed out"
+			out_events["exchange_done"] = t_s
+			exchange_subphase = "complete"
+			next_phase = "EXIT_PIT"
+		return {"next_phase": next_phase, "events": out_events}
+
+	subphase_t += dt
+	var live_tire := state.has("blue_tire_in_intake")
+	var box := world.get_pit_box(resolved_box) if world != null else {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0, "center_in": Vector2(7.0, 9.0)}
+	var box_c: Vector2 = box.get("center_in", Vector2(7.0, 9.0))
+	var blue_target: Vector2 = state.get("blue_tire_pos_in", Vector2(float(box["x0"]) + 4.5, box_c.y - 2.0))
+
+	if exchange_subphase == "lower_lift":
+		if lift_m <= 0.008 or subphase_t >= 0.45:
+			exchange_subphase = "open_gate"
+			subphase_t = 0.0
+	elif exchange_subphase == "open_gate":
+		if gate_open >= 0.90 or subphase_t >= 0.45:
+			exchange_subphase = "back_off_red"
+			exchange_drop_anchor_in = Vector2(pose_in.x, pose_in.y)
+			subphase_t = 0.0
+	elif exchange_subphase == "back_off_red":
+		var backed_dist := Vector2(pose_in.x, pose_in.y).distance_to(exchange_drop_anchor_in)
+		if live_tire:
+			var red_out := true
+			if cfg != null and cfg.chassis_length_in < 9.5 and state.has("red_tire_pos_in"):
+				var local_red := SensorSuite.to_local(pose_in, state["red_tire_pos_in"] as Vector2)
+				var pocket_off_r := minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * cfg.chassis_length_in - 1.732))
+				red_out = local_red.x > pocket_off_r + 1.9 or absf(local_red.y) > 2.2
+			var red_clear := (not bool(state.get("red_tire_carried", false))) and (
+				(pose_in.x >= BLUE_STAGE_X_IN and red_out)
+				or (backed_dist >= 3.6 and red_out)
+				or subphase_t >= 1.35
+			)
+			if red_clear:
+				exchange_subphase = "stage_blue"
+				subphase_t = 0.0
+		else:
+			var red_released := not bool(state["red_tire_carried"]) if state.has("red_tire_carried") else (backed_dist >= 2.5 or subphase_t >= 0.65)
+			if red_released:
+				if not state.has("red_tire_carried"):
+					red_tire_carried = false
+					red_dropped = true
+					red_tire_last_pos_in = exchange_drop_anchor_in
+					evaluate_red_drop_credit(red_tire_last_pos_in, state)
+				exchange_subphase = "align_blue"
+				subphase_t = 0.0
+	elif exchange_subphase == "stage_blue":
+		var stage_pt := Vector2(BLUE_STAGE_X_IN, blue_target.y)
+		var heading_err := absf(SensorSuite.wrap_angle(PI - pose_in.z))
+		var staged := (
+			absf(pose_in.y - blue_target.y) <= 0.45
+			and absf(pose_in.x - stage_pt.x) <= 2.2
+			and heading_err <= 0.10
+		)
+		if staged or subphase_t >= 3.2:
+			exchange_subphase = "align_blue"
+			subphase_t = 0.0
+	elif exchange_subphase == "align_blue":
+		var dist_to_blue := Vector2(pose_in.x, pose_in.y).distance_to(blue_target)
+		var in_intake := bool(state.get("blue_tire_in_intake", false))
+		if live_tire:
+			var local_blue := SensorSuite.to_local(pose_in, blue_target)
+			var pocket_off_in := FORK_POCKET_OFFSET_IN if cfg == null else minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * cfg.chassis_length_in - 1.732))
+			var settled_in_pocket := (subphase_t >= 2.15 and absf(local_blue.y) <= 0.30 and absf(sim_v_in_s) < 0.8)
+			var seated_tol_x := 0.30 if settled_in_pocket else 0.122
+			var pocket_seated := (not state.has("blue_tire_pos_in")) or (local_blue.x <= pocket_off_in + seated_tol_x and absf(local_blue.y) <= 1.35)
+			if in_intake and pocket_seated:
+				exchange_subphase = "close_gate"
+				subphase_t = 0.0
+			elif subphase_t >= 2.5:
+				if align_retries < 2:
+					align_retries += 1
+					exchange_subphase = "back_off_blue"
+				else:
+					exchange_result = "bailed out"
+					exchange_subphase = "back_off_blue_bail"
+				subphase_t = 0.0
+		else:
+			if in_intake or dist_to_blue <= 2.2 or subphase_t >= 2.5:
+				exchange_subphase = "close_gate"
+				subphase_t = 0.0
+	elif exchange_subphase == "back_off_blue":
+		if subphase_t >= BLUE_BACKOFF_S:
+			exchange_subphase = "stage_blue" if live_tire else "align_blue"
+			subphase_t = 0.0
+	elif exchange_subphase == "back_off_blue_bail":
+		if subphase_t >= BLUE_BACKOFF_S:
+			exchange_subphase = "bailed_out"
+			next_phase = "EXIT_PIT"
+	elif exchange_subphase == "close_gate":
+		if live_tire and float(state.get("tilt_deg", 0.0)) > EXCHANGE_TILT_ABORT_DEG:
+			exchange_result = "bailed out"
+			exchange_subphase = "back_off_blue_bail"
+			subphase_t = 0.0
+		elif gate_open <= 0.10 or subphase_t >= 0.45:
+			exchange_subphase = "lift_blue"
+			subphase_t = 0.0
+	elif exchange_subphase == "lift_blue":
+		var already_carried := bool(state.get("blue_tire_carried", false))
+		if live_tire and not already_carried and float(state.get("tilt_deg", 0.0)) > EXCHANGE_TILT_ABORT_DEG:
+			exchange_result = "bailed out"
+			exchange_subphase = "back_off_blue_bail"
+			subphase_t = 0.0
+		elif lift_m >= 0.035 or subphase_t >= 0.50:
+			var acquired := bool(state.get("blue_tire_carried", exchange_success_sim))
+			if acquired:
+				blue_acquired = true
+				blue_tire_carried = true
+				blue_revoked = false
+				var src_box := int(state.get("blue_tire_source_box", resolved_box))
+				blue_source_location = "assigned_box" if src_box == resolved_box else ("other_box" if src_box > 0 else "other_area")
+				exchange_result = "done"
+				out_events["exchange_done"] = t_s
+				exchange_subphase = "complete"
+				next_phase = "EXIT_PIT"
+			elif exchange_attempt < max_exchange_attempts:
+				exchange_attempt += 1
+				exchange_subphase = "open_gate"
+				subphase_t = 0.0
+			else:
+				exchange_result = "bailed out"
+				exchange_subphase = "bailed_out"
+				next_phase = "EXIT_PIT"
+
+	if (t_s - exchange_started_s) >= EXCHANGE_BUDGET_S and next_phase == "EXCHANGE":
+		exchange_result = "bailed out"
+		exchange_subphase = "bailed_out"
+		next_phase = "EXIT_PIT"
+
+	return {"next_phase": next_phase, "events": out_events}
+
+
+func exchange_subphase_command(ctx: Dictionary) -> Dictionary:
+	var state: Dictionary = ctx.get("state", {}) as Dictionary
+	var pose_in: Vector3 = ctx.get("pose_in", ctx.get("sensed_pose_in", Vector3.ZERO)) as Vector3
+	var box := world.get_pit_box(resolved_box) if world != null else {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0, "center_in": Vector2(7.0, 9.0)}
+	var box_c: Vector2 = box.get("center_in", Vector2(7.0, 9.0))
+	var blue_target: Vector2 = state.get("blue_tire_pos_in", Vector2(float(box["x0"]) + 4.5, box_c.y - 2.0))
+
+	if exchange_subphase == "lower_lift":
+		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.0, "gate_target_open": 0.0}
+	if exchange_subphase == "open_gate":
+		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.0, "gate_target_open": 1.0}
+	if exchange_subphase == "back_off_red":
+		return {"v_cmd": -0.35, "w_cmd": 0.0, "lift_target_m": 0.0, "gate_target_open": 1.0}
+	if exchange_subphase == "back_off_blue" or exchange_subphase == "back_off_blue_bail":
+		return {"v_cmd": -0.30, "w_cmd": 0.0, "lift_target_m": 0.0, "gate_target_open": 1.0}
+	if exchange_subphase == "stage_blue":
+		var stage_pt := Vector2(BLUE_STAGE_X_IN, blue_target.y)
+		var d_stage := Vector2(pose_in.x, pose_in.y).distance_to(stage_pt)
+		var v_stage := 0.0
+		var w_stage := 0.0
+		if blue_target.y < 8.4:
+			var err_pi_b1 := SensorSuite.wrap_angle(PI - pose_in.z)
+			if pose_in.y > blue_target.y + 1.2 and pose_in.x < 20.4:
+				var rev_yaw_b1 := PI - deg_to_rad(17.0)
+				var rev_err_b1 := SensorSuite.wrap_angle(rev_yaw_b1 - pose_in.z)
+				v_stage = -0.28
+				w_stage = clampf(1.6 * rev_err_b1, -0.45, 0.45)
+			elif pose_in.x > stage_pt.x + 0.5 and absf(pose_in.y - blue_target.y) > 0.30:
+				var dx_b1 := maxf(1.5, pose_in.x - (stage_pt.x - 1.5))
+				var dy_b1 := blue_target.y - pose_in.y
+				var slope_rad := clampf(atan2(-dy_b1, dx_b1), -deg_to_rad(14.0), deg_to_rad(14.0))
+				var fwd_yaw_b1 := SensorSuite.wrap_angle(PI + slope_rad)
+				var fwd_err_b1 := SensorSuite.wrap_angle(fwd_yaw_b1 - pose_in.z)
+				v_stage = clampf(0.18 * d_stage, 0.14, 0.25)
+				w_stage = clampf(2.0 * fwd_err_b1, -0.55, 0.55)
+			elif absf(err_pi_b1) > 0.04:
+				v_stage = 0.0
+				w_stage = signf(err_pi_b1) * clampf(2.0 * absf(err_pi_b1), 0.25, 0.65)
+			elif d_stage > 0.65:
+				v_stage = 0.16 if pose_in.x > stage_pt.x else -0.16
+				w_stage = clampf(1.5 * err_pi_b1, -0.35, 0.35)
+		elif d_stage > 0.65 or absf(pose_in.y - blue_target.y) > 0.40:
+			var ang_stage := SensorSuite.wrap_angle(atan2(stage_pt.y - pose_in.y, stage_pt.x - pose_in.x) - pose_in.z)
+			if absf(ang_stage) > deg_to_rad(45.0):
+				v_stage = 0.0
+				w_stage = clampf(ang_stage * 1.8, -0.75, 0.75)
+			else:
+				v_stage = clampf(0.18 * d_stage, 0.12, 0.25)
+				w_stage = clampf(ang_stage * 1.8, -0.75, 0.75)
+		else:
+			var err_pi := SensorSuite.wrap_angle(PI - pose_in.z)
+			v_stage = 0.0
+			w_stage = signf(err_pi) * clampf(2.0 * absf(err_pi), 0.25, 0.75) if absf(err_pi) > 0.02 else 0.0
+		return {"v_cmd": v_stage, "w_cmd": w_stage, "lift_target_m": 0.004, "gate_target_open": 1.0}
+	if exchange_subphase == "align_blue":
+		if state.has("blue_tire_in_intake"):
+			var pocket_off_in := FORK_POCKET_OFFSET_IN if cfg == null else minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * cfg.chassis_length_in - 1.732))
+			var goal_x := maxf(5.4, blue_target.x + pocket_off_in - 0.35)
+			if pose_in.x <= goal_x - 0.2:
+				return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.004, "gate_target_open": 1.0}
+			var aim_x := maxf(goal_x - 0.8, pose_in.x - 2.8)
+			var ang_live := SensorSuite.wrap_angle(atan2(blue_target.y - pose_in.y, aim_x - pose_in.x) - pose_in.z)
+			var v_live := 0.0 if absf(ang_live) > 0.38 else 0.28
+			var w_live := clampf(ang_live * 1.8, -0.7, 0.7)
+			return {"v_cmd": v_live, "w_cmd": w_live, "lift_target_m": 0.004, "gate_target_open": 1.0}
+		var ang := SensorSuite.wrap_angle(atan2(blue_target.y - pose_in.y, blue_target.x - pose_in.x) - pose_in.z)
+		var v_cmd := 0.0 if absf(ang) > 0.35 else 0.30
+		var w_cmd := clampf(ang * 1.5, -0.8, 0.8)
+		return {"v_cmd": v_cmd, "w_cmd": w_cmd, "lift_target_m": 0.004, "gate_target_open": 1.0}
+	if exchange_subphase == "close_gate":
+		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.004, "gate_target_open": 0.0}
+	if exchange_subphase == "lift_blue":
+		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.050, "gate_target_open": 0.0}
+	return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.045, "gate_target_open": 0.0}
+
+
+func update_physical_tires(state: Dictionary, pose_in: Vector3, laps: int, t_s: float, events_out: Dictionary) -> void:
+	if not physical_exchange:
+		return
+
+	if state.has("red_tire_carried"):
+		var red_now := bool(state["red_tire_carried"])
+		if not red_now and (red_tire_carried or red_dropped):
+			var was_dropped := red_dropped
+			red_tire_carried = false
+			red_dropped = true
+			var fallback_pos := red_tire_last_pos_in if was_dropped else Vector2(pose_in.x, pose_in.y)
+			var rpos: Vector2 = state.get("red_tire_pos_in", fallback_pos)
+			red_tire_last_pos_in = rpos
+			evaluate_red_drop_credit(rpos, state)
+
+	if state.has("blue_tire_carried"):
+		var blue_now := bool(state["blue_tire_carried"])
+		if blue_now and not blue_acquired and not blue_revoked:
+			blue_acquired = true
+			blue_tire_carried = true
+			var src_box := 0
+			if state.has("blue_tire_source_box"):
+				src_box = int(state["blue_tire_source_box"])
+			else:
+				var bpos: Vector2 = state.get("blue_tire_pos_in", Vector2(pose_in.x, pose_in.y))
+				src_box = pit_box_at_point(bpos)
+			if src_box == resolved_box:
+				blue_source_location = "assigned_box"
+			elif src_box > 0:
+				blue_source_location = "other_box"
+			else:
+				blue_source_location = "other_area"
+		elif not blue_now and blue_acquired and laps < 3:
+			blue_tire_carried = false
+			if not blue_revoked:
+				blue_revoked = true
+				events_out["blue_tire_dropped"] = t_s
+
+
+func evaluate_red_drop_credit(pos_in: Vector2, state: Dictionary) -> void:
+	var box_num := int(state.get("red_tire_in_box", pit_box_at_point(pos_in)))
+	if box_num == resolved_box:
+		red_drop_location = "assigned_box"
+	elif box_num > 0:
+		red_drop_location = "other_box"
+	else:
+		red_drop_location = "other_area"
+
+
+func pit_box_at_point(pos_in: Vector2) -> int:
+	if world == null:
+		return 0
+	for b in world.pit_boxes_in:
+		if pos_in.x >= float(b["x0"]) and pos_in.x <= float(b["x1"]) and pos_in.y >= float(b["y0"]) and pos_in.y <= float(b["y1"]):
+			return int(b["box"])
+	return 0
