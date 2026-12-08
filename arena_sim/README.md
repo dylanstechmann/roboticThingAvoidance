@@ -112,7 +112,7 @@ Optional flags: `--arch linear|mlp --hidden-dim <H>` (`rl-policy/1` linear or `r
 
 ## Headless `120 Hz` Jolt Sweeps & Virtual E04 DOE (`arena_sim/tools/benchmark_suite.py`)
 
-`benchmark_suite.py` wraps `live_mission_sweep.gd` using `physics_only` mode (skipping non-physics visuals/overlays/replay), cached nominal/physical barriers, single-pass ToF scans, unrolled scalar Joseph-form EKF updates, zero-leak persistent controller reuse, warm multi-seed `--seeds=...` batching, and worker CPU core pinning (`--pin-cores=auto`) to avoid parallel Jolt thread contention. It also supports full Wave 3 stress CLI flags (`--g02-tol-in`, `--quadrant-mode`, `--tag-mount`, `--qa08-trigger`, `--i2c-tof`, `--scuff`, `--sensed-rl`, `--pico2-loop`, `--tire-mass-g`, `--tire-ground-mu`):
+`benchmark_suite.py` wraps `live_mission_sweep.gd` using `physics_only` mode (skipping non-physics visuals/overlays/replay), cached nominal/physical barriers, single-pass ToF scans, unrolled scalar Joseph-form EKF updates, zero-leak persistent controller reuse, warm multi-seed `--seeds=...` batching, and worker CPU core pinning (`--pin-cores=auto`) to avoid parallel Jolt thread contention. It also supports full Wave 3 stress CLI flags (`--pit-fixture`, `--tire-mass-g`, `--tire-mu`, `--g02-tol`, `--quadrant`, `--tag-mount`, `--start-trigger`, `--realistic-i2c-tof`, `--reflectance-scuff`, `--sensed-rl`, `--pico2-loop`):
 
 ```bash
 # Warm-batched parallel benchmark with contact-hotspot tracing & JSON report

@@ -1004,6 +1004,7 @@ func set_sensor_realism_options(opts: Dictionary) -> Dictionary:
 		_reflectance_scuff_dropout = bool(opts["reflectance_scuff_dropout"])
 	if opts.has("realistic_i2c_tof"):
 		_realistic_i2c_tof = bool(opts["realistic_i2c_tof"])
+	_last_virtual_bench.clear()
 	_rebuild_simulation_state(false, true, true)
 	return {
 		"ok": true,
@@ -1103,6 +1104,7 @@ func apply_robot_patch(patch: Dictionary) -> Dictionary:
 	var res := _robot_cfg.apply_patch(patch)
 	if not bool(res.get("ok", false)):
 		return res
+	_last_virtual_bench.clear()
 	if mujoco_bridge != null:
 		mujoco_bridge.update_robot_config(_robot_cfg)
 	_rebuild_simulation_state(true, true, true)
@@ -1635,6 +1637,7 @@ func set_hardware_noise_profile(profile_id: String) -> Dictionary:
 		return {"ok": false, "error": "Unknown hardware noise profile '%s'" % profile_id}
 	var clean := HardwareNoiseProfile.normalize_profile_id(profile_id)
 	_hardware_noise_profile = clean
+	_last_virtual_bench.clear()
 	_rebuild_simulation_state(true, true, true)
 	return {
 		"ok": true,

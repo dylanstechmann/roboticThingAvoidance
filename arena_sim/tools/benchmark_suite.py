@@ -153,6 +153,8 @@ class SuiteSpec:
     tire_mass_g: float = -1.0
     tire_ground_mu: float = -1.0
     g02_tolerance_in: float = -1.0
+    quadrant_reading_mode: str = ""
+    apriltag_mount_variant: str = ""
     realistic_i2c_tof: bool = False
     reflectance_scuff: bool = False
     sensed_rl: bool = False
@@ -640,6 +642,10 @@ def build_multi_seed_sweep_cmd(godot_bin: str, spec: SuiteSpec, seeds: Sequence[
         cmd.append(f"--tire-mu={spec.tire_ground_mu:.3f}")
     if spec.g02_tolerance_in >= 0.0:
         cmd.append(f"--g02-tol={spec.g02_tolerance_in:.3f}")
+    if spec.quadrant_reading_mode:
+        cmd.append(f"--quadrant={spec.quadrant_reading_mode}")
+    if spec.apriltag_mount_variant:
+        cmd.append(f"--tag-mount={spec.apriltag_mount_variant}")
     if spec.realistic_i2c_tof:
         cmd.append("--realistic-i2c-tof=true")
     if spec.reflectance_scuff:
@@ -1340,6 +1346,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--tire-mass-g", type=float, default=-1.0, help="Optional spare tire mass override in grams (60-160)")
     p.add_argument("--tire-mu", type=float, default=-1.0, help="Optional spare tire-floor friction override (0.35-0.90)")
     p.add_argument("--g02-tol", type=float, default=-1.0, help="Optional G02/QA09 field construction tolerance in inches (0.0-1.0)")
+    p.add_argument("--quadrant", default="", choices=["", "offsets", "sixteen_from_wall", "sixteen_from_divider"], help="Optional QA02 quadrant reading mode")
+    p.add_argument("--tag-mount", default="", choices=["", "pit_post", "east_divider", "west_wall"], help="Optional QA03 AprilTag mount variant")
     p.add_argument("--realistic-i2c-tof", action="store_true", help="Enable 25 Hz 20 deg cone realistic I2C ToF model")
     p.add_argument("--reflectance-scuff", action="store_true", help="Enable 120 Hz reflectance edge jitter & scuff dropouts")
     p.add_argument("--sensed-rl", action="store_true", help="Enable zero-oracle EKF + ToF VehicleMap sensing for RL policies")
@@ -1423,6 +1431,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 tire_mass_g=args.tire_mass_g,
                 tire_ground_mu=args.tire_mu,
                 g02_tolerance_in=args.g02_tol,
+                quadrant_reading_mode=args.quadrant,
+                apriltag_mount_variant=args.tag_mount,
                 realistic_i2c_tof=args.realistic_i2c_tof,
                 reflectance_scuff=args.reflectance_scuff,
                 sensed_rl=args.sensed_rl,

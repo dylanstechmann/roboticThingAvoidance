@@ -1526,7 +1526,7 @@ func _run_ekf_step(
 		_ekf.inflate_contact_uncertainty(dt)
 	if enc_delta == Vector2.ZERO:
 		_ekf.update_stillness(gyro_val)
-	_update_ekf_lines(pose_in)
+	_update_ekf_lines(pose_in, dt)
 	_update_ekf_ranges(pose_in, tof_hits, plush_obstacles)
 
 
@@ -2273,6 +2273,7 @@ func _handle_stall_replan(state: Dictionary, pose_in: Vector3, nearest_obs: Dict
 func _exchange_subphase_command(state: Dictionary, pose_in: Vector3) -> Dictionary:
 	var zero_oracle := _is_zero_oracle_active()
 	var sensed_p := _ekf.get_pose_in() if zero_oracle else pose_in
+	var has_ext_tire := state.has("blue_tire_in_intake")
 	return _exchange_sm.exchange_subphase_command({
 		"state": state,
 		"pose_in": sensed_p,
@@ -2281,6 +2282,7 @@ func _exchange_subphase_command(state: Dictionary, pose_in: Vector3) -> Dictiona
 		"cam_read": _last_cam_read,
 		"tine_touch": bool(state.get("tine_touch", state.get("blue_tire_in_intake", _sim_blue_tire_in_intake))),
 		"gate_touch": bool(state.get("gate_touch", _sim_gate_open <= 0.15 and _sim_blue_tire_in_intake)),
+		"live_physics": has_ext_tire,
 		"oracle_free": zero_oracle,
 		"resolved_box": _resolved_box,
 	})
@@ -3121,7 +3123,7 @@ func _compute_encoder_delta(v_in_s: float, w_rad_s: float, dt: float) -> Vector2
 	return delta
 
 
-func _update_ekf_lines(pose_in: Vector3) -> void:
+func _update_ekf_lines(pose_in: Vector3, dt: float = 1.0 / 120.0) -> void:
 	var outer: PackedVector2Array = _band_rings.get("outer", PackedVector2Array())
 	var inner: PackedVector2Array = _band_rings.get("inner", PackedVector2Array())
 	if outer.is_empty() or inner.is_empty():
@@ -3149,9 +3151,9 @@ func _update_ekf_lines(pose_in: Vector3) -> void:
 		_has_prev_white = true
 		return
 	if scuff_on:
-		# Debounce 120 Hz scuff-dropout single-frame spikes: require 3 consecutive identical
-		# readings before accepting a white-band edge transition into the EKF.
-		const SCUFF_DEBOUNCE_FRAMES := 3
+		# Time-aware scuff debounce (~25 ms window: 3 frames at 120 Hz, 2 at 80 Hz, 1 at 20 Hz)
+		# so 120 Hz single-frame scuff spikes are rejected without blinding 20 Hz / 80 Hz surrogates.
+		var req_frames := clampi(int(roundf(0.025 / maxf(0.005, dt))), 1, 3)
 		if _refl_cand_bits.size() != bits.size():
 			_refl_cand_bits = bits.duplicate()
 			_refl_cand_streak.clear()
@@ -3167,7 +3169,7 @@ func _update_ekf_lines(pose_in: Vector3) -> void:
 				else:
 					_refl_cand_bits[k] = bits[k]
 					_refl_cand_streak[k] = 1
-				if _refl_cand_streak[k] >= SCUFF_DEBOUNCE_FRAMES:
+				if _refl_cand_streak[k] >= req_frames:
 					_last_white_bits[k] = bits[k]
 					_refl_cand_streak[k] = 0
 					_ekf.update_line_crossing(SensorSuite.REFLECTANCE_OFFSETS[k], bits[k], outer, inner, 1.8)

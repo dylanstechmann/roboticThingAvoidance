@@ -399,6 +399,24 @@ function cacheBenchIds(mod, compiledModel, benchId) {
   return {};
 }
 
+function refreshModelConstants() {
+  if (!mujoco || !model || !data || typeof mujoco.mj_setConst !== 'function') {
+    return;
+  }
+  const savedTime = Number(data.time || 0.0);
+  const savedQpos = data.qpos ? Float64Array.from(data.qpos) : null;
+  const savedQvel = data.qvel ? Float64Array.from(data.qvel) : null;
+  const savedAct = data.act && data.act.length > 0 ? Float64Array.from(data.act) : null;
+  const savedCtrl = data.ctrl && data.ctrl.length > 0 ? Float64Array.from(data.ctrl) : null;
+  mujoco.mj_setConst(model, data);
+  data.time = savedTime;
+  if (savedQpos && data.qpos) data.qpos.set(savedQpos);
+  if (savedQvel && data.qvel) data.qvel.set(savedQvel);
+  if (savedAct && data.act) data.act.set(savedAct);
+  if (savedCtrl && data.ctrl) data.ctrl.set(savedCtrl);
+  mujoco.mj_forward(model, data);
+}
+
 function applyRobotParams(nextParams) {
   if (!model || !ids) return;
   if (nextParams && typeof nextParams === 'object') {
@@ -413,16 +431,19 @@ function applyRobotParams(nextParams) {
   if (baseGeomFriction) {
     model.geom_friction.set(baseGeomFriction);
   }
+  let massChanged = false;
 
   if (activeBenchId === 'plush_obstacle_contact_bench') {
     const rawM = robotParams.total_mass_kg;
     if (typeof rawM === 'number' && Number.isFinite(rawM) && rawM > 0.1 && ids.robotBumperBid >= 1) {
       model.body_mass[ids.robotBumperBid] = rawM;
+      massChanged = true;
     }
   } else if (activeBenchId === 'drivetrain_traction_curb_bench') {
     const rawM = robotParams.total_mass_kg;
     if (typeof rawM === 'number' && Number.isFinite(rawM) && rawM > 0.2 && ids.chassisBid >= 1) {
       model.body_mass[ids.chassisBid] = Math.max(0.2, rawM - 0.072);
+      massChanged = true;
     }
     const rawMu = robotParams.surface_mu;
     if (typeof rawMu === 'number' && Number.isFinite(rawMu) && rawMu > 0.01) {
@@ -453,6 +474,7 @@ function applyRobotParams(nextParams) {
         model.body_inertia[off + 1] = baseBodyInertia[off + 1] * scale;
         model.body_inertia[off + 2] = baseBodyInertia[off + 2] * scale;
       }
+      massChanged = true;
     }
     const rawMu =
       robotParams.tire_ground_mu !== undefined
@@ -466,6 +488,9 @@ function applyRobotParams(nextParams) {
         }
       }
     }
+  }
+  if (massChanged) {
+    refreshModelConstants();
   }
 }
 
@@ -1064,7 +1089,7 @@ function buildSnapshot(isReset) {
   };
 }
 
-function parseAndValidateCmd(rawCmd) {
+function parseAndValidateCmd(rawCmd, useDefaultBase = false) {
   let cmdObj = {};
   if (rawCmd && typeof rawCmd === 'object') {
     cmdObj = rawCmd;
@@ -1081,7 +1106,7 @@ function parseAndValidateCmd(rawCmd) {
   }
 
   const base =
-    lastCmd && Object.keys(lastCmd).length > 0
+    !useDefaultBase && lastCmd && Object.keys(lastCmd).length > 0
       ? structuredClone(lastCmd)
       : structuredClone(activeSpec.default_command || {});
 
@@ -1177,15 +1202,14 @@ async function handleStepBench(msg) {
   }
 
   const resetFirst = Boolean(msg.resetFirst);
-  if (resetFirst) {
-    resetBenchState(msg.robotParams || null);
-  }
-
   const { mergedCmd, inlineRobotParams, explicitSurfaceMu } = parseAndValidateCmd(
-    msg.cmd !== undefined ? msg.cmd : msg.cmdJson
+    msg.cmd !== undefined ? msg.cmd : msg.cmdJson,
+    resetFirst
   );
   const effRobotParams = msg.robotParams || inlineRobotParams;
-  if (effRobotParams) {
+  if (resetFirst) {
+    resetBenchState(effRobotParams || null);
+  } else if (effRobotParams) {
     applyRobotParams(effRobotParams);
   }
   if (
@@ -1232,7 +1256,18 @@ async function handleResetBench(msg) {
   if (reqBenchId && reqBenchId !== activeBenchId) {
     return;
   }
-  resetBenchState(msg.robotParams || null);
+  let nextParams = msg.robotParams || null;
+  if (!nextParams && typeof msg.robotParamsJson === 'string' && msg.robotParamsJson.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(msg.robotParamsJson);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        nextParams = parsed;
+      }
+    } catch (_) {
+      nextParams = null;
+    }
+  }
+  resetBenchState(nextParams);
   self.postMessage({
     type: 'snapshot',
     snapshot: buildSnapshot(true),

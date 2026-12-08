@@ -723,6 +723,40 @@ func _test_wave1_zero_leak_persistent_workers_ekf_parity_and_physics_only(t: Tes
 	rig_vis.free()
 	rig_phys.free()
 
+	# 6. Time-aware reflectance scuff debounce (20 Hz surrogate does not drop 100% of crossings) & _exchange_subphase_command live_physics parity
+	var mc_scuff := MissionController.new()
+	var hw_scuff := HardwareNoiseProfile.sample_realization("nominal", 101, {"reflectance_scuff_dropout": true})
+	hw_scuff["reflectance_scuff_prob"] = 0.0
+	hw_scuff["reflectance_edge_jitter_in"] = 0.0
+	mc_scuff.reset(world, cfg, layout, {"controller_mode": "sensed_recovery", "hardware_noise": hw_scuff, "catalog": catalog})
+	# Place robot approaching the low white band (y=11.98) head-on (heading +PI/2) so crossing is perpendicular
+	var pre_cross := Vector3(60.0, 7.0, PI * 0.5)
+	var on_band := Vector3(60.0, 7.75, PI * 0.5)
+	mc_scuff._ekf.init_pose(pre_cross)
+	mc_scuff._update_ekf_lines(pre_cross, 0.05)
+	mc_scuff._ekf.predict(Vector2(180.0, 180.0), 0.0, 0.05)
+	var init_lu := mc_scuff._ekf.line_updates
+	# Cross outer white line at 20 Hz (dt=0.05 -> 1-frame debounce window)
+	mc_scuff._update_ekf_lines(on_band, 0.05)
+	t.assert_gt(mc_scuff._ekf.line_updates, init_lu, "20 Hz surrogate scuff debounce still accepts real white-band edge crossings")
+	# At 120 Hz (dt=1/120 -> 3-frame debounce), a single-frame spike does not trigger an update
+	var mc_scuff120 := MissionController.new()
+	mc_scuff120.reset(world, cfg, layout, {"controller_mode": "sensed_recovery", "hardware_noise": hw_scuff, "catalog": catalog})
+	mc_scuff120._ekf.init_pose(pre_cross)
+	mc_scuff120._update_ekf_lines(pre_cross, 1.0 / 120.0)
+	mc_scuff120._ekf.predict(Vector2(180.0, 180.0), 0.0, 0.05)
+	var base120 := mc_scuff120._ekf.line_updates
+	mc_scuff120._update_ekf_lines(on_band, 1.0 / 120.0)
+	t.assert_eq(mc_scuff120._ekf.line_updates, base120, "120 Hz scuff debounce rejects single-frame edge spikes")
+	mc_scuff120._update_ekf_lines(on_band, 1.0 / 120.0)
+	mc_scuff120._update_ekf_lines(on_band, 1.0 / 120.0)
+	t.assert_gt(mc_scuff120._ekf.line_updates, base120, "120 Hz scuff debounce accepts 3-frame sustained crossings")
+	# Surrogate zero-oracle _exchange_subphase_command passes live_physics=false
+	mc_scuff._phase = "EXCHANGE"
+	mc_scuff._exchange_subphase = "align_blue"
+	var cmd_surr := mc_scuff._exchange_subphase_command({}, Vector3(11.0, 22.0, PI))
+	t.assert_true(cmd_surr.has("v_cmd") and is_finite(float(cmd_surr["v_cmd"])), "Zero-oracle surrogate _exchange_subphase_command returns finite command with live_physics=false")
+
 
 func run(t: TestHarness) -> void:
 	_test_ekf_analytic_jacobians_and_cov_trace(t)

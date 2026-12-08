@@ -337,6 +337,8 @@ class BenchmarkSuiteTests(unittest.TestCase):
             "--tire-mass-g", "95",
             "--tire-mu", "0.45",
             "--g02-tol", "1.0",
+            "--quadrant", "sixteen_from_wall",
+            "--tag-mount", "west_wall",
             "--realistic-i2c-tof",
             "--reflectance-scuff",
             "--sensed-rl",
@@ -347,6 +349,8 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertAlmostEqual(args.tire_mass_g, 95.0, places=3)
         self.assertAlmostEqual(args.tire_mu, 0.45, places=3)
         self.assertAlmostEqual(args.g02_tol, 1.0, places=3)
+        self.assertEqual(args.quadrant, "sixteen_from_wall")
+        self.assertEqual(args.tag_mount, "west_wall")
         self.assertTrue(args.realistic_i2c_tof)
         self.assertTrue(args.reflectance_scuff)
         self.assertTrue(args.sensed_rl)
@@ -363,6 +367,8 @@ class BenchmarkSuiteTests(unittest.TestCase):
             tire_mass_g=95.0,
             tire_ground_mu=0.45,
             g02_tolerance_in=1.0,
+            quadrant_reading_mode="sixteen_from_wall",
+            apriltag_mount_variant="west_wall",
             realistic_i2c_tof=True,
             reflectance_scuff=True,
             sensed_rl=True,
@@ -374,6 +380,8 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertIn("--tire-mass-g=95.000", cmd)
         self.assertIn("--tire-mu=0.450", cmd)
         self.assertIn("--g02-tol=1.000", cmd)
+        self.assertIn("--quadrant=sixteen_from_wall", cmd)
+        self.assertIn("--tag-mount=west_wall", cmd)
         self.assertIn("--realistic-i2c-tof=true", cmd)
         self.assertIn("--reflectance-scuff=true", cmd)
         self.assertIn("--sensed-rl=true", cmd)

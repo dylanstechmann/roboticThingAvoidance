@@ -311,7 +311,7 @@ func reset_bench() -> Dictionary:
 	if _is_web_runtime() and _preferred_backend == "wasm_worker" and worker_started and not _web_worker_failed:
 		var mj_obj: Variant = _get_web_mujoco_interface()
 		if mj_obj != null:
-			mj_obj.resetBench(target_id)
+			mj_obj.resetBench(target_id, JSON.stringify(adapter.robot_params))
 	elif _can_use_local_sidecar():
 		var posted := _request_sidecar_post("/reset", {
 			"bench_id": target_id,

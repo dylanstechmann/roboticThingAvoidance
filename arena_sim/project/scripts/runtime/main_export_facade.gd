@@ -654,6 +654,10 @@ func import_save_json(main: Node, text: String) -> Dictionary:
 		)
 		if rebuilt_w != null:
 			main._world = rebuilt_w
+	main._last_virtual_bench.clear()
+	if main.mujoco_bridge != null:
+		main.mujoco_bridge.update_robot_config(main._robot_cfg)
+		main.mujoco_bridge.update_tire_overrides(main._tire_mass_g, main._tire_ground_mu)
 
 	main._rebuild_simulation_state(true, true, true)
 	return {

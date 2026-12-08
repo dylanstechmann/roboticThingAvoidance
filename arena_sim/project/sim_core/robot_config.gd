@@ -547,12 +547,12 @@ static func from_dict(data: Dictionary, catalog: ArenaCatalog) -> Dictionary:
 
 func has_asymmetric_motor_calibration() -> bool:
 	return (
-		k_rpm_per_duty_l > 0.0
-		or k_rpm_per_duty_r > 0.0
+		k_rpm_per_duty_l > 1e-6
+		or k_rpm_per_duty_r > 1e-6
 		or absf(deadband_duty_l) > 1e-6
 		or absf(deadband_duty_r) > 1e-6
-		or tau_s_l > 0.0
-		or tau_s_r > 0.0
+		or tau_s_l > 1e-6
+		or tau_s_r > 1e-6
 	)
 
 

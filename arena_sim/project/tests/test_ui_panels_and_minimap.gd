@@ -468,6 +468,27 @@ func _test_wave4_ui_polish_minimap_and_presets(t: TestHarness) -> void:
 	t.assert_true(bool(fit_apply.get("ok", false)), "fit_and_apply_virtual_e02_motor_cal succeeds")
 	t.assert_gt(float(main._robot_cfg.k_rpm_per_duty_l), float(main._robot_cfg.k_rpm_per_duty_r) + 15.0, "In-app E02 auto-fit recovers L > R motor speed constant")
 
+	# 6. Cache invalidation & defensive guards: switching motor clears stale _last_virtual_bench; Save/1 syncs MuJoCo tire overrides; malformed JSONL never crashes auto-fit
+	main.apply_robot_patch({"motor_id": "high_speed_50to1"})
+	t.assert_true(main._last_virtual_bench.is_empty(), "apply_robot_patch clears cached _last_virtual_bench")
+	var e02_fast := main.export_virtual_e02_jsonl()
+	var fit_fast := HardwareBridge.fit_motor_calibration_from_jsonl(e02_fast)
+	t.assert_true(bool(fit_fast.get("ok", false)), "Fresh E02 fit after switching to 50:1 motor succeeds")
+	t.assert_gt(float((fit_fast.get("left", {}) as Dictionary).get("k_rpm_per_duty", 0.0)), 180.0, "Fresh E02 telemetry reflects 200 RPM 50:1 motor (not stale cached 70:1 run)")
+	var bad_jsonl := "{\"v\":1,\"seq\":0,\"t_ms\":0,\"mode\":\"BENCH\",\"cmd\":[null,\"bad\"],\"rpm\":[null,0.0],\"vbat\":12.0}\n"
+	var bad_fit := HardwareBridge.fit_motor_calibration_from_jsonl(bad_jsonl)
+	t.assert_false(bool(bad_fit.get("ok", true)), "Malformed non-numeric cmd/rpm JSONL fails cleanly without runtime error")
+	# Save/1 restore propagates tire_mass_g & tire_ground_mu into mujoco_bridge
+	main.set_tire_mass_g(144.0)
+	main.set_tire_ground_mu(0.84)
+	var save_tire := main.export_save_json()
+	main.set_tire_mass_g(78.0)
+	main.set_tire_ground_mu(0.65)
+	var rest_tire := main.import_save_json(save_tire)
+	t.assert_true(bool(rest_tire.get("ok", false)), "Save/1 restore with custom tire overrides succeeds")
+	t.assert_near(float(main.mujoco_bridge.adapter.robot_params.get("tire_mass_g", 0.0)), 144.0, 0.1, "Save/1 restore syncs tire_mass_g to MuJoCoBridge adapter")
+	t.assert_near(float(main.mujoco_bridge.adapter.robot_params.get("tire_ground_mu", 0.0)), 0.84, 0.01, "Save/1 restore syncs tire_ground_mu to MuJoCoBridge adapter")
+
 	t.tree.root.remove_child(main)
 	main.free()
 	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)

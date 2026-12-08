@@ -70,9 +70,11 @@ var _carried_tire_override: int = -1
 var _carried_tire_override_mass_kg: float = DEFAULT_TIRE_MASS_KG
 var _tire_cache_frame: int = -1
 var _tire_cache_robot_pos: Vector3 = Vector3(INF, INF, INF)
+var _tire_cache_robot_fwd: Vector3 = Vector3(INF, INF, INF)
 var _tire_cache_red_wpos: Vector3 = Vector3(INF, INF, INF)
 var _tire_cache_blue_wpos: Vector3 = Vector3(INF, INF, INF)
 var _tire_cache_lift_m: float = -1.0
+var _tire_cache_gate_open: float = -1.0
 var _tire_cache_red_contact: bool = false
 var _tire_cache_red_height_m: float = 0.0
 var _tire_cache_red_pos_in: Vector2 = Vector2.ZERO
@@ -509,6 +511,7 @@ func _ensure_tire_contact_cache(
 	var blue_tire: RigidBody3D = arena.get_blue_tire() if arena != null else null
 	var cur_frame := Engine.get_physics_frames() if is_inside_tree() else -2
 	var r_wpos := global_position if is_inside_tree() else position
+	var r_wfwd := global_basis.x if is_inside_tree() else basis.x
 	var red_wpos := (red_tire.global_position if red_tire.is_inside_tree() else red_tire.position) if (red_tire != null and is_instance_valid(red_tire)) else Vector3(INF, INF, INF)
 	var blue_wpos := (blue_tire.global_position if blue_tire.is_inside_tree() else blue_tire.position) if (blue_tire != null and is_instance_valid(blue_tire)) else Vector3(INF, INF, INF)
 
@@ -516,9 +519,11 @@ func _ensure_tire_contact_cache(
 		cur_frame >= 0
 		and _tire_cache_frame == cur_frame
 		and _tire_cache_robot_pos == r_wpos
+		and _tire_cache_robot_fwd == r_wfwd
 		and _tire_cache_red_wpos == red_wpos
 		and _tire_cache_blue_wpos == blue_wpos
 		and _tire_cache_lift_m == _current_lift_m
+		and _tire_cache_gate_open == _current_gate_open
 	)
 	if cache_valid:
 		if chassis_red_contact and not _tire_cache_red_contact:
@@ -535,9 +540,11 @@ func _ensure_tire_contact_cache(
 
 	_tire_cache_frame = cur_frame
 	_tire_cache_robot_pos = r_wpos
+	_tire_cache_robot_fwd = r_wfwd
 	_tire_cache_red_wpos = red_wpos
 	_tire_cache_blue_wpos = blue_wpos
 	_tire_cache_lift_m = _current_lift_m
+	_tire_cache_gate_open = _current_gate_open
 
 	var carried_mass := 0.0
 	var red_contact := chassis_red_contact

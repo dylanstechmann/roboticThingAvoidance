@@ -69,6 +69,8 @@ var _pit_fixture_enabled: bool = true
 var _tire_mass_g: float = 78.0
 var _tire_ground_mu: float = 0.65
 var _g02_tolerance_in: float = 0.0
+var _quadrant_reading_mode: String = "offsets"
+var _apriltag_mount_variant: String = "pit_post"
 var _realistic_i2c_tof: bool = false
 var _reflectance_scuff_dropout: bool = false
 var _sensed_rl_enabled: bool = false
@@ -157,6 +159,10 @@ func _initialize() -> void:
 			_tire_ground_mu = float(arg.substr(10))
 		elif arg.begins_with("--g02-tol="):
 			_g02_tolerance_in = float(arg.substr(10))
+		elif arg.begins_with("--quadrant="):
+			_quadrant_reading_mode = arg.substr(11).strip_edges().to_lower()
+		elif arg.begins_with("--tag-mount="):
+			_apriltag_mount_variant = arg.substr(12).strip_edges().to_lower()
 		elif arg.begins_with("--realistic-i2c-tof="):
 			var rtv := arg.substr(20).strip_edges().to_lower()
 			_realistic_i2c_tof = (rtv == "true" or rtv == "1" or rtv == "yes")
@@ -308,6 +314,8 @@ func _apply_sweep_config(seed_val: int, world_opts: Dictionary = {}) -> bool:
 		"tire_mass_g": _tire_mass_g,
 		"tire_ground_mu": _tire_ground_mu,
 		"g02_tolerance_in": _g02_tolerance_in,
+		"quadrant_reading_mode": _quadrant_reading_mode,
+		"apriltag_mount_variant": _apriltag_mount_variant,
 	}
 	for k in world_opts.keys():
 		eff_world_opts[k] = world_opts[k]

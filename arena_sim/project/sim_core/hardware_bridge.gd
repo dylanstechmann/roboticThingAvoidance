@@ -2639,9 +2639,9 @@ static func fit_motor_calibration_side(records: Array, side: String) -> Dictiona
 		var rpm_a := rpm_v as Array
 		if cmd_a.size() <= k_idx or rpm_a.size() <= k_idx:
 			continue
-		var duty := float(cmd_a[k_idx])
-		if not is_finite(duty) or not is_finite(float(rpm_a[k_idx])):
+		if not _is_finite_num(cmd_a[k_idx]) or not _is_finite_num(rpm_a[k_idx]):
 			continue
+		var duty := float(cmd_a[k_idx])
 		if cur_seg.is_empty() or duty != float(cur_seg["duty"]):
 			cur_seg = {"duty": duty, "records": []}
 			raw_segs.append(cur_seg)

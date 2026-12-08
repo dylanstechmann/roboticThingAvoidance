@@ -1797,6 +1797,90 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         sc.all_finite === true,
       'flat_floor_tire_acquisition_bench reset'
     );
+
+    // Live browser WASM tire_mass_g / tire_ground_mu override sync + resetBench(robotParams) verification
+    await page.evaluate(() => window.__ARENA_SIM__.stepSoftContactBench({}, 25, false));
+    const flatBaseRest = await waitForSoftState(
+      (sc) =>
+        sc.bench_id === 'flat_floor_tire_acquisition_bench' &&
+        sc.backend === 'wasm_worker' &&
+        Number(sc.step_count) >= 25,
+      'flat_floor_tire_acquisition_bench baseline 78g rest'
+    );
+    await page.evaluate(() => {
+      window.__ARENA_SIM__.setTireMassG(156.0);
+      window.__ARENA_SIM__.setTireGroundMu(0.85);
+      window.__ARENA_SIM__.resetSoftContactBench();
+    });
+    await waitForSoftState(
+      (sc) =>
+        sc.bench_id === 'flat_floor_tire_acquisition_bench' &&
+        Number(sc.step_count) === 0 &&
+        sc.all_finite === true,
+      'flat_floor_tire_acquisition_bench 156g reset'
+    );
+    await page.evaluate(() => window.__ARENA_SIM__.stepSoftContactBench({}, 25, false));
+    const flatHeavyRest = await waitForSoftState(
+      (sc) =>
+        sc.bench_id === 'flat_floor_tire_acquisition_bench' &&
+        sc.backend === 'wasm_worker' &&
+        Number(sc.step_count) >= 25,
+      'flat_floor_tire_acquisition_bench heavy 156g rest'
+    );
+    assert(
+      flatBaseRest.all_finite === true &&
+        flatHeavyRest.all_finite === true &&
+        Number(flatBaseRest.contact_force_n) > 0.4 &&
+        Number(flatHeavyRest.contact_force_n) > Number(flatBaseRest.contact_force_n) * 1.65,
+      `Pass 3: WASM tire_mass_g override did not scale live MuJoCo resting contact force (78g=${flatBaseRest.contact_force_n}N, 156g=${flatHeavyRest.contact_force_n}N)`
+    );
+    await page.evaluate(() => {
+      window.__ARENA_SIM__.setTireMassG(78.0);
+      window.__ARENA_SIM__.setTireGroundMu(0.65);
+      window.__ARENA_SIM__.resetSoftContactBench();
+    });
+    await waitForSoftState(
+      (sc) =>
+        sc.bench_id === 'flat_floor_tire_acquisition_bench' &&
+        Number(sc.step_count) === 0 &&
+        sc.all_finite === true,
+      'flat_floor_tire_acquisition_bench restore 78g reset'
+    );
+
+    // Browser Virtual E02/E03 JSONL export + in-app least-squares L/R motor auto-fit round-trip
+    const e02Res = await page.evaluate(() => {
+      const e02 = window.__ARENA_SIM__.exportVirtualE02Jsonl();
+      const e03 = window.__ARENA_SIM__.exportVirtualE03Jsonl();
+      const fit = window.__ARENA_SIM__.fitAndApplyVirtualE02MotorCal(e02);
+      const diagAfter = window.__ARENA_SIM__.getDiagnostics();
+      window.__ARENA_SIM__.applyRobotPatch({ motor_id: 'pololu_4754_70to1' });
+      return {
+        e02Len: typeof e02 === 'string' ? e02.length : 0,
+        e02HasBench: typeof e02 === 'string' && e02.includes('"mode":"BENCH"'),
+        e03Len: typeof e03 === 'string' ? e03.length : 0,
+        e03HasDrive: typeof e03 === 'string' && e03.includes('"mode":"DRIVE"'),
+        fitOk: Boolean(fit && fit.ok),
+        kL: Number(diagAfter && diagAfter.robot_config ? diagAfter.robot_config.k_rpm_per_duty_l : 0),
+        kR: Number(diagAfter && diagAfter.robot_config ? diagAfter.robot_config.k_rpm_per_duty_r : 0),
+      };
+    });
+    assert(
+      e02Res.e02Len > 200 &&
+        e02Res.e02HasBench &&
+        e02Res.e03Len > 200 &&
+        e02Res.e03HasDrive &&
+        e02Res.fitOk &&
+        e02Res.kL > 100.0 &&
+        e02Res.kR > 100.0,
+      `Pass 3: browser Virtual E02/E03 export & L/R auto-fit invalid: ${JSON.stringify(e02Res)}`
+    );
+
+    // Interactive desktop <-> narrow <-> desktop viewport resize thrashing with SideDrawer open
+    await page.setViewportSize({ width: 480, height: 840 });
+    await waitFrames(page, 250);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await waitFrames(page, 250);
+
     await page.evaluate(() => window.__ARENA_SIM__.setActiveDrawer(''));
 
     // 9. arena-sim/save/1 round-trip + corrupt-save atomic rollback + Run Telemetry JSON export

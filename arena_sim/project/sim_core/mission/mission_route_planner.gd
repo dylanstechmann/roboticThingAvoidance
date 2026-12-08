@@ -99,6 +99,9 @@ func reset_state() -> void:
 	last_ekf_cov_xy_trace = 0.0
 	last_cov_inflate_in = 0.0
 	oracle_reads_count = 0
+	_enforced_lock_active = false
+	_enforced_lock_side = ""
+	_enforced_lock_outer = false
 
 
 func _make_route(pts: PackedVector2Array) -> Variant:
