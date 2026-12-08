@@ -145,6 +145,16 @@ func build_top_bar(root: Control, refs: Dictionary, call_main: Callable) -> void
 	top_bar_buttons.append(btn_top_drawer_toggle)
 	refs["btn_top_drawer_toggle"] = btn_top_drawer_toggle
 
+	var btn_top_audio := HudThemeHelpers.make_chip_button("Audio: OFF", "TopAudioButton", HudThemeHelpers.COL_BORDER, false)
+	btn_top_audio.tooltip_text = "Toggle procedural PWM & contact telemetry audio (key U — muted at boot)"
+	btn_top_audio.pressed.connect(func() -> void:
+		var ld: Dictionary = refs.get("last_diag", {}) as Dictionary
+		call_main.call("set_audio_enabled", [not bool(ld.get("audio_enabled", false))])
+	)
+	top_action_flow.add_child(btn_top_audio)
+	top_bar_buttons.append(btn_top_audio)
+	refs["btn_top_audio"] = btn_top_audio
+
 	var btn_top_help := HudThemeHelpers.make_chip_button("?", "TopHelpButton", HudThemeHelpers.COL_BORDER, false)
 	btn_top_help.tooltip_text = "Controls & GM2 V3.1 quick reference (? or H)"
 	btn_top_help.pressed.connect(func() -> void:
@@ -446,6 +456,9 @@ func build_replay_bar(root: Control, refs: Dictionary, call_main: Callable) -> v
 		if not bool(refs.get("syncing_ui", false)):
 			call_main.call("scrub_replay_index", [idx])
 	)
+	replay_timeline_bar.fork_live_requested.connect(func() -> void:
+		call_main.call("fork_replay_live", [])
+	)
 	vb.add_child(replay_timeline_bar)
 	refs["replay_timeline_bar"] = replay_timeline_bar
 
@@ -653,6 +666,9 @@ func build_minimap_panel(root: Control, refs: Dictionary, call_main: Callable) -
 	hdr.add_child(btn_cls)
 
 	var minimap_canvas := TacticalMinimapPanel.new()
+	minimap_canvas.minimap_clicked.connect(func(arena_pt_in: Vector2) -> void:
+		call_main.call("focus_camera_from_minimap", [arena_pt_in])
+	)
 	vb.add_child(minimap_canvas)
 	refs["minimap_canvas"] = minimap_canvas
 
@@ -911,11 +927,11 @@ func build_help_modal(root: Control, refs: Dictionary) -> void:
 		+ "• [b]1[/b] Pit-Wall Orbit   [b]2[/b] Chase   [b]3[/b] Onboard FPV (+4.5 in, 90 deg FOV, AprilTag lock)   [b]4[/b] Workshop Walk   [b]I[/b] PiP FPV   [b]M[/b] 2D Minimap\n"
 		+ "• Drag to orbit/pan, scroll to zoom, [b]0 / Home[/b] re-center camera; in Walk use [b]WASD[/b], [b]Shift[/b] sprint, [b]C[/b] crouch, [b]V[/b] 1P/3P.\n\n"
 		+ "[color=#38bdf8][b]Match, Speed, Replay, Demos & Seed Shortcuts[/b][/color]\n"
-		+ "• [b]P[/b] Pause/Resume   [b]. / Shift+.[/b] Step +0.1s / 1 tick   [b]R[/b] Reset   [b]+ / -[/b] Speed (0.5x-8x)   [b][ / ][/b] Eval seed   [b]? / H[/b] Help\n"
-		+ "• [b]Replay[/b] (in World & Run): scrub 20 Hz recorded match frames, jump between gray-wall/plush contact events, and restore live state with [b]Esc[/b].\n"
+		+ "• [b]P[/b] Pause/Resume   [b]. / Shift+.[/b] Step +0.1s / 1 tick   [b]R[/b] Reset   [b]+ / -[/b] Speed (0.5x-8x)   [b][ / ][/b] Eval seed   [b]U[/b] Audio   [b]? / H[/b] Help\n"
+		+ "• [b]Replay[/b] (in World & Run): scrub 20 Hz recorded match frames, jump between gray-wall/plush contact events, press [b]K[/b] to Fork Live, and restore live state with [b]Esc[/b].\n"
 		+ "• Shareable URLs auto-sync in the browser bar; try [b]?demo=compact_8_5_round[/b] or [b]Copy Link[/b] in World & Run.\n\n"
-		+ "[color=#38bdf8][b]Manual Drive & Build Mode[/b][/color]\n"
-		+ "• Drive ([b]Drive[/b] preset): [b]WASD[/b] / Arrows steer, [b]Q / E[/b] fork lift, [b]F[/b] 54 mm retention gate, [b]Space[/b] brake.\n"
+		+ "[color=#38bdf8][b]Manual Drive, Gamepad & Build Mode[/b][/color]\n"
+		+ "• Drive ([b]Drive[/b] preset): [b]WASD[/b] / Arrows steer, [b]Q / E[/b] fork lift, [b]F[/b] 54 mm retention gate, [b]Space[/b] brake; Gamepad dual sticks + triggers lift, [b]A[/b] gate, [b]B[/b] brake.\n"
 		+ "• Build Mode ([b]B[/b]): Click/drag, [b]Tab[/b] select, [b]Arrows[/b] nudge 0.5/0.1 in, [b][ / ][/b] or [b]R[/b] rotate, [b]Ctrl+D[/b] dup, [b]Del[/b] del, [b]Ctrl+Z/Y[/b] undo/redo, [b]Esc[/b] close.\n\n"
 		+ "[color=#38bdf8][b]GM2 V3.1 Scoring Model (390 Robot Points + 10 Off-Field Publicity = 400)[/b][/color]\n"
 		+ "• [b]+25[/b] Enter course   [b]+10[/b] Green-flag start (-2 early)   [b]+100[/b] 3 laps <= 180 s   [b]+30[/b] Speed bonus < 165 s\n"
@@ -1163,6 +1179,12 @@ func refresh_top_bar(diag: Dictionary, refs: Dictionary) -> void:
 				cam_short = "Walk"
 		btn_top_camera.text = "Cam: %s" % cam_short
 		HudThemeHelpers.style_chip_button(btn_top_camera, HudThemeHelpers.COL_CYAN if top_cam != "orbit" else HudThemeHelpers.COL_BORDER, false)
+
+	var btn_top_audio := refs.get("btn_top_audio") as Button
+	if btn_top_audio != null:
+		var a_on := bool(diag.get("audio_enabled", false))
+		btn_top_audio.text = "Audio: ON" if a_on else "Audio: OFF"
+		HudThemeHelpers.style_chip_button(btn_top_audio, HudThemeHelpers.COL_EMERALD if a_on else HudThemeHelpers.COL_BORDER, a_on)
 
 	var gates: Dictionary = diag.get("gates", {})
 	var box_pass := bool(gates.get("sizing_box_pass", true))

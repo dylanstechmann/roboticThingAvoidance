@@ -225,6 +225,82 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	seed_row.add_child(seed_split_lbl)
 	refs["seed_split_lbl"] = seed_split_lbl
 
+	# Wave 2-4 Arena Variants: Pit Fixture (14 mm vs 0 mm Bare Floor), Tire Physics, G02 Tolerance, QA02/QA03/QA08
+	var chk_pit_fixture := CheckButton.new()
+	chk_pit_fixture.name = "PitFixtureToggle"
+	chk_pit_fixture.text = "14 mm Pit Rails ON (off = 0 mm Bare Floor)"
+	chk_pit_fixture.button_pressed = true
+	chk_pit_fixture.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	chk_pit_fixture.custom_minimum_size = Vector2(40.0, 0.0)
+	chk_pit_fixture.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chk_pit_fixture.focus_mode = Control.FOCUS_NONE
+	chk_pit_fixture.toggled.connect(func(on: bool) -> void:
+		if not bool(refs.get("syncing_ui", false)):
+			call_main.call("set_pit_fixture_enabled", [on])
+	)
+	w_card.add_child(chk_pit_fixture)
+	refs["chk_pit_fixture"] = chk_pit_fixture
+
+	var g02_tol_opt := HudThemeHelpers.add_labeled_option(w_card, "G02 Tolerance", "G02ToleranceOption")
+	g02_tol_opt.add_item("0.0 in Exact (GM2 V3.1)")
+	g02_tol_opt.add_item("+/-0.5 in Arena Tolerance")
+	g02_tol_opt.add_item("+/-1.0 in Harsh Tolerance")
+	g02_tol_opt.item_selected.connect(func(idx: int) -> void:
+		if bool(refs.get("syncing_ui", false)):
+			return
+		var vals: Array[float] = [0.0, 0.5, 1.0]
+		call_main.call("set_g02_tolerance_in", [vals[clampi(idx, 0, vals.size() - 1)]])
+	)
+	refs["g02_tol_opt"] = g02_tol_opt
+
+	var tire_row := HFlowContainer.new()
+	tire_row.add_theme_constant_override("h_separation", 6)
+	tire_row.add_theme_constant_override("v_separation", 4)
+	w_card.add_child(tire_row)
+	tire_row.add_child(HudThemeHelpers.make_label("Tire g:", HudThemeHelpers.COL_MUTED, 11))
+	var tire_mass_spin := HudThemeHelpers.make_spinbox(60.0, 160.0, 2.0, 78.0, "TireMassSpin")
+	tire_mass_spin.value_changed.connect(func(v: float) -> void:
+		if not bool(refs.get("syncing_ui", false)):
+			call_main.call("set_tire_mass_g", [v])
+	)
+	tire_row.add_child(tire_mass_spin)
+	refs["tire_mass_spin"] = tire_mass_spin
+	tire_row.add_child(HudThemeHelpers.make_label("Mu:", HudThemeHelpers.COL_MUTED, 11))
+	var tire_mu_spin := HudThemeHelpers.make_spinbox(0.35, 0.90, 0.05, 0.65, "TireMuSpin")
+	tire_mu_spin.value_changed.connect(func(v: float) -> void:
+		if not bool(refs.get("syncing_ui", false)):
+			call_main.call("set_tire_ground_mu", [v])
+	)
+	tire_row.add_child(tire_mu_spin)
+	refs["tire_mu_spin"] = tire_mu_spin
+
+	var qa02_opt := HudThemeHelpers.add_labeled_option(w_card, "QA02 Quadrants", "QuadrantReadingOption")
+	for qm in Main.VALID_QUADRANT_MODES:
+		qa02_opt.add_item(qm)
+	qa02_opt.item_selected.connect(func(idx: int) -> void:
+		if not bool(refs.get("syncing_ui", false)) and idx >= 0 and idx < Main.VALID_QUADRANT_MODES.size():
+			call_main.call("set_quadrant_reading_mode", [Main.VALID_QUADRANT_MODES[idx]])
+	)
+	refs["qa02_opt"] = qa02_opt
+
+	var qa03_opt := HudThemeHelpers.add_labeled_option(w_card, "QA03 Tag Mount", "ApriltagMountOption")
+	for am in Main.VALID_APRILTAG_MOUNTS:
+		qa03_opt.add_item(am)
+	qa03_opt.item_selected.connect(func(idx: int) -> void:
+		if not bool(refs.get("syncing_ui", false)) and idx >= 0 and idx < Main.VALID_APRILTAG_MOUNTS.size():
+			call_main.call("set_apriltag_mount_variant", [Main.VALID_APRILTAG_MOUNTS[idx]])
+	)
+	refs["qa03_opt"] = qa03_opt
+
+	var qa08_opt := HudThemeHelpers.add_labeled_option(w_card, "QA08 Start", "StartTriggerOption")
+	for st in Main.VALID_START_TRIGGERS:
+		qa08_opt.add_item(st)
+	qa08_opt.item_selected.connect(func(idx: int) -> void:
+		if not bool(refs.get("syncing_ui", false)) and idx >= 0 and idx < Main.VALID_START_TRIGGERS.size():
+			call_main.call("set_start_trigger_mode", [Main.VALID_START_TRIGGERS[idx]])
+	)
+	refs["qa08_opt"] = qa08_opt
+
 	var run_card := HudThemeHelpers.make_section_card(page, "Controller & Simulation Modes")
 	var ctrl_opt := HudThemeHelpers.add_labeled_option(run_card, "Controller", "ControllerOption")
 	var ctrl_ids: Array[String] = []
@@ -285,6 +361,70 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	)
 	run_card.add_child(chk_movable_plush)
 	refs["chk_movable_plush"] = chk_movable_plush
+
+	var lbl_zero_oracle_badge := HudThemeHelpers.make_label("Zero-Oracle Audit: Standby (Oracle RL baseline)", HudThemeHelpers.COL_MUTED, 11)
+	lbl_zero_oracle_badge.name = "ZeroOracleAuditBadge"
+	lbl_zero_oracle_badge.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_zero_oracle_badge.custom_minimum_size = Vector2(40.0, 0.0)
+	lbl_zero_oracle_badge.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	run_card.add_child(lbl_zero_oracle_badge)
+	refs["lbl_zero_oracle_badge"] = lbl_zero_oracle_badge
+
+	var chk_sensed_rl := CheckButton.new()
+	chk_sensed_rl.name = "SensedRlToggle"
+	chk_sensed_rl.text = "RL + EKF/ToF Zero-Oracle Mode (opt-in)"
+	chk_sensed_rl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	chk_sensed_rl.custom_minimum_size = Vector2(40.0, 0.0)
+	chk_sensed_rl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chk_sensed_rl.focus_mode = Control.FOCUS_NONE
+	chk_sensed_rl.toggled.connect(func(on: bool) -> void:
+		if not bool(refs.get("syncing_ui", false)):
+			call_main.call("set_sensed_rl_enabled", [on])
+	)
+	run_card.add_child(chk_sensed_rl)
+	refs["chk_sensed_rl"] = chk_sensed_rl
+
+	var chk_pico2_loop := CheckButton.new()
+	chk_pico2_loop.name = "Pico2FirmwareLoopToggle"
+	chk_pico2_loop.text = "Pico 2 100 Hz Fixed-Point Firmware Loop"
+	chk_pico2_loop.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	chk_pico2_loop.custom_minimum_size = Vector2(40.0, 0.0)
+	chk_pico2_loop.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chk_pico2_loop.focus_mode = Control.FOCUS_NONE
+	chk_pico2_loop.toggled.connect(func(on: bool) -> void:
+		if not bool(refs.get("syncing_ui", false)):
+			call_main.call("set_pico2_firmware_loop_enabled", [on])
+	)
+	run_card.add_child(chk_pico2_loop)
+	refs["chk_pico2_loop"] = chk_pico2_loop
+
+	var chk_scuff_dropout := CheckButton.new()
+	chk_scuff_dropout.name = "ReflectanceDropoutToggle"
+	chk_scuff_dropout.text = "Reflectance Scuff Dropout"
+	chk_scuff_dropout.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	chk_scuff_dropout.custom_minimum_size = Vector2(40.0, 0.0)
+	chk_scuff_dropout.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chk_scuff_dropout.focus_mode = Control.FOCUS_NONE
+	chk_scuff_dropout.toggled.connect(func(on: bool) -> void:
+		if not bool(refs.get("syncing_ui", false)):
+			call_main.call("set_sensor_realism_options", [{"reflectance_scuff_dropout": on}])
+	)
+	run_card.add_child(chk_scuff_dropout)
+	refs["chk_scuff_dropout"] = chk_scuff_dropout
+
+	var chk_realistic_tof := CheckButton.new()
+	chk_realistic_tof.name = "RealisticI2cTofToggle"
+	chk_realistic_tof.text = "Realistic I2C ToF Cadence & Stale Hold"
+	chk_realistic_tof.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	chk_realistic_tof.custom_minimum_size = Vector2(40.0, 0.0)
+	chk_realistic_tof.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chk_realistic_tof.focus_mode = Control.FOCUS_NONE
+	chk_realistic_tof.toggled.connect(func(on: bool) -> void:
+		if not bool(refs.get("syncing_ui", false)):
+			call_main.call("set_sensor_realism_options", [{"realistic_i2c_tof": on}])
+	)
+	run_card.add_child(chk_realistic_tof)
+	refs["chk_realistic_tof"] = chk_realistic_tof
 
 	var spd_row := HFlowContainer.new()
 	spd_row.add_theme_constant_override("h_separation", 4)
@@ -441,6 +581,20 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 		lighting_buttons[lmid] = lmbtn
 	refs["lighting_buttons"] = lighting_buttons
 
+	var chk_adaptive_fps := CheckButton.new()
+	chk_adaptive_fps.name = "AdaptiveFpsGovernorToggle"
+	chk_adaptive_fps.text = "Adaptive FPS Governor (step down >28 ms ST WASM)"
+	chk_adaptive_fps.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	chk_adaptive_fps.custom_minimum_size = Vector2(40.0, 0.0)
+	chk_adaptive_fps.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chk_adaptive_fps.focus_mode = Control.FOCUS_NONE
+	chk_adaptive_fps.toggled.connect(func(on: bool) -> void:
+		if not bool(refs.get("syncing_ui", false)):
+			call_main.call("set_adaptive_fps_governor", [on])
+	)
+	vis_card.add_child(chk_adaptive_fps)
+	refs["chk_adaptive_fps"] = chk_adaptive_fps
+
 	# Live GM2 V3 Score & EKF Errors
 	var score_card := HudThemeHelpers.make_section_card(page, "Live GM2 V3 Score & 4-State EKF")
 	var lbl_score_breakdown := HudThemeHelpers.make_rich_label("ScoreBreakdownLabel", 174.0)
@@ -512,6 +666,14 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	refs["lbl_ref_ghost_delta"] = lbl_ref_ghost_delta
 
 	var hist_card := HudThemeHelpers.make_section_card(page, "Session Run Ledger (A/B Compare)")
+	var lbl_qual_card := HudThemeHelpers.make_label("GM1 §4.7.1 3-Match Qual Card: Complete matches to score Set #1 (Yellow 0 / Red 0).", HudThemeHelpers.COL_CYAN, 11)
+	lbl_qual_card.name = "QualCardSummaryLabel"
+	lbl_qual_card.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_qual_card.custom_minimum_size = Vector2(40.0, 0.0)
+	lbl_qual_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hist_card.add_child(lbl_qual_card)
+	refs["lbl_qual_card"] = lbl_qual_card
+
 	var lbl_run_history := HudThemeHelpers.make_rich_label("RunHistoryLabel", 84.0)
 	hist_card.add_child(lbl_run_history)
 	refs["lbl_run_history"] = lbl_run_history
@@ -636,6 +798,22 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 			(cb as Callable).call()
 	)
 	batch_exp_row.add_child(duel_md_btn)
+
+	var verify_jolt_btn := HudThemeHelpers.make_chip_button("Verify Selected Seeds in 120 Hz 3D Jolt", "VerifyBatchJoltBtn", HudThemeHelpers.COL_AMBER, false)
+	verify_jolt_btn.tooltip_text = "Queue current batch sweep seeds (or active seed) into an isolated 120 Hz 3D Jolt worker & compare against 20 Hz surrogate"
+	verify_jolt_btn.pressed.connect(func() -> void:
+		call_main.call("verify_batch_seeds_in_jolt", [null, {}])
+		var toast_cb: Variant = refs.get("show_toast")
+		if toast_cb is Callable:
+			(toast_cb as Callable).call("Queued selected seeds for 120 Hz 3D Jolt verification.", false)
+	)
+	batch_exp_row.add_child(verify_jolt_btn)
+	refs["verify_jolt_btn"] = verify_jolt_btn
+
+	var batch_jolt_lbl := HudThemeHelpers.make_rich_label("BatchJoltVerifyLabel", 58.0)
+	batch_jolt_lbl.text = "120 Hz Jolt Verify: Idle (click Verify Selected Seeds in 120 Hz 3D Jolt after a sweep or on live seed)."
+	batch_card.add_child(batch_jolt_lbl)
+	refs["batch_jolt_lbl"] = batch_jolt_lbl
 
 	# Wave 59: Paired-CRN A/B Controller Duel inside Browser Batch Sweep Lab
 	var duel_row := HBoxContainer.new()
@@ -783,6 +961,81 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 	var chk_movable_plush := refs.get("chk_movable_plush") as CheckButton
 	if chk_movable_plush != null:
 		chk_movable_plush.button_pressed = bool(diag.get("movable_plush", true))
+	var chk_pit_fixture := refs.get("chk_pit_fixture") as CheckButton
+	if chk_pit_fixture != null:
+		chk_pit_fixture.button_pressed = bool(diag.get("pit_fixture_enabled", true))
+	var g02_tol_opt := refs.get("g02_tol_opt") as OptionButton
+	if g02_tol_opt != null:
+		var gt := float(diag.get("g02_tolerance_in", 0.0))
+		g02_tol_opt.select(2 if gt >= 0.75 else (1 if gt >= 0.25 else 0))
+	var tire_mass_spin := refs.get("tire_mass_spin") as SpinBox
+	if tire_mass_spin != null:
+		HudThemeHelpers.set_spin_if_diff(tire_mass_spin, float(diag.get("tire_mass_g", 78.0)))
+	var tire_mu_spin := refs.get("tire_mu_spin") as SpinBox
+	if tire_mu_spin != null:
+		HudThemeHelpers.set_spin_if_diff(tire_mu_spin, float(diag.get("tire_ground_mu", 0.65)))
+	var qa02_opt := refs.get("qa02_opt") as OptionButton
+	if qa02_opt != null:
+		var qm_cur := str(diag.get("quadrant_reading_mode", "offsets"))
+		var qm_idx := Main.VALID_QUADRANT_MODES.find(qm_cur)
+		if qm_idx >= 0:
+			qa02_opt.select(qm_idx)
+	var qa03_opt := refs.get("qa03_opt") as OptionButton
+	if qa03_opt != null:
+		var am_cur := str(diag.get("apriltag_mount_variant", "pit_post"))
+		var am_idx := Main.VALID_APRILTAG_MOUNTS.find(am_cur)
+		if am_idx >= 0:
+			qa03_opt.select(am_idx)
+	var qa08_opt := refs.get("qa08_opt") as OptionButton
+	if qa08_opt != null:
+		var st_cur := str(diag.get("start_trigger_mode", "flag_raise"))
+		var st_idx := Main.VALID_START_TRIGGERS.find(st_cur)
+		if st_idx >= 0:
+			qa08_opt.select(st_idx)
+
+	var chk_sensed_rl := refs.get("chk_sensed_rl") as CheckButton
+	if chk_sensed_rl != null:
+		chk_sensed_rl.button_pressed = bool(diag.get("sensed_rl_enabled", false))
+	var lbl_zero_oracle_badge := refs.get("lbl_zero_oracle_badge") as Label
+	if lbl_zero_oracle_badge != null:
+		var zoa: Dictionary = diag.get("zero_oracle_audit", {}) as Dictionary
+		if (bool(zoa.get("active", false)) or bool(zoa.get("sensed_rl_enabled", false))) and bool(zoa.get("controller_oracle_free", false)):
+			lbl_zero_oracle_badge.text = "Zero-Oracle Audit: PASS (%s, oracle reads=%d)" % [str(zoa.get("sensor_pipeline", "EKF/ToF")), int(zoa.get("oracle_reads_count", 0))]
+			lbl_zero_oracle_badge.add_theme_color_override("font_color", HudThemeHelpers.COL_EMERALD)
+		else:
+			lbl_zero_oracle_badge.text = "Zero-Oracle Audit: Standby (enable RL + EKF/ToF for zero-oracle RL)"
+			lbl_zero_oracle_badge.add_theme_color_override("font_color", HudThemeHelpers.COL_MUTED)
+	var chk_pico2_loop := refs.get("chk_pico2_loop") as CheckButton
+	if chk_pico2_loop != null:
+		chk_pico2_loop.button_pressed = bool(diag.get("pico2_firmware_loop_enabled", false))
+	var chk_scuff_dropout := refs.get("chk_scuff_dropout") as CheckButton
+	if chk_scuff_dropout != null:
+		chk_scuff_dropout.button_pressed = bool(diag.get("reflectance_scuff_dropout", false))
+	var chk_realistic_tof := refs.get("chk_realistic_tof") as CheckButton
+	if chk_realistic_tof != null:
+		chk_realistic_tof.button_pressed = bool(diag.get("realistic_i2c_tof", false))
+	var chk_adaptive_fps := refs.get("chk_adaptive_fps") as CheckButton
+	if chk_adaptive_fps != null:
+		chk_adaptive_fps.button_pressed = bool(diag.get("adaptive_fps_governor", false))
+
+	var lbl_qual_card := refs.get("lbl_qual_card") as Label
+	if lbl_qual_card != null:
+		var qcs: Dictionary = diag.get("qual_card_summary", {}) as Dictionary
+		var mc := int(qcs.get("match_count", 0))
+		var yc := int(qcs.get("yellow_cards", 0))
+		var rc := int(qcs.get("red_cards", 0))
+		if mc == 0:
+			lbl_qual_card.text = "GM1 §4.7.1 3-Match Qual Card: 0 matches logged (Yellow %d / Red %d)." % [yc, rc]
+		else:
+			lbl_qual_card.text = "GM1 §4.7.1 Qual (%d/3): Best %d · 2nd %d · 3rd %d | Y:%d R:%d | %s" % [
+				mc,
+				int(qcs.get("best_score", 0)),
+				int(qcs.get("second_score", 0)),
+				int(qcs.get("third_score", 0)),
+				yc,
+				rc,
+				str(qcs.get("qualification_tier", "Complete")),
+			]
 
 	var paused := bool(diag.get("paused", false))
 	var spd := float(diag.get("sim_speed", 1.0))
@@ -1214,3 +1467,29 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 						"  ".join(chips),
 					]
 				)
+
+		var batch_jolt_lbl := refs.get("batch_jolt_lbl") as RichTextLabel
+		if batch_jolt_lbl != null:
+			var j_rows: Array = bs.get("jolt_verify_comparison", [])
+			var j_act := bool(bs.get("jolt_verify_active", false))
+			if j_rows.is_empty():
+				batch_jolt_lbl.text = "120 Hz Jolt Verify: Idle (click Verify Selected Seeds in 120 Hz 3D Jolt)."
+			else:
+				var jlines: Array[String] = [
+					"120 Hz Jolt Verify (%s):" % ("RUNNING" if j_act else "DONE")
+				]
+				for jr_item in j_rows:
+					if jr_item is Dictionary:
+						var jr: Dictionary = jr_item as Dictionary
+						var sur_txt := ("%d" % int(jr.get("surrogate_20hz_score", 0))) if jr.get("surrogate_20hz_score", null) != null else "--"
+						var j_txt := ("%d/390" % int(jr.get("jolt_120hz_score", 0))) if jr.get("jolt_120hz_score", null) != null else str(jr.get("status", "queued"))
+						var done_txt := "DONE" if bool(jr.get("jolt_done", false)) else str(jr.get("jolt_phase", ""))
+						jlines.append("#%d: 20Hz=%s | 120Hz=%s (%s, wc=%d, %.1fs)" % [
+							int(jr.get("seed", 0)),
+							sur_txt,
+							j_txt,
+							done_txt,
+							int(jr.get("jolt_wc", 0)),
+							float(jr.get("jolt_time_s", 0.0)),
+						])
+				batch_jolt_lbl.text = "\n".join(jlines)

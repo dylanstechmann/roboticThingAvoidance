@@ -24,6 +24,16 @@ const BATCH_SWEEP_TICKS_PER_FRAME: int = MainBatchCem.BATCH_SWEEP_TICKS_PER_FRAM
 const BATCH_SWEEP_MAX_TICKS_PER_SEED: int = MainBatchCem.BATCH_SWEEP_MAX_TICKS_PER_SEED
 const CEM_TRAIN_TICKS_PER_FRAME: int = MainBatchCem.CEM_TRAIN_TICKS_PER_FRAME
 const MAX_CEM_SNAPSHOTS: int = MainBatchCem.MAX_CEM_SNAPSHOTS
+const ProceduralAudioScript := preload("res://scripts/runtime/procedural_audio.gd")
+const SOFT_CONTACT_BENCHES: Array[String] = [
+	"wall_plush_squeeze_bench",
+	"plush_tire_drag_bench",
+	"gate_retention_sweep_bench",
+	"flat_floor_tire_acquisition_bench",
+]
+const VALID_QUADRANT_MODES: Array[String] = ["offsets", "sixteen_from_wall", "sixteen_from_divider"]
+const VALID_APRILTAG_MOUNTS: Array[String] = ["pit_post", "east_divider", "west_wall"]
+const VALID_START_TRIGGERS: Array[String] = ["flag_raise", "flag_lower", "switch_hold_5s"]
 
 var quality_manager: QualityManager = null
 var arena_builder: ArenaBuilder = null
@@ -33,6 +43,7 @@ var sensor_overlay: SensorOverlay3D = null
 var build_mode: BuildModeController = null
 var mujoco_bridge: MuJoCoBridge = null
 var hud: HudController = null
+var procedural_audio: ProceduralAudioScript = null
 
 var _catalog: ArenaCatalog = null
 var _asset_library: AssetLibrary = null
@@ -105,6 +116,28 @@ var _js_bridge_registered: bool = false
 var _last_synced_url_query: String = ""
 var _url_sync_enabled: bool = false
 
+# Wave 2-5 world, mission, realism, audio, adaptive FPS, and opt-in vault state
+var _pit_fixture_enabled: bool = true
+var _tire_mass_g: float = 78.0
+var _tire_ground_mu: float = 0.65
+var _g02_tolerance_in: float = 0.0
+var _quadrant_reading_mode: String = "offsets"
+var _apriltag_mount_variant: String = "pit_post"
+var _start_trigger_mode: String = "flag_raise"
+var _sensed_rl_enabled: bool = false
+var _pico2_firmware_loop_enabled: bool = false
+var _reflectance_scuff_dropout: bool = false
+var _realistic_i2c_tof: bool = false
+var _adaptive_fps_governor: bool = false
+var _adaptive_frame_ms_ema: float = 16.6
+var _adaptive_governor_tier: int = 0
+var _audio_enabled: bool = false
+var _vault_auto_restored: bool = false
+var _vault_has_saved: bool = false
+var _vault_last_status: String = "idle"
+var _vault_memory_cache: String = ""
+var _gamepad_gate_prev: bool = false
+
 
 func _enter_tree() -> void:
 	if has_meta("headless_sweep_mode") and bool(get_meta("headless_sweep_mode")):
@@ -142,6 +175,9 @@ func _ready() -> void:
 		build_mode = _ensure_child_node("BuildModeController", BuildModeController) as BuildModeController
 		mujoco_bridge = _ensure_child_node("MuJoCoBridge", MuJoCoBridge) as MuJoCoBridge
 		hud = _ensure_child_node("HudLayer", HudController) as HudController
+		procedural_audio = _ensure_child_node("ProceduralAudio", ProceduralAudioScript) as ProceduralAudioScript
+		if procedural_audio != null:
+			procedural_audio.set_enabled(false)
 
 	var preview_cam := get_node_or_null("PreviewCamera") as Camera3D
 	if preview_cam != null:
@@ -155,7 +191,7 @@ func _ready() -> void:
 		robot_rig.set_asset_library(_asset_library)
 
 	var default_wid := _catalog.get_default_world_id() if _catalog != null else "world-ccw-line-sq-adv-align"
-	_world = RulesetWorld.build(_catalog, default_wid, "cad_1x1", 1.0, 100, _obstacle_preset)
+	_world = RulesetWorld.build(_catalog, default_wid, "cad_1x1", 1.0, 100, _obstacle_preset, _build_world_options())
 	_robot_cfg = RobotConfig.default_config(_catalog)
 	_layout = ArenaLayoutModel.from_world(_world)
 	if _headless_sweep_mode:
@@ -197,6 +233,10 @@ func _strip_non_sweep_children() -> void:
 
 
 func _exit_tree() -> void:
+	if _batch_cem != null:
+		_batch_cem.cleanup_jolt_verify_worker()
+	if procedural_audio != null and is_instance_valid(procedural_audio):
+		procedural_audio.set_enabled(false)
 	Engine.time_scale = 1.0
 	Engine.max_physics_steps_per_frame = 8
 	if is_inside_tree():
@@ -208,6 +248,8 @@ func _exit_tree() -> void:
 func _physics_process(delta: float) -> void:
 	if not is_ready or _headless_stepping or _mission == null or robot_rig == null:
 		return
+	if _batch_cem != null and _batch_cem.jolt_verify_active:
+		_batch_cem.step_jolt_verify_budget(self, 1)
 	if _paused:
 		if _pause_step_ticks_remaining <= 0:
 			return
@@ -231,6 +273,8 @@ func _process(delta: float) -> void:
 		return
 
 	var real_dt := clampf(delta / maxf(0.01, Engine.time_scale), 0.0, 0.1)
+	if _adaptive_fps_governor:
+		_step_adaptive_fps_governor(real_dt)
 	if _replay_ghost.step_replay_playback(self, real_dt):
 		_hud_dirty = true
 
@@ -345,7 +389,7 @@ func apply_headless_sweep_config(opts: Dictionary) -> Dictionary:
 		if policy_json.is_empty() and not (target_ctrl in MissionController.VALID_MODES):
 			return {"ok": false, "error": "Unknown controller mode '%s'" % target_ctrl}
 
-	var next_world := RulesetWorld.build(_catalog, wid, eff_div, eff_wall, eff_seed, eff_preset)
+	var next_world := RulesetWorld.build(_catalog, wid, eff_div, eff_wall, eff_seed, eff_preset, _build_world_options())
 	if next_world == null:
 		return {"ok": false, "error": "Failed to build world '%s'" % wid}
 
@@ -478,7 +522,11 @@ func get_diagnostics() -> Dictionary:
 	var score_bd: Dictionary = _last_mission_out.get("score_breakdown", _mission.compute_score() if _mission != null else {})
 	var ekf_errs: Dictionary = _last_mission_out.get("ekf_errors", {})
 	var gates: Dictionary = _robot_cfg.evaluate_gates() if _robot_cfg != null else {}
-	var mujoco_p: Dictionary = _robot_cfg.to_mujoco_params() if _robot_cfg != null else {}
+	var mujoco_p: Dictionary = _robot_cfg.to_mujoco_params({
+		"pit_fixture_enabled": _pit_fixture_enabled,
+		"tire_mass_g": _tire_mass_g,
+		"tire_ground_mu": _tire_ground_mu,
+	}) if _robot_cfg != null else {}
 	var warnings := build_mode.get_clearance_warnings() if build_mode != null else []
 
 	var ldf_raw: Variant = snap.get("last_drive_forces", {})
@@ -486,6 +534,8 @@ func get_diagnostics() -> Dictionary:
 	var raw_bus_v := float(ldf.get("bus_v", 0.0))
 	var nom_bus_v := _robot_cfg.source_voltage_v if _robot_cfg != null else 12.0
 	var bus_v_out := raw_bus_v if raw_bus_v > 0.1 else nom_bus_v
+	var zero_oracle_audit: Dictionary = _mission.get_zero_oracle_audit() if (_mission != null and _mission.has_method("get_zero_oracle_audit")) else {}
+	var qual_card: Dictionary = MissionTelemetryLog.build_qual_card_summary(_run_history)
 
 	return {
 		"ready": is_ready,
@@ -595,6 +645,30 @@ func get_diagnostics() -> Dictionary:
 		"selected_cem_snapshot_id": _batch_cem.selected_cem_snapshot_id,
 		"policy_inspection": _mission.get_policy_inspection() if _mission != null else {},
 		"clearance_margins": _last_mission_out.get("clearance_margins", _mission.get_clearance_margins() if _mission != null else {}),
+		"pit_fixture_enabled": _pit_fixture_enabled,
+		"tire_mass_g": snappedf(_tire_mass_g, 0.1),
+		"tire_ground_mu": snappedf(_tire_ground_mu, 0.01),
+		"g02_tolerance_in": snappedf(_g02_tolerance_in, 0.05),
+		"quadrant_reading_mode": _quadrant_reading_mode,
+		"apriltag_mount_variant": _apriltag_mount_variant,
+		"start_trigger_mode": _start_trigger_mode,
+		"sensed_rl_enabled": _sensed_rl_enabled,
+		"pico2_firmware_loop_enabled": _pico2_firmware_loop_enabled,
+		"reflectance_scuff_dropout": _reflectance_scuff_dropout,
+		"realistic_i2c_tof": _realistic_i2c_tof,
+		"zero_oracle_audit": zero_oracle_audit,
+		"qual_card_summary": qual_card,
+		"audio_enabled": _audio_enabled,
+		"audio_state": procedural_audio.get_state() if procedural_audio != null else {"enabled": _audio_enabled},
+		"adaptive_fps_governor": _adaptive_fps_governor,
+		"adaptive_governor_tier": _adaptive_governor_tier,
+		"adaptive_frame_ms_ema": snappedf(_adaptive_frame_ms_ema, 0.1),
+		"vault_auto_restored": _vault_auto_restored,
+		"vault_has_saved": _vault_has_saved,
+		"vault_status": _vault_last_status,
+		"soft_contact_benches": SOFT_CONTACT_BENCHES.duplicate(),
+		"energy_mwh": snappedf(float(ldf.get("energy_mwh", 0.0)), 0.01),
+		"thermal_delta_t_c": snappedf(float(ldf.get("thermal_delta_t_c", 0.0)), 0.01),
 	}
 
 
@@ -734,7 +808,7 @@ func set_world(
 	if not (eff_preset in RulesetWorld.VALID_OBSTACLE_PRESETS):
 		return {"ok": false, "error": "Unknown obstacle_preset '%s'" % obstacle_preset}
 
-	var next_world := RulesetWorld.build(_catalog, clean_wid, eff_div, eff_wall, eff_seed, eff_preset)
+	var next_world := RulesetWorld.build(_catalog, clean_wid, eff_div, eff_wall, eff_seed, eff_preset, _build_world_options())
 	if next_world == null:
 		return {"ok": false, "error": "Failed to build world '%s'" % clean_wid}
 
@@ -763,6 +837,178 @@ func set_wall_thickness(thickness_in: float) -> Dictionary:
 	if _world == null:
 		return {"ok": false, "error": "World not initialized"}
 	return set_world(_world.world_id, _world.seed, _world.divider_variant, thickness_in, _obstacle_preset)
+
+
+func set_wall_thickness_in(thickness_in: float) -> Dictionary:
+	return set_wall_thickness(thickness_in)
+
+
+func _build_world_options() -> Dictionary:
+	return {
+		"pit_fixture_enabled": _pit_fixture_enabled,
+		"tire_mass_g": _tire_mass_g,
+		"tire_ground_mu": _tire_ground_mu,
+		"g02_tolerance_in": _g02_tolerance_in,
+		"quadrant_reading_mode": _quadrant_reading_mode,
+		"apriltag_mount_variant": _apriltag_mount_variant,
+	}
+
+
+func set_pit_fixture_enabled(enabled: bool) -> Dictionary:
+	_pit_fixture_enabled = enabled
+	if _world == null:
+		return {"ok": true, "pit_fixture_enabled": _pit_fixture_enabled}
+	var res := set_world(_world.world_id, _world.seed, _world.divider_variant, _world.wall_thickness_in, _obstacle_preset)
+	res["pit_fixture_enabled"] = _pit_fixture_enabled
+	return res
+
+
+func set_tire_mass_g(mass_g: float) -> Dictionary:
+	if not is_finite(mass_g):
+		return {"ok": false, "error": "Tire mass must be finite"}
+	_tire_mass_g = clampf(mass_g, 60.0, 160.0)
+	if _world != null:
+		_world.tire_mass_g = _tire_mass_g
+	_rebuild_simulation_state(true, false, false)
+	return {"ok": true, "tire_mass_g": _tire_mass_g}
+
+
+func set_tire_ground_mu(mu: float) -> Dictionary:
+	if not is_finite(mu):
+		return {"ok": false, "error": "Tire ground mu must be finite"}
+	_tire_ground_mu = clampf(mu, 0.35, 0.90)
+	if _world != null:
+		_world.tire_ground_mu = _tire_ground_mu
+	_rebuild_simulation_state(true, false, false)
+	return {"ok": true, "tire_ground_mu": _tire_ground_mu}
+
+
+func set_g02_tolerance_in(tol_in: float) -> Dictionary:
+	if not is_finite(tol_in):
+		return {"ok": false, "error": "G02 tolerance must be finite"}
+	_g02_tolerance_in = clampf(tol_in, 0.0, 1.0)
+	if _world == null:
+		return {"ok": true, "g02_tolerance_in": _g02_tolerance_in}
+	var res := set_world(_world.world_id, _world.seed, _world.divider_variant, _world.wall_thickness_in, _obstacle_preset)
+	res["g02_tolerance_in"] = _g02_tolerance_in
+	return res
+
+
+func set_quadrant_reading_mode(mode: String) -> Dictionary:
+	var clean := mode.strip_edges().to_lower()
+	if not (clean in VALID_QUADRANT_MODES):
+		return {"ok": false, "error": "Unknown quadrant_reading_mode '%s'" % mode}
+	_quadrant_reading_mode = clean
+	if _world != null:
+		_world.set_quadrant_reading_mode(clean)
+	_rebuild_simulation_state(true, false, true)
+	return {"ok": true, "quadrant_reading_mode": _quadrant_reading_mode}
+
+
+func set_apriltag_mount_variant(variant: String) -> Dictionary:
+	var clean := variant.strip_edges().to_lower()
+	if not (clean in VALID_APRILTAG_MOUNTS):
+		return {"ok": false, "error": "Unknown apriltag_mount_variant '%s'" % variant}
+	_apriltag_mount_variant = clean
+	if _world != null:
+		_world.set_apriltag_mount_variant(clean)
+	_rebuild_simulation_state(true, false, true)
+	return {"ok": true, "apriltag_mount_variant": _apriltag_mount_variant}
+
+
+func set_start_trigger_mode(mode: String) -> Dictionary:
+	var clean := mode.strip_edges().to_lower()
+	if not (clean in VALID_START_TRIGGERS):
+		return {"ok": false, "error": "Unknown start_trigger_mode '%s'" % mode}
+	_start_trigger_mode = clean
+	_rebuild_simulation_state(false, false, true)
+	return {"ok": true, "start_trigger_mode": _start_trigger_mode}
+
+
+func set_sensed_rl_enabled(enabled: bool) -> Dictionary:
+	_sensed_rl_enabled = enabled
+	if _mission != null:
+		_mission.set_sensed_rl_enabled(_sensed_rl_enabled)
+	_rebuild_simulation_state(false, false, true)
+	return {
+		"ok": true,
+		"sensed_rl_enabled": _sensed_rl_enabled,
+		"zero_oracle_audit": _mission.get_zero_oracle_audit() if _mission != null else {},
+	}
+
+
+func set_pico2_firmware_loop_enabled(enabled: bool) -> Dictionary:
+	_pico2_firmware_loop_enabled = enabled
+	if _mission != null:
+		_mission.set_pico2_firmware_loop_enabled(_pico2_firmware_loop_enabled)
+	_rebuild_simulation_state(false, false, true)
+	return {"ok": true, "pico2_firmware_loop_enabled": _pico2_firmware_loop_enabled}
+
+
+func set_sensor_realism_options(opts: Dictionary) -> Dictionary:
+	if opts.has("reflectance_scuff_dropout"):
+		_reflectance_scuff_dropout = bool(opts["reflectance_scuff_dropout"])
+	if opts.has("realistic_i2c_tof"):
+		_realistic_i2c_tof = bool(opts["realistic_i2c_tof"])
+	_rebuild_simulation_state(false, true, true)
+	return {
+		"ok": true,
+		"reflectance_scuff_dropout": _reflectance_scuff_dropout,
+		"realistic_i2c_tof": _realistic_i2c_tof,
+		"hardware_noise_realized": _hardware_noise_realized.duplicate(true),
+	}
+
+
+func set_audio_enabled(enabled: bool) -> Dictionary:
+	_audio_enabled = enabled
+	if procedural_audio != null:
+		procedural_audio.set_enabled(_audio_enabled)
+	_refresh_overlays_and_hud(true)
+	return {
+		"ok": true,
+		"audio_enabled": _audio_enabled,
+		"audio_state": procedural_audio.get_state() if procedural_audio != null else {"enabled": _audio_enabled},
+	}
+
+
+func set_adaptive_fps_governor(enabled: bool) -> Dictionary:
+	_adaptive_fps_governor = enabled
+	if not _adaptive_fps_governor:
+		_adaptive_governor_tier = 0
+	_refresh_overlays_and_hud(true)
+	return {
+		"ok": true,
+		"adaptive_fps_governor": _adaptive_fps_governor,
+		"adaptive_governor_tier": _adaptive_governor_tier,
+	}
+
+
+func _step_adaptive_fps_governor(real_dt: float) -> void:
+	if not _adaptive_fps_governor:
+		return
+	var frame_ms := clampf(real_dt * 1000.0, 1.0, 120.0)
+	_adaptive_frame_ms_ema = lerpf(_adaptive_frame_ms_ema, frame_ms, 0.15)
+	if _adaptive_frame_ms_ema > 28.0 and _adaptive_governor_tier < 2:
+		_adaptive_governor_tier += 1
+		if _adaptive_governor_tier == 1:
+			if quality_manager != null and _quality_preset == "high":
+				set_quality_preset("medium")
+			elif quality_manager != null and _quality_preset == "medium":
+				set_quality_preset("low")
+		elif _adaptive_governor_tier >= 2:
+			if quality_manager != null and _quality_preset != "low":
+				set_quality_preset("low")
+			if _visual_tier != "tier0":
+				set_visual_tier("tier0")
+		_adaptive_frame_ms_ema = 22.0
+
+
+func focus_camera_from_minimap(arena_pt_in: Vector2, snap: bool = false) -> Dictionary:
+	if camera_rig == null:
+		return {"ok": false, "error": "CameraRig unavailable"}
+	var res := camera_rig.focus_arena_point(arena_pt_in, snap)
+	_refresh_overlays_and_hud(true)
+	return res
 
 
 func set_obstacle_preset(preset_id: String) -> Dictionary:
@@ -1400,6 +1646,121 @@ func export_fabrication_zip_base64() -> String:
 	return _export_facade.export_fabrication_zip_base64(self)
 
 
+func export_pico2_flash_bundle_zip_bytes() -> PackedByteArray:
+	return _export_facade.export_pico2_flash_bundle_zip_bytes(self)
+
+
+func export_pico2_flash_bundle_zip_base64() -> String:
+	return _export_facade.export_pico2_flash_bundle_zip_base64(self)
+
+
+func run_virtual_e02_e03_bench(opts: Dictionary = {}) -> Dictionary:
+	var res := _export_facade.run_virtual_e02_e03_bench(self, opts)
+	_refresh_overlays_and_hud(true)
+	return res
+
+
+func get_qual_card_summary() -> Dictionary:
+	return MissionTelemetryLog.build_qual_card_summary(_run_history)
+
+
+func get_vault_state() -> Dictionary:
+	var web_has := false
+	var blocked := false
+	if OS.has_feature("web"):
+		var raw_has: Variant = JavaScriptBridge.eval(MainExportFacade.build_local_storage_has_js(), true)
+		web_has = bool(raw_has)
+	return {
+		"auto_restored": _vault_auto_restored,
+		"has_saved": _vault_has_saved or web_has or not _vault_memory_cache.is_empty(),
+		"status": _vault_last_status,
+		"storage_key": MainExportFacade.VAULT_STORAGE_KEY,
+		"blocked": blocked,
+		"snapshot_count": _batch_cem.cem_snapshots.size() if _batch_cem != null else 0,
+		"run_history_count": _run_history.size(),
+	}
+
+
+func save_workspace_to_vault() -> Dictionary:
+	var payload_json := _export_facade.serialize_workspace_vault_json(self, PROVENANCE_NOTICE)
+	_vault_memory_cache = payload_json
+	var blocked := false
+	var storage_err := ""
+	if OS.has_feature("web"):
+		var raw_res: Variant = JavaScriptBridge.eval(MainExportFacade.build_local_storage_save_js(payload_json), true)
+		if raw_res is String and not str(raw_res).is_empty():
+			var p := JSON.new()
+			if p.parse(str(raw_res)) == OK and p.data is Dictionary:
+				var d := p.data as Dictionary
+				blocked = bool(d.get("blocked", false))
+				storage_err = str(d.get("error", ""))
+	_vault_has_saved = not blocked
+	_vault_last_status = "blocked" if blocked else "saved"
+	_refresh_overlays_and_hud(true)
+	return {
+		"ok": not blocked,
+		"blocked": blocked,
+		"error": storage_err,
+		"bytes": payload_json.length(),
+		"has_saved": _vault_has_saved,
+		"status": _vault_last_status,
+	}
+
+
+func restore_workspace_from_vault() -> Dictionary:
+	var raw_json := _vault_memory_cache
+	var blocked := false
+	var storage_err := ""
+	if OS.has_feature("web"):
+		var raw_res: Variant = JavaScriptBridge.eval(MainExportFacade.build_local_storage_load_js(), true)
+		if raw_res is String and not str(raw_res).is_empty():
+			var p := JSON.new()
+			if p.parse(str(raw_res)) == OK and p.data is Dictionary:
+				var d := p.data as Dictionary
+				blocked = bool(d.get("blocked", false))
+				storage_err = str(d.get("error", ""))
+				if bool(d.get("ok", false)) and not str(d.get("data", "")).is_empty():
+					raw_json = str(d.get("data", ""))
+	if blocked:
+		_vault_last_status = "blocked"
+		_refresh_overlays_and_hud(true)
+		return {"ok": false, "blocked": true, "error": storage_err if not storage_err.is_empty() else "Web localStorage blocked"}
+	if raw_json.strip_edges().is_empty():
+		_vault_last_status = "empty"
+		_refresh_overlays_and_hud(true)
+		return {"ok": false, "blocked": false, "error": "No saved workspace vault data found"}
+	var res := _export_facade.restore_workspace_vault_json(self, raw_json)
+	if bool(res.get("ok", false)):
+		_vault_has_saved = true
+		_vault_last_status = "restored"
+	_refresh_overlays_and_hud(true)
+	return res
+
+
+func clear_workspace_vault() -> Dictionary:
+	_vault_memory_cache = ""
+	_vault_has_saved = false
+	var blocked := false
+	var storage_err := ""
+	if OS.has_feature("web"):
+		var raw_res: Variant = JavaScriptBridge.eval(MainExportFacade.build_local_storage_clear_js(), true)
+		if raw_res is String and not str(raw_res).is_empty():
+			var p := JSON.new()
+			if p.parse(str(raw_res)) == OK and p.data is Dictionary:
+				var d := p.data as Dictionary
+				blocked = bool(d.get("blocked", false))
+				storage_err = str(d.get("error", ""))
+	_vault_last_status = "blocked" if blocked else "cleared"
+	_refresh_overlays_and_hud(true)
+	return {
+		"ok": not blocked,
+		"blocked": blocked,
+		"error": storage_err,
+		"has_saved": _vault_has_saved,
+		"status": _vault_last_status,
+	}
+
+
 func export_robot_config_json() -> String:
 	return _export_facade.export_robot_config_json(self)
 
@@ -1606,6 +1967,19 @@ func _step_live_physics_tick(dt: float) -> void:
 		dt
 	)
 	robot_rig.set_victory_flag_up(bool(_mission._flag_servo_up) if _mission != null else false)
+	if procedural_audio != null and _audio_enabled:
+		var audio_ldf_raw: Variant = snap.get("last_drive_forces", {})
+		var audio_ldf: Dictionary = (audio_ldf_raw as Dictionary) if (audio_ldf_raw is Dictionary) else {}
+		procedural_audio.update_telemetry({
+			"left_pwm": float(_last_mission_out.get("v_cmd", 0.0)),
+			"right_pwm": float(_last_mission_out.get("w_cmd", 0.0)),
+			"speed_ips": float(snap.get("v_in_s", 0.0)),
+			"slip_ratio": float(audio_ldf.get("slip_ratio", 0.0)),
+			"wall_contact": bool(state_dict.get("wall_contact", false)),
+			"plush_contact": bool(state_dict.get("vehicle_contact", false)),
+			"lap_count": int(_last_mission_out.get("laps", 0)),
+			"flag_raised": bool(_mission._flag_servo_up) if _mission != null else false,
+		})
 	if arena_builder != null:
 		arena_builder.set_active_pit_box_parked(bool(_mission._parked) if _mission != null else false)
 	if not _headless_sweep_mode:
@@ -1662,7 +2036,10 @@ func _rebuild_simulation_state(
 	var spawn_pose := Vector3(start_c.x, start_c.y, 0.0)
 
 	var seed_for_noise := _world.seed if _world != null else 100
-	_hardware_noise_realized = HardwareNoiseProfile.sample_realization(_hardware_noise_profile, seed_for_noise)
+	_hardware_noise_realized = HardwareNoiseProfile.sample_realization(_hardware_noise_profile, seed_for_noise, {
+		"reflectance_scuff_dropout": _reflectance_scuff_dropout,
+		"realistic_i2c_tof": _realistic_i2c_tof,
+	})
 
 	if rebuild_arena_flag and arena_builder != null:
 		arena_builder.set_start_flag_up(false)
@@ -1694,7 +2071,16 @@ func _rebuild_simulation_state(
 			"pit_align_entry": true,
 			"catalog": _catalog,
 			"hardware_noise": _hardware_noise_realized,
+			"sensed_rl_enabled": _sensed_rl_enabled,
+			"pico2_firmware_loop_enabled": _pico2_firmware_loop_enabled,
+			"start_trigger_mode": _start_trigger_mode,
 		})
+	if mujoco_bridge != null and mujoco_bridge.adapter != null and _robot_cfg != null:
+		mujoco_bridge.adapter.update_robot_params(_export_facade.to_json_safe(_robot_cfg.to_mujoco_params({
+			"pit_fixture_enabled": _pit_fixture_enabled,
+			"tire_mass_g": _tire_mass_g,
+			"tire_ground_mu": _tire_ground_mu,
+		})) as Dictionary)
 		_last_mission_out = _mission.step({
 			"sim_time_s": 0.0,
 			"pose_in": spawn_pose,
@@ -1834,6 +2220,24 @@ func _collect_manual_teleop_input(dt: float) -> Dictionary:
 			v_cmd = 0.0
 			w_cmd = 0.0
 
+		var pads := Input.get_connected_joypads()
+		if not pads.is_empty():
+			var jid := int(pads[0])
+			var joy_fwd := -Input.get_joy_axis(jid, JOY_AXIS_LEFT_Y)
+			var joy_turn := -Input.get_joy_axis(jid, JOY_AXIS_RIGHT_X)
+			if absf(joy_turn) < 0.05:
+				joy_turn = -Input.get_joy_axis(jid, JOY_AXIS_LEFT_X)
+			var joy_lift_up := Input.get_joy_axis(jid, JOY_AXIS_TRIGGER_RIGHT)
+			var joy_lift_dn := Input.get_joy_axis(jid, JOY_AXIS_TRIGGER_LEFT)
+			var joy_gate := Input.is_joy_button_pressed(jid, JOY_BUTTON_A)
+			var joy_estop := Input.is_joy_button_pressed(jid, JOY_BUTTON_B)
+			var gp := apply_gamepad_sample(joy_fwd, joy_turn, joy_lift_up, joy_lift_dn, joy_gate, joy_estop, 0.16, dt)
+			v_cmd += float(gp.get("v_cmd", 0.0))
+			w_cmd += float(gp.get("w_cmd", 0.0))
+			if bool(gp.get("estop", false)):
+				v_cmd = 0.0
+				w_cmd = 0.0
+
 	if hud != null and not walk_mode:
 		var virt := hud.get_virtual_drive_input()
 		v_cmd = clampf(v_cmd + float(virt.get("forward", 0.0)), -1.0, 1.0)
@@ -1849,6 +2253,45 @@ func _collect_manual_teleop_input(dt: float) -> Dictionary:
 		"manual_w": clampf(w_cmd, -1.0, 1.0),
 		"manual_lift_target_m": _manual_lift_target_m,
 		"manual_gate_open": _manual_gate_open,
+	}
+
+
+static func _shape_gamepad_axis(raw: float, deadzone: float = 0.16) -> float:
+	var mag := absf(raw)
+	if mag <= deadzone:
+		return 0.0
+	var norm := clampf((mag - deadzone) / maxf(0.05, 1.0 - deadzone), 0.0, 1.0)
+	return norm * signf(raw)
+
+
+func apply_gamepad_sample(
+	joy_fwd: float,
+	joy_turn: float,
+	joy_lift_up: float = 0.0,
+	joy_lift_down: float = 0.0,
+	joy_gate_pressed: bool = false,
+	joy_estop: bool = false,
+	deadzone: float = 0.16,
+	dt: float = FIXED_DT
+) -> Dictionary:
+	var v_out := _shape_gamepad_axis(joy_fwd, deadzone)
+	var w_out := _shape_gamepad_axis(joy_turn, deadzone)
+	var up_sh := _shape_gamepad_axis(joy_lift_up, deadzone)
+	var dn_sh := _shape_gamepad_axis(joy_lift_down, deadzone)
+	if up_sh > 0.0 or dn_sh > 0.0:
+		_manual_lift_target_m = clampf(_manual_lift_target_m + (up_sh - dn_sh) * RobotRig3D.LIFT_SPEED_M_S * dt, 0.0, 0.12)
+	if joy_gate_pressed and not _gamepad_gate_prev:
+		_manual_gate_open = 0.0 if _manual_gate_open >= 0.5 else 1.0
+	_gamepad_gate_prev = joy_gate_pressed
+	if joy_estop:
+		v_out = 0.0
+		w_out = 0.0
+	return {
+		"v_cmd": v_out,
+		"w_cmd": w_out,
+		"lift_target_m": _manual_lift_target_m,
+		"gate_open": _manual_gate_open,
+		"estop": joy_estop,
 	}
 
 
@@ -1933,6 +2376,15 @@ func _handle_hotkey(ke: InputEventKey) -> bool:
 		return true
 	if ke.is_action_pressed("toggle_gate") and _controller_mode == "manual_teleop":
 		_manual_gate_open = 0.0 if _manual_gate_open >= 0.5 else 1.0
+		return true
+	if ke.keycode == KEY_K and not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed:
+		if _replay_active:
+			fork_replay_live()
+			return true
+	if ke.keycode == KEY_U and not ke.ctrl_pressed and not ke.meta_pressed and not ke.alt_pressed:
+		set_audio_enabled(not _audio_enabled)
+		if hud != null:
+			hud.show_toast("Telemetry Audio: %s (press U to toggle)." % ("ON" if _audio_enabled else "OFF"), false)
 		return true
 	if build_mode != null and build_mode.is_active():
 		if (ke.ctrl_pressed or ke.meta_pressed) and ((ke.keycode == KEY_Y and not ke.shift_pressed) or (ke.keycode == KEY_Z and ke.shift_pressed)):
@@ -2083,6 +2535,10 @@ func _on_build_layout_changed(_warnings: Array[Dictionary]) -> void:
 			"contact_aware_lanes": true,
 			"pit_align_entry": true,
 			"catalog": _catalog,
+			"hardware_noise": _hardware_noise_realized,
+			"sensed_rl_enabled": _sensed_rl_enabled,
+			"pico2_firmware_loop_enabled": _pico2_firmware_loop_enabled,
+			"start_trigger_mode": _start_trigger_mode,
 		})
 		_last_mission_out = _mission.step({
 			"sim_time_s": 0.0,
@@ -2167,6 +2623,10 @@ func cancel_batch_sweep() -> Dictionary:
 
 func verify_batch_seeds_in_jolt(seeds_raw: Variant = null, opts: Dictionary = {}) -> Dictionary:
 	return _batch_cem.verify_batch_seeds_in_jolt(self, seeds_raw, opts)
+
+
+func step_jolt_verify_budget(max_ticks: int = 1) -> Dictionary:
+	return _batch_cem.step_jolt_verify_budget(self, max_ticks)
 
 
 func step_batch_sweep_budget(max_ticks: int = BATCH_SWEEP_TICKS_PER_FRAME) -> Dictionary:

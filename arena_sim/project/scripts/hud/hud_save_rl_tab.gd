@@ -90,7 +90,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 
 	var cem_export_btn := HudThemeHelpers.make_chip_button("Export Trained JSON", "BrowserCemExportBtn", HudThemeHelpers.COL_BORDER, false)
 	cem_export_btn.disabled = true
-	cem_export_btn.tooltip_text = "Download the evolved rl-policy/1 JSON (synthetic 20 Hz browser CEM)"
+	cem_export_btn.tooltip_text = "Download the evolved rl-policy/1 or rl-policy/2 JSON (synthetic 20 Hz browser CEM)"
 	cem_export_btn.pressed.connect(func() -> void: _invoke_cb(refs, "on_export_browser_cem"))
 	cem_btn_row.add_child(cem_export_btn)
 	refs["cem_export_btn"] = cem_export_btn
@@ -218,7 +218,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	imp_save.pressed.connect(func() -> void: _invoke_cb(refs, "on_import_save"))
 	btn_row.add_child(imp_save)
 
-	var imp_rl := HudThemeHelpers.make_chip_button("Import rl-policy/1", "ImportRlBtn", HudThemeHelpers.COL_EMERALD, false)
+	var imp_rl := HudThemeHelpers.make_chip_button("Import rl-policy/1|2", "ImportRlBtn", HudThemeHelpers.COL_EMERALD, false)
 	imp_rl.pressed.connect(func() -> void: _invoke_cb(refs, "on_import_rl"))
 	btn_row.add_child(imp_rl)
 
@@ -274,6 +274,11 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	exp_pico_save.pressed.connect(func() -> void: _invoke_cb(refs, "on_export_pico2_config"))
 	btn_row.add_child(exp_pico_save)
 
+	var exp_pico_zip := HudThemeHelpers.make_chip_button("Download Pico 2 Flash Bundle (.zip)", "Pico2FlashBundleBtn", HudThemeHelpers.COL_CYAN, false)
+	exp_pico_zip.tooltip_text = "Download turnkey Pico 2 MicroPython flash bundle ZIP (main.py, config.py, firmware_params.json, policy JSON & SHA-256 manifest)"
+	exp_pico_zip.pressed.connect(func() -> void: _invoke_cb(refs, "on_export_pico2_flash_bundle"))
+	btn_row.add_child(exp_pico_zip)
+
 	var exp_rep_btn := HudThemeHelpers.make_chip_button("Export Replay JSON", "SaveExportReplayBtn", HudThemeHelpers.COL_AMBER, false)
 	exp_rep_btn.tooltip_text = "Export recorded 20 Hz arena-sim/replay/1 JSON trace"
 	exp_rep_btn.pressed.connect(func() -> void: _invoke_cb(refs, "on_export_replay_json"))
@@ -320,6 +325,63 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	lbl_save_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	act_card.add_child(lbl_save_status)
 	refs["lbl_save_status"] = lbl_save_status
+
+	# Item 22: Opt-in Browser Storage Vault (NEVER auto-restores over boot defaults!)
+	var vault_card := HudThemeHelpers.make_section_card(page, "Browser Workspace Vault (Opt-In Only)")
+	var vault_btn_row := HFlowContainer.new()
+	vault_btn_row.add_theme_constant_override("h_separation", 6)
+	vault_btn_row.add_theme_constant_override("v_separation", 4)
+	vault_card.add_child(vault_btn_row)
+
+	var btn_vault_save := HudThemeHelpers.make_chip_button("Save Workspace", "VaultSaveBtn", HudThemeHelpers.COL_EMERALD, false)
+	btn_vault_save.tooltip_text = "Explicitly save scenario, run ledger, caliper fit, and CEM snapshots into browser storage"
+	btn_vault_save.pressed.connect(func() -> void:
+		var m_node := refs.get("main") as Node
+		if m_node != null and m_node.has_method("save_workspace_to_vault"):
+			var res: Variant = m_node.call("save_workspace_to_vault")
+			var toast_cb: Variant = refs.get("show_toast")
+			if toast_cb is Callable and res is Dictionary:
+				var d := res as Dictionary
+				if bool(d.get("blocked", false)):
+					(toast_cb as Callable).call("Browser storage blocked (SecurityError/private mode) — workspace kept in memory only.", true)
+				else:
+					(toast_cb as Callable).call("Saved workspace to opt-in browser vault (%d B)." % int(d.get("bytes", 0)), false)
+	)
+	vault_btn_row.add_child(btn_vault_save)
+
+	var btn_vault_restore := HudThemeHelpers.make_chip_button("Restore Saved Workspace", "VaultRestoreBtn", HudThemeHelpers.COL_CYAN, false)
+	btn_vault_restore.tooltip_text = "Explicitly restore saved scenario, run ledger & CEM snapshots (never runs automatically on boot)"
+	btn_vault_restore.pressed.connect(func() -> void:
+		var m_node := refs.get("main") as Node
+		if m_node != null and m_node.has_method("restore_workspace_from_vault"):
+			var res: Variant = m_node.call("restore_workspace_from_vault")
+			var toast_cb: Variant = refs.get("show_toast")
+			if toast_cb is Callable and res is Dictionary:
+				var d := res as Dictionary
+				if bool(d.get("ok", false)):
+					(toast_cb as Callable).call("Restored saved workspace (%d runs, %d CEM snapshots)." % [int(d.get("restored_runs", 0)), int(d.get("restored_snapshots", 0))], false)
+				else:
+					(toast_cb as Callable).call("Restore failed: %s" % str(d.get("error", "no saved workspace")), true)
+	)
+	vault_btn_row.add_child(btn_vault_restore)
+
+	var btn_vault_clear := HudThemeHelpers.make_chip_button("Clear Saved Browser Data", "VaultClearBtn", HudThemeHelpers.COL_RED, false)
+	btn_vault_clear.tooltip_text = "Erase saved arena_sim_vault_v1 data from browser storage"
+	btn_vault_clear.pressed.connect(func() -> void:
+		call_main.call("clear_workspace_vault", [])
+		var toast_cb: Variant = refs.get("show_toast")
+		if toast_cb is Callable:
+			(toast_cb as Callable).call("Cleared saved browser vault data.", false)
+	)
+	vault_btn_row.add_child(btn_vault_clear)
+
+	var lbl_vault_status := HudThemeHelpers.make_label("Opt-in vault idle (boot defaults preserved; never auto-restores).", HudThemeHelpers.COL_MUTED, 11)
+	lbl_vault_status.name = "VaultStatusLabel"
+	lbl_vault_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_vault_status.custom_minimum_size = Vector2(40.0, 0.0)
+	lbl_vault_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vault_card.add_child(lbl_vault_status)
+	refs["lbl_vault_status"] = lbl_vault_status
 
 
 func _invoke_cb(refs: Dictionary, key: String) -> void:
@@ -547,6 +609,17 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 								mis_s,
 							])
 					cem_snapshots_lbl.text = "Snapshots (%d, 20 Hz synthetic): %s" % [snaps.size(), " ; ".join(lines_sn)]
+
+	var lbl_vault_status := refs.get("lbl_vault_status") as Label
+	if lbl_vault_status != null:
+		var v_saved := bool(diag.get("vault_has_saved", false))
+		var v_stat := str(diag.get("vault_status", "idle"))
+		lbl_vault_status.text = "Vault: %s | saved=%s | auto_restored=%s" % [
+			v_stat,
+			"YES" if v_saved else "NO",
+			"YES" if bool(diag.get("vault_auto_restored", false)) else "NO (boot clean)",
+		]
+		lbl_vault_status.add_theme_color_override("font_color", HudThemeHelpers.COL_EMERALD if v_saved else HudThemeHelpers.COL_MUTED)
 
 	var lbl_custom_policy_meta := refs.get("lbl_custom_policy_meta") as Label
 	if lbl_custom_policy_meta == null:

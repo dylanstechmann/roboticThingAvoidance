@@ -251,6 +251,14 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	refs["mech_opt"] = mech_opt
 	refs["mech_ids"] = mech_ids
 
+	var lbl_mech_spec := HudThemeHelpers.make_label("Mechanism: fork_and_54mm_gate (10x10x3 frame clearance; D-shaft fit OK)", HudThemeHelpers.COL_MUTED, 11)
+	lbl_mech_spec.name = "MechanismSpecLabel"
+	lbl_mech_spec.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_mech_spec.custom_minimum_size = Vector2(40.0, 0.0)
+	lbl_mech_spec.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ms_card.add_child(lbl_mech_spec)
+	refs["lbl_mech_spec"] = lbl_mech_spec
+
 	var sensor_opt := HudThemeHelpers.add_labeled_option(ms_card, "Sensor Suite", "SensorSuiteOption")
 	var sensor_ids: Array[String] = []
 	for sk in RobotConfig.list_sensor_presets():
@@ -354,6 +362,35 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 		on_reset_bench_nominal(refs, call_main)
 	)
 	cal_btn_row.add_child(rst_cal_btn)
+
+	var e02_e03_btn := HudThemeHelpers.make_chip_button("Run Virtual E02/E03 Lab", "VirtualE02E03BenchBtn", HudThemeHelpers.COL_CYAN, false)
+	e02_e03_btn.tooltip_text = "Run synthetic E02 motor KV/omega & E03 floor-friction mu bench fit in-browser"
+	var lbl_e02_e03_res := HudThemeHelpers.make_label("Virtual E02/E03 Bench: click Run Virtual E02/E03 Lab to inspect synthetic KV & mu.", HudThemeHelpers.COL_MUTED, 10)
+	lbl_e02_e03_res.name = "VirtualE02E03ResultLabel"
+	lbl_e02_e03_res.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_e02_e03_res.custom_minimum_size = Vector2(40.0, 0.0)
+	lbl_e02_e03_res.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	e02_e03_btn.pressed.connect(func() -> void:
+		var m_node := refs.get("main") as Node
+		if m_node != null and m_node.has_method("run_virtual_e02_e03_bench"):
+			var r_var: Variant = m_node.call("run_virtual_e02_e03_bench", {})
+			if r_var is Dictionary:
+				var rd := r_var as Dictionary
+				var e02: Dictionary = rd.get("e02", {}) as Dictionary if rd.get("e02") is Dictionary else rd
+				var e03: Dictionary = rd.get("e03", {}) as Dictionary if rd.get("e03") is Dictionary else rd
+				var w_val := float(e02.get("omega_no_load_rad_s", e02.get("no_load_rad_s", e02.get("free_speed_rpm", 0.0))))
+				var mu_val := float(e03.get("effective_mu", e03.get("measured_mu", e03.get("surface_mu", 0.0))))
+				var slip_val := float(e03.get("slip_ratio", e03.get("slip_pct", 0.0)))
+				var summary_s := str(rd.get("summary", rd.get("note", "")))
+				if not summary_s.is_empty():
+					lbl_e02_e03_res.text = "Virtual Lab (Synthetic): %s" % summary_s
+				else:
+					lbl_e02_e03_res.text = "Virtual Lab (Synthetic): w=%.2f | mu=%.2f | slip=%.2f" % [w_val, mu_val, slip_val]
+				lbl_e02_e03_res.add_theme_color_override("font_color", HudThemeHelpers.COL_EMERALD)
+	)
+	cal_btn_row.add_child(e02_e03_btn)
+	bench_cal_panel.add_child(lbl_e02_e03_res)
+	refs["lbl_e02_e03_res"] = lbl_e02_e03_res
 
 
 func on_apply_bench_fit(main: Node, refs: Dictionary) -> void:
@@ -489,6 +526,19 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 			float(rc.get("motor_shaft_d_mm", 6.0)),
 			float(rc.get("motor_shaft_l_mm", 16.0)),
 			int(rc.get("motor_output_cpr", 4480)),
+		]
+
+	var lbl_mech_spec := refs.get("lbl_mech_spec") as Label
+	if lbl_mech_spec != null:
+		var mid_s := str(rc.get("mechanism_id", "fork_and_54mm_gate"))
+		var shaft_l := float(rc.get("motor_shaft_l_mm", 16.0))
+		var shaft_flag := "16mm D-shaft" if shaft_l <= 18.0 else ("%.0fmm long-shaft (>16mm)" % shaft_l)
+		var bare_ok := "bare-floor OK" if mid_s in ["beveled_wedge_roller_scoop", "bore_mandrel_fork", "compliant_roller_scoop"] else "needs 14mm pit rail"
+		lbl_mech_spec.text = "%s | %s | 10x10x3 frame %s | %s" % [
+			mid_s,
+			bare_ok,
+			"PASS" if bool(gates.get("sizing_box_pass", true)) else "FAIL",
+			shaft_flag,
 		]
 
 	var lbl_parts_envelope := refs.get("lbl_parts_envelope") as RichTextLabel

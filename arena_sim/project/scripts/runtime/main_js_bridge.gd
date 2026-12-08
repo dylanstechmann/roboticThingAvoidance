@@ -195,12 +195,13 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     exportBatchDuelMarkdown: function() { return this._call("exportBatchDuelMarkdown", []); },
     setOrbitViewpoint: function(presetId) { return this._call("setOrbitViewpoint", [String(presetId || "overview")]); },
     setLightingMood: function(moodId) { return this._call("setLightingMood", [String(moodId || "studio_bright")]); },
-    startBrowserCemTrain: function(generations, popSize, trainSeeds, masterSeed) {
+    startBrowserCemTrain: function(generations, popSize, trainSeeds, masterSeed, presetId) {
       return this._call("startBrowserCemTrain", [
         generations === undefined ? 4 : Number(generations),
         popSize === undefined ? 8 : Number(popSize),
         trainSeeds === undefined ? null : trainSeeds,
-        masterSeed === undefined ? 42 : Number(masterSeed)
+        masterSeed === undefined ? 42 : Number(masterSeed),
+        presetId === undefined ? "" : String(presetId)
       ]);
     },
     startBrowserCemPreset: function(presetId, masterSeed) {
@@ -226,7 +227,34 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     getBrowserCemState: function() { return this._call("getBrowserCemState", []); },
     loadBrowserCemPolicy: function() { return this._call("loadBrowserCemPolicy", []); },
     duelBrowserCemVsClassical: function(seeds, noiseProfile) { return this._call("duelBrowserCemVsClassical", [seeds === undefined ? null : seeds, noiseProfile === undefined ? "" : String(noiseProfile)]); },
-    exportBrowserCemPolicyJson: function() { return this._call("exportBrowserCemPolicyJson", []); }
+    exportBrowserCemPolicyJson: function() { return this._call("exportBrowserCemPolicyJson", []); },
+    verifyBatchSeedsInJolt: function(seeds, optsObj) {
+      return this._call("verifyBatchSeedsInJolt", [
+        seeds === undefined ? null : seeds,
+        optsObj || {}
+      ]);
+    },
+    stepJoltVerifyBudget: function(maxTicks) { return this._call("stepJoltVerifyBudget", [maxTicks === undefined ? 1 : Number(maxTicks)]); },
+    setAudioEnabled: function(enabled) { return this._call("setAudioEnabled", [Boolean(enabled)]); },
+    setSensedRlEnabled: function(enabled) { return this._call("setSensedRlEnabled", [Boolean(enabled)]); },
+    setAdaptiveFpsGovernor: function(enabled) { return this._call("setAdaptiveFpsGovernor", [Boolean(enabled)]); },
+    setPitFixtureEnabled: function(enabled) { return this._call("setPitFixtureEnabled", [Boolean(enabled)]); },
+    setTireMassG: function(massG) { return this._call("setTireMassG", [Number(massG)]); },
+    setTireGroundMu: function(mu) { return this._call("setTireGroundMu", [Number(mu)]); },
+    setG02ToleranceIn: function(tolIn) { return this._call("setG02ToleranceIn", [Number(tolIn)]); },
+    setQuadrantReadingMode: function(mode) { return this._call("setQuadrantReadingMode", [String(mode || "offsets")]); },
+    setApriltagMountVariant: function(variant) { return this._call("setApriltagMountVariant", [String(variant || "pit_post")]); },
+    setStartTriggerMode: function(mode) { return this._call("setStartTriggerMode", [String(mode || "flag_raise")]); },
+    setPico2FirmwareLoopEnabled: function(enabled) { return this._call("setPico2FirmwareLoopEnabled", [Boolean(enabled)]); },
+    setSensorRealismOptions: function(optsObj) { return this._call("setSensorRealismOptions", [optsObj || {}]); },
+    forkReplayLive: function() { return this._call("forkReplayLive", []); },
+    exportPico2FlashBundleZipBase64: function() { return this._call("exportPico2FlashBundleZipBase64", []); },
+    runVirtualE02E03Bench: function(optsObj) { return this._call("runVirtualE02E03Bench", [optsObj || {}]); },
+    getQualCardSummary: function() { return this._call("getQualCardSummary", []); },
+    saveWorkspaceToVault: function() { return this._call("saveWorkspaceToVault", []); },
+    restoreWorkspaceFromVault: function() { return this._call("restoreWorkspaceFromVault", []); },
+    clearWorkspaceVault: function() { return this._call("clearWorkspaceVault", []); },
+    getVaultState: function() { return this._call("getVaultState", []); }
   };
 })();
 """
@@ -312,6 +340,28 @@ func build_js_bridge_state(main: Node, provenance_notice: String) -> Dictionary:
 		"clearanceMargins": d.get("clearance_margins", {}),
 		"softContactSlotReady": bool(d.get("soft_contact_slot_ready", false)),
 		"softContactState": soft_contact_state_to_js(d.get("soft_contact_state", {})),
+		"softContactBenches": d.get("soft_contact_benches", []),
+		"pitFixtureEnabled": bool(d.get("pit_fixture_enabled", true)),
+		"tireMassG": float(d.get("tire_mass_g", 78.0)),
+		"tireGroundMu": float(d.get("tire_ground_mu", 0.65)),
+		"g02ToleranceIn": float(d.get("g02_tolerance_in", 0.0)),
+		"quadrantReadingMode": str(d.get("quadrant_reading_mode", "offsets")),
+		"apriltagMountVariant": str(d.get("apriltag_mount_variant", "pit_post")),
+		"startTriggerMode": str(d.get("start_trigger_mode", "flag_raise")),
+		"sensedRlEnabled": bool(d.get("sensed_rl_enabled", false)),
+		"pico2FirmwareLoopEnabled": bool(d.get("pico2_firmware_loop_enabled", false)),
+		"reflectanceScuffDropout": bool(d.get("reflectance_scuff_dropout", false)),
+		"realisticI2cTof": bool(d.get("realistic_i2c_tof", false)),
+		"zeroOracleAudit": d.get("zero_oracle_audit", {}),
+		"qualCardSummary": d.get("qual_card_summary", {}),
+		"audioEnabled": bool(d.get("audio_enabled", false)),
+		"adaptiveFpsGovernor": bool(d.get("adaptive_fps_governor", false)),
+		"adaptiveGovernorTier": int(d.get("adaptive_governor_tier", 0)),
+		"vaultAutoRestored": bool(d.get("vault_auto_restored", false)),
+		"vaultHasSaved": bool(d.get("vault_has_saved", false)),
+		"vaultStatus": str(d.get("vault_status", "idle")),
+		"joltVerifyActive": bool((d.get("batch_sweep", {}) as Dictionary).get("jolt_verify_active", false)),
+		"joltVerifyResults": (d.get("batch_sweep", {}) as Dictionary).get("jolt_verify_results", {}),
 	}
 
 
@@ -598,7 +648,8 @@ func invoke_bridge_method(
 				arg_int(args, 0, 4),
 				arg_int(args, 1, 8),
 				args[2] if args.size() > 2 else null,
-				arg_int(args, 3, 42)
+				arg_int(args, 3, 42),
+				arg_str(args, 4, "")
 			)
 		"startBrowserCemPreset":
 			result = main.start_browser_cem_preset(
@@ -634,6 +685,57 @@ func invoke_bridge_method(
 			)
 		"exportBrowserCemPolicyJson":
 			result = main.export_browser_cem_policy_json()
+		"verifyBatchSeedsInJolt":
+			var jolt_opts_raw: Variant = parse_dict_arg(args[1]) if args.size() > 1 else {}
+			var jolt_opts: Dictionary = (jolt_opts_raw as Dictionary) if (jolt_opts_raw is Dictionary) else {}
+			result = main.verify_batch_seeds_in_jolt(
+				args[0] if args.size() > 0 else null,
+				jolt_opts
+			)
+		"stepJoltVerifyBudget":
+			result = main.step_jolt_verify_budget(arg_int(args, 0, 1))
+		"setAudioEnabled":
+			result = main.set_audio_enabled(arg_bool(args, 0, false))
+		"setSensedRlEnabled":
+			result = main.set_sensed_rl_enabled(arg_bool(args, 0, false))
+		"setAdaptiveFpsGovernor":
+			result = main.set_adaptive_fps_governor(arg_bool(args, 0, false))
+		"setPitFixtureEnabled":
+			result = main.set_pit_fixture_enabled(arg_bool(args, 0, true))
+		"setTireMassG":
+			result = main.set_tire_mass_g(arg_float(args, 0, 78.0))
+		"setTireGroundMu":
+			result = main.set_tire_ground_mu(arg_float(args, 0, 0.65))
+		"setG02ToleranceIn":
+			result = main.set_g02_tolerance_in(arg_float(args, 0, 0.0))
+		"setQuadrantReadingMode":
+			result = main.set_quadrant_reading_mode(arg_str(args, 0, "offsets"))
+		"setApriltagMountVariant":
+			result = main.set_apriltag_mount_variant(arg_str(args, 0, "pit_post"))
+		"setStartTriggerMode":
+			result = main.set_start_trigger_mode(arg_str(args, 0, "flag_raise"))
+		"setPico2FirmwareLoopEnabled":
+			result = main.set_pico2_firmware_loop_enabled(arg_bool(args, 0, false))
+		"setSensorRealismOptions":
+			var sr_raw: Variant = parse_dict_arg(args[0]) if args.size() > 0 else {}
+			result = main.set_sensor_realism_options(sr_raw as Dictionary) if (sr_raw is Dictionary) else {"ok": false, "error": "Invalid options"}
+		"forkReplayLive":
+			result = main.fork_replay_live()
+		"exportPico2FlashBundleZipBase64":
+			result = main.export_pico2_flash_bundle_zip_base64()
+		"runVirtualE02E03Bench":
+			var e_raw: Variant = parse_dict_arg(args[0]) if args.size() > 0 else {}
+			result = main.run_virtual_e02_e03_bench(e_raw as Dictionary if (e_raw is Dictionary) else {})
+		"getQualCardSummary":
+			result = main.get_qual_card_summary()
+		"saveWorkspaceToVault":
+			result = main.save_workspace_to_vault()
+		"restoreWorkspaceFromVault":
+			result = main.restore_workspace_from_vault()
+		"clearWorkspaceVault":
+			result = main.clear_workspace_vault()
+		"getVaultState":
+			result = main.get_vault_state()
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}
 

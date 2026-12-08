@@ -288,6 +288,78 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 		else:
 			ignored.append("paused")
 
+	# 9. Item 22 collision-safe Wave 2-4 share params (never touches ?mode=st|mt)
+	if params.has("noise"):
+		var req_n := str(params.get("noise", "")).strip_edges().to_lower()
+		if HardwareNoiseProfile.is_valid_profile(req_n):
+			main.set_hardware_noise_profile(req_n)
+			applied.append("noise=%s" % req_n)
+		else:
+			ignored.append("noise")
+
+	if params.has("divider"):
+		var req_div := str(params.get("divider", "")).strip_edges().to_lower()
+		var valid_divs := RulesetWorld.list_divider_variants(catalog) if catalog != null else (["cad_1x1", "v3_1x2_on_edge_actual", "v3_1x2_flat_actual"] as Array[String])
+		if req_div in valid_divs:
+			main.set_divider_variant(req_div)
+			applied.append("divider=%s" % req_div)
+		else:
+			ignored.append("divider")
+
+	if params.has("wall_in"):
+		var raw_w := str(params.get("wall_in", "")).strip_edges()
+		if raw_w.is_valid_float():
+			var wv := float(raw_w)
+			if wv >= 0.5 and wv <= 2.0:
+				main.set_wall_thickness(wv)
+				applied.append("wall_in=%s" % raw_w)
+			else:
+				ignored.append("wall_in")
+		else:
+			ignored.append("wall_in")
+
+	if params.has("sensors"):
+		var req_s := str(params.get("sensors", "")).strip_edges().to_lower()
+		if req_s in RobotConfig.list_sensor_presets():
+			main.apply_robot_patch({"sensor_suite_id": req_s})
+			applied.append("sensors=%s" % req_s)
+		else:
+			ignored.append("sensors")
+
+	if params.has("pit_fixture"):
+		var raw_pf := str(params.get("pit_fixture", "")).strip_edges().to_lower()
+		if raw_pf in ["1", "true", "yes"]:
+			main.set_pit_fixture_enabled(true)
+			applied.append("pit_fixture=1")
+		elif raw_pf in ["0", "false", "no"]:
+			main.set_pit_fixture_enabled(false)
+			applied.append("pit_fixture=0")
+		else:
+			ignored.append("pit_fixture")
+
+	if params.has("g02_tol"):
+		var raw_g02 := str(params.get("g02_tol", "")).strip_edges()
+		if raw_g02.is_valid_float():
+			var gv := float(raw_g02)
+			if gv >= 0.0 and gv <= 1.0:
+				main.set_g02_tolerance_in(gv)
+				applied.append("g02_tol=%s" % raw_g02)
+			else:
+				ignored.append("g02_tol")
+		else:
+			ignored.append("g02_tol")
+
+	if params.has("sensed_rl"):
+		var raw_sr := str(params.get("sensed_rl", "")).strip_edges().to_lower()
+		if raw_sr in ["1", "true", "yes"]:
+			main.set_sensed_rl_enabled(true)
+			applied.append("sensed_rl=1")
+		elif raw_sr in ["0", "false", "no"]:
+			main.set_sensed_rl_enabled(false)
+			applied.append("sensed_rl=0")
+		else:
+			ignored.append("sensed_rl")
+
 	return {"ok": true, "applied": applied, "ignored": ignored}
 
 
@@ -303,7 +375,13 @@ func build_share_query(main: Node) -> String:
 	parts.append("obs=%s" % str(main._obstacle_preset).uri_encode())
 	parts.append("ctrl=%s" % str(main._controller_mode).uri_encode())
 	parts.append("cam=%s" % cam_m.uri_encode())
+	parts.append("noise=%s" % str(main._hardware_noise_profile).uri_encode())
+	if world != null:
+		parts.append("divider=%s" % str(world.divider_variant).uri_encode())
+		parts.append("wall_in=%.2f" % float(world.wall_thickness_in))
+		parts.append("pit_fixture=%d" % (1 if bool(world.pit_fixture_enabled) else 0))
 	if cfg != null:
+		parts.append("sensors=%s" % str(cfg.sensor_suite_id).uri_encode())
 		if cfg.chassis_id == "round_8_5in" and cfg.mechanism_id == "compliant_roller_scoop" and absf(cfg.track_mm - 202.0) < 0.2:
 			parts.append("profile=compact_round_8_5")
 		elif cfg.chassis_id == "round_10in" and cfg.mechanism_id == "compliant_roller_scoop" and absf(cfg.track_mm - 202.0) < 0.2:
@@ -354,6 +432,17 @@ func export_save_json(main: Node, provenance_notice: String) -> String:
 		"camera_mode": main.camera_rig.get_mode() if main.camera_rig != null else "orbit",
 		"overlay_flags": main.get_overlay_flags(),
 		"exploded_factor": float(main._exploded_factor),
+		"pit_fixture_enabled": bool(main.get("_pit_fixture_enabled")) if main.get("_pit_fixture_enabled") != null else true,
+		"tire_mass_g": float(main.get("_tire_mass_g")) if main.get("_tire_mass_g") != null else 78.0,
+		"tire_ground_mu": float(main.get("_tire_ground_mu")) if main.get("_tire_ground_mu") != null else 0.65,
+		"g02_tolerance_in": float(main.get("_g02_tolerance_in")) if main.get("_g02_tolerance_in") != null else 0.0,
+		"quadrant_reading_mode": str(main.get("_quadrant_reading_mode")) if main.get("_quadrant_reading_mode") != null else "offsets",
+		"apriltag_mount_variant": str(main.get("_apriltag_mount_variant")) if main.get("_apriltag_mount_variant") != null else "pit_post",
+		"start_trigger_mode": str(main.get("_start_trigger_mode")) if main.get("_start_trigger_mode") != null else "flag_raise",
+		"sensed_rl_enabled": bool(main.get("_sensed_rl_enabled")),
+		"pico2_firmware_loop_enabled": bool(main.get("_pico2_firmware_loop_enabled")),
+		"reflectance_scuff_dropout": bool(main.get("_reflectance_scuff_dropout")),
+		"realistic_i2c_tof": bool(main.get("_realistic_i2c_tof")),
 		"provenance_notice": provenance_notice,
 	}
 	return JSON.stringify(to_json_safe(layout.export_save_v1(meta)), "\t")
@@ -407,6 +496,35 @@ func import_save_json(main: Node, text: String) -> Dictionary:
 		main._exploded_factor = clampf(float(data["exploded_factor"]), 0.0, 1.0)
 	if data.has("camera_mode") and str(data["camera_mode"]) in CameraRig.VALID_MODES and main.camera_rig != null:
 		main.camera_rig.set_mode(str(data["camera_mode"]))
+	if data.has("pit_fixture_enabled"):
+		main._pit_fixture_enabled = bool(data["pit_fixture_enabled"])
+	if data.has("tire_mass_g") and is_finite_num(data["tire_mass_g"]):
+		main._tire_mass_g = clampf(float(data["tire_mass_g"]), 60.0, 160.0)
+	if data.has("tire_ground_mu") and is_finite_num(data["tire_ground_mu"]):
+		main._tire_ground_mu = clampf(float(data["tire_ground_mu"]), 0.35, 0.90)
+	if data.has("g02_tolerance_in") and is_finite_num(data["g02_tolerance_in"]):
+		main._g02_tolerance_in = clampf(float(data["g02_tolerance_in"]), 0.0, 1.0)
+	if data.has("quadrant_reading_mode"):
+		main._quadrant_reading_mode = str(data["quadrant_reading_mode"])
+	if data.has("apriltag_mount_variant"):
+		main._apriltag_mount_variant = str(data["apriltag_mount_variant"])
+	if data.has("start_trigger_mode"):
+		main._start_trigger_mode = str(data["start_trigger_mode"])
+	if data.has("sensed_rl_enabled"):
+		main._sensed_rl_enabled = bool(data["sensed_rl_enabled"])
+	if data.has("pico2_firmware_loop_enabled"):
+		main._pico2_firmware_loop_enabled = bool(data["pico2_firmware_loop_enabled"])
+	if data.has("reflectance_scuff_dropout"):
+		main._reflectance_scuff_dropout = bool(data["reflectance_scuff_dropout"])
+	if data.has("realistic_i2c_tof"):
+		main._realistic_i2c_tof = bool(data["realistic_i2c_tof"])
+	if main._world != null:
+		main._world.pit_fixture_enabled = bool(main._pit_fixture_enabled)
+		main._world.tire_mass_g = float(main._tire_mass_g)
+		main._world.tire_ground_mu = float(main._tire_ground_mu)
+		main._world.g02_tolerance_in = float(main._g02_tolerance_in)
+		main._world.quadrant_reading_mode = str(main._quadrant_reading_mode)
+		main._world.apriltag_mount_variant = str(main._apriltag_mount_variant)
 
 	main._rebuild_simulation_state(true, true, true)
 	return {
@@ -526,14 +644,54 @@ func export_fabrication_zip_base64(main: Node) -> String:
 	return HardwareBridge.build_fabrication_zip_base64(main._robot_cfg, str(main._hardware_noise_profile), cat_sha)
 
 
+func export_pico2_flash_bundle_zip_bytes(main: Node) -> PackedByteArray:
+	var cat_sha: String = main._catalog.get_catalog_sha256() if main._catalog != null else ""
+	return HardwareBridge.build_pico2_flash_bundle_zip_bytes(
+		main._world,
+		main._robot_cfg,
+		main._mission,
+		str(main._hardware_noise_profile),
+		cat_sha
+	)
+
+
+func export_pico2_flash_bundle_zip_base64(main: Node) -> String:
+	var cat_sha: String = main._catalog.get_catalog_sha256() if main._catalog != null else ""
+	return HardwareBridge.build_pico2_flash_bundle_zip_base64(
+		main._world,
+		main._robot_cfg,
+		main._mission,
+		str(main._hardware_noise_profile),
+		cat_sha
+	)
+
+
+func run_virtual_e02_e03_bench(main: Node, opts: Dictionary = {}) -> Dictionary:
+	return HardwareBridge.run_virtual_e02_e03_bench(main._robot_cfg, opts)
+
+
+const VAULT_STORAGE_KEY: String = "arena_sim_vault_v1"
+
 func build_workspace_vault_dict(main: Node, provenance_notice: String) -> Dictionary:
+	var snaps: Array = []
+	var sel_id := ""
+	if main._batch_cem != null:
+		snaps = main._batch_cem.export_cem_snapshots_for_vault()
+		sel_id = str(main._batch_cem.selected_cem_snapshot_id)
+	elif main.has_method("list_browser_cem_snapshots"):
+		snaps = main.list_browser_cem_snapshots()
 	return {
 		"schema": "arena-sim/browser-vault/1",
 		"save_json": export_save_json(main, provenance_notice),
 		"run_history": main._run_history.duplicate(true),
 		"caliper_bench_json": export_caliper_bench_json(main),
-		"cem_snapshots": main.list_browser_cem_snapshots() if main.has_method("list_browser_cem_snapshots") else [],
+		"cem_snapshots": snaps,
+		"selected_cem_snapshot_id": sel_id,
 	}
+
+
+func serialize_workspace_vault_json(main: Node, provenance_notice: String) -> String:
+	return JSON.stringify(to_json_safe(build_workspace_vault_dict(main, provenance_notice)), "\t")
 
 
 func apply_workspace_vault_dict(main: Node, vault: Dictionary) -> Dictionary:
@@ -550,7 +708,50 @@ func apply_workspace_vault_dict(main: Node, vault: Dictionary) -> Dictionary:
 		for item in (rh_raw as Array):
 			if item is Dictionary:
 				main._run_history.append((item as Dictionary).duplicate(true))
-	return {"ok": true}
+	var restored_snaps := 0
+	if main._batch_cem != null and vault.has("cem_snapshots"):
+		restored_snaps = main._batch_cem.restore_cem_snapshots_from_vault(
+			main,
+			vault.get("cem_snapshots", []),
+			str(vault.get("selected_cem_snapshot_id", ""))
+		)
+	var cal_txt := str(vault.get("caliper_bench_json", ""))
+	return {
+		"ok": true,
+		"restored_runs": main._run_history.size(),
+		"restored_snapshots": restored_snaps,
+		"has_caliper_json": not cal_txt.is_empty(),
+	}
+
+
+func restore_workspace_vault_json(main: Node, raw_json: String) -> Dictionary:
+	if raw_json.strip_edges().is_empty():
+		return {"ok": false, "error": "No saved workspace vault data found"}
+	var json := JSON.new()
+	if json.parse(raw_json) != OK or not (json.data is Dictionary):
+		return {"ok": false, "error": "Invalid workspace vault JSON"}
+	return apply_workspace_vault_dict(main, json.data as Dictionary)
+
+
+static func build_local_storage_save_js(payload_json: String, storage_key: String = VAULT_STORAGE_KEY) -> String:
+	var key_q := JSON.stringify(storage_key)
+	var val_q := JSON.stringify(payload_json)
+	return "(function(){ try { if (!window.localStorage) { return JSON.stringify({ok:false,blocked:true,error:'unavailable'}); } window.localStorage.setItem(%s, %s); return JSON.stringify({ok:true,blocked:false,bytes:%d}); } catch (_e) { return JSON.stringify({ok:false,blocked:true,error:String(_e)}); } })()" % [key_q, val_q, payload_json.length()]
+
+
+static func build_local_storage_load_js(storage_key: String = VAULT_STORAGE_KEY) -> String:
+	var key_q := JSON.stringify(storage_key)
+	return "(function(){ try { if (!window.localStorage) { return JSON.stringify({ok:false,blocked:true,data:''}); } var v = window.localStorage.getItem(%s); return JSON.stringify({ok:true,blocked:false,exists:(v!==null && v!==''),data:(v||'')}); } catch (_e) { return JSON.stringify({ok:false,blocked:true,exists:false,data:'',error:String(_e)}); } })()" % [key_q]
+
+
+static func build_local_storage_clear_js(storage_key: String = VAULT_STORAGE_KEY) -> String:
+	var key_q := JSON.stringify(storage_key)
+	return "(function(){ try { if (!window.localStorage) { return JSON.stringify({ok:false,blocked:true}); } window.localStorage.removeItem(%s); return JSON.stringify({ok:true,blocked:false}); } catch (_e) { return JSON.stringify({ok:false,blocked:true,error:String(_e)}); } })()" % [key_q]
+
+
+static func build_local_storage_has_js(storage_key: String = VAULT_STORAGE_KEY) -> String:
+	var key_q := JSON.stringify(storage_key)
+	return "(function(){ try { if (!window.localStorage) { return false; } var v = window.localStorage.getItem(%s); return (v !== null && v !== ''); } catch (_e) { return false; } })()" % [key_q]
 
 
 func maybe_record_run_history(main: Node, max_run_history: int) -> void:
@@ -723,6 +924,12 @@ func build_minimap_data(main: Node) -> Dictionary:
 		"reference_ghost_pose": ref_ghost_pose_arr,
 		"reference_ghost_radius_in": snappedf(ref_ghost_rad_in, 0.02),
 		"contact_pins": pins_arr,
+		"pit_fixture_enabled": world.pit_fixture_enabled if world != null else true,
+		"checker_band": to_json_safe(world.checker_band_in) if world != null else {},
+		"pit_boxes": to_json_safe(world.pit_boxes_in) if world != null else {},
+		"start_box": to_json_safe(world.start_box_in) if world != null else {},
+		"pit_divider": to_json_safe(world.pit_divider_in) if world != null else {},
+		"center_divider": to_json_safe(world.center_divider_in) if world != null else {},
 	}
 
 

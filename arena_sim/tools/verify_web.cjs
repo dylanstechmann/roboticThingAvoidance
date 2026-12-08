@@ -629,7 +629,126 @@ async function runPass2_PlainHttpDesktopCoiGuard(browser, plainPort, opts) {
     assert(diag && diag.ready === true, 'Pass 2A: expected diag.ready === true');
 
     guards.assertClean('Pass 2A (Desktop Plain HTTP COI SW -> Web_MT)');
-    subA = { navigationCount: navCount, boot, guardFlag, errors: guards.counts() };
+    const onlineErrorCounts = guards.counts();
+
+    // v9 Offline Pit-Table Cache verification: coi-serviceworker.js controller + manifest-hash Cache API + Airplane Mode reload
+    const swManifest = JSON.parse(
+      fs.readFileSync(path.join(opts.distDir, 'build-manifest.json'), 'utf8')
+    );
+    const expectedCacheName = `arena-sim-cache-${swManifest.manifestHash}`;
+    const cacheDeadline = Date.now() + 15000;
+    let swCacheState = null;
+    while (Date.now() < cacheDeadline) {
+      swCacheState = await page.evaluate(async (cacheName) => {
+        const ctrl = navigator.serviceWorker && navigator.serviceWorker.controller;
+        if (!ctrl || typeof window.caches === 'undefined') {
+          return { hasController: Boolean(ctrl), hasCache: false, urls: [] };
+        }
+        const keys = await window.caches.keys();
+        if (!keys.includes(cacheName)) {
+          ctrl.postMessage({ type: 'precache' });
+          return { hasController: true, scriptURL: ctrl.scriptURL, hasCache: false, keys, urls: [] };
+        }
+        const cache = await window.caches.open(cacheName);
+        const reqs = await cache.keys();
+        const urls = reqs.map((r) => new URL(r.url).pathname);
+        return { hasController: true, scriptURL: ctrl.scriptURL, hasCache: true, keys, urls };
+      }, expectedCacheName);
+      if (
+        swCacheState &&
+        swCacheState.hasController &&
+        swCacheState.hasCache &&
+        swCacheState.urls.some((u) => u.endsWith('/shared/index.pck')) &&
+        swCacheState.urls.some((u) => u.endsWith('/mt/index.wasm')) &&
+        swCacheState.urls.some((u) => u.endsWith('/st/index.wasm'))
+      ) {
+        break;
+      }
+      await page.waitForTimeout(120);
+    }
+    assert(
+      swCacheState &&
+        swCacheState.hasController === true &&
+        String(swCacheState.scriptURL || '').endsWith('coi-serviceworker.js') &&
+        swCacheState.hasCache === true &&
+        swCacheState.urls.some((u) => u.endsWith('/shared/index.pck')) &&
+        swCacheState.urls.some((u) => u.endsWith('/mt/index.wasm')) &&
+        swCacheState.urls.some((u) => u.endsWith('/st/index.wasm')),
+      `Pass 2A: coi-serviceworker offline cache not populated cleanly (${expectedCacheName}): ${JSON.stringify(swCacheState)}`
+    );
+
+    const offlinePageErrors = [];
+    page.on('pageerror', (err) => {
+      offlinePageErrors.push(err && err.message ? err.message : String(err));
+    });
+    let offlineCheck = null;
+    await ctxA.setOffline(true);
+    try {
+      const offlineFetches = await page.evaluate(async () => {
+        const pckResp = await fetch('./shared/index.pck');
+        const pckBuf = await pckResp.arrayBuffer();
+        const wasmResp = await fetch('./mt/index.wasm');
+        const wasmBuf = await wasmResp.arrayBuffer();
+        return {
+          pckStatus: pckResp.status,
+          pckBytes: pckBuf.byteLength,
+          pckCoop: pckResp.headers.get('cross-origin-opener-policy'),
+          pckCoep: pckResp.headers.get('cross-origin-embedder-policy'),
+          pckCorp: pckResp.headers.get('cross-origin-resource-policy'),
+          wasmStatus: wasmResp.status,
+          wasmBytes: wasmBuf.byteLength,
+          wasmType: wasmResp.headers.get('content-type'),
+          wasmCoop: wasmResp.headers.get('cross-origin-opener-policy'),
+          wasmCoep: wasmResp.headers.get('cross-origin-embedder-policy'),
+          wasmCorp: wasmResp.headers.get('cross-origin-resource-policy'),
+        };
+      });
+      assert(
+        offlineFetches.pckStatus === 200 &&
+          offlineFetches.pckBytes > 100000 &&
+          offlineFetches.pckCoop === 'same-origin' &&
+          offlineFetches.pckCoep === 'require-corp' &&
+          offlineFetches.pckCorp === 'cross-origin' &&
+          offlineFetches.wasmStatus === 200 &&
+          offlineFetches.wasmBytes > 100000 &&
+          String(offlineFetches.wasmType || '').includes('application/wasm') &&
+          offlineFetches.wasmCoop === 'same-origin' &&
+          offlineFetches.wasmCoep === 'require-corp' &&
+          offlineFetches.wasmCorp === 'cross-origin',
+        `Pass 2A: offline cached Response headers/payload invalid: ${JSON.stringify(offlineFetches)}`
+      );
+
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: opts.timeoutMs });
+      await waitForSimulationReady(page, opts.timeoutMs);
+      await waitFrames(page, 300);
+      const offlineBoot = await page.evaluate(() => ({ ...window.__ARENA_SIM_BOOT__ }));
+      const offlineDiag = await page.evaluate(() => window.__ARENA_SIM__.getDiagnostics());
+      assert(
+        offlineBoot.crossOriginIsolated === true &&
+          offlineBoot.mode === 'mt' &&
+          offlineBoot.error === null &&
+          offlineDiag &&
+          offlineDiag.ready === true &&
+          offlinePageErrors.length === 0,
+        `Pass 2A: offline Airplane Mode reload boot failed: ${JSON.stringify({
+          offlineBoot,
+          ready: offlineDiag && offlineDiag.ready,
+          offlinePageErrors,
+        })}`
+      );
+      offlineCheck = {
+        cacheName: expectedCacheName,
+        cachedUrlCount: swCacheState.urls.length,
+        pckBytes: offlineFetches.pckBytes,
+        wasmBytes: offlineFetches.wasmBytes,
+        offlineReloadMode: offlineBoot.mode,
+        offlineCrossOriginIsolated: offlineBoot.crossOriginIsolated,
+      };
+    } finally {
+      await ctxA.setOffline(false).catch(() => {});
+    }
+
+    subA = { navigationCount: navCount, boot, guardFlag, offlineCheck, errors: onlineErrorCounts };
   } finally {
     await ctxA.close();
   }
@@ -727,6 +846,13 @@ async function runPass2_PlainHttpDesktopCoiGuard(browser, plainPort, opts) {
     );
     assert(boot.error === null, `Pass 2C: unexpected boot.error: ${boot.error}`);
     assert(diag && diag.ready === true, 'Pass 2C: expected diag.ready === true');
+    assert(
+      diag.audio_enabled === false && diag.vault_auto_restored === false,
+      `Pass 2C: expected audio_enabled=false and vault_auto_restored=false under blocked storage, got ${JSON.stringify({
+        audio_enabled: diag.audio_enabled,
+        vault_auto_restored: diag.vault_auto_restored,
+      })}`
+    );
 
     guards.assertClean('Pass 2C (Desktop Blocked sessionStorage -> Web_ST)');
     subC = { navigationCount: navCount, boot, errors: guards.counts() };
@@ -824,13 +950,21 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         diag0.soft_contact_state.worker_started === false,
       `Pass 3: expected lazy soft-contact slot at boot, got ${JSON.stringify(diag0.soft_contact_state)}`
     );
-    // Preserve clean boot defaults (Wave 78 reference ghost strictly OFF at boot alongside PiP/minimap/heatmap)
+    // Preserve clean boot defaults (Wave 78 reference ghost strictly OFF at boot alongside PiP/minimap/heatmap;
+    // v9 defaults: 14 mm pit rail, 0.0 in G02, audio muted, vault not auto-restored, 4 MuJoCo benches)
     assert(
       diag0.robot_config &&
         diag0.robot_config.chassis_id === 'square_10in' &&
         diag0.obstacle_preset === 'single_plush' &&
         diag0.hardware_noise_profile === 'nominal' &&
         diag0.lighting_mood === 'studio_bright' &&
+        diag0.pit_fixture_enabled === true &&
+        Math.abs(Number(diag0.g02_tolerance_in)) < 1e-6 &&
+        diag0.audio_enabled === false &&
+        diag0.vault_auto_restored === false &&
+        Array.isArray(diag0.soft_contact_benches) &&
+        diag0.soft_contact_benches.length === 4 &&
+        diag0.soft_contact_benches.includes('flat_floor_tire_acquisition_bench') &&
         diag0.pip_fpv_enabled === false &&
         diag0.minimap_enabled === false &&
         diag0.reference_ghost_pinned === false &&
@@ -843,6 +977,11 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         obs: diag0.obstacle_preset,
         noise: diag0.hardware_noise_profile,
         mood: diag0.lighting_mood,
+        pitFixture: diag0.pit_fixture_enabled,
+        g02TolIn: diag0.g02_tolerance_in,
+        audioEnabled: diag0.audio_enabled,
+        vaultAutoRestored: diag0.vault_auto_restored,
+        softContactBenches: diag0.soft_contact_benches,
         pip: diag0.pip_fpv_enabled,
         minimap: diag0.minimap_enabled,
         refPinned: diag0.reference_ghost_pinned,
@@ -1560,6 +1699,103 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         sc.active_hazards.length === 0 &&
         sc.all_finite === true,
       'drivetrain_traction_curb_bench reset'
+    );
+
+    // Bench 4: flat_floor_tire_acquisition_bench (nominal -> mujoco_tire_push_away -> mujoco_scoop_floor_bind -> reset)
+    await page.evaluate(() => window.__ARENA_SIM__.openSoftContactBench('flat_floor_tire_acquisition_bench'));
+    await waitForSoftState(
+      (sc) =>
+        sc.bench_id === 'flat_floor_tire_acquisition_bench' &&
+        sc.backend === 'wasm_worker' &&
+        Number(sc.step_count) === 0,
+      'flat_floor_tire_acquisition_bench init'
+    );
+    await page.evaluate(() =>
+      window.__ARENA_SIM__.stepSoftContactBench(
+        {
+          lift_force_n: 8.0,
+          gate_force_n: 4.0,
+          gate_stroke_mm: 54.0,
+          lateral_offset_mm: 0.0,
+          approach_speed_m_s: 0.22,
+          surface_mu: 0.65,
+          curb_height_mm: 0.0,
+        },
+        450,
+        true
+      )
+    );
+    const flatNom = await waitForSoftState(
+      (sc) => sc.bench_id === 'flat_floor_tire_acquisition_bench' && Number(sc.step_count) >= 450,
+      'flat_floor_tire_acquisition_bench nominal'
+    );
+    assert(
+      flatNom.all_finite === true &&
+        Number(flatNom.displacement_mm) >= 12.0 &&
+        Array.isArray(flatNom.active_hazards) &&
+        flatNom.active_hazards.length === 0,
+      `Pass 3: flat_floor_tire_acquisition_bench nominal invalid: ${JSON.stringify(flatNom)}`
+    );
+
+    await page.evaluate(() =>
+      window.__ARENA_SIM__.stepSoftContactBench(
+        {
+          lift_force_n: 8.0,
+          gate_force_n: 4.0,
+          gate_stroke_mm: 54.0,
+          lateral_offset_mm: 0.0,
+          approach_speed_m_s: 0.55,
+          surface_mu: 0.15,
+          curb_height_mm: 0.0,
+        },
+        450,
+        true
+      )
+    );
+    const flatPushAway = await waitForSoftState(
+      (sc) =>
+        sc.bench_id === 'flat_floor_tire_acquisition_bench' &&
+        Number(sc.step_count) >= 450 &&
+        Array.isArray(sc.active_hazards) &&
+        sc.active_hazards.includes('mujoco_tire_push_away'),
+      'flat_floor_tire_acquisition_bench mujoco_tire_push_away'
+    );
+    assert(flatPushAway.all_finite === true, `Pass 3: flat_floor push_away non-finite: ${JSON.stringify(flatPushAway)}`);
+
+    await page.evaluate(() =>
+      window.__ARENA_SIM__.stepSoftContactBench(
+        {
+          lift_force_n: 8.0,
+          gate_force_n: 4.0,
+          gate_stroke_mm: 54.0,
+          lateral_offset_mm: 0.0,
+          approach_speed_m_s: 0.22,
+          surface_mu: 0.65,
+          curb_height_mm: 4.0,
+        },
+        450,
+        true
+      )
+    );
+    const flatFloorBind = await waitForSoftState(
+      (sc) =>
+        sc.bench_id === 'flat_floor_tire_acquisition_bench' &&
+        Number(sc.step_count) >= 450 &&
+        Array.isArray(sc.active_hazards) &&
+        sc.active_hazards.includes('mujoco_scoop_floor_bind'),
+      'flat_floor_tire_acquisition_bench mujoco_scoop_floor_bind'
+    );
+    assert(flatFloorBind.all_finite === true, `Pass 3: flat_floor floor_bind non-finite: ${JSON.stringify(flatFloorBind)}`);
+
+    await page.evaluate(() => window.__ARENA_SIM__.resetSoftContactBench());
+    const flatReset = await waitForSoftState(
+      (sc) =>
+        sc.bench_id === 'flat_floor_tire_acquisition_bench' &&
+        Number(sc.step_count) === 0 &&
+        Array.isArray(sc.active_hazards) &&
+        sc.active_hazards.length === 0 &&
+        sc.all_finite === true,
+      'flat_floor_tire_acquisition_bench reset'
     );
     await page.evaluate(() => window.__ARENA_SIM__.setActiveDrawer(''));
 
@@ -2704,6 +2940,12 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
           slipRatioOverload: driveSlip.slip_ratio,
           resetClean: driveReset.step_count === 0 && driveReset.all_finite,
         },
+        flatFloor: {
+          nominalDisplacementMm: flatNom.displacement_mm,
+          pushAwayHazards: flatPushAway.active_hazards,
+          floorBindHazards: flatFloorBind.active_hazards,
+          resetClean: flatReset.step_count === 0 && flatReset.all_finite,
+        },
       },
       saveAndTelemetry: {
         saveSchema: parsedSave.schema,
@@ -2786,18 +3028,45 @@ async function main() {
     'build-manifest.json',
     'vendor/mujoco/mujoco.js',
     'vendor/mujoco/mujoco.wasm',
+    'shared/index.pck',
     'st/index.html',
     'st/index.js',
     'st/index.wasm',
-    'st/index.pck',
     'mt/index.html',
     'mt/index.js',
     'mt/index.wasm',
-    'mt/index.pck',
   ]) {
     const p = path.join(opts.distDir, required);
     assert(fs.existsSync(p) && fs.statSync(p).size > 0, `Missing or empty web artifact: ${p}`);
   }
+
+  for (const dupPck of ['st/index.pck', 'mt/index.pck']) {
+    const dupPath = path.join(opts.distDir, dupPck);
+    assert(
+      !fs.existsSync(dupPath),
+      `Duplicate pack must not exist (shared/index.pck deduplication): ${dupPath}`
+    );
+  }
+
+  const sharedPckSize = fs.statSync(path.join(opts.distDir, 'shared/index.pck')).size;
+  const manifest = JSON.parse(fs.readFileSync(path.join(opts.distDir, 'build-manifest.json'), 'utf8'));
+  assert(
+    manifest &&
+      manifest.sharedPack === './shared/index.pck' &&
+      typeof manifest.manifestHash === 'string' &&
+      /^[0-9a-f]{64}$/.test(manifest.manifestHash) &&
+      Array.isArray(manifest.precacheUrls) &&
+      manifest.precacheUrls.includes('./shared/index.pck') &&
+      manifest.st &&
+      manifest.st.fileSizes &&
+      Number(manifest.st.fileSizes['./shared/index.pck']) === sharedPckSize &&
+      !('./st/index.pck' in manifest.st.fileSizes) &&
+      manifest.mt &&
+      manifest.mt.fileSizes &&
+      Number(manifest.mt.fileSizes['./shared/index.pck']) === sharedPckSize &&
+      !('./mt/index.pck' in manifest.mt.fileSizes),
+    `Invalid build-manifest.json shared pack metadata: ${JSON.stringify(manifest)}`
+  );
 
   const stDirFiles = fs.readdirSync(path.join(opts.distDir, 'st'));
   assert(

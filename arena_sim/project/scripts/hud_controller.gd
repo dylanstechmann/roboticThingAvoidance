@@ -354,6 +354,7 @@ func _init_refs() -> void:
 	_refs["on_export_robot_config"] = Callable(self, "_on_export_robot_config_pressed")
 	_refs["on_export_caliper_bench"] = Callable(self, "_on_export_caliper_bench_pressed")
 	_refs["on_export_fab_pack_zip"] = Callable(self, "_on_export_fab_pack_zip_pressed")
+	_refs["on_export_pico2_flash_bundle"] = Callable(self, "_on_export_pico2_flash_bundle_pressed")
 	_refs["on_export_build_sheet"] = Callable(self, "_on_export_build_sheet_pressed")
 	_refs["on_export_pico2_config"] = Callable(self, "_on_export_pico2_config_pressed")
 	_refs["on_export_firmware_params"] = Callable(self, "_on_export_firmware_params_pressed")
@@ -782,6 +783,18 @@ func _on_export_fab_pack_zip_pressed() -> void:
 	show_toast("Downloaded 9-file Fabrication Pack ZIP (%.1f KB) — 3 STLs, 2 SVGs, DXF, Fit JSON, Pico 2 .py & Checklist." % (float(zip_bytes.size()) / 1024.0), false)
 
 
+func _on_export_pico2_flash_bundle_pressed() -> void:
+	if _main == null or not _main.has_method("export_pico2_flash_bundle_zip_bytes"):
+		return
+	var zip_bytes: PackedByteArray = _main.call("export_pico2_flash_bundle_zip_bytes")
+	if zip_bytes.size() < 64:
+		show_toast("Failed to assemble Pico 2 Flash Bundle ZIP.", true)
+		return
+	var ch_id := str((_last_diag.get("robot_config", {}) as Dictionary).get("chassis_id", "robot"))
+	_trigger_binary_download("arena_sim_%s_pico2_flash_bundle.zip" % ch_id, zip_bytes, "application/zip")
+	show_toast("Downloaded Pico 2 Flash Bundle ZIP (%.1f KB) — main.py, config.py, firmware_params.json, policy & checksums." % (float(zip_bytes.size()) / 1024.0), false)
+
+
 func _on_export_browser_cem_pressed() -> void:
 	if _main == null or not _main.has_method("export_browser_cem_policy_json"):
 		return
@@ -792,8 +805,9 @@ func _on_export_browser_cem_pressed() -> void:
 	var edit := _json_edit()
 	if edit != null:
 		edit.text = txt
+	var schema_lbl := "rl-policy/2" if txt.contains("\"rl-policy/2\"") else "rl-policy/1"
 	_trigger_download_or_clipboard("arena-sim-browser-cem-policy.json", txt)
-	show_toast("Exported browser-trained rl-policy/1 JSON (%d bytes) — 20 Hz synthetic CEM." % txt.length(), false)
+	show_toast("Exported browser-trained %s JSON (%d bytes) — 20 Hz synthetic CEM." % [schema_lbl, txt.length()], false)
 
 
 func _on_export_mission_log_pressed() -> void:

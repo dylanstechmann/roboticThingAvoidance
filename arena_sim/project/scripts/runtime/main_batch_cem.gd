@@ -10,6 +10,8 @@ const BATCH_SWEEP_TICKS_PER_FRAME: int = 120
 const BATCH_SWEEP_MAX_TICKS_PER_SEED: int = 3700
 const CEM_TRAIN_TICKS_PER_FRAME: int = 120
 const MAX_CEM_SNAPSHOTS: int = 8
+const JOLT_VERIFY_DT_S: float = 1.0 / 120.0
+const JOLT_VERIFY_DEFAULT_MAX_TICKS: int = 22200
 
 var cem_trainer: BrowserCemTrainer = BrowserCemTrainer.new()
 var cem_snapshots: Array[Dictionary] = []
@@ -44,10 +46,29 @@ var _batch_duel_policy_json_b: String = ""
 var _batch_side_b: bool = false
 var _batch_results_b: Array[Dictionary] = []
 
-# Item 4 seam: In-browser 120 Hz Jolt seed verification queue state
+# Item 4: Isolated 120 Hz 3D Jolt seed verification worker state
 var jolt_verify_active: bool = false
 var _jolt_verify_queue: Array[int] = []
 var _jolt_verify_results: Dictionary = {}
+var _jolt_verify_index: int = 0
+var _jolt_verify_viewport: SubViewport = null
+var _jolt_verify_arena: ArenaBuilder = null
+var _jolt_verify_rig: RobotRig3D = null
+var _jolt_verify_mc: MissionController = null
+var _jolt_verify_world: RulesetWorld = null
+var _jolt_verify_cfg: RobotConfig = null
+var _jolt_verify_layout: ArenaLayoutModel = null
+var _jolt_verify_t: float = 0.0
+var _jolt_verify_ticks: int = 0
+var _jolt_verify_max_ticks: int = JOLT_VERIFY_DEFAULT_MAX_TICKS
+var _jolt_verify_settle_ticks: int = 4
+var _jolt_verify_world_id: String = ""
+var _jolt_verify_divider_variant: String = "cad_1x1"
+var _jolt_verify_wall_thickness_in: float = 1.0
+var _jolt_verify_obstacle_preset: String = "single_plush"
+var _jolt_verify_controller_mode: String = "classical"
+var _jolt_verify_noise_profile: String = "nominal"
+var _jolt_verify_opts: Dictionary = {}
 
 
 func step_active_budgets(main: Node) -> void:
@@ -178,6 +199,8 @@ func cancel_batch_sweep(main: Node) -> Dictionary:
 	_batch_worker_mc = null
 	jolt_verify_active = false
 	_jolt_verify_queue.clear()
+	_jolt_verify_index = 0
+	cleanup_jolt_verify_worker()
 	main._hud_dirty = true
 	if main.hud != null:
 		main.hud.refresh_from_diagnostics(main.get_diagnostics())
@@ -185,20 +208,374 @@ func cancel_batch_sweep(main: Node) -> Dictionary:
 	return {"ok": true, "state": get_batch_sweep_state()}
 
 
-func verify_batch_seeds_in_jolt(main: Node, seeds_raw: Variant = null, _opts: Dictionary = {}) -> Dictionary:
-	var fallback_seeds: Array[int] = _batch_seeds.duplicate() if not _batch_seeds.is_empty() else ([100] as Array[int])
+func cleanup_jolt_verify_worker() -> void:
+	_jolt_verify_mc = null
+	_jolt_verify_world = null
+	_jolt_verify_cfg = null
+	_jolt_verify_layout = null
+	_jolt_verify_arena = null
+	_jolt_verify_rig = null
+	if _jolt_verify_viewport != null and is_instance_valid(_jolt_verify_viewport):
+		var p := _jolt_verify_viewport.get_parent()
+		if p != null:
+			p.remove_child(_jolt_verify_viewport)
+		_jolt_verify_viewport.free()
+	_jolt_verify_viewport = null
+
+
+func _lookup_surrogate_row(seed_val: int) -> Dictionary:
+	for r in _batch_results:
+		var rd: Dictionary = r as Dictionary
+		if int(rd.get("seed", -1)) == seed_val:
+			return rd
+	for rb in _batch_results_b:
+		var rbd: Dictionary = rb as Dictionary
+		if int(rbd.get("seed", -1)) == seed_val:
+			return rbd
+	return {}
+
+
+func _build_world_options_from_main(main: Node) -> Dictionary:
+	var opts := {}
+	if main == null:
+		return opts
+	if main.get("_pit_fixture_enabled") != null:
+		opts["pit_fixture_enabled"] = bool(main.get("_pit_fixture_enabled"))
+	if main.get("_tire_mass_g") != null:
+		opts["tire_mass_g"] = float(main.get("_tire_mass_g"))
+	if main.get("_tire_ground_mu") != null:
+		opts["tire_ground_mu"] = float(main.get("_tire_ground_mu"))
+	if main.get("_g02_tolerance_in") != null:
+		opts["g02_tolerance_in"] = float(main.get("_g02_tolerance_in"))
+	if main.get("_quadrant_reading_mode") != null:
+		opts["quadrant_reading_mode"] = str(main.get("_quadrant_reading_mode"))
+	if main.get("_apriltag_mount_variant") != null:
+		opts["apriltag_mount_variant"] = str(main.get("_apriltag_mount_variant"))
+	return opts
+
+
+func _build_noise_overrides_from_main(main: Node) -> Dictionary:
+	var ov := {}
+	if main == null:
+		return ov
+	if main.get("_reflectance_scuff_dropout") != null:
+		ov["reflectance_scuff_dropout"] = bool(main.get("_reflectance_scuff_dropout"))
+	if main.get("_realistic_i2c_tof") != null:
+		ov["realistic_i2c_tof"] = bool(main.get("_realistic_i2c_tof"))
+	return ov
+
+
+func verify_batch_seeds_in_jolt(main: Node, seeds_raw: Variant = null, opts: Dictionary = {}) -> Dictionary:
+	if main == null or main._catalog == null or main._robot_cfg == null:
+		return {"ok": false, "error": "Simulator not initialized yet"}
+	var fallback_seeds: Array[int] = []
+	for sv in _batch_seeds:
+		fallback_seeds.append(sv)
+	if fallback_seeds.is_empty():
+		var live_w: RulesetWorld = main._world as RulesetWorld
+		fallback_seeds.append(int(live_w.seed) if live_w != null else 100)
 	var queued := _parse_seed_list(seeds_raw, fallback_seeds)
 	if queued.is_empty():
 		return {"ok": false, "error": "No valid seeds provided for 120 Hz Jolt verification"}
+
+	cleanup_jolt_verify_worker()
 	_jolt_verify_queue = queued
+	_jolt_verify_index = 0
+	_jolt_verify_results.clear()
+	_jolt_verify_opts = opts.duplicate(true)
+	_jolt_verify_max_ticks = clampi(int(opts.get("max_ticks", JOLT_VERIFY_DEFAULT_MAX_TICKS)), 120, JOLT_VERIFY_DEFAULT_MAX_TICKS)
+
+	var live_world: RulesetWorld = main._world as RulesetWorld
+	var use_batch_ctx := (not _batch_world_id.is_empty()) and (seeds_raw == null or (seeds_raw is Array and (seeds_raw as Array).is_empty()) or _batch_results.size() > 0)
+	if use_batch_ctx and not _batch_world_id.is_empty():
+		_jolt_verify_world_id = _batch_world_id
+		_jolt_verify_divider_variant = _batch_divider_variant
+		_jolt_verify_wall_thickness_in = _batch_wall_thickness_in
+		_jolt_verify_obstacle_preset = _batch_obstacle_preset
+		_jolt_verify_controller_mode = _batch_controller_mode
+		_jolt_verify_noise_profile = _batch_noise_profile
+		_jolt_verify_cfg = _batch_cfg_snapshot.clone() if _batch_cfg_snapshot != null else main._robot_cfg.clone()
+	else:
+		_jolt_verify_world_id = live_world.world_id if live_world != null else "world-ccw-line-sq-adv-align"
+		_jolt_verify_divider_variant = live_world.divider_variant if live_world != null else "cad_1x1"
+		_jolt_verify_wall_thickness_in = live_world.wall_thickness_in if live_world != null else 1.0
+		_jolt_verify_obstacle_preset = live_world.obstacle_preset if live_world != null else "single_plush"
+		_jolt_verify_controller_mode = "classical" if str(main._controller_mode) == "manual_teleop" else str(main._controller_mode)
+		_jolt_verify_noise_profile = str(main._hardware_noise_profile)
+		_jolt_verify_cfg = main._robot_cfg.clone()
+
+	for sv in _jolt_verify_queue:
+		var sur := _lookup_surrogate_row(sv)
+		var sur_score: Variant = int(sur.get("total_pts", 0)) if not sur.is_empty() else null
+		_jolt_verify_results[sv] = {
+			"seed": sv,
+			"status": "queued",
+			"surrogate_20hz_score": sur_score,
+			"surrogate_phase": str(sur.get("phase", "")) if not sur.is_empty() else "",
+			"surrogate_time_s": float(sur.get("sim_time_s", 0.0)) if not sur.is_empty() else null,
+			"jolt_120hz_score": null,
+			"jolt_done": false,
+			"jolt_wc": 0,
+			"jolt_vc": 0,
+			"jolt_line_violations": 0,
+			"jolt_time_s": 0.0,
+			"jolt_ticks": 0,
+			"jolt_phase": "QUEUED",
+			"jolt_laps": 0,
+			"score_delta": null,
+		}
+
 	jolt_verify_active = true
+	_ensure_jolt_verify_viewport(main)
+	_prepare_next_jolt_verify_seed(main)
+	main._hud_dirty = true
+	if main.hud != null:
+		main.hud.refresh_from_diagnostics(main.get_diagnostics())
 	main._push_js_bridge_state()
 	return {
 		"ok": true,
 		"queued_seeds": _jolt_verify_queue.duplicate(),
 		"active": jolt_verify_active,
 		"results": _jolt_verify_results.duplicate(true),
+		"comparison": _build_jolt_comparison_rows(),
 	}
+
+
+func _ensure_jolt_verify_viewport(main: Node) -> void:
+	if _jolt_verify_viewport != null and is_instance_valid(_jolt_verify_viewport):
+		return
+	var vp := SubViewport.new()
+	vp.name = "JoltVerifyIsolatedViewport"
+	vp.own_world_3d = true
+	vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	vp.size = Vector2i(2, 2)
+	vp.physics_object_picking = false
+
+	var ab := ArenaBuilder.new()
+	ab.name = "JoltVerifyArenaBuilder"
+	vp.add_child(ab)
+
+	var rig := RobotRig3D.new()
+	rig.name = "JoltVerifyRobotRig3D"
+	vp.add_child(rig)
+
+	main.add_child(vp)
+	_jolt_verify_viewport = vp
+	_jolt_verify_arena = ab
+	_jolt_verify_rig = rig
+
+
+func _prepare_next_jolt_verify_seed(main: Node) -> void:
+	if _jolt_verify_index >= _jolt_verify_queue.size():
+		jolt_verify_active = false
+		cleanup_jolt_verify_worker()
+		main._hud_dirty = true
+		if main.hud != null:
+			main.hud.refresh_from_diagnostics(main.get_diagnostics())
+			if not bool(main._headless_stepping):
+				main.hud.show_toast("120 Hz 3D Jolt seed verification complete (%d seeds)." % _jolt_verify_results.size(), false)
+		main._push_js_bridge_state()
+		return
+
+	var cur_seed := _jolt_verify_queue[_jolt_verify_index]
+	if _jolt_verify_results.has(cur_seed):
+		var row: Dictionary = _jolt_verify_results[cur_seed]
+		row["status"] = "running"
+		row["jolt_phase"] = "RUNNING"
+		_jolt_verify_results[cur_seed] = row
+
+	var w_opts := _build_world_options_from_main(main)
+	var w := RulesetWorld.build(
+		main._catalog,
+		_jolt_verify_world_id,
+		_jolt_verify_divider_variant,
+		_jolt_verify_wall_thickness_in,
+		cur_seed,
+		_jolt_verify_obstacle_preset,
+		w_opts
+	)
+	var lay := ArenaLayoutModel.from_world(w)
+	var hw_realized := HardwareNoiseProfile.sample_realization(
+		_jolt_verify_noise_profile,
+		cur_seed,
+		_build_noise_overrides_from_main(main)
+	)
+	_jolt_verify_world = w
+	_jolt_verify_layout = lay
+
+	var start_c := Vector2(19.479, 39.0)
+	if w.start_box_in.has("center_in"):
+		start_c = w.start_box_in["center_in"]
+	var spawn_pose := Vector3(start_c.x, start_c.y, 0.0)
+
+	var movable_plush := bool(main._movable_plush)
+	var phys_ex := bool(main._physical_exchange)
+	if _jolt_verify_arena != null:
+		_jolt_verify_arena.set_start_flag_up(false)
+		_jolt_verify_arena.rebuild_arena(w, lay, movable_plush, phys_ex)
+		if not bool(hw_realized.get("is_nominal", true)):
+			_jolt_verify_arena.apply_plush_noise(
+				float(hw_realized.get("plush_mass_scale", 1.0)),
+				float(hw_realized.get("plush_friction_scale", 1.0))
+			)
+	if _jolt_verify_rig != null:
+		_jolt_verify_rig.set_arena_refs(_jolt_verify_arena)
+		_jolt_verify_rig.set_hardware_noise(hw_realized)
+		var surf_y := _jolt_verify_arena.get_arena_surface_y() if _jolt_verify_arena != null else ArenaBuilder.ARENA_SURFACE_Y
+		_jolt_verify_rig.rebuild_from_config(_jolt_verify_cfg, spawn_pose, surf_y)
+		_jolt_verify_rig.set_victory_flag_up(false)
+	if _jolt_verify_arena != null and _jolt_verify_rig != null and phys_ex:
+		_jolt_verify_arena.seat_red_tire_on_robot(_jolt_verify_rig)
+
+	var mc := MissionController.new()
+	var live_mission = main._mission
+	if _jolt_verify_controller_mode == "custom_rl_policy" and live_mission != null and live_mission.has_custom_policy():
+		mc._custom_policy_weights = live_mission._custom_policy_weights.duplicate()
+		mc._custom_policy_arch = live_mission._custom_policy_arch
+		mc._custom_policy_hidden_dim = live_mission._custom_policy_hidden_dim
+		mc._custom_policy_meta = live_mission._custom_policy_meta.duplicate(true)
+	mc.reset(w, _jolt_verify_cfg, lay, {
+		"controller_mode": _jolt_verify_controller_mode,
+		"physical_exchange": phys_ex,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"sensor_noise": _jolt_verify_noise_profile != "nominal",
+		"hardware_noise": hw_realized,
+		"sensor_seed": cur_seed,
+		"catalog": main._catalog,
+		"sensed_rl_enabled": bool(main.get("_sensed_rl_enabled")),
+		"pico2_firmware_loop_enabled": bool(main.get("_pico2_firmware_loop_enabled")),
+		"start_trigger_mode": str(main.get("_start_trigger_mode")) if main.get("_start_trigger_mode") != null else "flag_raise",
+	})
+	_jolt_verify_mc = mc
+	_jolt_verify_t = 0.0
+	_jolt_verify_ticks = 0
+	_jolt_verify_settle_ticks = 4
+
+
+func step_jolt_verify_budget(main: Node, max_ticks: int = 1) -> Dictionary:
+	if not jolt_verify_active:
+		return get_batch_sweep_state()
+	var budget := maxi(1, max_ticks)
+	var finished_any := false
+	while jolt_verify_active and budget > 0:
+		if _jolt_verify_mc == null or _jolt_verify_rig == null:
+			_prepare_next_jolt_verify_seed(main)
+			if not jolt_verify_active or _jolt_verify_mc == null:
+				break
+		budget -= 1
+		_jolt_verify_ticks += 1
+		_jolt_verify_t += JOLT_VERIFY_DT_S
+		var flag_up := _jolt_verify_t >= 0.60
+		if _jolt_verify_arena != null:
+			_jolt_verify_arena.set_start_flag_up(flag_up)
+		var snap := _jolt_verify_rig.get_state_snapshot()
+		var state_dict := {
+			"pose_in": snap.get("pose_in", Vector3.ZERO),
+			"v_in_s": float(snap.get("v_in_s", 0.0)),
+			"w_rad_s": float(snap.get("w_rad_s", 0.0)),
+			"tilt_deg": float(snap.get("tilt_deg", 0.0)),
+			"lift_height_m": float(snap.get("lift_height_m", 0.0)),
+			"gate_open": float(snap.get("gate_open", 0.0)),
+			"wall_contact": bool(snap.get("wall_contact", false)),
+			"pit_wall_contact": bool(snap.get("pit_wall_contact", false)),
+			"vehicle_contact": bool(snap.get("vehicle_contact", false)),
+			"human_contact": bool(snap.get("human_contact", false)),
+			"red_tire_pos_in": snap.get("red_tire_pos_in", Vector2.ZERO),
+			"blue_tire_pos_in": snap.get("blue_tire_pos_in", Vector2.ZERO),
+			"blue_tire_in_intake": bool(snap.get("blue_tire_in_intake", false)),
+			"blue_tire_source_box": int(snap.get("blue_tire_source_box", 0)),
+			"sim_time_s": _jolt_verify_t,
+			"flag_up": flag_up,
+		}
+		if _jolt_verify_arena != null:
+			state_dict["plush_obstacles_live"] = _jolt_verify_arena.get_live_plush_obstacles()
+		if _jolt_verify_settle_ticks > 0:
+			_jolt_verify_settle_ticks -= 1
+		if _jolt_verify_settle_ticks <= 0 and not (_jolt_verify_mc._phase in ["WAIT_START", "SWITCH_HOLD"]):
+			state_dict["red_tire_carried"] = bool(snap.get("red_tire_carried", false))
+			state_dict["blue_tire_carried"] = bool(snap.get("blue_tire_carried", false))
+
+		var step_out := _jolt_verify_mc.step(state_dict, JOLT_VERIFY_DT_S)
+		_jolt_verify_rig.apply_drive_command(
+			float(step_out.get("v_cmd", 0.0)),
+			float(step_out.get("w_cmd", 0.0)),
+			float(step_out.get("lift_target_m", 0.0)),
+			float(step_out.get("gate_target_open", 0.0)),
+			JOLT_VERIFY_DT_S
+		)
+		_jolt_verify_rig.set_victory_flag_up(bool(_jolt_verify_mc._flag_servo_up))
+		if bool(main._physical_exchange) and _jolt_verify_arena != null:
+			var surf_y := _jolt_verify_arena.get_arena_surface_y()
+			if _jolt_verify_mc._red_tire_carried or not _jolt_verify_rig.has_pickup():
+				_jolt_verify_arena.seat_red_tire_on_robot(_jolt_verify_rig)
+			if _jolt_verify_mc._blue_tire_carried and _jolt_verify_rig.has_pickup():
+				var blue_b := _jolt_verify_arena.get_blue_tire()
+				if blue_b != null and is_instance_valid(blue_b):
+					var xf := _jolt_verify_rig.get_tire_pocket_transform()
+					blue_b.transform = xf
+					if blue_b.is_inside_tree():
+						PhysicsServer3D.body_set_state(blue_b.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, xf)
+						PhysicsServer3D.body_set_state(blue_b.get_rid(), PhysicsServer3D.BODY_STATE_LINEAR_VELOCITY, Vector3.ZERO)
+						PhysicsServer3D.body_set_state(blue_b.get_rid(), PhysicsServer3D.BODY_STATE_ANGULAR_VELOCITY, Vector3.ZERO)
+
+		var ph := str(step_out.get("phase", ""))
+		if ph in ["DONE", "STOPPED"] or _jolt_verify_ticks >= _jolt_verify_max_ticks:
+			var cur_seed := _jolt_verify_queue[_jolt_verify_index]
+			var final_sc := _jolt_verify_mc.compute_score()
+			var fwc: Array = final_sc.get("wall_contacts", [0, 0, 0])
+			var fvc: Array = final_sc.get("vehicle_contacts", [0, 0, 0])
+			var wc_laps := (1 if int(fwc[0]) > 0 else 0) + (1 if int(fwc[1]) > 0 else 0) + (1 if int(fwc[2]) > 0 else 0)
+			var vc_laps := (1 if int(fvc[0]) > 0 else 0) + (1 if int(fvc[1]) > 0 else 0) + (1 if int(fvc[2]) > 0 else 0)
+			var jolt_score := int(final_sc.get("total_pts", 0))
+			var eff_ph := ph if (ph in ["DONE", "STOPPED"]) else "TIMEOUT"
+			var prev_row: Dictionary = _jolt_verify_results.get(cur_seed, {}) as Dictionary
+			var sur_val: Variant = prev_row.get("surrogate_20hz_score", null)
+			var delta_val: Variant = (jolt_score - int(sur_val)) if sur_val != null else null
+			_jolt_verify_results[cur_seed] = {
+				"seed": cur_seed,
+				"status": "done",
+				"surrogate_20hz_score": sur_val,
+				"surrogate_phase": str(prev_row.get("surrogate_phase", "")),
+				"surrogate_time_s": prev_row.get("surrogate_time_s", null),
+				"jolt_120hz_score": jolt_score,
+				"jolt_done": eff_ph == "DONE",
+				"jolt_wc": wc_laps,
+				"jolt_vc": vc_laps,
+				"jolt_line_violations": int(final_sc.get("line_violations", 0)),
+				"jolt_time_s": snappedf(_jolt_verify_t, 0.1),
+				"jolt_ticks": _jolt_verify_ticks,
+				"jolt_phase": eff_ph,
+				"jolt_laps": int(step_out.get("laps", 0)),
+				"jolt_parked": bool(_jolt_verify_mc._parked),
+				"jolt_exchange_result": str(_jolt_verify_mc._exchange_result),
+				"score_delta": delta_val,
+			}
+			_jolt_verify_index += 1
+			_jolt_verify_mc = null
+			finished_any = true
+			_prepare_next_jolt_verify_seed(main)
+
+	if finished_any:
+		main._hud_dirty = true
+		if main.hud != null:
+			main.hud.refresh_from_diagnostics(main.get_diagnostics())
+		main._push_js_bridge_state()
+	return get_batch_sweep_state()
+
+
+func _build_jolt_comparison_rows() -> Array[Dictionary]:
+	var rows: Array[Dictionary] = []
+	var seen: Array[int] = []
+	for sv in _jolt_verify_queue:
+		if _jolt_verify_results.has(sv):
+			rows.append((_jolt_verify_results[sv] as Dictionary).duplicate(true))
+			seen.append(sv)
+	for k in _jolt_verify_results.keys():
+		var ki := int(k)
+		if not (ki in seen):
+			rows.append((_jolt_verify_results[k] as Dictionary).duplicate(true))
+	return rows
 
 
 func prepare_next_batch_seed(main: Node) -> void:
@@ -213,10 +590,15 @@ func prepare_next_batch_seed(main: Node) -> void:
 		_batch_divider_variant,
 		_batch_wall_thickness_in,
 		cur_seed,
-		_batch_obstacle_preset
+		_batch_obstacle_preset,
+		_build_world_options_from_main(main)
 	)
 	var lay := ArenaLayoutModel.from_world(w)
-	var hw_realized := HardwareNoiseProfile.sample_realization(_batch_noise_profile, cur_seed)
+	var hw_realized := HardwareNoiseProfile.sample_realization(
+		_batch_noise_profile,
+		cur_seed,
+		_build_noise_overrides_from_main(main)
+	)
 	var active_ctrl := _batch_ctrl_b if (_batch_is_duel and _batch_side_b) else _batch_controller_mode
 	var mc := MissionController.new()
 	var live_mission = main._mission
@@ -389,8 +771,12 @@ func get_batch_sweep_state() -> Dictionary:
 		"results": _batch_results.duplicate(true),
 		"contact_count": _batch_contact_points.size(),
 		"jolt_verify_active": jolt_verify_active,
+		"jolt_verify_total": _jolt_verify_queue.size(),
+		"jolt_verify_completed": mini(_jolt_verify_index, _jolt_verify_queue.size()),
+		"jolt_verify_queued_seeds": _jolt_verify_queue.duplicate(),
 		"jolt_verify_results": _jolt_verify_results.duplicate(true),
-		"provenance": "Browser 20 Hz fast-kinematics synthetic sweep — not physically measured hardware; use arena_sim/tools/benchmark_suite.py for 120 Hz 3D Jolt.",
+		"jolt_verify_comparison": _build_jolt_comparison_rows(),
+		"provenance": "Browser 20 Hz fast-kinematics synthetic sweep — not physically measured hardware; use Verify in 120 Hz Jolt or arena_sim/tools/benchmark_suite.py for 120 Hz 3D Jolt.",
 	}
 
 
@@ -472,6 +858,27 @@ func export_batch_sweep_markdown() -> String:
 				"yes" if bool(rd.get("parked", false)) else "no",
 			]
 		)
+	if not _jolt_verify_results.is_empty():
+		lines.append("")
+		lines.append("#### 120 Hz 3D Jolt Verification vs 20 Hz Surrogate")
+		lines.append("")
+		lines.append("| Seed | 20 Hz Surrogate | 120 Hz Jolt | Delta | Jolt DONE | Jolt W-Laps | Jolt Time |")
+		lines.append("| ---: | ---: | ---: | ---: | --- | ---: | ---: |")
+		for row in _build_jolt_comparison_rows():
+			var sur_s := str(row.get("surrogate_20hz_score")) if row.get("surrogate_20hz_score", null) != null else "--"
+			var jolt_s := ("%d/390" % int(row.get("jolt_120hz_score", 0))) if row.get("jolt_120hz_score", null) != null else str(row.get("status", "queued"))
+			var delta_s := ("%+d" % int(row.get("score_delta", 0))) if row.get("score_delta", null) != null else "--"
+			lines.append(
+				"| %d | %s | %s | %s | %s | %d | %.1fs |" % [
+					int(row.get("seed", 0)),
+					sur_s,
+					jolt_s,
+					delta_s,
+					"YES" if bool(row.get("jolt_done", false)) else "NO",
+					int(row.get("jolt_wc", 0)),
+					float(row.get("jolt_time_s", 0.0)),
+				]
+			)
 	lines.append("")
 	lines.append("> _Note: Fast browser 20 Hz kinematics surrogate (not physically measured hardware); run `arena_sim/tools/benchmark_suite.py` for full 120 Hz 3D Jolt benchmarks._")
 	return "\n".join(lines) + "\n"
@@ -1065,6 +1472,38 @@ func _parse_seed_list(seeds_raw: Variant, default_seeds: Array[int]) -> Array[in
 	if parsed_seeds.is_empty():
 		return default_seeds.duplicate()
 	return parsed_seeds
+
+
+func export_cem_snapshots_for_vault() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for snap in cem_snapshots:
+		out.append((snap as Dictionary).duplicate(true))
+	return out
+
+
+func restore_cem_snapshots_from_vault(main: Node, snaps_raw: Variant, selected_id: String = "") -> int:
+	if not (snaps_raw is Array):
+		return 0
+	var restored: Array[Dictionary] = []
+	for item in (snaps_raw as Array):
+		if item is Dictionary:
+			var d := (item as Dictionary).duplicate(true)
+			if not str(d.get("policy_json", "")).is_empty():
+				restored.append(d)
+				if restored.size() >= MAX_CEM_SNAPSHOTS:
+					break
+	cem_snapshots = restored
+	if not selected_id.is_empty() and find_cem_snapshot_idx(selected_id) >= 0:
+		selected_cem_snapshot_id = selected_id
+	elif not cem_snapshots.is_empty():
+		selected_cem_snapshot_id = str(cem_snapshots[0].get("policy_id", ""))
+	else:
+		selected_cem_snapshot_id = ""
+	if main != null and not selected_cem_snapshot_id.is_empty():
+		var idx := find_cem_snapshot_idx(selected_cem_snapshot_id)
+		if idx >= 0:
+			main.import_rl_policy_json(str(cem_snapshots[idx].get("policy_json", "")))
+	return cem_snapshots.size()
 
 
 static func _is_finite_num(v: Variant) -> bool:
