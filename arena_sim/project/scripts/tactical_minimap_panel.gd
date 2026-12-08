@@ -11,6 +11,23 @@ extends Control
 const ARENA_W_IN := 96.0
 const ARENA_H_IN := 48.0
 
+const DEFAULT_CHECKER_BAND := {
+	"x0": 25.0,
+	"x1": 29.0,
+	"low_y": [1.0, 16.0],
+	"high_y": [32.0, 47.0],
+}
+const DEFAULT_PIT_BOXES: Array = [
+	{"box": 1, "x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0},
+	{"box": 2, "x0": 1.0, "y0": 18.0, "x1": 13.0, "y1": 30.0},
+	{"box": 3, "x0": 1.0, "y0": 33.0, "x1": 13.0, "y1": 45.0},
+]
+const DEFAULT_START_BOX := {"x0": 13.479, "y0": 33.0, "x1": 25.479, "y1": 45.0}
+const DEFAULT_PIT_DIVIDER := {"x0": 26.479, "y0": 16.026, "x1": 27.999, "y1": 31.979}
+const DEFAULT_CENTER_DIVIDER := {"x0": 44.0, "y0": 23.5, "x1": 80.0, "y1": 24.5}
+
+signal minimap_clicked(arena_pt_in: Vector2)
+
 const COL_BG := Color(0.043, 0.067, 0.102, 0.96)
 const COL_TRACK := Color(0.082, 0.114, 0.165, 0.96)
 const COL_PIT_FLOOR := Color(0.058, 0.082, 0.122, 0.96)
@@ -33,6 +50,7 @@ const COL_PIN_WALL := Color(0.961, 0.620, 0.043, 0.95)
 const COL_PIN_VEH := Color(0.937, 0.267, 0.267, 0.95)
 
 var _state: Dictionary = {}
+var _last_map_rect: Rect2 = Rect2()
 
 
 func _init() -> void:
@@ -40,11 +58,126 @@ func _init() -> void:
 	custom_minimum_size = Vector2(236.0, 120.0)
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
-	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_sync_mouse_filter()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_VISIBILITY_CHANGED or what == NOTIFICATION_ENTER_TREE:
+		_sync_mouse_filter()
+
+
+func _sync_mouse_filter() -> void:
+	var vis := is_visible_in_tree() if is_inside_tree() else visible
+	mouse_filter = Control.MOUSE_FILTER_STOP if vis else Control.MOUSE_FILTER_PASS
+
+
+func _compute_map_rect() -> Rect2:
+	var w := size.x
+	var h := size.y
+	if w < 48.0 or h < 28.0:
+		return Rect2()
+	var pad := 4.0
+	var avail_w := maxf(20.0, w - 2.0 * pad)
+	var avail_h := maxf(10.0, h - 2.0 * pad)
+	var scale := minf(avail_w / ARENA_W_IN, avail_h / ARENA_H_IN)
+	var map_w := ARENA_W_IN * scale
+	var map_h := ARENA_H_IN * scale
+	return Rect2(Vector2(0.5 * (w - map_w), 0.5 * (h - map_h)), Vector2(map_w, map_h))
+
+
+func _gui_input(event: InputEvent) -> void:
+	if not (is_visible_in_tree() if is_inside_tree() else visible):
+		return
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
+			var conv := local_px_to_arena(mb.position)
+			if bool(conv.get("in_bounds", false)):
+				minimap_clicked.emit(conv["point_in"] as Vector2)
+				accept_event()
+
+
+func arena_to_local_px(arena_pt_in: Vector2) -> Vector2:
+	var rect := _last_map_rect if _last_map_rect.size.x > 0.0 else _compute_map_rect()
+	if rect.size.x <= 0.0 or rect.size.y <= 0.0:
+		return Vector2(-1.0, -1.0)
+	return _arena_to_px(arena_pt_in.x, arena_pt_in.y, rect)
+
+
+func local_px_to_arena(pos_px: Vector2) -> Dictionary:
+	var rect := _last_map_rect if _last_map_rect.size.x > 0.0 else _compute_map_rect()
+	if rect.size.x <= 0.0 or rect.size.y <= 0.0 or not rect.has_point(pos_px):
+		return {"in_bounds": false, "point_in": Vector2.ZERO}
+	var u := clampf((pos_px.x - rect.position.x) / rect.size.x, 0.0, 1.0)
+	var v := clampf((pos_px.y - rect.position.y) / rect.size.y, 0.0, 1.0)
+	return {
+		"in_bounds": true,
+		"point_in": Vector2(u * ARENA_W_IN, (1.0 - v) * ARENA_H_IN),
+	}
+
+
+func get_resolved_geometry() -> Dictionary:
+	var cb_raw: Variant = _state.get("checker_band", {})
+	var cb: Dictionary = cb_raw as Dictionary if (cb_raw is Dictionary) else {}
+	var low_y := _resolve_pair(cb.get("low_y", DEFAULT_CHECKER_BAND["low_y"]), 1.0, 16.0)
+	var high_y := _resolve_pair(cb.get("high_y", DEFAULT_CHECKER_BAND["high_y"]), 32.0, 47.0)
+	var checker := {
+		"x0": float(cb.get("x0", DEFAULT_CHECKER_BAND["x0"])),
+		"x1": float(cb.get("x1", DEFAULT_CHECKER_BAND["x1"])),
+		"low_y": [low_y.x, low_y.y],
+		"high_y": [high_y.x, high_y.y],
+	}
+
+	var boxes: Array[Dictionary] = []
+	var pb_raw: Variant = _state.get("pit_boxes", [])
+	if pb_raw is Array and not (pb_raw as Array).is_empty():
+		for b in (pb_raw as Array):
+			if b is Dictionary:
+				var bd := b as Dictionary
+				boxes.append({
+					"box": int(bd.get("box", boxes.size() + 1)),
+					"x0": float(bd.get("x0", 1.0)),
+					"y0": float(bd.get("y0", 3.0)),
+					"x1": float(bd.get("x1", 13.0)),
+					"y1": float(bd.get("y1", 15.0)),
+				})
+	if boxes.is_empty():
+		for db in DEFAULT_PIT_BOXES:
+			boxes.append((db as Dictionary).duplicate(true))
+
+	var sb := _resolve_rect_dict(_state.get("start_box", {}), DEFAULT_START_BOX)
+	var pd := _resolve_rect_dict(_state.get("pit_divider", {}), DEFAULT_PIT_DIVIDER)
+	var cd := _resolve_rect_dict(_state.get("center_divider", {}), DEFAULT_CENTER_DIVIDER)
+	return {
+		"checker_band": checker,
+		"pit_boxes": boxes,
+		"start_box": sb,
+		"pit_divider": pd,
+		"center_divider": cd,
+	}
+
+
+static func _resolve_pair(val: Variant, def_a: float, def_b: float) -> Vector2:
+	if val is Vector2:
+		return val as Vector2
+	if val is Array and (val as Array).size() >= 2:
+		return Vector2(float((val as Array)[0]), float((val as Array)[1]))
+	return Vector2(def_a, def_b)
+
+
+static func _resolve_rect_dict(raw: Variant, fallback: Dictionary) -> Dictionary:
+	var d: Dictionary = raw as Dictionary if (raw is Dictionary) else {}
+	return {
+		"x0": float(d.get("x0", fallback["x0"])),
+		"y0": float(d.get("y0", fallback["y0"])),
+		"x1": float(d.get("x1", fallback["x1"])),
+		"y1": float(d.get("y1", fallback["y1"])),
+	}
 
 
 func update_minimap(data: Dictionary) -> void:
 	_state = data
+	_sync_mouse_filter()
 	queue_redraw()
 
 
@@ -65,22 +198,22 @@ func _draw() -> void:
 		return
 
 	draw_rect(Rect2(Vector2.ZERO, size), COL_BG, true)
-	var pad := 4.0
-	var avail_w := maxf(20.0, w - 2.0 * pad)
-	var avail_h := maxf(10.0, h - 2.0 * pad)
-	var scale := minf(avail_w / ARENA_W_IN, avail_h / ARENA_H_IN)
-	var map_w := ARENA_W_IN * scale
-	var map_h := ARENA_H_IN * scale
-	var map_rect := Rect2(
-		Vector2(0.5 * (w - map_w), 0.5 * (h - map_h)),
-		Vector2(map_w, map_h)
-	)
+	var map_rect := _compute_map_rect()
+	_last_map_rect = map_rect
+	var scale := map_rect.size.x / ARENA_W_IN
+	var geom := get_resolved_geometry()
+	var checker: Dictionary = geom["checker_band"]
+	var boxes: Array[Dictionary] = geom["pit_boxes"]
+	var start_box: Dictionary = geom["start_box"]
+	var pit_div: Dictionary = geom["pit_divider"]
+	var center_div: Dictionary = geom["center_divider"]
 
 	# Track & pit backgrounds
 	draw_rect(map_rect, COL_TRACK, true)
+	var pit_end_x := float(pit_div["x1"])
 	var pit_rect := Rect2(
 		_arena_to_px(0.0, 48.0, map_rect),
-		Vector2(28.0 * scale, 48.0 * scale)
+		Vector2(pit_end_x * scale, 48.0 * scale)
 	)
 	draw_rect(pit_rect, COL_PIT_FLOOR, true)
 
@@ -92,43 +225,61 @@ func _draw() -> void:
 		ring_pts.append(ring_pts[0])
 		draw_polyline(ring_pts, COL_WHITE_BAND, 1.2, true)
 
-	# Start/finish checkered line x=34
-	var sf0 := _arena_to_px(34.0, 1.0, map_rect)
-	var sf1 := _arena_to_px(34.0, 15.0, map_rect)
-	draw_line(sf0, sf1, Color(0.95, 0.97, 1.0, 0.72), 1.5, true)
+	# Start/finish checker bands (north & south: x=25..29, y=1..16 & y=32..47)
+	var cb_x0 := float(checker["x0"])
+	var cb_x1 := float(checker["x1"])
+	for band_arr_v in [checker["low_y"], checker["high_y"]]:
+		var band_arr: Array = band_arr_v as Array
+		var by0 := float(band_arr[0])
+		var by1 := float(band_arr[1])
+		var cb_tl := _arena_to_px(cb_x0, by1, map_rect)
+		var cb_br := _arena_to_px(cb_x1, by0, map_rect)
+		var cb_rect := Rect2(cb_tl, cb_br - cb_tl)
+		draw_rect(cb_rect, Color(0.95, 0.97, 1.0, 0.18), true)
+		var rows := 6
+		var cols := 2
+		var cw := cb_rect.size.x / float(cols)
+		var ch := cb_rect.size.y / float(rows)
+		for r in range(rows):
+			for c_i in range(cols):
+				if ((r + c_i) % 2) == 0:
+					draw_rect(Rect2(cb_rect.position + Vector2(float(c_i) * cw, float(r) * ch), Vector2(cw, ch)), Color(0.95, 0.97, 1.0, 0.72), true)
 
-	# Pit Boxes #1 (y=1..15), #2 (y=17..31), #3 (y=33..47) & Start Box (x=13..27, y=33..47)
+	# Pit Boxes #1 (y=3..15), #2 (y=18..30), #3 (y=33..45) & Start Box (x=13.48..25.48, y=33..45)
 	var assigned_box := int(_state.get("assigned_box", 1))
 	var parked := bool(_state.get("parked", false))
-	var pit_ys: Array[Vector2] = [Vector2(1.0, 15.0), Vector2(17.0, 31.0), Vector2(33.0, 47.0)]
-	for bi in range(3):
-		var y0 := pit_ys[bi].x
-		var y1 := pit_ys[bi].y
-		var tl := _arena_to_px(1.0, y1, map_rect)
-		var br := _arena_to_px(13.0, y0, map_rect)
+	for bi in range(boxes.size()):
+		var bdict: Dictionary = boxes[bi]
+		var box_num := int(bdict.get("box", bi + 1))
+		var tl := _arena_to_px(float(bdict["x0"]), float(bdict["y1"]), map_rect)
+		var br := _arena_to_px(float(bdict["x1"]), float(bdict["y0"]), map_rect)
 		var brect := Rect2(tl, br - tl)
-		var is_target := (bi + 1) == assigned_box
+		var is_target := box_num == assigned_box
 		var fill_c := COL_BOX_IDLE
 		if is_target:
 			fill_c = Color(COL_BOX_PARKED.r, COL_BOX_PARKED.g, COL_BOX_PARKED.b, 0.28) if parked else Color(COL_BOX_TARGET.r, COL_BOX_TARGET.g, COL_BOX_TARGET.b, 0.24)
 		draw_rect(brect, fill_c, true)
 		draw_rect(brect, (COL_BOX_PARKED if parked else COL_BOX_TARGET) if is_target else Color(0.55, 0.65, 0.75, 0.45), false, 1.6 if is_target else 1.0)
 
-	var st_tl := _arena_to_px(13.0, 47.0, map_rect)
-	var st_br := _arena_to_px(27.0, 33.0, map_rect)
+	var st_tl := _arena_to_px(float(start_box["x0"]), float(start_box["y1"]), map_rect)
+	var st_br := _arena_to_px(float(start_box["x1"]), float(start_box["y0"]), map_rect)
 	draw_rect(Rect2(st_tl, st_br - st_tl), Color(0.063, 0.725, 0.506, 0.14), true)
 	draw_rect(Rect2(st_tl, st_br - st_tl), COL_START_BOX, false, 1.0)
 
-	# Arena walls: pit perimeter (dark) + gray racecourse perimeter & center divider
+	# Arena walls: pit perimeter (dark) + gray racecourse perimeter, pit divider & center divider
 	draw_rect(map_rect, COL_PIT_WALL, false, 1.5)
-	var gray_x := _arena_to_px(28.0, 48.0, map_rect).x
+	var gray_x := _arena_to_px(pit_end_x, 48.0, map_rect).x
 	draw_line(Vector2(gray_x, map_rect.position.y), Vector2(map_rect.end.x, map_rect.position.y), COL_WALL, 2.0, true)
 	draw_line(Vector2(gray_x, map_rect.end.y), Vector2(map_rect.end.x, map_rect.end.y), COL_WALL, 2.0, true)
 	draw_line(Vector2(map_rect.end.x, map_rect.position.y), Vector2(map_rect.end.x, map_rect.end.y), COL_WALL, 2.0, true)
-	# Pit lane separator (x=28, y=15..33)
-	draw_line(_arena_to_px(28.0, 15.0, map_rect), _arena_to_px(28.0, 33.0, map_rect), COL_WALL, 2.0, true)
-	# Center divider (x=44..80, y=24)
-	draw_line(_arena_to_px(44.0, 24.0, map_rect), _arena_to_px(80.0, 24.0, map_rect), COL_WALL, 2.2, true)
+	# Pit lane divider rectangle (x=26.479..27.999, y=16.026..31.979)
+	var pd_tl := _arena_to_px(float(pit_div["x0"]), float(pit_div["y1"]), map_rect)
+	var pd_br := _arena_to_px(float(pit_div["x1"]), float(pit_div["y0"]), map_rect)
+	draw_rect(Rect2(pd_tl, pd_br - pd_tl), COL_WALL, true)
+	# Center divider (x=44..80, y=23.5..24.5)
+	var cd_tl := _arena_to_px(float(center_div["x0"]), float(center_div["y1"]), map_rect)
+	var cd_br := _arena_to_px(float(center_div["x1"]), float(center_div["y0"]), map_rect)
+	draw_rect(Rect2(cd_tl, cd_br - cd_tl), COL_WALL, true)
 
 	# Planned path polyline
 	var plan_raw: Variant = _state.get("planned_path", [])

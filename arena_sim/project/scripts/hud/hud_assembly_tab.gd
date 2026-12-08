@@ -89,6 +89,13 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	refs["chk_assembly_sizing_box"] = chk_assembly_sizing_box
 
 	var bp_card := HudThemeHelpers.make_section_card(page, "Live 2D Parametric CAD Deck Blueprint")
+	var bp_view_bar := HFlowContainer.new()
+	bp_view_bar.name = "DeckBlueprintViewBar"
+	bp_view_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bp_view_bar.add_theme_constant_override("h_separation", 4)
+	bp_view_bar.add_theme_constant_override("v_separation", 4)
+	bp_card.add_child(bp_view_bar)
+
 	var bp_bar := HFlowContainer.new()
 	bp_bar.name = "DeckBlueprintToolbar"
 	bp_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -98,6 +105,26 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 
 	var deck_blueprint_panel := DeckBlueprintPanel.new()
 	refs["deck_blueprint_panel"] = deck_blueprint_panel
+
+	var view_defs: Array[Array] = [
+		["top", "Top X-Y", "BlueprintViewTopBtn"],
+		["side", "Side X-Z", "BlueprintViewSideBtn"],
+		["axle", "Axle Y-Z", "BlueprintViewAxleBtn"],
+	]
+	var view_btns: Dictionary = {}
+	for vdef in view_defs:
+		var vid := str(vdef[0])
+		var vbtn := HudThemeHelpers.make_chip_button(str(vdef[1]), str(vdef[2]), HudThemeHelpers.COL_CYAN if vid == "top" else HudThemeHelpers.COL_BORDER, vid == "top")
+		vbtn.set_meta("chip_compact", true)
+		HudThemeHelpers.style_chip_button(vbtn, HudThemeHelpers.COL_CYAN if vid == "top" else HudThemeHelpers.COL_BORDER, vid == "top")
+		vbtn.pressed.connect(func() -> void:
+			if deck_blueprint_panel != null:
+				deck_blueprint_panel.set_view_mode(vid)
+				sync_blueprint_toolbar_state(refs)
+		)
+		bp_view_bar.add_child(vbtn)
+		view_btns[vid] = vbtn
+	refs["bp_view_btns"] = view_btns
 
 	var btn_bp_measure := HudThemeHelpers.make_chip_button("Measure (mm)", "BlueprintMeasureBtn", HudThemeHelpers.COL_AMBER, false)
 	btn_bp_measure.tooltip_text = "Click two holes or points on the 2D blueprint to measure center distance and edge-to-edge ligament in mm"
@@ -287,6 +314,13 @@ func refresh(diag: Dictionary, main: Node, refs: Dictionary) -> void:
 			deck_blueprint_panel.update_from_config(main.call("get_robot_config") as RobotConfig)
 		elif not rc.is_empty():
 			deck_blueprint_panel.update_from_dict(rc, catalog)
+		var div_var := str(diag.get("divider_variant", "cad_1x1"))
+		var div_h_mm := 38.1 if div_var == "v3_1x2_on_edge_actual" else (19.05 if div_var == "v3_1x2_flat_actual" else 25.4)
+		var rail_h_mm := 14.0 if bool(diag.get("pit_fixture_enabled", true)) else 0.0
+		var cur_sum := deck_blueprint_panel.get_blueprint_summary()
+		var cur_st: Dictionary = cur_sum.get("stackup_checks", {}) as Dictionary
+		if absf(float(cur_st.get("active_divider_height_mm", 25.4)) - div_h_mm) > 0.05 or absf(float(cur_st.get("pit_rail_height_mm", 14.0)) - rail_h_mm) > 0.05:
+			deck_blueprint_panel.set_blueprint_options({"divider_height_mm": div_h_mm, "pit_rail_height_mm": rail_h_mm})
 		sync_blueprint_toolbar_state(refs)
 
 	var lbl_bom_table := refs.get("lbl_bom_table") as RichTextLabel
@@ -341,6 +375,14 @@ func sync_blueprint_toolbar_state(refs: Dictionary) -> void:
 	if deck_blueprint_panel == null:
 		return
 	var bp := deck_blueprint_panel.get_blueprint_summary()
+	var view_mode := str(bp.get("view_mode", "top"))
+	var view_btns: Variant = refs.get("bp_view_btns", {})
+	if view_btns is Dictionary:
+		for vid in (view_btns as Dictionary).keys():
+			var vb := (view_btns as Dictionary)[vid] as Button
+			if vb != null:
+				var active_v := (str(vid) == view_mode)
+				HudThemeHelpers.style_chip_button(vb, HudThemeHelpers.COL_CYAN if active_v else HudThemeHelpers.COL_BORDER, active_v)
 	var m_on := bool(bp.get("measure_mode", false))
 	var ws_on := bool(bp.get("show_wheel_sweep", true))
 	var mb_on := bool(bp.get("show_motor_bodies", false))

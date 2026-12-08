@@ -135,40 +135,94 @@ func _draw() -> void:
 	# Right pane: Live (v_cmd, w_cmd) bipolar gauges + top feature attribution
 	var v_cmd := clampf(float(_info.get("v_cmd", 0.0)), -1.0, 1.0)
 	var w_cmd := clampf(float(_info.get("w_cmd", 0.0)), -1.0, 1.0)
-	_draw_bipolar_gauge(right_rect, 0, "v_cmd", "%+.2f" % v_cmd, v_cmd, COL_CYAN, font)
-	_draw_bipolar_gauge(right_rect, 1, "w_cmd", "%+.2f" % w_cmd, w_cmd, COL_AMBER, font)
+	var gauge_frac := 0.22 if (is_rl and arch == "mlp") else 0.28
+	_draw_bipolar_gauge(right_rect, 0, "v_cmd", "%+.2f" % v_cmd, v_cmd, COL_CYAN, font, gauge_frac)
+	_draw_bipolar_gauge(right_rect, 1, "w_cmd", "%+.2f" % w_cmd, w_cmd, COL_AMBER, font, gauge_frac)
 
-	# Attribution summary lines in lower third of right pane
-	if font != null:
-		var attr_y := right_rect.position.y + right_rect.size.y * 0.60
-		var aw := right_rect.size.x - 10.0
-		if is_rl and arch == "linear":
+	# Attribution summary lines in lower section of right pane
+	var attr_y := right_rect.position.y + right_rect.size.y * (0.47 if (is_rl and arch == "mlp") else 0.60)
+	var aw := right_rect.size.x - 10.0
+	if is_rl and arch == "linear":
+		if font != null:
 			var tv: Array = _info.get("top_v_contrib", []) as Array
 			var tw: Array = _info.get("top_w_contrib", []) as Array
-			var sv_txt := _format_top_contrib("v:", tv)
-			var sw_txt := _format_top_contrib("w:", tw)
+			var sv_txt := _format_top_contrib("v:", tv, 2)
+			var sw_txt := _format_top_contrib("w:", tw, 2)
 			draw_string(font, Vector2(right_rect.position.x + 5.0, attr_y + 10.0), "Top Linear Drivers", HORIZONTAL_ALIGNMENT_LEFT, aw, 9, COL_MUTED)
 			draw_string(font, Vector2(right_rect.position.x + 5.0, attr_y + 23.0), sv_txt, HORIZONTAL_ALIGNMENT_LEFT, aw, 9, COL_CYAN)
 			draw_string(font, Vector2(right_rect.position.x + 5.0, attr_y + 36.0), sw_txt, HORIZONTAL_ALIGNMENT_LEFT, aw, 9, COL_AMBER)
-		elif is_rl and arch == "mlp":
-			draw_string(font, Vector2(right_rect.position.x + 5.0, attr_y + 12.0), "MLP (%d hidden)" % hdim, HORIZONTAL_ALIGNMENT_LEFT, aw, 9, COL_VIOLET)
-			draw_string(font, Vector2(right_rect.position.x + 5.0, attr_y + 26.0), "Live tanh -> (v, w)", HORIZONTAL_ALIGNMENT_LEFT, aw, 9, COL_MUTED)
-		else:
+	elif is_rl and arch == "mlp":
+		var hidden_acts: Array = _info.get("hidden_activations", []) as Array
+		var strip_rect := Rect2(Vector2(right_rect.position.x + 5.0, attr_y + 2.0), Vector2(aw, 15.0))
+		_draw_hidden_activation_strip(strip_rect, hidden_acts, font)
+		if font != null:
+			var tv_m: Array = _info.get("top_v_contrib", []) as Array
+			var tw_m: Array = _info.get("top_w_contrib", []) as Array
+			var sv_m_txt := _format_top_contrib("v:", tv_m, 3)
+			var sw_m_txt := _format_top_contrib("w:", tw_m, 3)
+			draw_string(font, Vector2(right_rect.position.x + 5.0, attr_y + 29.0), "MLP Jac (%dh tanh)" % maxi(hdim, hidden_acts.size()), HORIZONTAL_ALIGNMENT_LEFT, aw, 9, COL_VIOLET)
+			draw_string(font, Vector2(right_rect.position.x + 5.0, attr_y + 42.0), sv_m_txt, HORIZONTAL_ALIGNMENT_LEFT, aw, 8, COL_CYAN)
+			draw_string(font, Vector2(right_rect.position.x + 5.0, attr_y + 54.0), sw_m_txt, HORIZONTAL_ALIGNMENT_LEFT, aw, 8, COL_AMBER)
+	else:
+		if font != null:
 			draw_string(font, Vector2(right_rect.position.x + 5.0, attr_y + 12.0), "Non-RL active.", HORIZONTAL_ALIGNMENT_LEFT, aw, 9, COL_MUTED)
 			draw_string(font, Vector2(right_rect.position.x + 5.0, attr_y + 25.0), "Select RL policy", HORIZONTAL_ALIGNMENT_LEFT, aw, 9, COL_MUTED)
 			draw_string(font, Vector2(right_rect.position.x + 5.0, attr_y + 37.0), "for weight trace.", HORIZONTAL_ALIGNMENT_LEFT, aw, 9, COL_MUTED)
 
 
-func _draw_bipolar_gauge(area: Rect2, slot: int, title: String, val_txt: String, val: float, col: Color, font: Font) -> void:
+func get_attribution_summary() -> Dictionary:
+	var is_rl := bool(_info.get("is_rl_active", false))
+	var arch := str(_info.get("arch", "none"))
+	var tv: Array = _info.get("top_v_contrib", []) as Array
+	var tw: Array = _info.get("top_w_contrib", []) as Array
+	var hidden_acts: Array = _info.get("hidden_activations", []) as Array
+	var max_items := 3 if arch == "mlp" else 2
+	return {
+		"is_rl_active": is_rl,
+		"arch": arch,
+		"hidden_count": hidden_acts.size(),
+		"has_hidden_strip": is_rl and arch == "mlp" and not hidden_acts.is_empty(),
+		"has_jacobian": is_rl and arch == "mlp" and (not tv.is_empty() or not tw.is_empty()),
+		"top_v_count": mini(max_items, tv.size()),
+		"top_w_count": mini(max_items, tw.size()),
+		"top_v_text": _format_top_contrib("v:", tv, max_items),
+		"top_w_text": _format_top_contrib("w:", tw, max_items),
+	}
+
+
+func _draw_hidden_activation_strip(strip_rect: Rect2, hidden_acts: Array, font: Font) -> void:
+	draw_rect(strip_rect, Color(0.03, 0.05, 0.08, 0.95), true)
+	draw_rect(strip_rect, COL_BORDER, false, 1.0)
+	var mid_y := strip_rect.position.y + strip_rect.size.y * 0.5
+	draw_line(Vector2(strip_rect.position.x, mid_y), Vector2(strip_rect.end.x, mid_y), COL_ZERO, 1.0)
+	var n := hidden_acts.size()
+	if n <= 0:
+		if font != null:
+			draw_string(font, Vector2(strip_rect.position.x + 4.0, strip_rect.position.y + 11.0), "h(tanh): -", HORIZONTAL_ALIGNMENT_LEFT, strip_rect.size.x - 8.0, 8, COL_MUTED)
+		return
+	var pad_x := 2.0
+	var cell_w := maxf(4.0, (strip_rect.size.x - 2.0 * pad_x) / float(n))
+	var half_h := maxf(2.0, strip_rect.size.y * 0.5 - 2.0)
+	for j in range(n):
+		var act := clampf(float(hidden_acts[j]), -1.0, 1.0)
+		var cx0 := strip_rect.position.x + pad_x + float(j) * cell_w + 1.0
+		var bw := maxf(2.0, cell_w - 2.0)
+		var bar_h := maxf(1.5, absf(act) * half_h)
+		var col := COL_EMERALD if act >= 0.0 else COL_VIOLET
+		var by := (mid_y - bar_h) if act >= 0.0 else mid_y
+		draw_rect(Rect2(Vector2(cx0, by), Vector2(bw, bar_h)), col, true)
+
+
+func _draw_bipolar_gauge(area: Rect2, slot: int, title: String, val_txt: String, val: float, col: Color, font: Font, slot_frac: float = 0.28) -> void:
 	var pad := 5.0
-	var slot_h := area.size.y * 0.28
+	var slot_h := area.size.y * slot_frac
 	var y0 := area.position.y + 4.0 + float(slot) * slot_h
 	var x0 := area.position.x + pad
 	var bw := maxf(24.0, area.size.x - 2.0 * pad)
 	if font != null:
 		draw_string(font, Vector2(x0, y0 + 9.0), title, HORIZONTAL_ALIGNMENT_LEFT, bw * 0.55, 9, COL_MUTED)
 		draw_string(font, Vector2(x0 + bw * 0.45, y0 + 9.0), val_txt, HORIZONTAL_ALIGNMENT_RIGHT, bw * 0.55, 9, col)
-	var bar_rect := Rect2(Vector2(x0, y0 + 13.0), Vector2(bw, maxf(7.0, slot_h - 18.0)))
+	var bar_rect := Rect2(Vector2(x0, y0 + 13.0), Vector2(bw, maxf(6.0, slot_h - 16.0)))
 	draw_rect(bar_rect, Color(0.03, 0.05, 0.08, 0.95), true)
 	draw_rect(bar_rect, COL_BORDER, false, 1.0)
 	var mid_x := bar_rect.position.x + bar_rect.size.x * 0.5
@@ -179,9 +233,9 @@ func _draw_bipolar_gauge(area: Rect2, slot: int, title: String, val_txt: String,
 		draw_rect(Rect2(Vector2(rx0, bar_rect.position.y + 1.0), Vector2(absf(frac) * bar_rect.size.x, maxf(2.0, bar_rect.size.y - 2.0))), col, true)
 
 
-static func _format_top_contrib(prefix: String, arr: Array) -> String:
+static func _format_top_contrib(prefix: String, arr: Array, max_items: int = 2) -> String:
 	var parts: Array[String] = []
-	for i in range(mini(2, arr.size())):
+	for i in range(mini(max_items, arr.size())):
 		if arr[i] is Dictionary:
 			var d := arr[i] as Dictionary
 			parts.append("%s%+.2f" % [str(d.get("label", "")), float(d.get("contrib", 0.0))])

@@ -85,6 +85,46 @@ var _prev_veh_contact: bool = false
 var _last_path_chevron_count: int = 0
 var _last_path_max_curvature: float = 0.0
 
+var _path_rev: int = 0
+var _ghost_rev: int = 0
+var _heatmap_rev: int = 0
+
+var _cached_path_pts: PackedVector2Array = PackedVector2Array()
+var _cached_path_rev: int = -1
+var _cached_path_surf_y: float = NAN
+var _cached_path_xform: Transform3D = Transform3D.IDENTITY
+var _cached_path_ribbon_segs: Array[Array] = []
+var _cached_path_chevron_count: int = 0
+var _cached_path_max_curvature: float = 0.0
+var _cached_path_mesh_rev: int = -1
+var _cached_path_lookahead_sig: String = ""
+
+var _cached_ghost_rev: int = -1
+var _cached_ghost_surf_y: float = NAN
+var _cached_ghost_xform: Transform3D = Transform3D.IDENTITY
+var _cached_ghost_ribbon_segs: Array[Array] = []
+var _cached_ghost_mesh_rev: int = -1
+var _cached_ghost_pose_sig: String = ""
+
+var _cached_heatmap_rev: int = -1
+var _cached_heatmap_surf_y: float = NAN
+var _cached_heatmap_xform: Transform3D = Transform3D.IDENTITY
+
+var _rebuild_counts: Dictionary = {
+	"planned_path_ribbon": 0,
+	"planned_path_mesh": 0,
+	"reference_ghost_ribbon": 0,
+	"reference_ghost_mesh": 0,
+	"contact_heatmap": 0,
+}
+var _cache_hits: Dictionary = {
+	"planned_path_ribbon": 0,
+	"planned_path_mesh": 0,
+	"reference_ghost_ribbon": 0,
+	"reference_ghost_mesh": 0,
+	"contact_heatmap": 0,
+}
+
 
 func _init() -> void:
 	name = "SensorOverlay3D"
@@ -166,6 +206,8 @@ func set_layout_model(layout: ArenaLayoutModel) -> void:
 func clear_driven_trail() -> void:
 	_trail_points.clear()
 	_ekf_trail_points.clear()
+	if not _contact_pins.is_empty():
+		_heatmap_rev += 1
 	_contact_pins.clear()
 	_contact_pulses.clear()
 	_prev_wall_contact = false
@@ -180,13 +222,35 @@ func set_batch_heatmap_points(pts: Array) -> void:
 	for p in pts:
 		if p is Dictionary:
 			_batch_heatmap_points.append((p as Dictionary).duplicate())
+	_heatmap_rev += 1
 
 
 func clear_batch_heatmap_points() -> void:
+	if not _batch_heatmap_points.is_empty():
+		_heatmap_rev += 1
 	_batch_heatmap_points.clear()
+	_cached_heatmap_rev = -1
 	var im := get_layer_mesh("contact_heatmap")
 	if im != null:
 		im.clear_surfaces()
+
+
+func get_revision_counters() -> Dictionary:
+	return {
+		"path_rev": _path_rev,
+		"ghost_rev": _ghost_rev,
+		"heatmap_rev": _heatmap_rev,
+	}
+
+
+func get_cache_stats() -> Dictionary:
+	return {
+		"path_rev": _path_rev,
+		"ghost_rev": _ghost_rev,
+		"heatmap_rev": _heatmap_rev,
+		"rebuilds": _rebuild_counts.duplicate(),
+		"cache_hits": _cache_hits.duplicate(),
+	}
 
 
 func advance_pulses(dt: float) -> void:
@@ -280,6 +344,7 @@ func _append_contact_pin(pt: Vector2, kind: String) -> void:
 	if _contact_pins.size() >= MAX_CONTACT_PINS:
 		_contact_pins.remove_at(0)
 	_contact_pins.append({"pos": pt, "kind": kind})
+	_heatmap_rev += 1
 
 
 func get_trail_point_count() -> int:
@@ -295,12 +360,15 @@ func set_reference_ghost_trail(
 	ghost_pose_in: Variant = null,
 	radius_in: float = 4.25
 ) -> void:
-	_ref_ghost_points.clear()
+	var clean_pts := PackedVector2Array()
 	var start_i := maxi(0, pts.size() - MAX_TRAIL_POINTS)
 	for i in range(start_i, pts.size()):
 		var p := pts[i]
 		if is_finite(p.x) and is_finite(p.y):
-			_ref_ghost_points.append(p)
+			clean_pts.append(p)
+	if not _packed_vec2_equal(clean_pts, _ref_ghost_points):
+		_ref_ghost_points = clean_pts
+		_ghost_rev += 1
 	_ref_ghost_radius_in = clampf(radius_in, 2.0, 8.0)
 	if ghost_pose_in is Vector3:
 		var gp := ghost_pose_in as Vector3
@@ -314,8 +382,12 @@ func set_reference_ghost_trail(
 
 
 func clear_reference_ghost() -> void:
+	if not _ref_ghost_points.is_empty() or _ref_ghost_has_pose:
+		_ghost_rev += 1
 	_ref_ghost_points.clear()
 	_ref_ghost_has_pose = false
+	_cached_ghost_ribbon_segs.clear()
+	_cached_ghost_mesh_rev = -1
 	var im := get_layer_mesh("reference_ghost")
 	if im != null:
 		im.clear_surfaces()
@@ -580,16 +652,34 @@ func _update_camera_cone(
 	_commit_segments(im, segs)
 
 
+static func _packed_vec2_equal(a: PackedVector2Array, b: PackedVector2Array) -> bool:
+	var n := a.size()
+	if n != b.size():
+		return false
+	for i in range(n):
+		if not a[i].is_equal_approx(b[i]):
+			return false
+	return true
+
+
 func _update_planned_path(
 	robot_state: Dictionary,
 	mission_out: Dictionary,
 	surf_y: float,
 	inv_self: Transform3D
 ) -> void:
-	_last_path_chevron_count = 0
-	_last_path_max_curvature = 0.0
-	var im := _prepare_layer("planned_path")
-	if im == null:
+	var im := _meshes.get("planned_path", null) as ImmediateMesh
+	var mi := _layers.get("planned_path", null) as MeshInstance3D
+	if im == null or mi == null:
+		return
+	var enabled := bool(_flags.get("planned_path", false))
+	mi.visible = enabled
+	if not enabled:
+		_last_path_chevron_count = 0
+		_last_path_max_curvature = 0.0
+		if im.get_surface_count() > 0:
+			im.clear_surfaces()
+		_cached_path_mesh_rev = -1
 		return
 
 	var raw_pts: Variant = mission_out.get("planned_path_in", [])
@@ -605,47 +695,80 @@ func _update_planned_path(
 				if is_finite(p2.x) and is_finite(p2.y):
 					pts.append(p2)
 	if pts.size() < 2:
+		_last_path_chevron_count = 0
+		_last_path_max_curvature = 0.0
+		if not _cached_path_pts.is_empty():
+			_path_rev += 1
+			_cached_path_pts = PackedVector2Array()
+			_cached_path_ribbon_segs.clear()
+			_cached_path_chevron_count = 0
+			_cached_path_max_curvature = 0.0
+		if im.get_surface_count() > 0:
+			im.clear_surfaces()
+		_cached_path_mesh_rev = -1
 		return
 
+	if not _packed_vec2_equal(pts, _cached_path_pts):
+		_path_rev += 1
+		_cached_path_pts = pts.duplicate()
+		_cached_path_rev = -1
+
 	var z_in := 0.30
-	var sevs := compute_path_segment_curvatures(pts)
-	var total_len := 0.0
-	for i in range(pts.size() - 1):
-		total_len += pts[i].distance_to(pts[i + 1])
+	if _cached_path_rev != _path_rev or not is_equal_approx(_cached_path_surf_y, surf_y) or not _cached_path_xform.is_equal_approx(inv_self):
+		var sevs := compute_path_segment_curvatures(pts)
+		var total_len := 0.0
+		for i in range(pts.size() - 1):
+			total_len += pts[i].distance_to(pts[i + 1])
 
-	var segs: Array[Array] = []
-	var accum_s := 0.0
-	var next_chev_s := 5.0
-	var chev_stop_s := maxf(0.0, total_len - 2.0)
+		var ribbon_segs: Array[Array] = []
+		var accum_s := 0.0
+		var next_chev_s := 5.0
+		var chev_stop_s := maxf(0.0, total_len - 2.0)
+		var chev_cnt := 0
+		var max_curv := 0.0
 
-	for i in range(pts.size() - 1):
-		var a := pts[i]
-		var b := pts[i + 1]
-		var sev := float(sevs[i]) if i < sevs.size() else 0.0
-		_last_path_max_curvature = maxf(_last_path_max_curvature, sev)
-		var seg_col := curvature_to_color(sev)
-		var pa := inv_self * ArenaBuilder.arena_in_to_world(a.x, a.y, z_in, surf_y)
-		var pb := inv_self * ArenaBuilder.arena_in_to_world(b.x, b.y, z_in, surf_y)
-		_push_seg(segs, pa, pb, seg_col)
+		for i in range(pts.size() - 1):
+			var a := pts[i]
+			var b := pts[i + 1]
+			var sev := float(sevs[i]) if i < sevs.size() else 0.0
+			max_curv = maxf(max_curv, sev)
+			var seg_col := curvature_to_color(sev)
+			var pa := inv_self * ArenaBuilder.arena_in_to_world(a.x, a.y, z_in, surf_y)
+			var pb := inv_self * ArenaBuilder.arena_in_to_world(b.x, b.y, z_in, surf_y)
+			_push_seg(ribbon_segs, pa, pb, seg_col)
 
-		var seg_len := a.distance_to(b)
-		if seg_len > 1e-4:
-			var fwd := (b - a) / seg_len
-			var perp := Vector2(-fwd.y, fwd.x)
-			var chev_col := seg_col.lightened(0.22)
-			while next_chev_s <= accum_s + seg_len and next_chev_s <= chev_stop_s:
-				var local_t := clampf((next_chev_s - accum_s) / seg_len, 0.0, 1.0)
-				var tip_in := a.lerp(b, local_t)
-				var wing_l := tip_in - fwd * PATH_CHEVRON_BACK_IN + perp * PATH_CHEVRON_HALF_W_IN
-				var wing_r := tip_in - fwd * PATH_CHEVRON_BACK_IN - perp * PATH_CHEVRON_HALF_W_IN
-				var tip_w := inv_self * ArenaBuilder.arena_in_to_world(tip_in.x, tip_in.y, z_in + 0.04, surf_y)
-				var wl_w := inv_self * ArenaBuilder.arena_in_to_world(wing_l.x, wing_l.y, z_in + 0.04, surf_y)
-				var wr_w := inv_self * ArenaBuilder.arena_in_to_world(wing_r.x, wing_r.y, z_in + 0.04, surf_y)
-				_push_seg(segs, wl_w, tip_w, chev_col)
-				_push_seg(segs, wr_w, tip_w, chev_col)
-				_last_path_chevron_count += 1
-				next_chev_s += PATH_CHEVRON_SPACING_IN
-		accum_s += seg_len
+			var seg_len := a.distance_to(b)
+			if seg_len > 1e-4:
+				var fwd := (b - a) / seg_len
+				var perp := Vector2(-fwd.y, fwd.x)
+				var chev_col := seg_col.lightened(0.22)
+				while next_chev_s <= accum_s + seg_len and next_chev_s <= chev_stop_s:
+					var local_t := clampf((next_chev_s - accum_s) / seg_len, 0.0, 1.0)
+					var tip_in := a.lerp(b, local_t)
+					var wing_l := tip_in - fwd * PATH_CHEVRON_BACK_IN + perp * PATH_CHEVRON_HALF_W_IN
+					var wing_r := tip_in - fwd * PATH_CHEVRON_BACK_IN - perp * PATH_CHEVRON_HALF_W_IN
+					var tip_w := inv_self * ArenaBuilder.arena_in_to_world(tip_in.x, tip_in.y, z_in + 0.04, surf_y)
+					var wl_w := inv_self * ArenaBuilder.arena_in_to_world(wing_l.x, wing_l.y, z_in + 0.04, surf_y)
+					var wr_w := inv_self * ArenaBuilder.arena_in_to_world(wing_r.x, wing_r.y, z_in + 0.04, surf_y)
+					_push_seg(ribbon_segs, wl_w, tip_w, chev_col)
+					_push_seg(ribbon_segs, wr_w, tip_w, chev_col)
+					chev_cnt += 1
+					next_chev_s += PATH_CHEVRON_SPACING_IN
+			accum_s += seg_len
+
+		_cached_path_ribbon_segs = ribbon_segs
+		_cached_path_chevron_count = chev_cnt
+		_cached_path_max_curvature = max_curv
+		_cached_path_rev = _path_rev
+		_cached_path_surf_y = surf_y
+		_cached_path_xform = inv_self
+		_cached_path_mesh_rev = -1
+		_rebuild_counts["planned_path_ribbon"] = int(_rebuild_counts.get("planned_path_ribbon", 0)) + 1
+	else:
+		_cache_hits["planned_path_ribbon"] = int(_cache_hits.get("planned_path_ribbon", 0)) + 1
+
+	_last_path_chevron_count = _cached_path_chevron_count
+	_last_path_max_curvature = _cached_path_max_curvature
 
 	# Lookahead marker (explicit lookahead_in or 4.0 in ahead of nearest route point)
 	var pose_in: Vector3 = _resolve_pose(robot_state, mission_out)
@@ -654,14 +777,24 @@ func _update_planned_path(
 		lookahead_pt = mission_out["lookahead_in"] as Vector2
 	else:
 		lookahead_pt = _compute_lookahead_point(pts, Vector2(pose_in.x, pose_in.y), 4.0)
+	var has_pose := robot_state.has("pose_in") or mission_out.has("pose_in")
+	var look_sig := "%.3f,%.3f|%s|%.3f,%.3f" % [lookahead_pt.x, lookahead_pt.y, "1" if has_pose else "0", pose_in.x, pose_in.y]
+	if _cached_path_mesh_rev == _path_rev and _cached_path_lookahead_sig == look_sig and im.get_surface_count() > 0:
+		_cache_hits["planned_path_mesh"] = int(_cache_hits.get("planned_path_mesh", 0)) + 1
+		return
 
+	var segs: Array[Array] = _cached_path_ribbon_segs.duplicate()
 	var look_w := inv_self * ArenaBuilder.arena_in_to_world(lookahead_pt.x, lookahead_pt.y, z_in + 0.4, surf_y)
 	_add_cross_marker(segs, look_w, 0.035, COLOR_LOOKAHEAD)
-	if robot_state.has("pose_in") or mission_out.has("pose_in"):
+	if has_pose:
 		var r_w := inv_self * ArenaBuilder.arena_in_to_world(pose_in.x, pose_in.y, z_in + 0.4, surf_y)
 		_push_seg(segs, r_w, look_w, COLOR_LOOKAHEAD)
 
+	im.clear_surfaces()
 	_commit_segments(im, segs)
+	_cached_path_mesh_rev = _path_rev
+	_cached_path_lookahead_sig = look_sig
+	_rebuild_counts["planned_path_mesh"] = int(_rebuild_counts.get("planned_path_mesh", 0)) + 1
 
 
 func _update_driven_trail(robot_state: Dictionary, surf_y: float, inv_self: Transform3D) -> void:
@@ -746,48 +879,80 @@ func _update_driven_trail(robot_state: Dictionary, surf_y: float, inv_self: Tran
 
 
 func _update_reference_ghost(surf_y: float, inv_self: Transform3D) -> void:
-	var im := _prepare_layer("reference_ghost")
-	if im == null:
+	var im := _meshes.get("reference_ghost", null) as ImmediateMesh
+	var mi := _layers.get("reference_ghost", null) as MeshInstance3D
+	if im == null or mi == null:
+		return
+	var enabled := bool(_flags.get("reference_ghost", false))
+	mi.visible = enabled
+	if not enabled:
+		if im.get_surface_count() > 0:
+			im.clear_surfaces()
+		_cached_ghost_mesh_rev = -1
 		return
 	if _ref_ghost_points.size() < 2 and not _ref_ghost_has_pose:
+		if im.get_surface_count() > 0:
+			im.clear_surfaces()
+		_cached_ghost_mesh_rev = -1
 		return
 
-	var segs: Array[Array] = []
 	var z_ghost := 0.58
-	if _ref_ghost_points.size() >= 2:
-		var in_dash := true
-		var rem_phase := REF_GHOST_DASH_LEN_IN
-		for i in range(_ref_ghost_points.size() - 1):
-			var ga := _ref_ghost_points[i]
-			var gb := _ref_ghost_points[i + 1]
-			var slen := ga.distance_to(gb)
-			if not is_finite(slen) or slen <= 1e-4:
-				continue
-			var dir := (gb - ga) / slen
-			var cur := 0.0
-			var guard := 0
-			var max_steps := mini(1024, maxi(64, int(ceilf(slen / 0.25)) + 4))
-			while cur < slen - 1e-4 and guard < max_steps:
-				guard += 1
-				var step_d := minf(rem_phase, slen - cur)
-				if in_dash and step_d > 1e-4:
-					var p0 := ga + dir * cur
-					var p1 := ga + dir * (cur + step_d)
-					var w0 := inv_self * ArenaBuilder.arena_in_to_world(p0.x, p0.y, z_ghost, surf_y)
-					var w1 := inv_self * ArenaBuilder.arena_in_to_world(p1.x, p1.y, z_ghost, surf_y)
-					_push_seg(segs, w0, w1, COLOR_REF_GHOST_TRAIL)
-				cur += step_d
-				rem_phase -= step_d
-				if rem_phase <= 1e-4:
-					in_dash = not in_dash
-					rem_phase = REF_GHOST_DASH_LEN_IN if in_dash else REF_GHOST_GAP_LEN_IN
-		# Finish pin marker at end of reference ghost trajectory
-		var end_pt := _ref_ghost_points[_ref_ghost_points.size() - 1]
-		var end_lo := inv_self * ArenaBuilder.arena_in_to_world(end_pt.x, end_pt.y, z_ghost, surf_y)
-		var end_hi := inv_self * ArenaBuilder.arena_in_to_world(end_pt.x, end_pt.y, z_ghost + 3.2, surf_y)
-		_push_seg(segs, end_lo, end_hi, COLOR_REF_GHOST_MARKER)
-		_add_cross_marker(segs, end_hi, 0.032, COLOR_REF_GHOST_MARKER)
+	if _cached_ghost_rev != _ghost_rev or not is_equal_approx(_cached_ghost_surf_y, surf_y) or not _cached_ghost_xform.is_equal_approx(inv_self):
+		var ribbon_segs: Array[Array] = []
+		if _ref_ghost_points.size() >= 2:
+			var in_dash := true
+			var rem_phase := REF_GHOST_DASH_LEN_IN
+			for i in range(_ref_ghost_points.size() - 1):
+				var ga := _ref_ghost_points[i]
+				var gb := _ref_ghost_points[i + 1]
+				var slen := ga.distance_to(gb)
+				if not is_finite(slen) or slen <= 1e-4:
+					continue
+				var dir := (gb - ga) / slen
+				var cur := 0.0
+				var guard := 0
+				var max_steps := mini(1024, maxi(64, int(ceilf(slen / 0.25)) + 4))
+				while cur < slen - 1e-4 and guard < max_steps:
+					guard += 1
+					var step_d := minf(rem_phase, slen - cur)
+					if in_dash and step_d > 1e-4:
+						var p0 := ga + dir * cur
+						var p1 := ga + dir * (cur + step_d)
+						var w0 := inv_self * ArenaBuilder.arena_in_to_world(p0.x, p0.y, z_ghost, surf_y)
+						var w1 := inv_self * ArenaBuilder.arena_in_to_world(p1.x, p1.y, z_ghost, surf_y)
+						_push_seg(ribbon_segs, w0, w1, COLOR_REF_GHOST_TRAIL)
+					cur += step_d
+					rem_phase -= step_d
+					if rem_phase <= 1e-4:
+						in_dash = not in_dash
+						rem_phase = REF_GHOST_DASH_LEN_IN if in_dash else REF_GHOST_GAP_LEN_IN
+			# Finish pin marker at end of reference ghost trajectory
+			var end_pt := _ref_ghost_points[_ref_ghost_points.size() - 1]
+			var end_lo := inv_self * ArenaBuilder.arena_in_to_world(end_pt.x, end_pt.y, z_ghost, surf_y)
+			var end_hi := inv_self * ArenaBuilder.arena_in_to_world(end_pt.x, end_pt.y, z_ghost + 3.2, surf_y)
+			_push_seg(ribbon_segs, end_lo, end_hi, COLOR_REF_GHOST_MARKER)
+			_add_cross_marker(ribbon_segs, end_hi, 0.032, COLOR_REF_GHOST_MARKER)
+		_cached_ghost_ribbon_segs = ribbon_segs
+		_cached_ghost_rev = _ghost_rev
+		_cached_ghost_surf_y = surf_y
+		_cached_ghost_xform = inv_self
+		_cached_ghost_mesh_rev = -1
+		_rebuild_counts["reference_ghost_ribbon"] = int(_rebuild_counts.get("reference_ghost_ribbon", 0)) + 1
+	else:
+		_cache_hits["reference_ghost_ribbon"] = int(_cache_hits.get("reference_ghost_ribbon", 0)) + 1
 
+	var pose_sig := "%s|%.3f,%.3f,%.3f|%.2f" % [
+		"1" if _ref_ghost_has_pose else "0",
+		_ref_ghost_pose_in.x,
+		_ref_ghost_pose_in.y,
+		_ref_ghost_pose_in.z,
+		_ref_ghost_radius_in,
+	]
+	if _cached_ghost_mesh_rev == _ghost_rev and _cached_ghost_pose_sig == pose_sig and im.get_surface_count() > 0:
+		_cache_hits["reference_ghost_mesh"] = int(_cache_hits.get("reference_ghost_mesh", 0)) + 1
+		return
+
+	var segs: Array[Array] = _cached_ghost_ribbon_segs.duplicate()
 	# Synchronized time-matched ghost footprint ring + heading indicator
 	if _ref_ghost_has_pose:
 		var gx := _ref_ghost_pose_in.x
@@ -816,13 +981,35 @@ func _update_reference_ghost(surf_y: float, inv_self: Transform3D) -> void:
 		)
 		_push_seg(segs, ctr_w, nose_w, COLOR_REF_GHOST_MARKER)
 
+	im.clear_surfaces()
 	_commit_segments(im, segs)
+	_cached_ghost_mesh_rev = _ghost_rev
+	_cached_ghost_pose_sig = pose_sig
+	_rebuild_counts["reference_ghost_mesh"] = int(_rebuild_counts.get("reference_ghost_mesh", 0)) + 1
 
 
 func _update_contact_heatmap(surf_y: float, inv_self: Transform3D) -> void:
-	var im := _prepare_layer("contact_heatmap")
-	if im == null:
+	var im := _meshes.get("contact_heatmap", null) as ImmediateMesh
+	var mi := _layers.get("contact_heatmap", null) as MeshInstance3D
+	if im == null or mi == null:
 		return
+	var enabled := bool(_flags.get("contact_heatmap", false))
+	mi.visible = enabled
+	if not enabled:
+		if im.get_surface_count() > 0:
+			im.clear_surfaces()
+		_cached_heatmap_rev = -1
+		return
+	if _cached_heatmap_rev == _heatmap_rev and is_equal_approx(_cached_heatmap_surf_y, surf_y) and _cached_heatmap_xform.is_equal_approx(inv_self):
+		_cache_hits["contact_heatmap"] = int(_cache_hits.get("contact_heatmap", 0)) + 1
+		return
+
+	im.clear_surfaces()
+	_cached_heatmap_rev = _heatmap_rev
+	_cached_heatmap_surf_y = surf_y
+	_cached_heatmap_xform = inv_self
+	_rebuild_counts["contact_heatmap"] = int(_rebuild_counts.get("contact_heatmap", 0)) + 1
+
 	var cells: Dictionary = {}
 	var max_hits := 1
 	for pin in _contact_pins:

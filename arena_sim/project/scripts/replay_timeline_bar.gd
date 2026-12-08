@@ -6,6 +6,7 @@ extends Control
 ## contact pins with direct click/drag scrubbing. Zero external textures.
 
 signal scrub_requested(frame_idx: int)
+signal fork_live_requested()
 
 const COL_BG := Color(0.03, 0.05, 0.09, 0.96)
 const COL_BORDER := Color(0.20, 0.30, 0.44, 0.95)
@@ -24,6 +25,7 @@ var _current_index: int = 0
 var _markers: Array[Dictionary] = []
 var _phase_spans: Array[Dictionary] = []
 var _dragging: bool = false
+var _fork_btn: Button = null
 
 
 func _init() -> void:
@@ -32,6 +34,48 @@ func _init() -> void:
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	tooltip_text = "Click or drag to scrub timeline; colored pins mark laps, pit exchange, park, and contacts"
+
+	_fork_btn = Button.new()
+	_fork_btn.name = "ReplayForkLiveBtn"
+	_fork_btn.text = "Fork Live (K)"
+	_fork_btn.tooltip_text = "Fork live 120 Hz Jolt simulation from scrubbed frame and pin Reference Ghost (K)"
+	_fork_btn.focus_mode = Control.FOCUS_NONE
+	_fork_btn.disabled = true
+	_fork_btn.anchor_left = 1.0
+	_fork_btn.anchor_right = 1.0
+	_fork_btn.anchor_top = 0.0
+	_fork_btn.anchor_bottom = 1.0
+	_fork_btn.offset_left = -98.0
+	_fork_btn.offset_right = -4.0
+	_fork_btn.offset_top = 3.0
+	_fork_btn.offset_bottom = -3.0
+	_fork_btn.add_theme_font_size_override("font_size", 10)
+	_fork_btn.add_theme_color_override("font_color", COL_TEXT)
+	_fork_btn.add_theme_color_override("font_disabled_color", COL_MUTED)
+	var sb_norm := StyleBoxFlat.new()
+	sb_norm.bg_color = Color(0.08, 0.16, 0.24, 0.96)
+	sb_norm.border_color = COL_EMERALD
+	sb_norm.set_border_width_all(1)
+	sb_norm.set_corner_radius_all(4)
+	sb_norm.content_margin_left = 6
+	sb_norm.content_margin_right = 6
+	sb_norm.content_margin_top = 2
+	sb_norm.content_margin_bottom = 2
+	var sb_hover := sb_norm.duplicate() as StyleBoxFlat
+	sb_hover.bg_color = Color(0.12, 0.25, 0.32, 1.0)
+	var sb_dis := sb_norm.duplicate() as StyleBoxFlat
+	sb_dis.border_color = COL_BORDER
+	sb_dis.bg_color = Color(0.06, 0.09, 0.14, 0.75)
+	_fork_btn.add_theme_stylebox_override("normal", sb_norm)
+	_fork_btn.add_theme_stylebox_override("hover", sb_hover)
+	_fork_btn.add_theme_stylebox_override("pressed", sb_hover)
+	_fork_btn.add_theme_stylebox_override("disabled", sb_dis)
+	_fork_btn.pressed.connect(func() -> void: fork_live_requested.emit())
+	add_child(_fork_btn)
+
+
+func get_fork_live_button() -> Button:
+	return _fork_btn
 
 
 func set_timeline_data(
@@ -50,6 +94,8 @@ func set_timeline_data(
 	for sp in phase_spans:
 		if sp is Dictionary:
 			_phase_spans.append((sp as Dictionary).duplicate())
+	if _fork_btn != null:
+		_fork_btn.disabled = (_frame_count <= 0)
 	queue_redraw()
 
 
@@ -69,6 +115,7 @@ func get_last_render_summary() -> Dictionary:
 		"contact_marker_count": contact_cnt,
 		"milestone_marker_count": milestone_cnt,
 		"phase_span_count": _phase_spans.size(),
+		"fork_live_available": _frame_count > 0,
 	}
 
 
@@ -87,9 +134,17 @@ func _gui_input(event: InputEvent) -> void:
 		accept_event()
 
 
-func _emit_scrub_for_x(local_x: float) -> void:
+func _track_bounds() -> Vector2:
 	var pad_x := 8.0
-	var track_w := maxf(1.0, size.x - 2.0 * pad_x)
+	var right_reserve := 104.0 if (_fork_btn != null and _fork_btn.visible and size.x >= 200.0) else pad_x
+	var track_w := maxf(8.0, size.x - pad_x - right_reserve)
+	return Vector2(pad_x, track_w)
+
+
+func _emit_scrub_for_x(local_x: float) -> void:
+	var bounds := _track_bounds()
+	var pad_x := bounds.x
+	var track_w := maxf(1.0, bounds.y)
 	var frac := clampf((local_x - pad_x) / track_w, 0.0, 1.0)
 	var idx := int(roundf(frac * float(maxi(1, _frame_count - 1))))
 	idx = clampi(idx, 0, maxi(0, _frame_count - 1))
@@ -138,9 +193,9 @@ func _draw() -> void:
 	draw_rect(rect, COL_BG, true)
 	draw_rect(rect, COL_BORDER, false, 1.0)
 
-	var pad_x := 8.0
-	var track_x0 := pad_x
-	var track_w := maxf(8.0, rect.size.x - 2.0 * pad_x)
+	var bounds := _track_bounds()
+	var track_x0 := bounds.x
+	var track_w := bounds.y
 	var bar_y := rect.size.y - 12.0
 	var bar_h := 7.0
 
