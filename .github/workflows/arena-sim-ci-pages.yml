@@ -2,9 +2,9 @@ name: Arena Sim CI & GitHub Pages
 
 on:
   push:
-    branches: [arena-sim-godot, arena-sim-v2, arena-sim-v3, arena-sim-v4, arena-sim-v5, arena-sim-v6, arena-sim-v7, arena-sim-v8, main]
+    branches: [arena-sim-godot, arena-sim-v2, arena-sim-v3, arena-sim-v4, arena-sim-v5, arena-sim-v6, arena-sim-v7, arena-sim-v8, arena-sim-v9, main]
   pull_request:
-    branches: [arena-sim-godot, arena-sim-v2, arena-sim-v3, arena-sim-v4, arena-sim-v5, arena-sim-v6, arena-sim-v7, arena-sim-v8, main]
+    branches: [arena-sim-godot, arena-sim-v2, arena-sim-v3, arena-sim-v4, arena-sim-v5, arena-sim-v6, arena-sim-v7, arena-sim-v8, arena-sim-v9, main]
   workflow_dispatch:
 
 permissions:
@@ -44,12 +44,11 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Verify synced arena catalog & Python unit suites
+      - name: Verify synced arena catalog & non-Godot Python unit suites
         run: |
           python3 -B arena_sim/tools/sync_repo_data.py --check --offline
           python3 -B -m unittest arena_sim/tools/test_sync_repo_data.py -v
           python3 -B -m unittest arena_sim/tools/test_benchmark_suite.py -v
-          python3 -B -m unittest arena_sim/tools/test_firmware_parity.py -v
           python3 -B -m unittest arena_sim/tools/test_export_compact_deck.py -v
           uv run --with "mujoco>=4.1,<5" python -B -m unittest arena_sim/tools/test_train_modular_rl.py -v
 
@@ -79,11 +78,11 @@ jobs:
           bash arena_sim/tools/install_mujoco_wasm.sh
           bash arena_sim/tools/install_mujoco_wasm.sh --check
 
-      - name: Import Godot project & run headless test suites (9 suites)
+      - name: Import Godot project & run headless GDScript & parity suites
         run: |
           "${{ steps.godot.outputs.bin }}" --headless --path ./arena_sim/project --import --quit
           "${{ steps.godot.outputs.bin }}" --headless --path ./arena_sim/project --script res://tests/run_tests.gd
-          python3 -B -m unittest arena_sim/tools/test_mission_log_parity.py -v
+          python3 -B -m unittest arena_sim/tools/test_firmware_parity.py arena_sim/tools/test_mission_log_parity.py -v
 
       - name: Export Dual MT/ST WebAssembly and Native Desktop targets
         run: bash arena_sim/tools/export_all.sh --target all --skip-import

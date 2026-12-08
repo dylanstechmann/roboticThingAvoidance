@@ -376,16 +376,15 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 			var r_var: Variant = m_node.call("run_virtual_e02_e03_bench", {})
 			if r_var is Dictionary:
 				var rd := r_var as Dictionary
-				var e02: Dictionary = rd.get("e02", {}) as Dictionary if rd.get("e02") is Dictionary else rd
-				var e03: Dictionary = rd.get("e03", {}) as Dictionary if rd.get("e03") is Dictionary else rd
-				var w_val := float(e02.get("omega_no_load_rad_s", e02.get("no_load_rad_s", e02.get("free_speed_rpm", 0.0))))
-				var mu_val := float(e03.get("effective_mu", e03.get("measured_mu", e03.get("surface_mu", 0.0))))
-				var slip_val := float(e03.get("slip_ratio", e03.get("slip_pct", 0.0)))
-				var summary_s := str(rd.get("summary", rd.get("note", "")))
-				if not summary_s.is_empty():
-					lbl_e02_e03_res.text = "Virtual Lab (Synthetic): %s" % summary_s
-				else:
-					lbl_e02_e03_res.text = "Virtual Lab (Synthetic): w=%.2f | mu=%.2f | slip=%.2f" % [w_val, mu_val, slip_val]
+				var e02_steps_cnt := (rd.get("e02_steps", []) as Array).size() if rd.get("e02_steps") is Array else int(rd.get("e02_steps", 0))
+				lbl_e02_e03_res.text = "Virtual Lab (Synthetic): E02 %d steps (%d recs) | E03 %.2f m, %.1f deg | %.2f mWh, +%.2f C" % [
+					e02_steps_cnt,
+					int(rd.get("e02_record_count", 0)),
+					float(rd.get("e03_straight_distance_m", 0.0)),
+					float(rd.get("e03_spin_yaw_deg", 0.0)),
+					float(rd.get("energy_mwh", 0.0)),
+					float(rd.get("thermal_delta_t_c", 0.0)),
+				]
 				lbl_e02_e03_res.add_theme_color_override("font_color", HudThemeHelpers.COL_EMERALD)
 	)
 	cal_btn_row.add_child(e02_e03_btn)

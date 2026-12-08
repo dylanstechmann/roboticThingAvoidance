@@ -529,6 +529,14 @@ func get_diagnostics() -> Dictionary:
 	}) if _robot_cfg != null else {}
 	var warnings := build_mode.get_clearance_warnings() if build_mode != null else []
 
+	var pitch_rad := 0.0
+	var roll_rad := 0.0
+	if robot_rig != null and is_instance_valid(robot_rig):
+		var rb := robot_rig.global_basis if robot_rig.is_inside_tree() else robot_rig.transform.basis
+		pitch_rad = asin(clampf(rb.x.y, -1.0, 1.0))
+		roll_rad = asin(clampf(-rb.z.y, -1.0, 1.0))
+	var raw_tof_hits: Variant = _last_mission_out.get("tof_hits", [])
+	var tof_hits_arr: Array = (raw_tof_hits as Array).duplicate(true) if (raw_tof_hits is Array) else []
 	var ldf_raw: Variant = snap.get("last_drive_forces", {})
 	var ldf: Dictionary = (ldf_raw as Dictionary) if (ldf_raw is Dictionary) else {}
 	var raw_bus_v := float(ldf.get("bus_v", 0.0))
@@ -576,6 +584,8 @@ func get_diagnostics() -> Dictionary:
 			"v_in_s": float(snap.get("v_in_s", 0.0)),
 			"w_rad_s": float(snap.get("w_rad_s", 0.0)),
 			"tilt_deg": float(snap.get("tilt_deg", 0.0)),
+			"pitch_rad": snappedf(pitch_rad, 0.0001),
+			"roll_rad": snappedf(roll_rad, 0.0001),
 			"lift_height_m": float(snap.get("lift_height_m", 0.0)),
 			"gate_open": float(snap.get("gate_open", 0.0)),
 			"bus_v": snappedf(bus_v_out, 0.01),
@@ -638,6 +648,7 @@ func get_diagnostics() -> Dictionary:
 		"hardware_noise_realized": _hardware_noise_realized.duplicate(true),
 		"sensed_vehicle_count": (_last_mission_out.get("sensed_vehicles", []) as Array).size() if (_last_mission_out.get("sensed_vehicles", []) is Array) else 0,
 		"camera_read": _summarize_camera_read(),
+		"tof_hits": tof_hits_arr,
 		"batch_sweep": get_batch_sweep_state(),
 		"batch_duel": get_batch_duel_state(),
 		"browser_cem": get_browser_cem_state(),
@@ -680,8 +691,16 @@ func _summarize_camera_read() -> Dictionary:
 		"tag_id": int(cr.get("tag_id", 0)),
 		"tag_range_in": snappedf(float(cr.get("tag_range_in", -1.0)), 0.01),
 		"tag_bearing_rad": snappedf(float(cr.get("tag_bearing_rad", 0.0)), 0.001),
+		"tag_cos_incidence": snappedf(float(cr.get("tag_cos_incidence", 1.0)), 0.0001),
+		"tag_apparent_width_mm": snappedf(float(cr.get("tag_apparent_width_mm", 0.0)), 0.01),
+		"tag_occluded": bool(cr.get("tag_occluded", false)),
+		"tag_occlusion_reason": str(cr.get("tag_occlusion_reason", "")),
+		"tag_foreshortened_lost": bool(cr.get("tag_foreshortened_lost", false)),
 		"flag_visible": bool(cr.get("flag_visible", false)),
 		"flag_up": bool(cr.get("flag_up", false)),
+		"flag_occluded": bool(cr.get("flag_occluded", false)),
+		"motion_blur_active": bool(cr.get("motion_blur_active", false)),
+		"motion_blur_dropped": bool(cr.get("motion_blur_dropped", false)),
 	}
 
 
@@ -901,6 +920,7 @@ func set_quadrant_reading_mode(mode: String) -> Dictionary:
 	_quadrant_reading_mode = clean
 	if _world != null:
 		_world.set_quadrant_reading_mode(clean)
+		_layout = ArenaLayoutModel.from_world(_world)
 	_rebuild_simulation_state(true, false, true)
 	return {"ok": true, "quadrant_reading_mode": _quadrant_reading_mode}
 
@@ -912,6 +932,7 @@ func set_apriltag_mount_variant(variant: String) -> Dictionary:
 	_apriltag_mount_variant = clean
 	if _world != null:
 		_world.set_apriltag_mount_variant(clean)
+		_layout = ArenaLayoutModel.from_world(_world)
 	_rebuild_simulation_state(true, false, true)
 	return {"ok": true, "apriltag_mount_variant": _apriltag_mount_variant}
 
@@ -2075,12 +2096,6 @@ func _rebuild_simulation_state(
 			"pico2_firmware_loop_enabled": _pico2_firmware_loop_enabled,
 			"start_trigger_mode": _start_trigger_mode,
 		})
-	if mujoco_bridge != null and mujoco_bridge.adapter != null and _robot_cfg != null:
-		mujoco_bridge.adapter.update_robot_params(_export_facade.to_json_safe(_robot_cfg.to_mujoco_params({
-			"pit_fixture_enabled": _pit_fixture_enabled,
-			"tire_mass_g": _tire_mass_g,
-			"tire_ground_mu": _tire_ground_mu,
-		})) as Dictionary)
 		_last_mission_out = _mission.step({
 			"sim_time_s": 0.0,
 			"pose_in": spawn_pose,
@@ -2097,6 +2112,13 @@ func _rebuild_simulation_state(
 			false,
 			false
 		)
+
+	if mujoco_bridge != null and mujoco_bridge.adapter != null and _robot_cfg != null:
+		mujoco_bridge.adapter.update_robot_params(_export_facade.to_json_safe(_robot_cfg.to_mujoco_params({
+			"pit_fixture_enabled": _pit_fixture_enabled,
+			"tire_mass_g": _tire_mass_g,
+			"tire_ground_mu": _tire_ground_mu,
+		})) as Dictionary)
 
 	if build_mode != null:
 		build_mode.bind(arena_builder, _layout, _world, _robot_cfg, _movable_plush, _physical_exchange)

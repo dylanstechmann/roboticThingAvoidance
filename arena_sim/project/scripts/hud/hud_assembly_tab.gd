@@ -338,6 +338,14 @@ func refresh(diag: Dictionary, main: Node, refs: Dictionary) -> void:
 			mech_line = "x1 Compliant Roller Scoop | %.0f mm intake | %.2f kg [open_source_parametric]" % [
 				float(rc.get("intake_width_mm", 152.0)), float(rc.get("mechanism_mass_kg", 0.32))
 			]
+		elif mech_id == "beveled_wedge_roller_scoop":
+			mech_line = "x1 Beveled Wedge Roller Scoop (Bare-Floor) | %.0f mm intake | %.2f kg [open_source_parametric]" % [
+				float(rc.get("intake_width_mm", 142.0)), float(rc.get("mechanism_mass_kg", 0.29))
+			]
+		elif mech_id == "bore_mandrel_fork":
+			mech_line = "x1 Bore-Mandrel Fork (Bare-Floor) | %.0f mm intake | %.2f kg [open_source_parametric]" % [
+				float(rc.get("intake_width_mm", 118.0)), float(rc.get("mechanism_mass_kg", 0.24))
+			]
 		elif mech_id == "none_race_only":
 			mech_line = "None (Race-Only Configuration) | 0.00 kg [open_source_parametric]"
 

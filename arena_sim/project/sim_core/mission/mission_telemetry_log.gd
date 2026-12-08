@@ -528,19 +528,24 @@ static func build_zero_oracle_audit(
 	planner: Variant = null,
 	exchange_sm: Variant = null,
 	watchdog: Variant = null,
-	sensor_pipeline: String = "ekf_tof_vmap_cam"
+	sensor_pipeline: String = "ekf_tof_vmap_cam",
+	sensed_rl_enabled: bool = false,
+	route_planner_oracle_reads: int = 0
 ) -> Dictionary:
-	var p_reads := int(planner.oracle_reads_count) if (planner != null and planner is Object and "oracle_reads_count" in planner) else 0
+	var p_reads := (int(planner.oracle_reads_count) if (planner != null and planner is Object and "oracle_reads_count" in planner) else 0) + maxi(0, route_planner_oracle_reads)
 	var e_reads := int(exchange_sm.oracle_reads_count) if (exchange_sm != null and exchange_sm is Object and "oracle_reads_count" in exchange_sm) else 0
 	var w_reads := int(watchdog.oracle_reads_count) if (watchdog != null and watchdog is Object and "oracle_reads_count" in watchdog) else 0
 	var total_reads := p_reads + e_reads + w_reads
-	var is_sensed := controller_mode == "sensed_recovery"
+	var is_oracle_free := (controller_mode == "sensed_recovery") or sensed_rl_enabled
 	return {
-		"active": is_sensed,
-		"controller_oracle_free": is_sensed and total_reads == 0,
+		"active": is_oracle_free,
+		"oracle_free": is_oracle_free,
+		"sensed_rl_enabled": sensed_rl_enabled,
+		"controller_oracle_free": is_oracle_free and total_reads == 0,
 		"sensor_pipeline": sensor_pipeline,
 		"oracle_reads_count": total_reads,
 		"planner_oracle_reads": p_reads,
+		"route_planner_oracle_reads": p_reads,
 		"exchange_oracle_reads": e_reads,
 		"watchdog_oracle_reads": w_reads,
 	}

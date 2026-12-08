@@ -386,7 +386,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 
 	var chk_pico2_loop := CheckButton.new()
 	chk_pico2_loop.name = "Pico2FirmwareLoopToggle"
-	chk_pico2_loop.text = "Pico 2 100 Hz Fixed-Point Firmware Loop"
+	chk_pico2_loop.text = "Pico 2 200 Hz Fixed-Point Firmware Loop"
 	chk_pico2_loop.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	chk_pico2_loop.custom_minimum_size = Vector2(40.0, 0.0)
 	chk_pico2_loop.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1110,17 +1110,20 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 		HudThemeHelpers.style_chip_button(lighting_buttons[lmid], HudThemeHelpers.COL_AMBER if str(lmid) == lmood else HudThemeHelpers.COL_BORDER, str(lmid) == lmood)
 
 	var cr_ret: Dictionary = diag.get("camera_read", {}) if (diag.get("camera_read", {}) is Dictionary) else {}
-	var spd_ret := float((diag.get("robot_state", {}) as Dictionary).get("v_in_s", 0.0))
+	var rstate_ret: Dictionary = diag.get("robot_state", {}) if (diag.get("robot_state", {}) is Dictionary) else {}
+	var spd_ret := float(rstate_ret.get("v_in_s", 0.0))
 	var sim_t_ret := float(diag.get("sim_time_s", 0.0))
+	var tof_ret: Array = diag.get("tof_hits", []) if (diag.get("tof_hits", []) is Array) else []
+	var att_ret := Vector2(float(rstate_ret.get("pitch_rad", 0.0)), float(rstate_ret.get("roll_rad", 0.0)))
 	var pip_reticle_overlay := refs.get("pip_reticle_overlay") as FpvReticleOverlay
 	if pip_reticle_overlay != null:
-		pip_reticle_overlay.update_reticle(cr_ret, sim_t_ret, spd_ret)
+		pip_reticle_overlay.update_reticle(cr_ret, sim_t_ret, spd_ret, tof_ret, att_ret)
 	var onboard_reticle_overlay := refs.get("onboard_reticle_overlay") as FpvReticleOverlay
 	if onboard_reticle_overlay != null:
 		var show_onboard_ret := str(diag.get("camera_mode", "orbit")) == "onboard"
 		onboard_reticle_overlay.visible = show_onboard_ret
 		if show_onboard_ret:
-			onboard_reticle_overlay.update_reticle(cr_ret, sim_t_ret, spd_ret)
+			onboard_reticle_overlay.update_reticle(cr_ret, sim_t_ret, spd_ret, tof_ret, att_ret)
 
 	var lbl_score_breakdown := refs.get("lbl_score_breakdown") as RichTextLabel
 	if lbl_score_breakdown != null:

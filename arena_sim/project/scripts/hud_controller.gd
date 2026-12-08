@@ -792,7 +792,7 @@ func _on_export_pico2_flash_bundle_pressed() -> void:
 		return
 	var ch_id := str((_last_diag.get("robot_config", {}) as Dictionary).get("chassis_id", "robot"))
 	_trigger_binary_download("arena_sim_%s_pico2_flash_bundle.zip" % ch_id, zip_bytes, "application/zip")
-	show_toast("Downloaded Pico 2 Flash Bundle ZIP (%.1f KB) — main.py, config.py, firmware_params.json, policy & checksums." % (float(zip_bytes.size()) / 1024.0), false)
+	show_toast("Downloaded Pico 2 Flash Bundle ZIP (%.1f KB) — routes/*.rt, field_tables_sim_export.py, config_sim_export.py." % (float(zip_bytes.size()) / 1024.0), false)
 
 
 func _on_export_browser_cem_pressed() -> void:

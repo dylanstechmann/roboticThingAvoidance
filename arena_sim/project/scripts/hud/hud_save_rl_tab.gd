@@ -275,7 +275,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	btn_row.add_child(exp_pico_save)
 
 	var exp_pico_zip := HudThemeHelpers.make_chip_button("Download Pico 2 Flash Bundle (.zip)", "Pico2FlashBundleBtn", HudThemeHelpers.COL_CYAN, false)
-	exp_pico_zip.tooltip_text = "Download turnkey Pico 2 MicroPython flash bundle ZIP (main.py, config.py, firmware_params.json, policy JSON & SHA-256 manifest)"
+	exp_pico_zip.tooltip_text = "Download turnkey Pico 2 MicroPython flash bundle ZIP (routes/*.rt, field_tables_sim_export.py, config_sim_export.py)"
 	exp_pico_zip.pressed.connect(func() -> void: _invoke_cb(refs, "on_export_pico2_flash_bundle"))
 	btn_row.add_child(exp_pico_zip)
 

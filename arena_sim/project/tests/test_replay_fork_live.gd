@@ -5,6 +5,7 @@ func run(t: TestHarness) -> void:
 	_test_match_replay_checkpoints_and_truncate(t)
 	_test_replay_timeline_bar_fork_button(t)
 	await _test_live_120hz_jolt_fork_live(t)
+	await _test_fork_live_no_sweep_impulse_and_determinism(t)
 
 
 func _test_match_replay_checkpoints_and_truncate(t: TestHarness) -> void:
@@ -306,3 +307,97 @@ func _test_live_120hz_jolt_fork_live(t: TestHarness) -> void:
 	inst.free()
 	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
 	t.assert_eq(int(end_orphans), int(base_orphans), "live 120 Hz fork test leaks zero orphan nodes")
+
+
+func _test_fork_live_no_sweep_impulse_and_determinism(t: TestHarness) -> void:
+	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	t.assert_not_null(packed, "scenes/main.tscn loads for fork sweep-impulse regression")
+	if packed == null:
+		return
+
+	var run_states: Array[Dictionary] = []
+	for run_idx in range(2):
+		var vp := SubViewport.new()
+		vp.own_world_3d = true
+		vp.size = Vector2i(64, 64)
+		t.tree.root.add_child(vp)
+
+		var inst := packed.instantiate()
+		t.assert_not_null(inst, "scenes/main.tscn instantiates for fork regression run %d" % run_idx)
+		if inst == null:
+			t.tree.root.remove_child(vp)
+			vp.free()
+			return
+		vp.add_child(inst)
+		await t.tree.physics_frame
+		await t.tree.physics_frame
+
+		var main: Main = inst as Main
+		main.set_hardware_noise_profile("bench_conservative")
+		main.set_controller("classical")
+		main.set_paused(false)
+
+		for _i in range(60):
+			await t.tree.physics_frame
+
+		var orig_count := main._replay.get_frame_count()
+		t.assert_gt(orig_count, 6, "60 ticks at 120 Hz records >6 replay frames")
+		var tick30_idx := clampi(6, 0, orig_count - 1)
+		var best_dist := 999999
+		for fi in range(orig_count):
+			var cp_c: Dictionary = main._replay.get_frame(fi).get("checkpoint", {}) as Dictionary
+			var st_i := int(cp_c.get("sim_ticks", -1))
+			if st_i >= 0 and abs(st_i - 30) < best_dist:
+				best_dist = abs(st_i - 30)
+				tick30_idx = fi
+
+		main.set_replay_active(true)
+		main.scrub_replay_index(tick30_idx)
+		var fork_res: Dictionary = main._replay_ghost.fork_replay_live(main, tick30_idx, "sensed_recovery")
+		t.assert_true(bool(fork_res.get("ok", false)), "run %d fork_replay_live succeeds" % run_idx)
+
+		var rig := main.robot_rig
+		var red_tire := main.arena_builder.get_red_tire() if main.arena_builder != null else null
+
+		# Verify AnimatableBody3D carriage/gate do NOT generate phantom sweep impulses in ticks 1..5
+		for tick_i in range(1, 6):
+			await t.tree.physics_frame
+			t.assert_gt(rig.linear_velocity.x, 0.0, "run %d tick +%d rig moves forward without backward kick (vx=%.4f)" % [run_idx, tick_i, rig.linear_velocity.x])
+			t.assert_lt(rig.linear_velocity.length(), 1.0, "run %d tick +%d rig speed stays physically bounded (|v|=%.4f)" % [run_idx, tick_i, rig.linear_velocity.length()])
+			t.assert_lt(absf(rig.linear_velocity.y), 0.2, "run %d tick +%d rig does not bounce vertically (vy=%.4f)" % [run_idx, tick_i, rig.linear_velocity.y])
+			if red_tire != null:
+				t.assert_gt(red_tire.linear_velocity.x, -0.1, "run %d tick +%d RedSpareTire receives no backward sweep kick (vx=%.4f)" % [run_idx, tick_i, red_tire.linear_velocity.x])
+				t.assert_lt(red_tire.linear_velocity.length(), 1.0, "run %d tick +%d RedSpareTire speed stays bounded (|v|=%.4f)" % [run_idx, tick_i, red_tire.linear_velocity.length()])
+			if rig._carriage != null and is_instance_valid(rig._carriage):
+				var c_lv := PhysicsServer3D.body_get_state(rig._carriage.get_rid(), PhysicsServer3D.BODY_STATE_LINEAR_VELOCITY) as Vector3
+				t.assert_lt(c_lv.length(), 1.0, "run %d tick +%d carriage velocity stays bounded (<1.0 m/s, got %.4f)" % [run_idx, tick_i, c_lv.length()])
+
+		for _j in range(25):
+			await t.tree.physics_frame
+
+		run_states.append({
+			"pose": rig.get_pose_in(),
+			"ekf": main._mission._ekf.get_pose_in(),
+			"lv": rig.linear_velocity,
+		})
+
+		vp.remove_child(inst)
+		inst.free()
+		t.tree.root.remove_child(vp)
+		vp.free()
+
+	if run_states.size() == 2:
+		var p0: Vector3 = run_states[0]["pose"]
+		var p1: Vector3 = run_states[1]["pose"]
+		var e0: Vector3 = run_states[0]["ekf"]
+		var e1: Vector3 = run_states[1]["ekf"]
+		var v0: Vector3 = run_states[0]["lv"]
+		var v1: Vector3 = run_states[1]["lv"]
+		t.assert_lt(Vector2(p0.x - p1.x, p0.y - p1.y).length(), 1e-4, "post-fork 120 Hz Jolt pose deterministic across fresh runs")
+		t.assert_lt(absf(SensorSuite.wrap_angle(p0.z - p1.z)), 1e-4, "post-fork 120 Hz Jolt heading deterministic across fresh runs")
+		t.assert_lt(Vector2(e0.x - e1.x, e0.y - e1.y).length(), 1e-4, "post-fork EKF pose deterministic across fresh runs")
+		t.assert_lt(v0.distance_to(v1), 1e-4, "post-fork velocity deterministic across fresh runs")
+
+	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	t.assert_eq(int(end_orphans), int(base_orphans), "fork sweep-impulse & determinism regression leaks zero orphan nodes")

@@ -50,6 +50,7 @@ var _last_encoder_delta: Vector2 = Vector2.ZERO
 var _roller_angle_rad: float = 0.0
 var _last_drive_forces: Dictionary = {}
 var _hw_noise: Dictionary = {}
+var _mechanism_snap_hold_frames: int = 0
 var _prev_v_m_s: float = 0.0
 var _prev_duty_lr: Vector2 = Vector2.ZERO
 var _energy_mwh: float = 0.0
@@ -316,6 +317,7 @@ func rebuild_from_config(cfg: RobotConfig, spawn_pose_in: Vector3, arena_y: floa
 	_last_encoder_delta = Vector2.ZERO
 	_roller_angle_rad = 0.0
 	_last_drive_forces = {}
+	_mechanism_snap_hold_frames = 0
 	_prev_v_m_s = 0.0
 	_prev_duty_lr = Vector2.ZERO
 	_energy_mwh = 0.0
@@ -1662,6 +1664,16 @@ func _apply_exploded_transforms() -> void:
 			(node as Node3D).position = base_p + off_p * _exploded_factor
 
 
+func teleport_mechanisms_reset() -> void:
+	_mechanism_snap_hold_frames = 1
+	_sync_mechanism_transforms(true)
+
+
+func suppress_kinematic_sweep(frames: int = 1) -> void:
+	_mechanism_snap_hold_frames = maxi(_mechanism_snap_hold_frames, maxi(1, frames))
+	_sync_mechanism_transforms(true)
+
+
 func _sync_mechanism_transforms(snap: bool) -> void:
 	if _carriage == null and _gate == null:
 		return
@@ -1681,21 +1693,41 @@ func _sync_mechanism_transforms(snap: bool) -> void:
 	var c_xf := base_xf * fork_local
 	var g_xf := base_xf * gate_local
 
-	if _carriage != null and is_instance_valid(_carriage):
-		if is_inside_tree() and _carriage.is_inside_tree():
-			_carriage.global_transform = c_xf
-			if snap:
-				PhysicsServer3D.body_set_state(_carriage.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, c_xf)
-		else:
-			_carriage.transform = c_xf
+	var hold_direct := snap
+	if snap:
+		_mechanism_snap_hold_frames = maxi(_mechanism_snap_hold_frames, 1)
+	elif _mechanism_snap_hold_frames > 0:
+		_mechanism_snap_hold_frames -= 1
+		hold_direct = true
 
-	if _gate != null and is_instance_valid(_gate):
-		if is_inside_tree() and _gate.is_inside_tree():
-			_gate.global_transform = g_xf
-			if snap:
-				PhysicsServer3D.body_set_state(_gate.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, g_xf)
+	_apply_animatable_body_transform(_carriage, c_xf, hold_direct)
+	_apply_animatable_body_transform(_gate, g_xf, hold_direct)
+
+
+func _apply_animatable_body_transform(body: AnimatableBody3D, xf: Transform3D, hold_direct: bool) -> void:
+	if body == null or not is_instance_valid(body):
+		return
+	var in_tree := is_inside_tree() and body.is_inside_tree()
+	if hold_direct:
+		if body.sync_to_physics:
+			body.sync_to_physics = false
+		if in_tree:
+			var rid := body.get_rid()
+			PhysicsServer3D.body_set_mode(rid, PhysicsServer3D.BODY_MODE_STATIC)
+			body.global_transform = xf
+			PhysicsServer3D.body_set_state(rid, PhysicsServer3D.BODY_STATE_TRANSFORM, xf)
+			PhysicsServer3D.body_set_state(rid, PhysicsServer3D.BODY_STATE_LINEAR_VELOCITY, Vector3.ZERO)
+			PhysicsServer3D.body_set_state(rid, PhysicsServer3D.BODY_STATE_ANGULAR_VELOCITY, Vector3.ZERO)
+			PhysicsServer3D.body_set_mode(rid, PhysicsServer3D.BODY_MODE_KINEMATIC)
 		else:
-			_gate.transform = g_xf
+			body.transform = xf
+	else:
+		if not body.sync_to_physics:
+			body.sync_to_physics = true
+		if in_tree:
+			body.global_transform = xf
+		else:
+			body.transform = xf
 
 
 func _sync_ekf_ghost_transform() -> void:

@@ -506,18 +506,8 @@ func step_jolt_verify_budget(main: Node, max_ticks: int = 1) -> Dictionary:
 		)
 		_jolt_verify_rig.set_victory_flag_up(bool(_jolt_verify_mc._flag_servo_up))
 		if bool(main._physical_exchange) and _jolt_verify_arena != null:
-			var surf_y := _jolt_verify_arena.get_arena_surface_y()
-			if _jolt_verify_mc._red_tire_carried or not _jolt_verify_rig.has_pickup():
+			if not _jolt_verify_rig.has_pickup():
 				_jolt_verify_arena.seat_red_tire_on_robot(_jolt_verify_rig)
-			if _jolt_verify_mc._blue_tire_carried and _jolt_verify_rig.has_pickup():
-				var blue_b := _jolt_verify_arena.get_blue_tire()
-				if blue_b != null and is_instance_valid(blue_b):
-					var xf := _jolt_verify_rig.get_tire_pocket_transform()
-					blue_b.transform = xf
-					if blue_b.is_inside_tree():
-						PhysicsServer3D.body_set_state(blue_b.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, xf)
-						PhysicsServer3D.body_set_state(blue_b.get_rid(), PhysicsServer3D.BODY_STATE_LINEAR_VELOCITY, Vector3.ZERO)
-						PhysicsServer3D.body_set_state(blue_b.get_rid(), PhysicsServer3D.BODY_STATE_ANGULAR_VELOCITY, Vector3.ZERO)
 
 		var ph := str(step_out.get("phase", ""))
 		if ph in ["DONE", "STOPPED"] or _jolt_verify_ticks >= _jolt_verify_max_ticks:

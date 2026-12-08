@@ -6,6 +6,7 @@ func run(t: TestHarness) -> void:
 	_test_zero_oracle_watchdog(t)
 	_test_cov_inflated_route_planner_and_zero_oracle_replan(t)
 	_test_qual_card_gm1_4_7_1_and_r03_switch_hold(t)
+	_test_rl_ekf_tof_zero_oracle_poison_invariance(t)
 
 
 func _test_zero_oracle_exchange_sm(t: TestHarness) -> void:
@@ -534,3 +535,118 @@ func _test_qual_card_gm1_4_7_1_and_r03_switch_hold(t: TestHarness) -> void:
 	var sw5_end := mc_sw5.step({"sim_time_s": 6.1}, 0.05)
 	t.assert_eq(str(sw5_end.get("phase", "")), "ENTER", "switch_hold_5s releases to ENTER after 5.0 s hold")
 	t.assert_true(mc_sw5._green_start, "switch_hold_5s awards green_start on release")
+
+
+func _test_rl_ekf_tof_zero_oracle_poison_invariance(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	t.assert_not_null(catalog, "catalog loads for RL+EKF/ToF oracle-poison regression")
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush")
+	var cfg := RobotConfig.default_config(catalog)
+	t.assert_not_null(world, "world builds for RL+EKF/ToF oracle-poison regression")
+	t.assert_not_null(cfg, "cfg builds for RL+EKF/ToF oracle-poison regression")
+	if world == null or cfg == null:
+		return
+
+	var base_layout := ArenaLayoutModel.from_world(world)
+	var alt_layout := ArenaLayoutModel.from_world(world)
+	alt_layout.add_item({
+		"id": "unseen_oracle_blocker",
+		"kind": "plush_guide",
+		"cx_in": 56.0,
+		"cy_in": 16.5,
+		"yaw_rad": 0.0,
+	})
+
+	var rl_base := MissionController.new()
+	rl_base.reset(world, cfg, base_layout, {
+		"catalog": catalog,
+		"controller_mode": "rl_v3_primary_policy",
+		"sensed_rl_enabled": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+	})
+	var rl_alt := MissionController.new()
+	rl_alt.reset(world, cfg, alt_layout, {
+		"catalog": catalog,
+		"controller_mode": "rl_v3_primary_policy",
+		"sensed_rl_enabled": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+	})
+
+	# 1. MissionRoutePlanner.build_routes() must not read layout oracle obstacles in RL + EKF/ToF
+	t.assert_eq(rl_base._route_planner.oracle_reads_count, 0, "RL+EKF/ToF route planner oracle_reads_count == 0 on reset")
+	t.assert_eq(rl_alt._route_planner.oracle_reads_count, 0, "RL+EKF/ToF route planner oracle_reads_count == 0 with extra layout item")
+	var pts_base: PackedVector2Array = (rl_base._routes["LAP"] as MissionController.RoutePath).pts
+	var pts_alt: PackedVector2Array = (rl_alt._routes["LAP"] as MissionController.RoutePath).pts
+	t.assert_eq(pts_base.size(), pts_alt.size(), "RL+EKF/ToF routes['LAP'] point count invariant to unseen layout obstacles")
+	var max_route_diff := 0.0
+	for idx_p in range(mini(pts_base.size(), pts_alt.size())):
+		max_route_diff = maxf(max_route_diff, pts_base[idx_p].distance_to(pts_alt[idx_p]))
+	t.assert_near(max_route_diff, 0.0, 1e-6, "RL+EKF/ToF routes['LAP'] geometry invariant to unseen layout obstacles")
+
+	var audit_reset := rl_alt.get_zero_oracle_audit()
+	t.assert_true(bool(audit_reset.get("active", false)), "RL+EKF/ToF zero_oracle_audit active")
+	t.assert_true(bool(audit_reset.get("controller_oracle_free", false)), "RL+EKF/ToF zero_oracle_audit controller_oracle_free")
+	t.assert_eq(int(audit_reset.get("oracle_reads_count", -1)), 0, "RL+EKF/ToF zero_oracle_audit oracle_reads_count == 0")
+
+	# 2. Pre-ToF RL step commands must be identical regardless of unseen layout obstacles or poisoned tire coords
+	var out_a := rl_base.step({
+		"pose_in": Vector3(46.0, 16.5, 0.0),
+		"v_in_s": 8.0,
+		"w_rad_s": 0.0,
+		"flag_up": true,
+		"phase_override": "LAP",
+		"plush_obstacles_live": base_layout.get_plush_obstacles(),
+	}, 0.05)
+	var out_b := rl_alt.step({
+		"pose_in": Vector3(46.0, 16.5, 0.0),
+		"v_in_s": 8.0,
+		"w_rad_s": 0.0,
+		"flag_up": true,
+		"phase_override": "LAP",
+		"plush_obstacles_live": base_layout.get_plush_obstacles(),
+		"blue_tire_pos_in": Vector2(9999.0, -9999.0),
+		"red_tire_pos_in": Vector2(-8888.0, 7777.0),
+	}, 0.05)
+	t.assert_near(float(out_a.get("v_cmd", 0.0)), float(out_b.get("v_cmd", 1.0)), 1e-6, "RL+EKF/ToF v_cmd invariant to unseen layout and poisoned tire coords")
+	t.assert_near(float(out_a.get("w_cmd", 0.0)), float(out_b.get("w_cmd", 1.0)), 1e-6, "RL+EKF/ToF w_cmd invariant to unseen layout and poisoned tire coords")
+	t.assert_eq(int((out_b.get("zero_oracle_audit", {}) as Dictionary).get("oracle_reads_count", -1)), 0, "RL+EKF/ToF step audit oracle_reads_count == 0")
+
+	# 3. Internal-kinematics RL+EKF/ToF run with poisoned plush_obstacles_live / blue_tire_pos_in / red_tire_pos_in
+	var rl_clean := MissionController.new()
+	rl_clean.reset(world, cfg, base_layout, {
+		"catalog": catalog,
+		"controller_mode": "rl_v3_primary_policy",
+		"sensed_rl_enabled": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+	})
+	var rl_poison := MissionController.new()
+	rl_poison.reset(world, cfg, base_layout, {
+		"catalog": catalog,
+		"controller_mode": "rl_v3_primary_policy",
+		"sensed_rl_enabled": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+	})
+	var max_cmd_diff := 0.0
+	for i in range(200):
+		var f_up := i >= 15
+		var oc := rl_clean.step({"flag_up": f_up}, 0.05)
+		var op := rl_poison.step({
+			"flag_up": f_up,
+			"blue_tire_pos_in": Vector2(9999.0, -9999.0),
+			"red_tire_pos_in": Vector2(-8888.0, 7777.0),
+			"plush_obstacles_live": [
+				{"id": "poison_rl", "cx_in": 55.0, "cy_in": 16.5, "yaw_rad": 0.0, "length_in": 8.0, "width_in": 8.0, "side": "low"},
+			],
+		}, 0.05)
+		max_cmd_diff = maxf(max_cmd_diff, absf(float(oc.get("v_cmd", 0.0)) - float(op.get("v_cmd", 0.0))))
+		max_cmd_diff = maxf(max_cmd_diff, absf(float(oc.get("w_cmd", 0.0)) - float(op.get("w_cmd", 0.0))))
+	t.assert_near(max_cmd_diff, 0.0, 1e-6, "RL+EKF/ToF multi-step commands strictly invariant under oracle poisoning")
+	var final_audit := rl_poison.get_zero_oracle_audit()
+	t.assert_eq(int(final_audit.get("oracle_reads_count", -1)), 0, "RL+EKF/ToF multi-step oracle_reads_count == 0")
+	t.assert_true(bool(final_audit.get("controller_oracle_free", false)), "RL+EKF/ToF multi-step controller_oracle_free == true")

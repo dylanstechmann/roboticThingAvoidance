@@ -42,6 +42,7 @@ var last_sensed_replan_t: float = -10.0
 var last_sensed_centers: Dictionary = {}
 var last_ekf_cov_xy_trace: float = 0.0
 var last_cov_inflate_in: float = 0.0
+var oracle_free: bool = false
 var oracle_reads_count: int = 0
 
 var _route_factory: Callable = Callable()
@@ -69,6 +70,11 @@ func configure(
 	attempt_exchange = bool(opts.get("attempt_exchange", attempt_exchange))
 	resolved_box = int(opts.get("resolved_box", resolved_box))
 	sensed_precision_mode = bool(opts.get("sensed_precision_mode", false))
+	oracle_free = bool(opts.get("oracle_free", controller_mode == "sensed_recovery"))
+
+
+func _is_oracle_free() -> bool:
+	return oracle_free or controller_mode == "sensed_recovery"
 
 
 func reset_state() -> void:
@@ -130,7 +136,7 @@ func build_routes() -> void:
 		GATE,
 	]
 	var init_obs := []
-	if controller_mode != "sensed_recovery" and layout != null:
+	if not _is_oracle_free() and layout != null:
 		oracle_reads_count += 1
 		init_obs = layout.get_plush_obstacles()
 		for h in layout.get_human_discs():
@@ -423,7 +429,7 @@ func rebuild_exit_pit_route(pose_in: Vector3, live_obs: Array, ekf_cov_xy_trace:
 					break
 			if not cw_south_clear:
 				break
-		if cw_south_clear and controller_mode != "sensed_recovery" and layout != null:
+		if cw_south_clear and not _is_oracle_free() and layout != null:
 			for h in layout.get_human_discs():
 				var hc := Vector2(float(h.get("cx_in", 0.0)), float(h.get("cy_in", 0.0)))
 				var hr := float(h.get("radius_in", 5.0)) + 5.5 + cov_inf
@@ -474,7 +480,7 @@ func rebuild_exit_pit_route(pose_in: Vector3, live_obs: Array, ekf_cov_xy_trace:
 						break
 				if not south_clear:
 					break
-			if south_clear and controller_mode != "sensed_recovery" and layout != null:
+			if south_clear and not _is_oracle_free() and layout != null:
 				for h in layout.get_human_discs():
 					var hc := Vector2(float(h.get("cx_in", 0.0)), float(h.get("cy_in", 0.0)))
 					var hr := float(h.get("radius_in", 5.0)) + 5.5 + cov_inf
@@ -722,7 +728,7 @@ func rebuild_to_pit_route(phase_name: String, pose_in: Vector3, live_obs: Array,
 			Vector2(PIT_LANE_X, 39.25),
 		]
 
-	if controller_mode != "sensed_recovery" and layout != null:
+	if not _is_oracle_free() and layout != null:
 		for h in layout.get_human_discs():
 			var hc := Vector2(float(h.get("cx_in", 0.0)), float(h.get("cy_in", 0.0)))
 			var hr := float(h.get("radius_in", 5.0)) + 5.5 + cov_inf
@@ -877,7 +883,7 @@ func build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: f
 			if free_ivs.is_empty():
 				free_ivs = free_center_intervals(band, poly, robot_w, 0.05)
 				used_tight_fallback = true
-			if free_ivs.is_empty() and is_round_chassis and robot_w < 9.5 and controller_mode != "sensed_recovery":
+			if free_ivs.is_empty() and is_round_chassis and robot_w < 9.5 and not _is_oracle_free():
 				free_ivs = free_center_intervals(band, poly, robot_w, 0.005, 0.075)
 				used_tight_fallback = not free_ivs.is_empty()
 				used_ultra_tight = used_tight_fallback
@@ -885,7 +891,7 @@ func build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: f
 				var flip := bool(lane_flip_ids.get(str(obs.get("id", "")), false))
 				var obs_w := maxf(float(obs.get("width_in", 8.2)), float(obs.get("length_in", 8.55)))
 				var is_cw_dir := world != null and world.direction == "cw"
-				var lc_base := (0.45 if (is_cw_dir or is_round_chassis) else 0.85) if (obs_w <= 6.5 and controller_mode != "sensed_recovery") else CORRIDOR_MARGIN_IN
+				var lc_base := (0.45 if (is_cw_dir or is_round_chassis) else 0.85) if (obs_w <= 6.5 and not _is_oracle_free()) else CORRIDOR_MARGIN_IN
 				var lc_margin := minf(lc_base + cov_inf, maxf(lc_base, 0.5 * (band.y - band.x - robot_w) - 0.05))
 				lane_y = least_contact_lane_y(band, poly, robot_w, lc_margin, flip)
 			elif used_tight_fallback:
@@ -1571,12 +1577,13 @@ func replan_lap_after_stall(
 			old_s = float(old_r.s[clampi(route_index, 0, old_r.s.size() - 1)])
 			old_len = maxf(1.0, float(old_r.length))
 	var replan_obs: Array = []
-	if controller_mode == "sensed_recovery" and vmap != null:
+	if _is_oracle_free():
 		# Zero-oracle: never prune vmap.clusters against ground-truth live_obs
 		# and never inject ground-truth plush_obstacles_live into sensed replanning.
-		var sensed := vmap.vehicles()
-		replanned_vehicle_count = sensed.size()
-		replan_obs = sensed.duplicate()
+		if vmap != null:
+			var sensed := vmap.vehicles()
+			replanned_vehicle_count = sensed.size()
+			replan_obs = sensed.duplicate()
 	else:
 		if not live_obs.is_empty():
 			oracle_reads_count += 1

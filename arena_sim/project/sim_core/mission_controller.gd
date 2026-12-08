@@ -373,6 +373,7 @@ var _sim_pose_in: Vector3 = Vector3(19.479, 39.0, 0.0)
 var _prev_pose_in: Vector3 = Vector3(19.479, 39.0, 0.0)
 var _sim_v_in_s: float = 0.0
 var _sim_vx_m_s: float = 0.0
+var _sim_prev_vx_m_s: float = 0.0
 var _sim_vy_m_s: float = 0.0
 var _sim_w_rad_s: float = 0.0
 var _sim_lift_m: float = 0.045
@@ -504,6 +505,7 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_prev_pose_in = _sim_pose_in
 	_sim_v_in_s = 0.0
 	_sim_vx_m_s = 0.0
+	_sim_prev_vx_m_s = 0.0
 	_sim_vy_m_s = 0.0
 	_sim_w_rad_s = 0.0
 	_sim_wheel_travel_in = Vector2.ZERO
@@ -605,6 +607,7 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 
 	_route_planner.configure(_world, _cfg, _layout_val, {
 		"controller_mode": _controller_mode_val,
+		"oracle_free": _is_zero_oracle_active(),
 		"contact_aware_lanes": _contact_aware_lanes_val,
 		"pit_align_entry": _pit_align_entry_val,
 		"physical_exchange": _physical_exchange_val,
@@ -661,6 +664,8 @@ func _is_zero_oracle_active() -> bool:
 
 func set_sensed_rl_enabled(enabled: bool) -> void:
 	sensed_rl_enabled = enabled
+	if _route_planner != null and "oracle_free" in _route_planner:
+		_route_planner.oracle_free = _is_zero_oracle_active()
 
 
 func set_inspector_preview_enabled(enabled: bool) -> void:
@@ -681,22 +686,22 @@ func set_start_trigger_mode(mode: String) -> bool:
 
 func get_zero_oracle_audit() -> Dictionary:
 	var active := _is_zero_oracle_active()
-	var exch_oracle := int(_exchange_sm.get("oracle_reads_count")) if _exchange_sm != null and _exchange_sm.get("oracle_reads_count") != null else 0
-	var wd_oracle := int(_watchdog.get("oracle_reads_count")) if _watchdog != null and _watchdog.get("oracle_reads_count") != null else 0
-	var total_oracle := _oracle_reads_count + exch_oracle + wd_oracle
 	var pipeline := "oracle_pose_plus_layout"
 	if controller_mode == "sensed_recovery":
 		pipeline = "ekf_tof_cam"
 	elif active:
 		pipeline = "sensed_rl_ekf_tof"
-	return {
-		"active": active,
-		"controller_oracle_free": active and total_oracle == 0,
-		"sensor_pipeline": pipeline,
-		"oracle_reads_count": total_oracle,
-		"sensed_rl_enabled": sensed_rl_enabled,
-		"ekf_cov_xy_trace": snappedf(_ekf.get_covariance_xy_trace(), 0.0001),
-	}
+	var out := _TelemetryLog.build_zero_oracle_audit(
+		controller_mode,
+		_route_planner,
+		_exchange_sm,
+		_watchdog,
+		pipeline,
+		sensed_rl_enabled and _is_rl_mode(controller_mode),
+		_oracle_reads_count
+	)
+	out["ekf_cov_xy_trace"] = snappedf(_ekf.get_covariance_xy_trace(), 0.0001)
+	return out
 
 
 func get_diagnostics() -> Dictionary:
@@ -1030,13 +1035,13 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 	)
 
 	if using_external_pose:
-		cam_read = _sample_camera(cur_pose, state, true)
+		cam_read = _sample_camera(cur_pose, state, true, plush_obstacles, cur_w_rad_s)
 		_last_cam_read = cam_read
 		tof_hits = _sample_tof(cur_pose, plush_obstacles)
 		if step_dt > 0.0:
 			_run_ekf_step(state, cur_pose, cur_v_in_s, cur_w_rad_s, tof_hits, plush_obstacles, step_dt, false)
 		ekf_pose = _ekf.get_pose_in()
-		if contact_aware_lanes and controller_mode == "sensed_recovery":
+		if contact_aware_lanes and zero_oracle:
 			if _vmap.prune_ray_cleared(tof_hits) > 0:
 				_route_planner.replanned_vehicle_count = mini(_route_planner.replanned_vehicle_count, maxi(0, _vmap.vehicles().size() - 1))
 		_vmap.add(tof_hits, ekf_pose)
@@ -1089,13 +1094,13 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		if not _sim_plush_live.is_empty():
 			plush_obstacles = _sim_plush_live
 
-		cam_read = _sample_camera(cur_pose, state, true)
+		cam_read = _sample_camera(cur_pose, state, true, plush_obstacles, cur_w_rad_s)
 		_last_cam_read = cam_read
 		tof_hits = _sample_tof(cur_pose, plush_obstacles)
 		if step_dt > 0.0:
 			_run_ekf_step(state, cur_pose, cur_v_in_s, cur_w_rad_s, tof_hits, plush_obstacles, step_dt, true)
 		ekf_pose = _ekf.get_pose_in()
-		if contact_aware_lanes and controller_mode == "sensed_recovery":
+		if contact_aware_lanes and zero_oracle:
 			if _vmap.prune_ray_cleared(tof_hits) > 0:
 				_route_planner.replanned_vehicle_count = mini(_route_planner.replanned_vehicle_count, maxi(0, _vmap.vehicles().size() - 1))
 		_vmap.add(tof_hits, ekf_pose)
@@ -1203,12 +1208,47 @@ func _check_human_contact(state: Dictionary, pose_in: Vector3) -> void:
 		_enter_stopped("human_contact")
 
 
-func _sample_camera(pose_in: Vector3, state: Dictionary, record_votes: bool) -> Dictionary:
-	var tag_pose := _layout.get_tag_pose_in() if _layout != null else Vector2(28.0, 39.0)
-	var flag_pose := _layout.get_flag_pose_in() if _layout != null else Vector2(30.0, 39.0)
+func _sample_camera(
+	pose_in: Vector3,
+	state: Dictionary,
+	record_votes: bool,
+	plush_obstacles: Array = [],
+	cur_w_rad_s: float = 0.0
+) -> Dictionary:
+	var tag_pose := _world.get_physical_tag_pose_in() if _world != null else (_layout.get_tag_pose_in() if _layout != null else Vector2(28.0, 39.0))
+	var flag_pose := _world.get_physical_flag_pose_in() if _world != null else (_layout.get_flag_pose_in() if _layout != null else Vector2(30.0, 39.0))
 	var true_box := _world.assigned_box if _world != null else 1
 	var flag_input_up := bool(state.get("flag_up", _t > 0.6))
-	var cam_read := SensorSuite.read_camera(pose_in, tag_pose, true_box, flag_pose, flag_input_up)
+	var eff_plush: Array = plush_obstacles
+	if eff_plush.is_empty() and _layout != null:
+		eff_plush = _layout.get_plush_obstacles()
+	var eff_plush_cam: Array = []
+	for po in eff_plush:
+		if po is Dictionary:
+			var p_poly := SensorSuite.obstacle_to_polygon(po as Dictionary)
+			if p_poly.size() >= 3 and SensorSuite.circle_polygon_distance(flag_pose.x, flag_pose.y, 0.1, p_poly) < 0.0:
+				continue
+			eff_plush_cam.append(po)
+	var cam_opts := {
+		"world": _world,
+		"barriers_in": _world.get_physical_barriers_in() if _world != null else [],
+		"plush_obstacles": eff_plush_cam,
+		"camera_occlusion_enabled": true,
+		"occlusion_enabled": true,
+		"w_rad_s": cur_w_rad_s,
+		"rng": _sensor_rng,
+	}
+	var cam_read := SensorSuite.read_camera(
+		pose_in,
+		tag_pose,
+		true_box,
+		flag_pose,
+		flag_input_up,
+		SensorSuite.CAMERA_FORWARD_IN,
+		SensorSuite.CAMERA_FOV_RAD,
+		SensorSuite.CAMERA_MAX_RANGE_IN,
+		cam_opts
+	)
 	if record_votes and bool(cam_read.get("tag_visible", false)) and _phase in ["WAIT_START", "SWITCH_HOLD", "ENTER", "LAP"]:
 		var tid := int(cam_read.get("tag_id", 0))
 		if tid >= 1 and tid <= 3:
@@ -2325,7 +2365,7 @@ func _step_internal_kinematics(v_cmd: float, w_cmd: float, lift_target_m: float,
 
 		var prev_vx := _sim_vx_m_s
 		var dyn_state := {
-			"ax_m_s2": clampf((_sim_vx_m_s - prev_vx) / maxf(1e-4, sub_dt), -25.0, 25.0),
+			"ax_m_s2": clampf((_sim_vx_m_s - _sim_prev_vx_m_s) / maxf(1e-4, sub_dt), -25.0, 25.0),
 			"current_lat_m_s": _sim_vy_m_s,
 			"carried_tire_mass_kg": carried_tire_kg,
 			"com_local_m": eff_com,
@@ -2470,6 +2510,8 @@ func _step_internal_kinematics(v_cmd: float, w_cmd: float, lift_target_m: float,
 					_blue_tire_carried = true
 			if _blue_tire_carried:
 				_sim_blue_tire_pos_in = Vector2(_sim_pose_in.x, _sim_pose_in.y)
+
+		_sim_prev_vx_m_s = prev_vx
 
 	_sim_v_in_s = _sim_vx_m_s * RobotConfig.M_TO_IN
 
@@ -2851,7 +2893,7 @@ func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obs
 	var sensed_polys: Array[PackedVector2Array] = []
 	var filter_sensed_occlusion := (controller_mode == "sensed_recovery" or _is_zero_oracle_active()) and _vmap != null
 	if filter_sensed_occlusion:
-		sensed_polys = SensorSuite.obstacles_to_polygons(_vmap.vehicles())
+		sensed_polys = SensorSuite.obstacles_to_polygons(_vmap.vehicles(), 0.75)
 	var ekf_pose_cur := _ekf.get_pose_in()
 
 	for h in tof_hits:
@@ -2876,10 +2918,11 @@ func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obs
 			_world.barriers_in,
 			tof_sigma
 		)
+	var phys_barriers_polys := SensorSuite.barriers_to_polygons(_world.get_physical_barriers_in())
 	var eff_obs: Array = plush_obstacles if not plush_obstacles.is_empty() else (_layout.get_plush_obstacles() if _layout != null else [])
 	var obs_polys := SensorSuite.obstacles_to_polygons(eff_obs)
 	var all_polys: Array[PackedVector2Array] = []
-	all_polys.append_array(barriers_polys)
+	all_polys.append_array(phys_barriers_polys)
 	all_polys.append_array(obs_polys)
 	var wall_tof_sample: Array = []
 	var wall_noise_in := float(_hw_noise.get("tof_noise_in", 0.0)) if hw_active else 0.0

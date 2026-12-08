@@ -207,6 +207,15 @@ func run(t: TestHarness) -> void:
 	t.assert_ne(fab_b64, pico_b64, "Pico 2 Flash Bundle distinct from 9-file Fabrication ZIP")
 	var e02_e03: Dictionary = main.run_virtual_e02_e03_bench({})
 	t.assert_false(e02_e03.is_empty(), "Virtual E02/E03 bench returned metrics")
+	if main.hud != null:
+		var e_btn := main.hud.find_child("VirtualE02E03BenchBtn", true, false) as Button
+		var e_lbl := main.hud.find_child("VirtualE02E03ResultLabel", true, false) as Label
+		t.assert_not_null(e_btn, "VirtualE02E03BenchBtn exists in HudPartsTab")
+		t.assert_not_null(e_lbl, "VirtualE02E03ResultLabel exists in HudPartsTab")
+		if e_btn != null and e_lbl != null:
+			e_btn.pressed.emit()
+			t.assert_contains(e_lbl.text, "Virtual Lab (Synthetic): E02", "VirtualE02E03BenchBtn updates label cleanly without type error")
+			t.assert_contains(e_lbl.text, "steps", "VirtualE02E03ResultLabel displays e02_steps count")
 	var qcard: Dictionary = main.get_qual_card_summary()
 	t.assert_false(str(qcard.get("rule_ref", "")).is_empty(), "Qual Card summary returned GM1 rule_ref")
 

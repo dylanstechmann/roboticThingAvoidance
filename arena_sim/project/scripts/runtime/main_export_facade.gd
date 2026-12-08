@@ -33,7 +33,7 @@ const DEMO_SCENARIOS: Dictionary = {
 	},
 	"compact_8_5_round": {
 		"label": "Compact 8.5\" 390",
-		"toast": "Demo: Rulebook-legal 8.5 in round chassis (202 mm track) + dedicated bidirectional compact RL CEM policy on seed 104.",
+		"toast": "Demo: QA01-contingent 8.5 in compact chassis (202 mm track) + dedicated bidirectional compact RL CEM policy on seed 104.",
 		"params": {"world": "world-ccw-line-sq-adv-align", "seed": "104", "obs": "single_plush", "ctrl": "rl_compact_8_5_policy", "profile": "compact_round_8_5", "cam": "orbit", "speed": "2", "paused": "0"},
 	},
 }

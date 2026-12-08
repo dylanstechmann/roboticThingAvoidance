@@ -526,6 +526,13 @@ func capture_replay_live_snapshot(main: Node) -> void:
 	if overlay != null:
 		snap["trail_points"] = overlay.get_trail_points().duplicate()
 		snap["ekf_trail_points"] = overlay.get_ekf_trail_points().duplicate()
+	if main._mission != null and main._mission._telemetry_log != null:
+		var mlog_backup: Array[Dictionary] = []
+		for rec_v in main._mission._telemetry_log.mlog_records:
+			if rec_v is Dictionary:
+				mlog_backup.append((rec_v as Dictionary).duplicate(true))
+		snap["mlog_records"] = mlog_backup
+		snap["mlog_header"] = main._mission._telemetry_log.mlog_header.duplicate(true)
 	snap["ekf_pose_in"] = main._last_mission_out.get("ekf_pose_in", snap.get("pose_in", Vector3.ZERO))
 	snap["last_mission_out"] = (main._last_mission_out as Dictionary).duplicate(true)
 	snap["checkpoint"] = _capture_full_checkpoint(main)
@@ -542,6 +549,15 @@ func restore_replay_live_snapshot(main: Node) -> void:
 	var cp_v: Variant = snap.get("checkpoint", {})
 	if cp_v is Dictionary and not (cp_v as Dictionary).is_empty():
 		_restore_full_checkpoint(main, cp_v as Dictionary)
+	if main._mission != null and main._mission._telemetry_log != null:
+		if snap.has("mlog_header") and (snap["mlog_header"] is Dictionary):
+			main._mission._telemetry_log.mlog_header = (snap["mlog_header"] as Dictionary).duplicate(true)
+		if snap.has("mlog_records") and (snap["mlog_records"] is Array):
+			var restored_recs: Array[Dictionary] = []
+			for rec_v in (snap["mlog_records"] as Array):
+				if rec_v is Dictionary:
+					restored_recs.append((rec_v as Dictionary).duplicate(true))
+			main._mission._telemetry_log.mlog_records = restored_recs
 	if rig != null and is_instance_valid(rig):
 		rig.apply_replay_pose(
 			snap.get("pose_in", rig.get_pose_in()) as Vector3,
@@ -552,7 +568,7 @@ func restore_replay_live_snapshot(main: Node) -> void:
 		)
 		if snap.has("robot_xf"):
 			main._teleport_rigid_body(rig, snap["robot_xf"] as Transform3D)
-			rig._sync_mechanism_transforms(true)
+		_snap_robot_mechanisms(rig)
 	if arena != null:
 		if snap.has("start_flag_up"):
 			arena.set_start_flag_up(bool(snap["start_flag_up"]))
@@ -627,7 +643,7 @@ func apply_replay_frame(main: Node, idx: int, restore_velocities: bool = false) 
 		var r_lv: Vector3 = (fr.get("robot_lin_vel", Vector3.ZERO) as Vector3) if restore_velocities else Vector3.ZERO
 		var r_av: Vector3 = (fr.get("robot_ang_vel", Vector3.ZERO) as Vector3) if restore_velocities else Vector3.ZERO
 		_set_rigid_body_pose_and_vel(rig, eff_rxf, r_lv, r_av)
-		rig._sync_mechanism_transforms(true)
+		_snap_robot_mechanisms(rig)
 		rig.update_ekf_ghost(
 			ekf_pose,
 			bool(main._ekf_ghost_visible) or bool(main._replay_active)
@@ -773,6 +789,12 @@ func record_replay_sample(
 		eff_ekf,
 		extra
 	)
+
+
+static func _snap_robot_mechanisms(rig: Variant) -> void:
+	if rig == null or not is_instance_valid(rig):
+		return
+	rig._sync_mechanism_transforms(true)
 
 
 static func _set_rigid_body_pose_and_vel(
