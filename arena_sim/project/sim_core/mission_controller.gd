@@ -747,14 +747,45 @@ func get_diagnostics() -> Dictionary:
 func evaluate_intake_alignment(pose_in: Vector3, tire_pos_in: Vector2) -> Dictionary:
 	var local_pt := SensorSuite.to_local(pose_in, tire_pos_in)
 	var intake_w_mm := _cfg.intake_width_mm if _cfg != null else 126.0
+	var mech_id := _cfg.mechanism_id if _cfg != null else "fork_and_54mm_gate"
+	var has_pickup := _cfg.has_pickup if _cfg != null else true
+	var pit_fixture_on := _world.pit_fixture_enabled if _world != null else true
+	var tire_mass_g := _world.tire_mass_g if _world != null else 78.0
+	var tire_ground_mu := _world.tire_ground_mu if _world != null else 0.65
+	var bare_floor_capable := (mech_id == "beveled_wedge_roller_scoop" or mech_id == "bore_mandrel_fork")
+	var bare_floor_blocked := (not pit_fixture_on) and (not bare_floor_capable)
+
 	var width_scale := clampf(intake_w_mm / 126.0, 0.85, 1.35) if intake_w_mm > 0.0 else 1.0
-	var lat_tol_in := INTAKE_LAT_TOL_BASE_IN * width_scale
-	var yaw_tol_deg := INTAKE_YAW_TOL_BASE_DEG * width_scale
+	var mass_scale := 1.0
+	var mu_scale := 1.0
+	if not pit_fixture_on:
+		if mech_id == "beveled_wedge_roller_scoop":
+			# Bare-floor wedge needs tire-ground friction to climb onto the 10 deg ramp rather than snowplowing
+			mu_scale = clampf(tire_ground_mu / 0.55, 0.65, 1.12)
+			mass_scale = clampf(1.0 - maxf(0.0, tire_mass_g - 85.0) / 260.0, 0.72, 1.04)
+		elif mech_id == "bore_mandrel_fork":
+			# Overhead mandrel drops directly into Ø40.30 mm bore: insensitive to floor friction, mildly sensitive to heavy mass
+			mu_scale = 1.0
+			mass_scale = clampf(1.0 - maxf(0.0, tire_mass_g - 100.0) / 320.0, 0.80, 1.02)
+	elif tire_mass_g > 95.0 or tire_ground_mu < 0.50:
+		mass_scale = clampf(1.0 - maxf(0.0, tire_mass_g - 95.0) / 360.0, 0.82, 1.0)
+		mu_scale = clampf(tire_ground_mu / 0.50, 0.82, 1.0)
+
+	var lat_tol_in := INTAKE_LAT_TOL_BASE_IN * width_scale * mu_scale * mass_scale
+	var yaw_tol_deg := INTAKE_YAW_TOL_BASE_DEG * width_scale * mu_scale * mass_scale
 	var target_bearing := atan2(tire_pos_in.y - pose_in.y, tire_pos_in.x - pose_in.x)
 	var yaw_err_deg := rad_to_deg(absf(SensorSuite.wrap_angle(target_bearing - pose_in.z)))
 	var pocket_off_in := FORK_POCKET_OFFSET_IN if _cfg == null else minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * _cfg.chassis_length_in - 1.732))
-	var seated := local_pt.x >= 0.0 and local_pt.x <= pocket_off_in + 0.45
-	var aligned := seated and absf(local_pt.y) <= lat_tol_in and yaw_err_deg <= yaw_tol_deg
+	var seated := false
+	var aligned := false
+	if mech_id == "bore_mandrel_fork" and not pit_fixture_on:
+		var radial_err_in := Vector2(local_pt.x - pocket_off_in, local_pt.y).length()
+		var bore_tol_in := 0.65 * mass_scale
+		seated = radial_err_in <= bore_tol_in
+		aligned = has_pickup and (not bare_floor_blocked) and seated and yaw_err_deg <= maxf(yaw_tol_deg, 14.0)
+	else:
+		seated = local_pt.x >= 0.0 and local_pt.x <= pocket_off_in + 0.45
+		aligned = has_pickup and (not bare_floor_blocked) and seated and absf(local_pt.y) <= lat_tol_in and yaw_err_deg <= yaw_tol_deg
 	return {
 		"aligned": aligned,
 		"seated": seated,
@@ -763,6 +794,13 @@ func evaluate_intake_alignment(pose_in: Vector3, tire_pos_in: Vector2) -> Dictio
 		"yaw_err_deg": yaw_err_deg,
 		"yaw_tol_deg": yaw_tol_deg,
 		"local_pt": local_pt,
+		"pit_fixture_enabled": pit_fixture_on,
+		"bare_floor_capable": bare_floor_capable,
+		"bare_floor_blocked": bare_floor_blocked,
+		"tire_mass_g": tire_mass_g,
+		"tire_ground_mu": tire_ground_mu,
+		"mu_scale": mu_scale,
+		"mass_scale": mass_scale,
 	}
 
 
@@ -1914,6 +1952,10 @@ func _update_supervisor_and_exchange(
 func _step_exchange_machine(state: Dictionary, pose_in: Vector3, lift_m: float, gate_open: float, dt: float) -> void:
 	var zero_oracle := _is_zero_oracle_active()
 	var has_ext_tire := state.has("blue_tire_in_intake")
+	var pit_fixture_on := _world.pit_fixture_enabled if _world != null else true
+	var mech_id := _cfg.mechanism_id if _cfg != null else "fork_and_54mm_gate"
+	var bare_floor_capable := (mech_id == "beveled_wedge_roller_scoop" or mech_id == "bore_mandrel_fork")
+	var surrogate_bare_floor_blocked := (not has_ext_tire) and (not pit_fixture_on) and (not bare_floor_capable)
 	var sensed_p := _ekf.get_pose_in() if zero_oracle else pose_in
 	var ctx := {
 		"state": state,
@@ -1931,6 +1973,9 @@ func _step_exchange_machine(state: Dictionary, pose_in: Vector3, lift_m: float, 
 		"gate_touch": bool(state.get("gate_touch", _sim_gate_open <= 0.15 and _sim_blue_tire_in_intake)),
 		"live_physics": has_ext_tire,
 		"oracle_free": zero_oracle,
+		"pit_fixture_enabled": pit_fixture_on,
+		"surrogate_intake_ok": _sim_blue_tire_in_intake,
+		"surrogate_bare_floor_blocked": surrogate_bare_floor_blocked,
 	}
 	var res := _exchange_sm.step_exchange_machine(ctx, dt)
 	var evs: Dictionary = res.get("events", {}) as Dictionary
@@ -2552,7 +2597,7 @@ func _step_internal_kinematics(v_cmd: float, w_cmd: float, lift_target_m: float,
 				var al := evaluate_intake_alignment(_sim_pose_in, _sim_blue_tire_pos_in)
 				if bool(al["aligned"]):
 					_sim_blue_tire_in_intake = true
-				elif _exchange_subphase in ["close_gate", "lift_blue"] and _sim_blue_tire_in_intake:
+				elif _exchange_subphase in ["insert_mandrel", "close_gate", "lift_blue"] and _sim_blue_tire_in_intake and not bool(al.get("bare_floor_blocked", false)):
 					_sim_blue_tire_in_intake = (float(al["lat_err_in"]) <= float(al["lat_tol_in"]) * 1.35)
 				else:
 					_sim_blue_tire_in_intake = false

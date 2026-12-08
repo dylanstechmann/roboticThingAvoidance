@@ -145,7 +145,7 @@ const MECHANISM_PRESETS := {
 		"mechanism_length_extra_in": 0.0,
 		"mechanism_height_in": 6.4,
 		"has_pickup": true,
-		"gate_travel_mm": 0.0,
+		"gate_travel_mm": 54.0,
 		"lift_max_force_n": 20.0,
 		"intake_width_mm": 152.0,
 		"mechanism_com_x_m": 0.040,

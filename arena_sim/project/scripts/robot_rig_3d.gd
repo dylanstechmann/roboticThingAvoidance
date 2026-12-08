@@ -16,6 +16,7 @@ const DEFAULT_LIFT_MAX_FORCE_N := 19.0
 const DEFAULT_TIRE_MASS_KG := 0.078
 const WEDGE_TOE_SKIM_M := 0.0015
 const WEDGE_BEVEL_DEG := 10.0
+const WEDGE_THICK_M := 0.0012
 const MANDREL_PIN_DIAMETER_M := 0.034
 const MANDREL_PIN_HEIGHT_M := 0.032
 const MANDREL_COLLAR_DIAMETER_M := 0.056
@@ -87,6 +88,9 @@ var _tire_cache_carried_mass_kg: float = 0.0
 var _carriage: AnimatableBody3D = null
 var _gate: AnimatableBody3D = null
 var _front_nose_gate_col: CollisionShape3D = null
+var _mandrel_shoes: Array[CollisionShape3D] = []
+var _mandrel_shoe_visuals: Array[MeshInstance3D] = []
+var _prev_lift_m: float = FORK_CARRY_LIFT_M
 var _onboard_cam_anchor: Node3D = null
 var _sizing_box: Node3D = null
 var _ekf_ghost: Node3D = null
@@ -260,7 +264,17 @@ func _pocket_x_m() -> float:
 	return minf(FORK_POCKET_X_M, maxf(0.050, 0.5 * _cfg.chassis_length_in * IN_TO_M - 0.044))
 
 
+func _wedge_crest_top_y_m() -> float:
+	var bevel_rad := deg_to_rad(WEDGE_BEVEL_DEG)
+	var wedge_len := 0.044
+	var wedge_thick := WEDGE_THICK_M
+	var toe_offset_y := (0.5 * wedge_len) * sin(-bevel_rad) - (0.5 * wedge_thick) * cos(bevel_rad)
+	var wedge_local_y := (WEDGE_TOE_SKIM_M - CARRIAGE_BASE_Y_M) - toe_offset_y
+	return wedge_local_y + (0.5 * wedge_len) * sin(bevel_rad) + (0.5 * wedge_thick) * cos(bevel_rad)
+
+
 func get_tire_pocket_transform() -> Transform3D:
+	var mech_id := _resolve_pickup_mechanism()
 	var local_y := (
 		_current_lift_m
 		+ CARRIAGE_BASE_Y_M
@@ -268,6 +282,17 @@ func get_tire_pocket_transform() -> Transform3D:
 		+ 0.5 * ArenaBuilder.TIRE_THICKNESS_M
 		+ 0.0003
 	)
+	if mech_id == "beveled_wedge_roller_scoop":
+		local_y = (
+			_current_lift_m
+			+ CARRIAGE_BASE_Y_M
+			+ _wedge_crest_top_y_m()
+			+ 0.5 * ArenaBuilder.TIRE_THICKNESS_M
+			+ 0.0005
+		)
+	elif mech_id == "bore_mandrel_fork":
+		# Tire sits centered on the hanging Ø34 mm mandrel pin below the overhead collar (y=0.032..0.036 m)
+		local_y = _current_lift_m + CARRIAGE_BASE_Y_M + 0.0168
 	var local_xf := Transform3D(Basis.IDENTITY, Vector3(_pocket_x_m(), local_y, 0.0))
 	if is_inside_tree():
 		return global_transform * local_xf
@@ -325,6 +350,7 @@ func rebuild_from_config(cfg: RobotConfig, spawn_pose_in: Vector3, arena_y: floa
 		PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_ANGULAR_VELOCITY, Vector3.ZERO)
 
 	_current_lift_m = FORK_CARRY_LIFT_M if _cfg.has_pickup else 0.0
+	_prev_lift_m = _current_lift_m
 	_current_gate_open = 0.0
 	_victory_flag_up = false
 	_victory_flag_blend = 0.0
@@ -395,7 +421,9 @@ func _physics_process(delta: float) -> void:
 	_cmd_updated_this_tick = false
 
 	_apply_wheel_dynamics_and_grip(delta)
+	_apply_bare_floor_mechanism_forces(delta)
 	_sync_mechanism_transforms(false)
+	_prev_lift_m = _current_lift_m
 
 
 func _resolve_pickup_mechanism() -> String:
@@ -441,9 +469,22 @@ func _detect_carriage_jam_force_n(max_lift_n: float) -> float:
 	return 0.0
 
 
+func _is_tire_engaged_by_mandrel(tire: RigidBody3D) -> bool:
+	if _resolve_pickup_mechanism() != "bore_mandrel_fork" or _current_gate_open > 0.35:
+		return false
+	if tire == null or not is_instance_valid(tire) or not tire.is_inside_tree() or not is_inside_tree():
+		return false
+	var local_p := global_transform.affine_inverse() * tire.global_position
+	var radial_err := Vector2(local_p.x - _pocket_x_m(), local_p.z).length()
+	var tire_cy_car := local_p.y - (_current_lift_m + CARRIAGE_BASE_Y_M)
+	return radial_err <= 0.015 and tire_cy_car >= -0.002 and tire_cy_car <= 0.032
+
+
 func _is_tire_touching_robot(tire: RigidBody3D) -> bool:
 	if tire == null or not is_instance_valid(tire) or not tire.is_inside_tree():
 		return false
+	if _is_tire_engaged_by_mandrel(tire):
+		return true
 	var ds := PhysicsServer3D.body_get_direct_state(tire.get_rid())
 	if ds != null:
 		var cc := ds.get_contact_count()
@@ -540,12 +581,26 @@ func _ensure_tire_contact_cache(
 		if is_inside_tree() and blue_tire.is_inside_tree() and has_pickup() and b_dist_sq <= 0.09:
 			var local_bp := global_transform.affine_inverse() * blue_wpos
 			var px := _pocket_x_m()
-			blue_in_intake = (
-				local_bp.x >= px - 0.027
-				and local_bp.x <= px + 0.013
-				and absf(local_bp.z) <= 0.045
-				and absf(local_bp.y - _current_lift_m) <= 0.065
-			)
+			var mech_id_b := _resolve_pickup_mechanism()
+			if mech_id_b == "bore_mandrel_fork":
+				blue_in_intake = (
+					Vector2(local_bp.x - px, local_bp.z).length() <= 0.015
+					and absf(local_bp.y - _current_lift_m) <= 0.065
+				)
+			elif mech_id_b == "beveled_wedge_roller_scoop":
+				blue_in_intake = (
+					local_bp.x >= px - 0.027
+					and local_bp.x <= px + 0.018
+					and absf(local_bp.z) <= 0.045
+					and absf(local_bp.y - _current_lift_m) <= 0.065
+				)
+			else:
+				blue_in_intake = (
+					local_bp.x >= px - 0.027
+					and local_bp.x <= px + 0.013
+					and absf(local_bp.z) <= 0.045
+					and absf(local_bp.y - _current_lift_m) <= 0.065
+				)
 
 	_tire_cache_red_contact = red_contact
 	_tire_cache_red_height_m = red_height_m
@@ -924,6 +979,8 @@ func _clear_robot_children() -> void:
 	_carriage = null
 	_gate = null
 	_front_nose_gate_col = null
+	_mandrel_shoes.clear()
+	_mandrel_shoe_visuals.clear()
 	_onboard_cam_anchor = null
 	_sizing_box = null
 	_ekf_ghost = null
@@ -1363,42 +1420,57 @@ func _build_mechanism() -> void:
 	_carriage.collision_layer = ArenaBuilder.LAYER_MECHANISM
 	_carriage.collision_mask = ArenaBuilder.LAYER_TIRE
 
+	var mech_id := _resolve_pickup_mechanism()
 	var fork_phys := PhysicsMaterial.new()
-	fork_phys.friction = 0.12
+	if mech_id == "bore_mandrel_fork":
+		fork_phys.friction = 0.02
+	elif mech_id == "beveled_wedge_roller_scoop":
+		fork_phys.friction = 0.04
+	else:
+		fork_phys.friction = 0.12
 	fork_phys.bounce = 0.0
 	_carriage.physics_material_override = fork_phys
 
 	var half_intake := 0.5 * (_cfg.intake_width_mm * 0.001)
 	var side_z := clampf(half_intake - 0.018, 0.044, 0.052 if (_cfg.chassis_width_in * IN_TO_M) < 0.240 else 0.074)
-	var mech_id := _resolve_pickup_mechanism()
 
 	if mech_id == "beveled_wedge_roller_scoop":
-		# Bare-floor preset: low-profile tapered wedge box (1.5 mm floor skim at toe, bevel <= 12 deg) + compliant front roller cylinder
+		# Bare-floor preset: 10 deg front tapered 1.2 mm spring-steel wedge (1.5 mm toe skim) + flat rear pocket cradle + active kinematic intake/eject roller + gate-coupled top bore finger
 		var bevel_rad := deg_to_rad(WEDGE_BEVEL_DEG)
-		var wedge_len := 0.072
-		var wedge_thick := 0.0025
+		var wedge_len := 0.044
+		var wedge_thick := WEDGE_THICK_M
 		var wedge_w := clampf(side_z * 1.4, 0.056, 0.110)
 		var toe_offset_y := (0.5 * wedge_len) * sin(-bevel_rad) - (0.5 * wedge_thick) * cos(bevel_rad)
 		var wedge_local_y := (WEDGE_TOE_SKIM_M - CARRIAGE_BASE_Y_M) - toe_offset_y
+		var wedge_crest_top_y := wedge_local_y + (0.5 * wedge_len) * sin(bevel_rad) + (0.5 * wedge_thick) * cos(bevel_rad)
 
 		var wcs := CollisionShape3D.new()
 		wcs.name = "Col_BeveledWedgeScoop"
 		var wbox := BoxShape3D.new()
 		wbox.size = Vector3(wedge_len, wedge_thick, wedge_w)
 		wcs.shape = wbox
-		wcs.position = Vector3(pocket_x + 0.004, wedge_local_y, 0.0)
+		wcs.position = Vector3(pocket_x + 0.018, wedge_local_y, 0.0)
 		wcs.rotation = Vector3(0.0, 0.0, -bevel_rad)
 		wcs.set_meta("bevel_deg", WEDGE_BEVEL_DEG)
 		wcs.set_meta("toe_skim_mm", WEDGE_TOE_SKIM_M * 1000.0)
 		_carriage.add_child(wcs)
 		_mech_colliders.append(wcs)
 
+		var ccs_w := CollisionShape3D.new()
+		ccs_w.name = "Col_WedgeCradle"
+		var cwbox := BoxShape3D.new()
+		cwbox.size = Vector3(0.042, wedge_thick, wedge_w)
+		ccs_w.shape = cwbox
+		ccs_w.position = Vector3(pocket_x - 0.023, wedge_crest_top_y - 0.5 * wedge_thick, 0.0)
+		_carriage.add_child(ccs_w)
+		_mech_colliders.append(ccs_w)
+
 		var bcs := CollisionShape3D.new()
 		bcs.name = "Col_WedgeBackstop"
 		var bbox := BoxShape3D.new()
-		bbox.size = Vector3(0.006, 0.036, side_z * 2.0 + 0.006)
+		bbox.size = Vector3(0.006, 0.042, side_z * 2.0 + 0.006)
 		bcs.shape = bbox
-		bcs.position = Vector3(backstop_x, 0.020, 0.0)
+		bcs.position = Vector3(backstop_x, 0.024, 0.0)
 		_carriage.add_child(bcs)
 		_mech_colliders.append(bcs)
 
@@ -1406,25 +1478,36 @@ func _build_mechanism() -> void:
 			var scs := CollisionShape3D.new()
 			scs.name = "Col_WedgeSide_%s" % ("L" if side < 0.0 else "R")
 			var sbox := BoxShape3D.new()
-			sbox.size = Vector3(0.084, 0.036, 0.006)
+			sbox.size = Vector3(0.088, 0.042, 0.006)
 			scs.shape = sbox
-			scs.position = Vector3(pocket_x, 0.020, side * side_z)
+			scs.position = Vector3(pocket_x + 0.002, 0.024, side * side_z)
 			_carriage.add_child(scs)
 			_mech_colliders.append(scs)
 
 		if not physics_only:
+			var wedge_wrap := Node3D.new()
+			wedge_wrap.name = "BeveledWedgeVisualRoot"
+			var wmat := StandardMaterial3D.new()
+			wmat.albedo_color = Color.html("#f59e0b")
+			wmat.roughness = 0.38
+			wmat.metallic = 0.55
 			var wedge_vis := MeshInstance3D.new()
 			wedge_vis.name = "BeveledWedgeVisual"
 			var wmesh := BoxMesh.new()
 			wmesh.size = Vector3(wedge_len, wedge_thick, wedge_w)
 			wedge_vis.mesh = wmesh
 			wedge_vis.rotation = Vector3(0.0, 0.0, -bevel_rad)
-			var wmat := StandardMaterial3D.new()
-			wmat.albedo_color = Color.html("#f59e0b")
-			wmat.roughness = 0.38
-			wmat.metallic = 0.55
 			wedge_vis.material_override = wmat
-			_register_part(_carriage, "wedge_scoop", wedge_vis, Vector3(pocket_x + 0.004, wedge_local_y, 0.0), Vector3(0.14, 0.04, 0.0))
+			wedge_wrap.add_child(wedge_vis)
+			var cradle_vis := MeshInstance3D.new()
+			cradle_vis.name = "WedgeCradleVisual"
+			var crmesh := BoxMesh.new()
+			crmesh.size = Vector3(0.042, wedge_thick, wedge_w)
+			cradle_vis.mesh = crmesh
+			cradle_vis.position = Vector3(-0.041, (wedge_crest_top_y - 0.5 * wedge_thick) - wedge_local_y, 0.0)
+			cradle_vis.material_override = wmat
+			wedge_wrap.add_child(cradle_vis)
+			_register_part(_carriage, "wedge_scoop", wedge_wrap, Vector3(pocket_x + 0.018, wedge_local_y, 0.0), Vector3(0.14, 0.04, 0.0))
 		add_child(_carriage)
 
 		_gate = AnimatableBody3D.new()
@@ -1434,16 +1517,28 @@ func _build_mechanism() -> void:
 		_gate.collision_layer = ArenaBuilder.LAYER_MECHANISM
 		_gate.collision_mask = ArenaBuilder.LAYER_TIRE
 
+		var roller_x := gate_x + 0.004
 		var rcs := CollisionShape3D.new()
 		rcs.name = "Col_CompliantRoller"
 		var rcyl := CylinderShape3D.new()
 		rcyl.radius = 0.011
 		rcyl.height = side_z * 2.0
 		rcs.shape = rcyl
-		rcs.position = Vector3(gate_x, 0.022, 0.0)
+		rcs.position = Vector3(roller_x, 0.029, 0.0)
 		rcs.rotation = Vector3(PI * 0.5, 0.0, 0.0)
 		_gate.add_child(rcs)
 		_mech_colliders.append(rcs)
+
+		# Gate-coupled top bore engagement finger (drops into Ø40.30 mm bore when closed; clears when open >= 0.50)
+		var fcs_b := CollisionShape3D.new()
+		fcs_b.name = "Col_WedgeBoreFinger"
+		var fcyl := CylinderShape3D.new()
+		fcyl.radius = 0.0095
+		fcyl.height = 0.020
+		fcs_b.shape = fcyl
+		fcs_b.position = Vector3(pocket_x, 0.026, 0.0)
+		_gate.add_child(fcs_b)
+		_mech_colliders.append(fcs_b)
 
 		if not physics_only:
 			var r_wrap := Node3D.new()
@@ -1462,17 +1557,32 @@ func _build_mechanism() -> void:
 			r_inner.rotation = Vector3(PI * 0.5, 0.0, 0.0)
 			r_inner.add_child(scoop_vis)
 			r_wrap.add_child(r_inner)
-			_register_part(_gate, "roller_scoop", r_wrap, Vector3(gate_x, 0.022, 0.0), Vector3(0.18, 0.06, 0.0))
+			_register_part(_gate, "roller_scoop", r_wrap, Vector3(roller_x, 0.029, 0.0), Vector3(0.18, 0.06, 0.0))
+
+			var finger_vis := MeshInstance3D.new()
+			finger_vis.name = "WedgeBoreFingerVisual"
+			var fmesh := CylinderMesh.new()
+			fmesh.top_radius = 0.0095
+			fmesh.bottom_radius = 0.0075
+			fmesh.height = 0.020
+			fmesh.radial_segments = 16
+			finger_vis.mesh = fmesh
+			var fmat := StandardMaterial3D.new()
+			fmat.albedo_color = Color.html("#38bdf8")
+			fmat.roughness = 0.32
+			fmat.metallic = 0.60
+			finger_vis.material_override = fmat
+			_register_part(_gate, "wedge_bore_finger", finger_vis, Vector3(pocket_x, 0.026, 0.0), Vector3(0.14, 0.09, 0.0))
 		add_child(_gate)
 		return
 
 	if mech_id == "bore_mandrel_fork":
-		# Bare-floor preset: centered vertical Ø34 mm tapered mandrel pin sized for Ø40.30 mm hollow tire bore + shoulder collar
+		# Bare-floor preset: inverted overhead mandrel (Col_MandrelCollar on top, Ø34 mm Col_MandrelPin hanging downward into Ø40.30 mm bore) + 3 retractable radial bore-catch shoes
 		var collar_r := 0.5 * MANDREL_COLLAR_DIAMETER_M
 		var collar_h := 0.004
 		var pin_r := 0.5 * MANDREL_PIN_DIAMETER_M
 		var pin_base_h := 0.018
-		var pin_tip_h := MANDREL_PIN_HEIGHT_M - pin_base_h
+		var pin_tip_h := 0.010
 
 		var ccs := CollisionShape3D.new()
 		ccs.name = "Col_MandrelCollar"
@@ -1480,7 +1590,7 @@ func _build_mechanism() -> void:
 		ccyl.radius = collar_r
 		ccyl.height = collar_h
 		ccs.shape = ccyl
-		ccs.position = Vector3(pocket_x, 0.5 * collar_h, 0.0)
+		ccs.position = Vector3(pocket_x, 0.034, 0.0)
 		_carriage.add_child(ccs)
 		_mech_colliders.append(ccs)
 
@@ -1490,17 +1600,17 @@ func _build_mechanism() -> void:
 		pcyl.radius = pin_r
 		pcyl.height = pin_base_h
 		pcs.shape = pcyl
-		pcs.position = Vector3(pocket_x, collar_h + 0.5 * pin_base_h, 0.0)
+		pcs.position = Vector3(pocket_x, 0.023, 0.0)
 		_carriage.add_child(pcs)
 		_mech_colliders.append(pcs)
 
 		var tcs := CollisionShape3D.new()
 		tcs.name = "Col_MandrelPinTip"
 		var tcyl := CylinderShape3D.new()
-		tcyl.radius = 0.012
+		tcyl.radius = 0.0065
 		tcyl.height = pin_tip_h
 		tcs.shape = tcyl
-		tcs.position = Vector3(pocket_x, collar_h + pin_base_h + 0.5 * pin_tip_h, 0.0)
+		tcs.position = Vector3(pocket_x, 0.009, 0.0)
 		_carriage.add_child(tcs)
 		_mech_colliders.append(tcs)
 
@@ -1518,14 +1628,14 @@ func _build_mechanism() -> void:
 			mmat.roughness = 0.35
 			mmat.metallic = 0.65
 			collar_vis.material_override = mmat
-			_register_part(_carriage, "mandrel_collar", collar_vis, Vector3(pocket_x, 0.5 * collar_h, 0.0), Vector3(0.12, 0.03, 0.0))
+			_register_part(_carriage, "mandrel_collar", collar_vis, Vector3(pocket_x, 0.034, 0.0), Vector3(0.12, 0.08, 0.0))
 
 			var pin_vis := MeshInstance3D.new()
 			pin_vis.name = "MandrelPinVisual"
 			var pmesh := CylinderMesh.new()
-			pmesh.bottom_radius = pin_r
-			pmesh.top_radius = 0.011
-			pmesh.height = MANDREL_PIN_HEIGHT_M
+			pmesh.top_radius = pin_r
+			pmesh.bottom_radius = 0.0095
+			pmesh.height = pin_base_h + pin_tip_h
 			pmesh.radial_segments = 24
 			pin_vis.mesh = pmesh
 			var pmat := StandardMaterial3D.new()
@@ -1533,7 +1643,7 @@ func _build_mechanism() -> void:
 			pmat.roughness = 0.30
 			pmat.metallic = 0.70
 			pin_vis.material_override = pmat
-			_register_part(_carriage, "mandrel_pin", pin_vis, Vector3(pocket_x, collar_h + 0.5 * MANDREL_PIN_HEIGHT_M, 0.0), Vector3(0.12, 0.07, 0.0))
+			_register_part(_carriage, "mandrel_pin", pin_vis, Vector3(pocket_x, 0.018, 0.0), Vector3(0.12, 0.05, 0.0))
 
 			var arm_vis := MeshInstance3D.new()
 			arm_vis.name = "MandrelArmVisual"
@@ -1541,10 +1651,54 @@ func _build_mechanism() -> void:
 			amesh.size = Vector3(0.068, 0.005, 0.026)
 			arm_vis.mesh = amesh
 			arm_vis.material_override = mmat
-			_register_part(_carriage, "forks", arm_vis, Vector3(pocket_x - 0.022, 0.0025, 0.0), Vector3(0.10, 0.04, 0.0))
+			_register_part(_carriage, "forks", arm_vis, Vector3(pocket_x - 0.022, 0.0385, 0.0), Vector3(0.10, 0.09, 0.0))
 
 		add_child(_carriage)
-		_gate = null
+
+		# Retractable 3-jaw radial bore-catch shoes (gate_open=0.0 deployed inside bore; gate_open=1.0 retracted inside Ø34 mm pin)
+		_gate = AnimatableBody3D.new()
+		_gate.name = "MandrelBoreCatchShoes"
+		_gate.top_level = true
+		_gate.sync_to_physics = true
+		_gate.collision_layer = ArenaBuilder.LAYER_MECHANISM
+		_gate.collision_mask = ArenaBuilder.LAYER_TIRE
+		var shoe_phys := PhysicsMaterial.new()
+		shoe_phys.friction = 1.6
+		shoe_phys.bounce = 0.0
+		_gate.physics_material_override = shoe_phys
+
+		var shoe_mat: StandardMaterial3D = null
+		if not physics_only:
+			shoe_mat = StandardMaterial3D.new()
+			shoe_mat.albedo_color = Color.html("#10b981")
+			shoe_mat.roughness = 0.65
+			shoe_mat.metallic = 0.15
+
+		for si in range(3):
+			var ang := float(si) * (TAU / 3.0)
+			var scs_m := CollisionShape3D.new()
+			scs_m.name = "Col_MandrelShoe_%d" % si
+			var sbox_m := BoxShape3D.new()
+			sbox_m.size = Vector3(0.006, 0.010, 0.010)
+			scs_m.shape = sbox_m
+			scs_m.position = Vector3(pocket_x + 0.017 * cos(ang), 0.015, 0.017 * sin(ang))
+			scs_m.rotation = Vector3(0.0, -ang, 0.0)
+			scs_m.set_meta("shoe_angle_rad", ang)
+			_gate.add_child(scs_m)
+			_mech_colliders.append(scs_m)
+			_mandrel_shoes.append(scs_m)
+			if not physics_only:
+				var svis := MeshInstance3D.new()
+				svis.name = "MandrelShoeVisual_%d" % si
+				var smesh := BoxMesh.new()
+				smesh.size = Vector3(0.006, 0.010, 0.010)
+				svis.mesh = smesh
+				svis.position = scs_m.position
+				svis.rotation = scs_m.rotation
+				svis.material_override = shoe_mat
+				_gate.add_child(svis)
+				_mandrel_shoe_visuals.append(svis)
+		add_child(_gate)
 		return
 
 	# Dual inner lifting tines (pass between 52 mm pit rails; roller scoop uses 14 mm cradle tines
@@ -1776,20 +1930,141 @@ func suppress_kinematic_sweep(frames: int = 1) -> void:
 	_sync_mechanism_transforms(true)
 
 
+func _apply_bare_floor_mechanism_forces(dt: float) -> void:
+	if not is_inside_tree() or _cfg == null or not _cfg.has_pickup or dt <= 1e-6:
+		return
+	var mech_id := _resolve_pickup_mechanism()
+	if mech_id != "beveled_wedge_roller_scoop" and mech_id != "bore_mandrel_fork":
+		return
+	var arena := _resolve_arena_ref()
+	if arena == null:
+		return
+	var tires: Array[RigidBody3D] = []
+	var rt := arena.get_red_tire()
+	if rt != null and is_instance_valid(rt) and rt.is_inside_tree():
+		tires.append(rt)
+	var bt := arena.get_blue_tire()
+	if bt != null and is_instance_valid(bt) and bt.is_inside_tree():
+		tires.append(bt)
+	if tires.is_empty():
+		return
+
+	var inv_xf := global_transform.affine_inverse()
+	var fwd_dir := global_basis.x
+	var right_dir := global_basis.z
+	var pocket_x := _pocket_x_m()
+	var gate_x := pocket_x + 0.046
+	var half_intake := 0.5 * (_cfg.intake_width_mm * 0.001)
+	var side_z := clampf(half_intake - 0.018, 0.044, 0.052 if (_cfg.chassis_width_in * IN_TO_M) < 0.240 else 0.074)
+	var lift_v_y := (_current_lift_m - _prev_lift_m) / maxf(1e-4, dt)
+
+	for tire in tires:
+		if tire.global_position.distance_squared_to(global_position) > 0.09:
+			continue
+		var local_p := inv_xf * tire.global_position
+		var m_tire := maxf(0.02, tire.mass)
+		var g_n := m_tire * RobotConfig.G_MPS2
+
+		if mech_id == "beveled_wedge_roller_scoop":
+			var in_eject_mode := _current_lift_m <= 0.012 and _current_gate_open >= 0.88 and (
+				_cmd_v < -0.04 or _cmd_gate_target_open >= 0.95
+			)
+			var in_intake_mode := (not in_eject_mode) and _current_lift_m <= 0.012 and _cmd_v >= -0.02 and (
+				(_current_gate_open >= 0.35 and _current_gate_open <= 0.86 and _cmd_gate_target_open <= 0.86)
+				or (_cmd_gate_target_open < _current_gate_open - 0.02)
+			)
+			if in_intake_mode:
+				if local_p.x >= pocket_x - 0.024 and local_p.x <= gate_x + 0.056 and absf(local_p.z) <= side_z + 0.020 and local_p.y >= 0.005 and local_p.y <= 0.058:
+					var rel_v := tire.linear_velocity - linear_velocity
+					var pull_ramp := clampf((local_p.x - (pocket_x - 0.004)) / 0.020, 0.0, 1.0)
+					# Motorized compliant urethane top roller:
+					# At the leading wedge toe, roller lift+pull eases the flat tire lip smoothly onto the 10 deg ramp;
+					# once past the crest onto the cradle, gentle downward pinch seats the tire flat against the backstop.
+					var on_entry_ramp := local_p.x > pocket_x + 0.014
+					var climb_need := clampf((0.0255 - local_p.y) / 0.010, 0.0, 1.0)
+					var fy_roller := (1.55 * g_n * climb_need) if on_entry_ramp else (-0.35 * g_n * pull_ramp)
+					var pull_gain := 3.2 if on_entry_ramp else 2.4
+					var f_pull := -fwd_dir * (pull_gain * g_n * pull_ramp)
+					var f_vert := Vector3(0.0, fy_roller, 0.0)
+					var f_center := -right_dir * clampf(local_p.z * 115.0 * g_n, -1.6 * g_n, 1.6 * g_n)
+					var f_damp := Vector3(rel_v.x, 0.0, rel_v.z) * (-4.5 * m_tire)
+					var f_tot := f_pull + f_vert + f_center + f_damp
+					tire.apply_central_force(f_tot)
+					apply_central_force(-f_tot)
+					# Compliant top roller damps pitch/roll bounce so hollow tire rides flat up the wedge
+					var av := tire.angular_velocity
+					var level_axis := tire.global_basis.y.cross(Vector3.UP)
+					tire.apply_torque(level_axis * 0.035 + Vector3(-av.x * 0.006, 0.0, -av.z * 0.006))
+			elif in_eject_mode:
+				if local_p.x >= pocket_x - 0.038 and local_p.x <= gate_x + 0.022 and absf(local_p.z) <= side_z + 0.008 and local_p.y <= 0.050:
+					var f_eject := fwd_dir * (2.2 * g_n)
+					tire.apply_central_force(f_eject)
+					apply_central_force(-f_eject)
+		elif mech_id == "bore_mandrel_fork":
+			var err_xz := Vector2(local_p.x - pocket_x, local_p.z)
+			var radial_err := err_xz.length()
+			var tire_cy_car := local_p.y - (_current_lift_m + CARRIAGE_BASE_Y_M)
+			var mandrel_world := global_transform * Vector3(pocket_x, _current_lift_m + CARRIAGE_BASE_Y_M + 0.0168, 0.0)
+			# 1. Tapered lead-in chamfer self-centering during downward insertion (strictly gated inside Ø40.30 mm bore radius)
+			if _current_gate_open > 0.35 and (_cmd_lift_target_m < _current_lift_m - 0.001 or _current_lift_m <= 0.008) and radial_err <= 0.019 and radial_err > 1e-4 and tire_cy_car >= -0.008 and tire_cy_car <= 0.036:
+				var f_lat_local := -err_xz / radial_err * minf(2.0 * g_n, radial_err * 180.0 * g_n)
+				var f_lead := fwd_dir * f_lat_local.x + right_dir * f_lat_local.y
+				tire.apply_central_force(f_lead)
+				apply_central_force(-f_lead)
+			# 2. Spring-loaded 3-jaw radial bore-catch collet friction (ONLY when shoes deployed & bore concentric on mandrel)
+			elif _current_gate_open <= 0.35 and radial_err <= 0.018 and tire_cy_car >= -0.004 and tire_cy_car <= 0.034:
+				var engage := clampf(1.0 - (_current_gate_open / 0.35), 0.0, 1.0)
+				var max_fric_n := 8.5 * engage  # 3 radial shoes * ~2.4 N clamp * mu=1.2
+				var r_arm := mandrel_world - global_position
+				var v_mandrel := linear_velocity + angular_velocity.cross(r_arm) + Vector3(0.0, lift_v_y, 0.0)
+				var pos_err := mandrel_world - tire.global_position
+				var vel_err := v_mandrel - tire.linear_velocity
+				var fy := clampf(g_n + m_tire * (20.0 * vel_err.y + 240.0 * pos_err.y), -max_fric_n, max_fric_n)
+				var fh := Vector3(
+					m_tire * (20.0 * vel_err.x + 280.0 * pos_err.x),
+					0.0,
+					m_tire * (20.0 * vel_err.z + 280.0 * pos_err.z)
+				)
+				if fh.length() > max_fric_n:
+					fh = fh.normalized() * max_fric_n
+				var f_collet := Vector3(fh.x, fy, fh.z)
+				tire.apply_central_force(f_collet)
+				apply_central_force(-f_collet)
+				var level_axis_m := tire.global_basis.y.cross(Vector3.UP)
+				tire.apply_torque(level_axis_m * (0.045 * engage) - tire.angular_velocity * (0.006 * engage))
+
+
 func _sync_mechanism_transforms(snap: bool) -> void:
 	if _carriage == null and _gate == null:
 		return
 
+	var mech_id := _resolve_pickup_mechanism()
 	var gate_travel_m := (_cfg.gate_travel_mm * 0.001) if _cfg != null and _cfg.gate_travel_mm > 0.0 else 0.054
 	if _front_nose_gate_col != null and is_instance_valid(_front_nose_gate_col):
 		_front_nose_gate_col.position.y = FRONT_SKIRT_CLEARANCE_M + 0.023 + _current_gate_open * gate_travel_m
 
 	var release_blend := clampf((0.003 - _current_lift_m) / 0.003, 0.0, 1.0) * clampf((_current_gate_open - 0.5) / 0.5, 0.0, 1.0)
-	var pitch_rad := 0.0 if _resolve_pickup_mechanism() == "bore_mandrel_fork" else (-deg_to_rad(14.0) * release_blend)
+	var pitch_rad := 0.0 if mech_id == "bore_mandrel_fork" else (-deg_to_rad(14.0) * release_blend)
 	var tip_x := _pocket_x_m() + 0.039
 	var pivot := Vector3(tip_x, _current_lift_m + CARRIAGE_BASE_Y_M, 0.0)
 	var fork_local := Transform3D(Basis(Vector3.BACK, pitch_rad), pivot) * Transform3D(Basis.IDENTITY, Vector3(-tip_x, 0.0, 0.0))
-	var gate_local := Transform3D(Basis.IDENTITY, Vector3(0.0, _current_lift_m + _current_gate_open * gate_travel_m, 0.0))
+	var gate_local := fork_local if mech_id == "bore_mandrel_fork" else Transform3D(Basis.IDENTITY, Vector3(0.0, _current_lift_m + _current_gate_open * gate_travel_m, 0.0))
+
+	if mech_id == "bore_mandrel_fork" and not _mandrel_shoes.is_empty():
+		var px_m := _pocket_x_m()
+		# Deployed (gate_open=0.0): shoe center r=17.0 mm (outer r=20.0 mm, kissing Ø40.30 mm bore);
+		# Retracted (gate_open=1.0): shoe center r=7.0 mm (outer r=10.0 mm, strictly inside Ø34 mm pin).
+		var shoe_r := lerpf(0.0170, 0.0070, clampf(_current_gate_open, 0.0, 1.0))
+		for si in range(_mandrel_shoes.size()):
+			var scs_m := _mandrel_shoes[si]
+			if scs_m != null and is_instance_valid(scs_m):
+				var ang := float(scs_m.get_meta("shoe_angle_rad", float(si) * (TAU / 3.0)))
+				var spos := Vector3(px_m + shoe_r * cos(ang), 0.015, shoe_r * sin(ang))
+				scs_m.position = spos
+				if si < _mandrel_shoe_visuals.size():
+					var svis := _mandrel_shoe_visuals[si]
+					if svis != null and is_instance_valid(svis):
+						svis.position = spos
 
 	var base_xf := global_transform if is_inside_tree() else transform
 	var c_xf := base_xf * fork_local

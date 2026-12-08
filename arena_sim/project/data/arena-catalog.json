@@ -323,8 +323,8 @@
   "mechanisms_extended": {
     "beveled_wedge_roller_scoop": {
       "bare_floor_capable": true,
-      "bevel_deg": 11.5,
-      "gate_travel_mm": 0.0,
+      "bevel_deg": 10.0,
+      "gate_travel_mm": 54.0,
       "has_pickup": true,
       "id": "beveled_wedge_roller_scoop",
       "intake_width_mm": 152.0,
@@ -335,7 +335,7 @@
       "mechanism_height_in": 6.4,
       "mechanism_length_extra_in": 0.0,
       "mechanism_mass_kg": 0.34,
-      "note": "Unmeasured synthetic bare-floor scoop concept with 1.5 mm toe skim and top roller.",
+      "note": "Unmeasured synthetic bare-floor scoop concept with 1.5 mm toe skim, active intake/eject roller, and gate-coupled top bore finger.",
       "provenance": "synthetic_bare_floor_study",
       "toe_clearance_mm": 1.5
     },

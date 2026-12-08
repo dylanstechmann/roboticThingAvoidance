@@ -84,6 +84,10 @@ func reset_state(start_c: Vector2) -> void:
 	referee_reads_count = 0
 
 
+func _mech_id() -> String:
+	return cfg.mechanism_id if cfg != null else "fork_and_54mm_gate"
+
+
 func pit_corner_and_goal(phase_name: String) -> Array:
 	var box := {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0, "center_in": Vector2(7.0, 9.0)}
 	if world != null:
@@ -95,7 +99,8 @@ func pit_corner_and_goal(phase_name: String) -> Array:
 		if phase_name == "TO_PIT" and attempt_exchange and physical_exchange and (cfg == null or cfg.has_pickup):
 			var drop_x := float(box["x0"]) + 10.8
 			var compact_round := cfg != null and cfg.chassis_shape == "round" and cfg.chassis_width_in < 9.5
-			var drop_y := (box_cy + 1.5) if (resolved_box != 3 or compact_round) else minf(box_cy + 0.25, 39.25)
+			var is_bare_mech := cfg != null and (cfg.mechanism_id == "bore_mandrel_fork" or cfg.mechanism_id == "beveled_wedge_roller_scoop")
+			var drop_y := (box_cy + 1.5) if (resolved_box != 3 or compact_round or is_bare_mech) else minf(box_cy + 0.25, 39.25)
 			return [Vector2(PIT_LANE_X, drop_y), Vector2(drop_x, drop_y)]
 		if phase_name == "PARK":
 			var wide_scoop := cfg != null and cfg.mechanism_id == "compliant_roller_scoop" and resolved_box != 3
@@ -260,12 +265,23 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 			oracle_reads_count += 1
 		blue_target = state.get("blue_tire_pos_in", Vector2(float(box["x0"]) + 4.5, box_c.y - 2.0))
 
+	var mech_id := _mech_id()
+	var is_mandrel := (mech_id == "bore_mandrel_fork")
 	if exchange_subphase == "lower_lift":
 		if lift_m <= 0.008 or subphase_t >= 0.45:
 			exchange_subphase = "open_gate"
 			subphase_t = 0.0
 	elif exchange_subphase == "open_gate":
-		if gate_open >= 0.90 or subphase_t >= 0.45:
+		if (gate_open >= 0.90 and (not is_mandrel or subphase_t >= 0.38)) or subphase_t >= 0.50:
+			if is_mandrel:
+				exchange_subphase = "lift_clear_red"
+				subphase_t = 0.0
+			else:
+				exchange_subphase = "back_off_red"
+				exchange_drop_anchor_in = Vector2(pose_in.x, pose_in.y)
+				subphase_t = 0.0
+	elif exchange_subphase == "lift_clear_red":
+		if lift_m >= 0.040 or subphase_t >= 0.55:
 			exchange_subphase = "back_off_red"
 			exchange_drop_anchor_in = Vector2(pose_in.x, pose_in.y)
 			subphase_t = 0.0
@@ -334,9 +350,14 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 				var pocket_off_s := FORK_POCKET_OFFSET_IN if cfg == null else minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * cfg.chassis_length_in - 1.732))
 				var settled_s := (subphase_t >= 2.15 and absf(local_blue_s.y) <= 0.30 and absf(sim_v_in_s) < 0.8)
 				var seated_tol_s := 0.30 if settled_s else 0.122
-				var pocket_seated_s := (local_blue_s.x <= pocket_off_s + seated_tol_s and absf(local_blue_s.y) <= 1.35)
-				if tine_touch and (not gate_touch) and (pocket_seated_s or settled_s):
-					exchange_subphase = "close_gate"
+				var pocket_seated_s := (
+					(absf(local_blue_s.x - pocket_off_s) <= 0.45 and absf(local_blue_s.y) <= 0.50)
+					if is_mandrel
+					else (local_blue_s.x <= pocket_off_s + seated_tol_s and absf(local_blue_s.y) <= 1.35)
+				)
+				var mandrel_aligned_s := is_mandrel and pocket_seated_s and absf(sim_v_in_s) < 2.0
+				if (tine_touch and (not gate_touch) and (pocket_seated_s or settled_s)) or mandrel_aligned_s:
+					exchange_subphase = "insert_mandrel" if is_mandrel else "close_gate"
 					subphase_t = 0.0
 				elif subphase_t >= 2.5:
 					if align_retries < 2:
@@ -347,8 +368,11 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 						exchange_subphase = "back_off_blue_bail"
 					subphase_t = 0.0
 			else:
-				if tine_touch or dist_to_blue <= 2.2 or subphase_t >= 2.5:
-					exchange_subphase = "close_gate"
+				var pit_fx_align_s := bool(ctx.get("pit_fixture_enabled", world.pit_fixture_enabled if world != null else true))
+				var pocket_off_surr_s := FORK_POCKET_OFFSET_IN if cfg == null else minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * cfg.chassis_length_in - 1.732))
+				var near_surr_s := (dist_to_blue <= pocket_off_surr_s + 0.35) if (not pit_fx_align_s) else (dist_to_blue <= 2.2)
+				if tine_touch or near_surr_s or subphase_t >= 2.5:
+					exchange_subphase = "insert_mandrel" if is_mandrel else "close_gate"
 					subphase_t = 0.0
 		else:
 			oracle_reads_count += 1
@@ -360,9 +384,13 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 				var seated_tol_x := 0.30 if settled_in_pocket else 0.122
 				if state.has("blue_tire_pos_in"):
 					oracle_reads_count += 1
-				var pocket_seated := (not state.has("blue_tire_pos_in")) or (local_blue.x <= pocket_off_in + seated_tol_x and absf(local_blue.y) <= 1.35)
+				var pocket_seated := (
+					(absf(local_blue.x - pocket_off_in) <= 0.45 and absf(local_blue.y) <= 0.50)
+					if is_mandrel
+					else ((not state.has("blue_tire_pos_in")) or (local_blue.x <= pocket_off_in + seated_tol_x and absf(local_blue.y) <= 1.35))
+				)
 				if in_intake and pocket_seated:
-					exchange_subphase = "close_gate"
+					exchange_subphase = "insert_mandrel" if is_mandrel else "close_gate"
 					subphase_t = 0.0
 				elif subphase_t >= 2.5:
 					if align_retries < 2:
@@ -373,9 +401,16 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 						exchange_subphase = "back_off_blue_bail"
 					subphase_t = 0.0
 			else:
-				if in_intake or dist_to_blue <= 2.2 or subphase_t >= 2.5:
-					exchange_subphase = "close_gate"
+				var pit_fx_align := bool(ctx.get("pit_fixture_enabled", world.pit_fixture_enabled if world != null else true))
+				var pocket_off_surr := FORK_POCKET_OFFSET_IN if cfg == null else minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * cfg.chassis_length_in - 1.732))
+				var near_surr := (dist_to_blue <= pocket_off_surr + 0.35) if (not pit_fx_align) else (dist_to_blue <= 2.2)
+				if in_intake or bool(ctx.get("surrogate_intake_ok", false)) or near_surr or subphase_t >= 2.5:
+					exchange_subphase = "insert_mandrel" if is_mandrel else "close_gate"
 					subphase_t = 0.0
+	elif exchange_subphase == "insert_mandrel":
+		if lift_m <= 0.008 or subphase_t >= 0.55:
+			exchange_subphase = "close_gate"
+			subphase_t = 0.0
 	elif exchange_subphase == "back_off_blue":
 		if subphase_t >= BLUE_BACKOFF_S:
 			exchange_subphase = "stage_blue" if live_tire else "align_blue"
@@ -399,7 +434,10 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 				exchange_subphase = "back_off_blue_bail"
 				subphase_t = 0.0
 			elif lift_m >= 0.035 or subphase_t >= 0.50:
-				var sensed_acquired := tine_touch if (live_tire and ctx.has("tine_touch")) else exchange_success_sim
+				var pit_fx_on_s := bool(ctx.get("pit_fixture_enabled", world.pit_fixture_enabled if world != null else true))
+				var bare_blocked_s := bool(ctx.get("surrogate_bare_floor_blocked", false))
+				var surr_ok_s := exchange_success_sim and (not bare_blocked_s) and (pit_fx_on_s or bool(ctx.get("surrogate_intake_ok", false)))
+				var sensed_acquired := tine_touch if (live_tire and ctx.has("tine_touch")) else surr_ok_s
 				if sensed_acquired:
 					if not live_tire:
 						blue_acquired = true
@@ -427,7 +465,10 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 				exchange_subphase = "back_off_blue_bail"
 				subphase_t = 0.0
 			elif lift_m >= 0.035 or subphase_t >= 0.50:
-				var acquired := bool(state.get("blue_tire_carried", exchange_success_sim))
+				var pit_fx_on := bool(ctx.get("pit_fixture_enabled", world.pit_fixture_enabled if world != null else true))
+				var bare_blocked := bool(ctx.get("surrogate_bare_floor_blocked", false))
+				var surr_ok := exchange_success_sim and (not bare_blocked) and (pit_fx_on or bool(ctx.get("surrogate_intake_ok", false)))
+				var acquired := bool(state.get("blue_tire_carried", surr_ok))
 				if acquired:
 					blue_acquired = true
 					blue_tire_carried = true
@@ -472,14 +513,23 @@ func exchange_subphase_command(ctx: Dictionary) -> Dictionary:
 		blue_target = state.get("blue_tire_pos_in", Vector2(float(box["x0"]) + 4.5, box_c.y - 2.0))
 		use_live_align = state.has("blue_tire_in_intake")
 
+	var mech_id := _mech_id()
+	var is_mandrel := (mech_id == "bore_mandrel_fork")
+	var is_wedge := (mech_id == "beveled_wedge_roller_scoop")
+	var approach_lift := 0.048 if is_mandrel else (0.0 if is_wedge else 0.004)
+	var approach_gate := 1.0 if is_mandrel else (0.82 if is_wedge else 1.0)
+	var lower_lift_m := 0.0
+
 	if exchange_subphase == "lower_lift":
-		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.0, "gate_target_open": 0.0}
+		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": lower_lift_m, "gate_target_open": 0.0}
 	if exchange_subphase == "open_gate":
-		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.0, "gate_target_open": 1.0}
+		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": lower_lift_m, "gate_target_open": 1.0}
+	if exchange_subphase == "lift_clear_red":
+		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.048, "gate_target_open": 1.0}
 	if exchange_subphase == "back_off_red":
-		return {"v_cmd": -0.35, "w_cmd": 0.0, "lift_target_m": 0.0, "gate_target_open": 1.0}
+		return {"v_cmd": -0.35, "w_cmd": 0.0, "lift_target_m": 0.048 if is_mandrel else 0.0, "gate_target_open": 1.0}
 	if exchange_subphase == "back_off_blue" or exchange_subphase == "back_off_blue_bail":
-		return {"v_cmd": -0.30, "w_cmd": 0.0, "lift_target_m": 0.0, "gate_target_open": 1.0}
+		return {"v_cmd": -0.30, "w_cmd": 0.0, "lift_target_m": 0.048 if is_mandrel else 0.0, "gate_target_open": 1.0}
 	if exchange_subphase == "stage_blue":
 		var stage_pt := Vector2(BLUE_STAGE_X_IN, blue_target.y)
 		var d_stage := Vector2(pose_in.x, pose_in.y).distance_to(stage_pt)
@@ -518,24 +568,39 @@ func exchange_subphase_command(ctx: Dictionary) -> Dictionary:
 			var err_pi := SensorSuite.wrap_angle(PI - pose_in.z)
 			v_stage = 0.0
 			w_stage = signf(err_pi) * clampf(2.0 * absf(err_pi), 0.25, 0.75) if absf(err_pi) > 0.02 else 0.0
-		return {"v_cmd": v_stage, "w_cmd": w_stage, "lift_target_m": 0.004, "gate_target_open": 1.0}
+		return {"v_cmd": v_stage, "w_cmd": w_stage, "lift_target_m": approach_lift, "gate_target_open": approach_gate}
 	if exchange_subphase == "align_blue":
 		if use_live_align:
 			var pocket_off_in := FORK_POCKET_OFFSET_IN if cfg == null else minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * cfg.chassis_length_in - 1.732))
+			if is_mandrel:
+				var goal_x_m := maxf(5.4, blue_target.x + pocket_off_in)
+				var dx_rem := pose_in.x - goal_x_m
+				if absf(dx_rem) <= 0.14:
+					return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": approach_lift, "gate_target_open": approach_gate}
+				if dx_rem < -0.14:
+					var err_pi_m := SensorSuite.wrap_angle(PI - pose_in.z)
+					return {"v_cmd": clampf(dx_rem * 0.35, -0.20, -0.10), "w_cmd": clampf(err_pi_m * 1.5, -0.4, 0.4), "lift_target_m": approach_lift, "gate_target_open": approach_gate}
+				var aim_x_m := maxf(goal_x_m - 0.8, pose_in.x - 2.6)
+				var ang_m := SensorSuite.wrap_angle(atan2(blue_target.y - pose_in.y, aim_x_m - pose_in.x) - pose_in.z)
+				var v_m := 0.0 if absf(ang_m) > 0.35 else clampf(0.12 + 0.08 * dx_rem, 0.12, 0.24)
+				var w_m := clampf(ang_m * 1.8, -0.65, 0.65)
+				return {"v_cmd": v_m, "w_cmd": w_m, "lift_target_m": approach_lift, "gate_target_open": approach_gate}
 			var goal_x := maxf(5.4, blue_target.x + pocket_off_in - 0.35)
 			if pose_in.x <= goal_x - 0.2:
-				return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.004, "gate_target_open": 1.0}
+				return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": approach_lift, "gate_target_open": approach_gate}
 			var aim_x := maxf(goal_x - 0.8, pose_in.x - 2.8)
 			var ang_live := SensorSuite.wrap_angle(atan2(blue_target.y - pose_in.y, aim_x - pose_in.x) - pose_in.z)
-			var v_live := 0.0 if absf(ang_live) > 0.38 else 0.28
+			var v_live := 0.0 if absf(ang_live) > 0.38 else (0.24 if is_wedge else 0.28)
 			var w_live := clampf(ang_live * 1.8, -0.7, 0.7)
-			return {"v_cmd": v_live, "w_cmd": w_live, "lift_target_m": 0.004, "gate_target_open": 1.0}
+			return {"v_cmd": v_live, "w_cmd": w_live, "lift_target_m": approach_lift, "gate_target_open": approach_gate}
 		var ang := SensorSuite.wrap_angle(atan2(blue_target.y - pose_in.y, blue_target.x - pose_in.x) - pose_in.z)
 		var v_cmd := 0.0 if absf(ang) > 0.35 else 0.30
 		var w_cmd := clampf(ang * 1.5, -0.8, 0.8)
-		return {"v_cmd": v_cmd, "w_cmd": w_cmd, "lift_target_m": 0.004, "gate_target_open": 1.0}
+		return {"v_cmd": v_cmd, "w_cmd": w_cmd, "lift_target_m": approach_lift, "gate_target_open": approach_gate}
+	if exchange_subphase == "insert_mandrel":
+		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.002, "gate_target_open": 1.0}
 	if exchange_subphase == "close_gate":
-		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.004, "gate_target_open": 0.0}
+		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.002 if is_mandrel else (0.0 if is_wedge else 0.004), "gate_target_open": 0.0}
 	if exchange_subphase == "lift_blue":
 		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.050, "gate_target_open": 0.0}
 	return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.045, "gate_target_open": 0.0}
