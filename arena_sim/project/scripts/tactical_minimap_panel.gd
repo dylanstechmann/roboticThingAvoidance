@@ -172,7 +172,26 @@ static func _resolve_rect_dict(raw: Variant, fallback: Dictionary) -> Dictionary
 		"y0": float(d.get("y0", fallback["y0"])),
 		"x1": float(d.get("x1", fallback["x1"])),
 		"y1": float(d.get("y1", fallback["y1"])),
+		"dyaw_rad": float(d.get("dyaw_rad", 0.0)),
 	}
+
+
+func _draw_rotated_box_px(center_px: Vector2, len_px: float, wid_px: float, yaw_rad: float, col: Color, filled: bool, line_w: float = 1.5) -> void:
+	var hx := 0.5 * len_px
+	var hy := 0.5 * wid_px
+	var ca := cos(-yaw_rad)
+	var sa := sin(-yaw_rad)
+	var corners := PackedVector2Array([
+		center_px + Vector2(hx * ca - hy * sa, hx * sa + hy * ca),
+		center_px + Vector2(-hx * ca - hy * sa, -hx * sa + hy * ca),
+		center_px + Vector2(-hx * ca + hy * sa, -hx * sa - hy * ca),
+		center_px + Vector2(hx * ca + hy * sa, hx * sa - hy * ca),
+	])
+	if filled:
+		draw_colored_polygon(corners, col)
+	else:
+		corners.append(corners[0])
+		draw_polyline(corners, col, line_w, true)
 
 
 func update_minimap(data: Dictionary) -> void:
@@ -272,14 +291,24 @@ func _draw() -> void:
 	draw_line(Vector2(gray_x, map_rect.position.y), Vector2(map_rect.end.x, map_rect.position.y), COL_WALL, 2.0, true)
 	draw_line(Vector2(gray_x, map_rect.end.y), Vector2(map_rect.end.x, map_rect.end.y), COL_WALL, 2.0, true)
 	draw_line(Vector2(map_rect.end.x, map_rect.position.y), Vector2(map_rect.end.x, map_rect.end.y), COL_WALL, 2.0, true)
-	# Pit lane divider rectangle (x=26.479..27.999, y=16.026..31.979)
-	var pd_tl := _arena_to_px(float(pit_div["x0"]), float(pit_div["y1"]), map_rect)
-	var pd_br := _arena_to_px(float(pit_div["x1"]), float(pit_div["y0"]), map_rect)
-	draw_rect(Rect2(pd_tl, pd_br - pd_tl), COL_WALL, true)
-	# Center divider (x=44..80, y=23.5..24.5)
-	var cd_tl := _arena_to_px(float(center_div["x0"]), float(center_div["y1"]), map_rect)
-	var cd_br := _arena_to_px(float(center_div["x1"]), float(center_div["y0"]), map_rect)
-	draw_rect(Rect2(cd_tl, cd_br - cd_tl), COL_WALL, true)
+	# Pit lane divider rectangle (supports G02 dyaw_rad rotation)
+	var pd_dyaw := float(pit_div.get("dyaw_rad", 0.0))
+	if absf(pd_dyaw) > 1e-5:
+		var pd_c := _arena_to_px(0.5 * (float(pit_div["x0"]) + float(pit_div["x1"])), 0.5 * (float(pit_div["y0"]) + float(pit_div["y1"])), map_rect)
+		_draw_rotated_box_px(pd_c, maxf(1.5, (float(pit_div["x1"]) - float(pit_div["x0"])) * scale), maxf(1.5, (float(pit_div["y1"]) - float(pit_div["y0"])) * scale), pd_dyaw, COL_WALL, true)
+	else:
+		var pd_tl := _arena_to_px(float(pit_div["x0"]), float(pit_div["y1"]), map_rect)
+		var pd_br := _arena_to_px(float(pit_div["x1"]), float(pit_div["y0"]), map_rect)
+		draw_rect(Rect2(pd_tl, pd_br - pd_tl), COL_WALL, true)
+	# Center divider (supports G02 dyaw_rad rotation)
+	var cd_dyaw := float(center_div.get("dyaw_rad", 0.0))
+	if absf(cd_dyaw) > 1e-5:
+		var cd_c := _arena_to_px(0.5 * (float(center_div["x0"]) + float(center_div["x1"])), 0.5 * (float(center_div["y0"]) + float(center_div["y1"])), map_rect)
+		_draw_rotated_box_px(cd_c, maxf(1.5, (float(center_div["x1"]) - float(center_div["x0"])) * scale), maxf(1.5, (float(center_div["y1"]) - float(center_div["y0"])) * scale), cd_dyaw, COL_WALL, true)
+	else:
+		var cd_tl := _arena_to_px(float(center_div["x0"]), float(center_div["y1"]), map_rect)
+		var cd_br := _arena_to_px(float(center_div["x1"]), float(center_div["y0"]), map_rect)
+		draw_rect(Rect2(cd_tl, cd_br - cd_tl), COL_WALL, true)
 
 	# Planned path polyline
 	var plan_raw: Variant = _state.get("planned_path", [])
@@ -326,7 +355,7 @@ func _draw() -> void:
 		var rg_rad_in := clampf(float(_state.get("reference_ghost_radius_in", 4.25)), 2.0, 8.0)
 		draw_arc(rgc, maxf(3.5, rg_rad_in * scale), 0.0, TAU, 16, COL_REF_GHOST, 1.4, true)
 
-	# Live plush obstacles
+	# Live plush obstacles (rotated OBBs)
 	var obs_raw: Variant = _state.get("obstacles", [])
 	if obs_raw is Array:
 		for o in (obs_raw as Array):
@@ -336,7 +365,8 @@ func _draw() -> void:
 			var oc := _arena_to_px(float(od.get("x", 0.0)), float(od.get("y", 0.0)), map_rect)
 			var ow := maxf(3.0, float(od.get("l", 5.0)) * scale)
 			var oh := maxf(3.0, float(od.get("w", 4.2)) * scale)
-			draw_rect(Rect2(oc - Vector2(0.5 * ow, 0.5 * oh), Vector2(ow, oh)), COL_PLUSH, true)
+			var oyaw := float(od.get("yaw", od.get("yaw_rad", 0.0)))
+			_draw_rotated_box_px(oc, ow, oh, oyaw, COL_PLUSH, true)
 
 	# Human safety discs
 	var hum_raw: Variant = _state.get("human_discs", [])
@@ -350,7 +380,7 @@ func _draw() -> void:
 			draw_circle(hc, hr, Color(COL_HUMAN.r, COL_HUMAN.g, COL_HUMAN.b, 0.35))
 			draw_arc(hc, hr, 0.0, TAU, 16, COL_HUMAN, 1.3, true)
 
-	# Online sensed VehicleMap clusters (magenta outlines)
+	# Online sensed VehicleMap clusters (rotated magenta OBB outlines)
 	var sv_raw: Variant = _state.get("sensed_vehicles", [])
 	if sv_raw is Array:
 		for sv in (sv_raw as Array):
@@ -360,7 +390,8 @@ func _draw() -> void:
 			var sc := _arena_to_px(float(svd.get("x", 0.0)), float(svd.get("y", 0.0)), map_rect)
 			var sw := maxf(4.0, float(svd.get("l", 5.0)) * scale)
 			var sh := maxf(4.0, float(svd.get("w", 4.2)) * scale)
-			draw_rect(Rect2(sc - Vector2(0.5 * sw, 0.5 * sh), Vector2(sw, sh)), COL_SENSED, false, 1.5)
+			var syaw := float(svd.get("yaw", svd.get("yaw_rad", 0.0)))
+			_draw_rotated_box_px(sc, sw, sh, syaw, COL_SENSED, false, 1.5)
 
 	# Contact pins
 	var pins_raw: Variant = _state.get("contact_pins", [])

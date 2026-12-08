@@ -279,6 +279,10 @@
       opacity: 0.92;
     }
 
+    #runtime-mode-pill.faded {
+      opacity: 0;
+    }
+
     @media (max-width: 1080px) {
       #runtime-mode-pill {
         display: none;
@@ -869,6 +873,10 @@
           }
         }, 300);
         runtimePillEl.classList.add('visible');
+        setTimeout(() => {
+          runtimePillEl.classList.remove('visible');
+          runtimePillEl.classList.add('faded');
+        }, 3200);
       }
 
       async function main() {

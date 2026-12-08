@@ -68,9 +68,12 @@ func _draw() -> void:
 			badge_col = COL_EMERALD
 
 	if font != null:
-		draw_string(font, Vector2(6.0, 14.0), hdr_left, HORIZONTAL_ALIGNMENT_LEFT, w - 78.0, 10, COL_TEXT)
-		var bw := 64.0
+		var badge_tw := font.get_string_size(badge_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+		var bw := maxf(64.0, badge_tw + 10.0)
 		var brect := Rect2(Vector2(w - bw - 5.0, 3.0), Vector2(bw, 14.0))
+		var max_hdr_w := maxf(24.0, brect.position.x - 12.0)
+		var hdr_disp := _ellipsize_to_width(font, hdr_left, 10, max_hdr_w)
+		draw_string(font, Vector2(6.0, 14.0), hdr_disp, HORIZONTAL_ALIGNMENT_LEFT, max_hdr_w, 10, COL_TEXT)
 		draw_rect(brect, Color(badge_col.r, badge_col.g, badge_col.b, 0.20), true)
 		draw_rect(brect, badge_col, false, 1.0)
 		draw_string(font, Vector2(brect.position.x + 4.0, 13.5), badge_txt, HORIZONTAL_ALIGNMENT_LEFT, bw - 6.0, 9, badge_col)
@@ -231,6 +234,24 @@ func _draw_bipolar_gauge(area: Rect2, slot: int, title: String, val_txt: String,
 	if absf(frac) > 0.01:
 		var rx0 := mid_x if frac >= 0.0 else (mid_x + bar_rect.size.x * frac)
 		draw_rect(Rect2(Vector2(rx0, bar_rect.position.y + 1.0), Vector2(absf(frac) * bar_rect.size.x, maxf(2.0, bar_rect.size.y - 2.0))), col, true)
+
+
+static func _ellipsize_to_width(font: Font, text: String, font_size: int, max_w: float) -> String:
+	if font == null or text.is_empty() or max_w <= 8.0:
+		return text
+	if font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= max_w:
+		return text
+	var ell := "..."
+	var lo := 0
+	var hi := text.length()
+	while lo < hi:
+		var mid := (lo + hi + 1) / 2
+		var cand := text.substr(0, mid) + ell
+		if font.get_string_size(cand, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= max_w:
+			lo = mid
+		else:
+			hi = mid - 1
+	return text.substr(0, maxi(1, lo)) + ell
 
 
 static func _format_top_contrib(prefix: String, arr: Array, max_items: int = 2) -> String:

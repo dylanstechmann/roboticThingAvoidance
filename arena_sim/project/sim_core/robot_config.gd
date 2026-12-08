@@ -60,6 +60,12 @@ const MOTOR_PRESETS := {
 		"motor_shaft_d_mm": 6.0,
 		"motor_shaft_l_mm": 16.0,
 		"motor_output_cpr": 4480,
+		"k_rpm_per_duty_l": 0.0,
+		"k_rpm_per_duty_r": 0.0,
+		"deadband_duty_l": 0.0,
+		"deadband_duty_r": 0.0,
+		"tau_s_l": 0.0,
+		"tau_s_r": 0.0,
 	},
 	"high_speed_50to1": {
 		"motor_voltage_v": 12.0,
@@ -74,6 +80,12 @@ const MOTOR_PRESETS := {
 		"motor_shaft_d_mm": 6.0,
 		"motor_shaft_l_mm": 16.0,
 		"motor_output_cpr": 3200,
+		"k_rpm_per_duty_l": 0.0,
+		"k_rpm_per_duty_r": 0.0,
+		"deadband_duty_l": 0.0,
+		"deadband_duty_r": 0.0,
+		"tau_s_l": 0.0,
+		"tau_s_r": 0.0,
 	},
 	"high_torque_100to1": {
 		"motor_voltage_v": 12.0,
@@ -88,6 +100,12 @@ const MOTOR_PRESETS := {
 		"motor_shaft_d_mm": 6.0,
 		"motor_shaft_l_mm": 16.0,
 		"motor_output_cpr": 6400,
+		"k_rpm_per_duty_l": 0.0,
+		"k_rpm_per_duty_r": 0.0,
+		"deadband_duty_l": 0.0,
+		"deadband_duty_r": 0.0,
+		"tau_s_l": 0.0,
+		"tau_s_r": 0.0,
 	},
 	"custom": {},
 }
@@ -246,6 +264,12 @@ const FLOAT_VALIDATION_RULES := [
 	["sensor_mass_kg", "nonneg", 0.0, 5.0],
 	["sensor_height_in", "pos", 0.0, 24.0],
 	["uturn_radius_in", "pos", 0.0, 48.0],
+	["k_rpm_per_duty_l", "nonneg", 0.0, 5000.0],
+	["k_rpm_per_duty_r", "nonneg", 0.0, 5000.0],
+	["deadband_duty_l", "range", -0.5, 0.95],
+	["deadband_duty_r", "range", -0.5, 0.95],
+	["tau_s_l", "nonneg", 0.0, 10.0],
+	["tau_s_r", "nonneg", 0.0, 10.0],
 ]
 
 const STRING_FIELDS := [
@@ -307,6 +331,12 @@ const FLOAT_FIELDS := [
 	"sensor_mass_kg",
 	"sensor_height_in",
 	"uturn_radius_in",
+	"k_rpm_per_duty_l",
+	"k_rpm_per_duty_r",
+	"deadband_duty_l",
+	"deadband_duty_r",
+	"tau_s_l",
+	"tau_s_r",
 ]
 
 var chassis_id: String = "square_10in"
@@ -333,6 +363,12 @@ var motor_l_mm: float = 70.0
 var motor_shaft_d_mm: float = 6.0
 var motor_shaft_l_mm: float = 16.0
 var motor_output_cpr: int = 4480
+var k_rpm_per_duty_l: float = 0.0
+var k_rpm_per_duty_r: float = 0.0
+var deadband_duty_l: float = 0.0
+var deadband_duty_r: float = 0.0
+var tau_s_l: float = 0.0
+var tau_s_r: float = 0.0
 
 var wheel_id: String = "80mm_rubber"
 var wheel_diameter_mm: float = 80.0
@@ -500,6 +536,17 @@ static func from_dict(data: Dictionary, catalog: ArenaCatalog) -> Dictionary:
 
 	cfg._load_state_dict(candidate)
 	return {"ok": true, "config": cfg, "error": ""}
+
+
+func has_asymmetric_motor_calibration() -> bool:
+	return (
+		k_rpm_per_duty_l > 0.0
+		or k_rpm_per_duty_r > 0.0
+		or absf(deadband_duty_l) > 1e-6
+		or absf(deadband_duty_r) > 1e-6
+		or tau_s_l > 0.0
+		or tau_s_r > 0.0
+	)
 
 
 func get_total_mass_kg() -> float:
@@ -742,6 +789,12 @@ func _snapshot_state_dict() -> Dictionary:
 		"has_reflectance": has_reflectance,
 		"sensor_height_in": sensor_height_in,
 		"uturn_radius_in": uturn_radius_in,
+		"k_rpm_per_duty_l": k_rpm_per_duty_l,
+		"k_rpm_per_duty_r": k_rpm_per_duty_r,
+		"deadband_duty_l": deadband_duty_l,
+		"deadband_duty_r": deadband_duty_r,
+		"tau_s_l": tau_s_l,
+		"tau_s_r": tau_s_r,
 	}
 
 
@@ -795,6 +848,12 @@ func _load_state_dict(state: Dictionary) -> void:
 	has_reflectance = bool(state["has_reflectance"])
 	sensor_height_in = float(state["sensor_height_in"])
 	uturn_radius_in = float(state["uturn_radius_in"])
+	k_rpm_per_duty_l = float(state.get("k_rpm_per_duty_l", 0.0))
+	k_rpm_per_duty_r = float(state.get("k_rpm_per_duty_r", 0.0))
+	deadband_duty_l = float(state.get("deadband_duty_l", 0.0))
+	deadband_duty_r = float(state.get("deadband_duty_r", 0.0))
+	tau_s_l = float(state.get("tau_s_l", 0.0))
+	tau_s_r = float(state.get("tau_s_r", 0.0))
 
 
 func _apply_patch_to_state(state: Dictionary, patch: Dictionary) -> String:

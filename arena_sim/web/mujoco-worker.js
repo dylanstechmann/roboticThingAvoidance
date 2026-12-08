@@ -32,6 +32,7 @@ let activeSpec = null;
 let model = null;
 let data = null;
 let baseBodyMass = null;
+let baseBodyInertia = null;
 let baseGeomFriction = null;
 let ids = null;
 
@@ -165,6 +166,7 @@ function disposeBench() {
   activeBenchId = '';
   activeSpec = null;
   baseBodyMass = null;
+  baseBodyInertia = null;
   baseGeomFriction = null;
   ids = null;
   robotParams = {};
@@ -303,9 +305,20 @@ function cacheBenchIds(mod, compiledModel, benchId) {
   };
 
   if (benchId === 'tire_acquisition_bench') {
+    const tireFrictionGids = [
+      'pit_bench_plinth_col',
+      'spare_tire_col',
+      'source_rail_left_col',
+      'source_rail_right_col',
+      'dest_rail_left_col',
+      'dest_rail_right_col',
+    ]
+      .map((name) => geomId(name))
+      .filter((gid) => gid >= 0);
     return {
       spareTireBid: bodyId('spare_tire'),
       gateBid: bodyId('front_retention_gate'),
+      tireFrictionGids,
       forkLateralQadr: jntQposAdr('fork_lateral_y'),
       forkLiftQadr: jntQposAdr('fork_lift_z'),
       gateStrokeQadr: jntQposAdr('gate_stroke_slide'),
@@ -394,6 +407,9 @@ function applyRobotParams(nextParams) {
   if (baseBodyMass) {
     model.body_mass.set(baseBodyMass);
   }
+  if (baseBodyInertia && model.body_inertia) {
+    model.body_inertia.set(baseBodyInertia);
+  }
   if (baseGeomFriction) {
     model.geom_friction.set(baseGeomFriction);
   }
@@ -416,12 +432,37 @@ function applyRobotParams(nextParams) {
         }
       }
     }
-  } else if (activeBenchId === 'flat_floor_tire_acquisition_bench') {
-    const rawMu = robotParams.tire_ground_mu !== undefined ? robotParams.tire_ground_mu : robotParams.surface_mu;
+  } else if (
+    activeBenchId === 'tire_acquisition_bench' ||
+    activeBenchId === 'flat_floor_tire_acquisition_bench'
+  ) {
+    const rawTm = robotParams.tire_mass_g;
+    if (
+      typeof rawTm === 'number' &&
+      Number.isFinite(rawTm) &&
+      ids.spareTireBid >= 1 &&
+      baseBodyMass &&
+      baseBodyMass[ids.spareTireBid] > 1e-6
+    ) {
+      const tireKg = clamp(rawTm * 0.001, 0.04, 0.25);
+      const scale = tireKg / baseBodyMass[ids.spareTireBid];
+      model.body_mass[ids.spareTireBid] = tireKg;
+      if (baseBodyInertia && model.body_inertia) {
+        const off = ids.spareTireBid * 3;
+        model.body_inertia[off] = baseBodyInertia[off] * scale;
+        model.body_inertia[off + 1] = baseBodyInertia[off + 1] * scale;
+        model.body_inertia[off + 2] = baseBodyInertia[off + 2] * scale;
+      }
+    }
+    const rawMu =
+      robotParams.tire_ground_mu !== undefined
+        ? robotParams.tire_ground_mu
+        : (activeBenchId === 'flat_floor_tire_acquisition_bench' ? robotParams.surface_mu : undefined);
     if (typeof rawMu === 'number' && Number.isFinite(rawMu) && rawMu > 0.01 && Array.isArray(ids.tireFrictionGids)) {
+      const muClamped = clamp(rawMu, 0.10, 1.50);
       for (const gid of ids.tireFrictionGids) {
         if (gid >= 0) {
-          model.geom_friction[gid * 3] = rawMu;
+          model.geom_friction[gid * 3] = muClamped;
         }
       }
     }
@@ -1061,7 +1102,11 @@ function parseAndValidateCmd(rawCmd) {
     }
   }
 
-  return { mergedCmd: base, inlineRobotParams };
+  return {
+    mergedCmd: base,
+    inlineRobotParams,
+    explicitSurfaceMu: Object.prototype.hasOwnProperty.call(cmdObj, 'surface_mu'),
+  };
 }
 
 async function handleLoadBench(msg) {
@@ -1103,6 +1148,7 @@ async function handleLoadBench(msg) {
   activeBenchId = benchId;
   activeSpec = spec;
   baseBodyMass = Float64Array.from(model.body_mass);
+  baseBodyInertia = model.body_inertia ? Float64Array.from(model.body_inertia) : null;
   baseGeomFriction = Float64Array.from(model.geom_friction);
   ids = cacheBenchIds(mod, model, benchId);
 
@@ -1135,12 +1181,20 @@ async function handleStepBench(msg) {
     resetBenchState(msg.robotParams || null);
   }
 
-  const { mergedCmd, inlineRobotParams } = parseAndValidateCmd(
+  const { mergedCmd, inlineRobotParams, explicitSurfaceMu } = parseAndValidateCmd(
     msg.cmd !== undefined ? msg.cmd : msg.cmdJson
   );
   const effRobotParams = msg.robotParams || inlineRobotParams;
   if (effRobotParams) {
     applyRobotParams(effRobotParams);
+  }
+  if (
+    activeBenchId === 'flat_floor_tire_acquisition_bench' &&
+    !explicitSurfaceMu &&
+    typeof robotParams.tire_ground_mu === 'number' &&
+    Number.isFinite(robotParams.tire_ground_mu)
+  ) {
+    mergedCmd.surface_mu = robotParams.tire_ground_mu;
   }
 
   lastCmd = mergedCmd;

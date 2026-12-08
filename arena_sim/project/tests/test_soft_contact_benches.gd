@@ -608,6 +608,24 @@ func _test_main_and_hud_soft_contact_integration(t: TestHarness) -> void:
 			t.assert_lt(dpad.offset_right, 430.0 + act.offset_left, "MobileDpadPanel & MobileActionPanel do not overlap at 430x932")
 		hud.set_touch_controls_forced(false)
 
+	# Wave 4 Track E2: Live mid-match Jolt tire override sync + MuJoCo tire focus bench override sync
+	main.set_tire_mass_g(125.0)
+	main.set_tire_ground_mu(0.42)
+	var red_tb: RigidBody3D = main.arena_builder.get_red_tire()
+	var blue_tb: RigidBody3D = main.arena_builder.get_blue_tire()
+	t.assert_not_null(red_tb, "Wave 4: live RedSpareTire RigidBody3D present")
+	t.assert_not_null(blue_tb, "Wave 4: live BlueSpareTire RigidBody3D present")
+	if red_tb != null and blue_tb != null:
+		t.assert_near(red_tb.mass, 0.125, 1e-4, "Wave 4: set_tire_mass_g updates live Jolt RedSpareTire mass immediately")
+		t.assert_near(blue_tb.mass, 0.125, 1e-4, "Wave 4: set_tire_mass_g updates live Jolt BlueSpareTire mass immediately")
+		t.assert_near(red_tb.physics_material_override.friction, 0.42, 1e-4, "Wave 4: set_tire_ground_mu updates live Jolt RedSpareTire friction immediately")
+		t.assert_near(blue_tb.physics_material_override.friction, 0.42, 1e-4, "Wave 4: set_tire_ground_mu updates live Jolt BlueSpareTire friction immediately")
+	for tbid in ["tire_acquisition_bench", "flat_floor_tire_acquisition_bench"]:
+		var ob: Dictionary = main.open_soft_contact_bench(tbid)
+		var rp_ob: Dictionary = ob.get("robot_params", {}) as Dictionary
+		t.assert_near(float(rp_ob.get("tire_mass_g", 0.0)), 125.0, 0.1, "Wave 4: %s receives tire_mass_g=125" % tbid)
+		t.assert_near(float(rp_ob.get("tire_ground_mu", 0.0)), 0.42, 0.01, "Wave 4: %s receives tire_ground_mu=0.42" % tbid)
+
 	t.tree.root.remove_child(main)
 	main.free()
 	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)

@@ -16,16 +16,23 @@ static func _resolve_motor_param(
 	dyn_state: Dictionary,
 	allow_noise_when_nominal: bool = true
 ) -> float:
+	var zero_is_unset := is_equal_approx(default_val, 0.0)
 	if dyn_state.has(key) and is_finite(float(dyn_state[key])):
-		return float(dyn_state[key])
+		var dv := float(dyn_state[key])
+		if not zero_is_unset or absf(dv) > 1e-9:
+			return dv
 	if not noise_params.is_empty():
 		var is_nom := bool(noise_params.get("is_nominal", true))
 		if (allow_noise_when_nominal or not is_nom) and noise_params.has(key) and is_finite(float(noise_params[key])):
-			return float(noise_params[key])
+			var nv := float(noise_params[key])
+			if not zero_is_unset or absf(nv) > 1e-9:
+				return nv
 	if cfg != null:
 		var cfg_val: Variant = cfg.get(key)
 		if (cfg_val is float or cfg_val is int) and is_finite(float(cfg_val)):
-			return float(cfg_val)
+			var cv := float(cfg_val)
+			if not zero_is_unset or absf(cv) > 1e-9:
+				return cv
 	return default_val
 
 

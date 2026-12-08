@@ -182,24 +182,48 @@ func _draw() -> void:
 				else:
 					draw_line(Vector2(bx + 1.0, by_base - 2.0), Vector2(bx + bar_w - 1.0, by_base - 2.0), COL_TOF_MUTED, 1.5)
 
-	# Bearing-projected AprilTag lock-on reticle scaled horizontally by cos(incidence)
+	# True 3D pitch/roll pinhole perspective projection for AprilTag lock-on reticle
+	# Camera uses 90 deg horizontal FOV (KEEP_WIDTH: tan(hfov/2)=1.0, tan(vfov/2)=h/w)
+	# mounted at sensor_height_in (default 4.5 in); overhead AprilTag sits at ~9.055 in (0.23 m).
 	var tag_vis := bool(_camera_read.get("tag_visible", false))
 	if tag_vis:
 		var tid := int(_camera_read.get("tag_id", 0))
-		var trng := float(_camera_read.get("tag_range_in", -1.0))
+		var trng := maxf(1.0, float(_camera_read.get("tag_range_in", 12.0)))
 		var tbearing := float(_camera_read.get("tag_bearing_rad", 0.0))
 		var cos_inc := clampf(float(_camera_read.get("tag_cos_incidence", 1.0)), 0.10, 1.0)
 		var tag_col := COL_TAG if cos_inc >= 0.25 else COL_FLAG_DOWN
 		var tag_fill := COL_TAG_FILL if cos_inc >= 0.25 else Color(0.28, 0.18, 0.04, 0.32)
-		# Positive local bearing = left of robot heading -> left side of image
-		var norm_x := clampf(0.5 - (tbearing / (0.5 * PI)), 0.16, 0.84)
-		var box_cx := lerpf(x0 + 18.0, x1 - 18.0, norm_x)
-		var box_cy := cy - (4.0 if compact else 14.0)
-		var b_half_h := (13.0 if compact else 28.0) * clampf(1.25 - maxf(0.0, trng) / 60.0, 0.72, 1.25)
-		var b_half_w := maxf(3.0 if compact else 6.0, b_half_h * cos_inc)
+
+		var cam_z_in := float(_camera_read.get("cam_height_in", 4.5))
+		var tag_z_in := float(_camera_read.get("tag_height_in", 9.055))
+		var dz_in := tag_z_in - cam_z_in
+		var x_fwd := trng * cos(tbearing)
+		var y_left := trng * sin(tbearing)
+		var pitch_r := _attitude_rad.x
+		var roll_r := _attitude_rad.y
+		var cp := cos(pitch_r)
+		var sp := sin(pitch_r)
+		var z_cam := maxf(0.5, x_fwd * cp + dz_in * sp)
+		var up_p := -x_fwd * sp + dz_in * cp
+		var cr := cos(roll_r)
+		var sr := sin(roll_r)
+		var cam_right := -y_left * cr - up_p * sr
+		var cam_up := -y_left * sr + up_p * cr
+		var tan_hfov_half := 1.0 # 90 deg horizontal FOV
+		var tan_vfov_half := maxf(0.25, (h / maxf(1.0, w)) * tan_hfov_half)
+		var ndc_x := cam_right / (z_cam * tan_hfov_half)
+		var ndc_y := -cam_up / (z_cam * tan_vfov_half)
+		var raw_cx := 0.5 * w + ndc_x * (0.5 * w)
+		var raw_cy := 0.5 * h + ndc_y * (0.5 * h)
+		var tag_half_in := 1.48 # 75 mm / 2 physical AprilTag board half-size
+		var persp_hh := (tag_half_in / (z_cam * tan_vfov_half)) * (0.5 * h)
+		var b_half_h := clampf(persp_hh, 10.0 if compact else 18.0, 22.0 if compact else 56.0)
+		var b_half_w := maxf(4.0 if compact else 8.0, b_half_h * cos_inc)
+		var box_cx := clampf(raw_cx, x0 + b_half_w + 6.0, x1 - b_half_w - 6.0)
+		var box_cy := clampf(raw_cy, y0 + b_half_h + (18.0 if not compact else 14.0), y1 - b_half_h - 10.0)
 		var brect := Rect2(box_cx - b_half_w, box_cy - b_half_h, 2.0 * b_half_w, 2.0 * b_half_h)
 		draw_rect(brect, tag_fill, true)
-		var c_len := minf(5.0 if compact else 9.0, b_half_w * 0.85)
+		var c_len := minf(5.0 if compact else 10.0, b_half_w * 0.85)
 		_draw_corner(brect.position, Vector2(1.0, 1.0), c_len, tag_col, lw)
 		_draw_corner(Vector2(brect.end.x, brect.position.y), Vector2(-1.0, 1.0), c_len, tag_col, lw)
 		_draw_corner(Vector2(brect.position.x, brect.end.y), Vector2(1.0, -1.0), c_len, tag_col, lw)
@@ -211,7 +235,9 @@ func _draw() -> void:
 			var lbl_w := float(tag_lbl.length()) * (5.8 if compact else 7.4) + 10.0
 			var lbl_h := 14.0 if compact else 18.0
 			var lx := clampf(box_cx - 0.5 * lbl_w, x0 + 2.0, x1 - lbl_w - 2.0)
-			var ly := maxf(y0 + 2.0, brect.position.y - lbl_h - 3.0)
+			var ly := brect.position.y - lbl_h - 3.0
+			if ly < y0 + 2.0:
+				ly = minf(y1 - lbl_h - 2.0, brect.end.y + 3.0)
 			draw_rect(Rect2(lx, ly, lbl_w, lbl_h), COL_PILL_BG, true)
 			draw_rect(Rect2(lx, ly, lbl_w, lbl_h), tag_col, false, 1.0)
 			draw_string(font, Vector2(lx + 4.0, ly + lbl_h - 3.5), tag_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, tag_col)

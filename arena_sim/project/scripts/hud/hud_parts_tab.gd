@@ -389,17 +389,56 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 			if r_var is Dictionary:
 				var rd := r_var as Dictionary
 				var e02_steps_cnt := (rd.get("e02_steps", []) as Array).size() if rd.get("e02_steps") is Array else int(rd.get("e02_steps", 0))
-				lbl_e02_e03_res.text = "Virtual Lab (Synthetic): E02 %d steps (%d recs) | E03 %.2f m, %.1f deg | %.2f mWh, +%.2f C" % [
+				var fit_d: Dictionary = rd.get("e02_fit", {}) as Dictionary
+				var fit_note := ""
+				if bool(fit_d.get("ok", false)):
+					var lf: Dictionary = fit_d.get("left", {}) as Dictionary
+					var rf: Dictionary = fit_d.get("right", {}) as Dictionary
+					fit_note = " | Fit L/R k=%.1f/%.1f" % [float(lf.get("k_rpm_per_duty", 0.0)), float(rf.get("k_rpm_per_duty", 0.0))]
+				lbl_e02_e03_res.text = "Virtual Lab (Synthetic): E02 %d steps (%d recs) | E03 %.2f m, %.1f deg | %.2f mWh, +%.2f C%s" % [
 					e02_steps_cnt,
 					int(rd.get("e02_record_count", 0)),
 					float(rd.get("e03_straight_distance_m", 0.0)),
 					float(rd.get("e03_spin_yaw_deg", 0.0)),
 					float(rd.get("energy_mwh", 0.0)),
 					float(rd.get("thermal_delta_t_c", 0.0)),
+					fit_note,
 				]
 				lbl_e02_e03_res.add_theme_color_override("font_color", HudThemeHelpers.COL_EMERALD)
 	)
 	cal_btn_row.add_child(e02_e03_btn)
+
+	var autofit_btn := HudThemeHelpers.make_chip_button("Auto-Fit L/R Motors", "AutoFitLrMotorsBtn", HudThemeHelpers.COL_EMERALD, false)
+	autofit_btn.tooltip_text = "Run least-squares L/R motor-calibration/v1 fit (matching tools/bench/fit_motor.py) on Virtual E02 telemetry and apply to RobotConfig"
+	autofit_btn.pressed.connect(func() -> void:
+		var m_node := refs.get("main") as Node
+		if m_node != null and m_node.has_method("fit_and_apply_virtual_e02_motor_cal"):
+			var f_var: Variant = m_node.call("fit_and_apply_virtual_e02_motor_cal", "")
+			if f_var is Dictionary and bool((f_var as Dictionary).get("ok", false)):
+				var fd := f_var as Dictionary
+				lbl_e02_e03_res.text = "Applied L/R Fit (Synthetic): %s" % str(fd.get("summary", "applied"))
+				lbl_e02_e03_res.add_theme_color_override("font_color", HudThemeHelpers.COL_EMERALD)
+	)
+	cal_btn_row.add_child(autofit_btn)
+
+	var dl_e02_btn := HudThemeHelpers.make_chip_button("Download E02 (.jsonl)", "DownloadVirtualE02Btn", HudThemeHelpers.COL_BORDER, false)
+	dl_e02_btn.tooltip_text = "Download Virtual E02 telemetry-v1.json JSONL (compatible with tools/bench/fit_motor.py)"
+	dl_e02_btn.pressed.connect(func() -> void:
+		var cb: Variant = refs.get("on_export_virtual_e02_jsonl")
+		if cb is Callable:
+			(cb as Callable).call()
+	)
+	cal_btn_row.add_child(dl_e02_btn)
+
+	var dl_e03_btn := HudThemeHelpers.make_chip_button("Download E03 (.jsonl)", "DownloadVirtualE03Btn", HudThemeHelpers.COL_BORDER, false)
+	dl_e03_btn.tooltip_text = "Download Virtual E03 floor-trial telemetry-v1.json JSONL"
+	dl_e03_btn.pressed.connect(func() -> void:
+		var cb: Variant = refs.get("on_export_virtual_e03_jsonl")
+		if cb is Callable:
+			(cb as Callable).call()
+	)
+	cal_btn_row.add_child(dl_e03_btn)
+
 	bench_cal_panel.add_child(lbl_e02_e03_res)
 	refs["lbl_e02_e03_res"] = lbl_e02_e03_res
 

@@ -715,7 +715,12 @@ func import_caliper_bench_json(main: Node, text: String) -> Dictionary:
 	var parsed := HardwareBridge.parse_caliper_or_bench_json(text, cfg)
 	if not bool(parsed.get("ok", false)):
 		return parsed
-	var r_patch: Dictionary = parsed.get("robot_patch", {}) as Dictionary
+	var r_patch: Dictionary = (parsed.get("robot_patch", {}) as Dictionary).duplicate(true)
+	var motor_cal_d: Dictionary = parsed.get("motor_calibration", {}) as Dictionary
+	if motor_cal_d.has("robot_config_patch") and (motor_cal_d["robot_config_patch"] is Dictionary):
+		var lr_p := motor_cal_d["robot_config_patch"] as Dictionary
+		for lr_k in lr_p.keys():
+			r_patch[lr_k] = lr_p[lr_k]
 	var obs_sz: Variant = parsed.get("obstacle_size_in", null)
 	if not r_patch.is_empty():
 		var p_res: Dictionary = main.apply_robot_patch(r_patch)
@@ -967,6 +972,7 @@ func build_minimap_data(main: Node) -> Dictionary:
 					"y": snappedf(float(d.get("cy_in", 0.0)), 0.1),
 					"l": snappedf(float(d.get("length_in", 5.0)), 0.1),
 					"w": snappedf(float(d.get("width_in", 4.2)), 0.1),
+					"yaw": snappedf(float(d.get("yaw_rad", 0.0)), 0.01),
 				})
 	var hum_arr: Array[Dictionary] = []
 	if layout != null:
@@ -980,7 +986,9 @@ func build_minimap_data(main: Node) -> Dictionary:
 				})
 	var sv_arr: Array[Dictionary] = []
 	var raw_sv: Variant = last_out.get("sensed_vehicles", [])
-	if raw_sv is Array and str(main._controller_mode) == "sensed_recovery":
+	var ctrl_m_str := str(main._controller_mode)
+	var show_sensed_clusters := (ctrl_m_str == "sensed_recovery") or (bool(main.get("_sensed_rl_enabled")) and MissionController._is_rl_mode(ctrl_m_str))
+	if raw_sv is Array and show_sensed_clusters:
 		for sv in (raw_sv as Array):
 			if sv is Dictionary:
 				var sd: Dictionary = sv as Dictionary
@@ -989,6 +997,7 @@ func build_minimap_data(main: Node) -> Dictionary:
 					"y": snappedf(float(sd.get("cy_in", 0.0)), 0.1),
 					"l": snappedf(float(sd.get("length_in", 5.0)), 0.1),
 					"w": snappedf(float(sd.get("width_in", 4.2)), 0.1),
+					"yaw": snappedf(float(sd.get("yaw_rad", 0.0)), 0.01),
 				})
 	var plan_arr: Array = []
 	var raw_plan: Variant = last_out.get("planned_path_in", last_out.get("planned_path", PackedVector2Array()))
@@ -1034,14 +1043,26 @@ func build_minimap_data(main: Node) -> Dictionary:
 		var rg_w_def := 8.5 if rg_ch.contains("8_5") else 10.0
 		ref_ghost_rad_in = 0.5 * float(ref_ghost.get("chassis_width_in", rg_w_def))
 	var sc_d: Dictionary = last_out.get("score_breakdown", {}) as Dictionary
+	var pit_div_out: Dictionary = to_json_safe(world.pit_divider_in) if world != null else {}
+	var ctr_div_out: Dictionary = to_json_safe(world.center_divider_in) if world != null else {}
+	if world != null and world.g02_tolerance_in > 0.0:
+		for pb in world.get_physical_barriers_readonly():
+			if pb is Dictionary:
+				var pbd := pb as Dictionary
+				var pb_id := str(pbd.get("id", ""))
+				if pb_id == "pit_divider":
+					pit_div_out = to_json_safe(pbd)
+				elif pb_id == "center_divider":
+					ctr_div_out = to_json_safe(pbd)
+	var parked_flag := bool(sc_d.get("parked", false)) or int(sc_d.get("park_pts", 0)) > 0 or (str(last_out.get("phase", "")) == "DONE" and float(sc_d.get("park_overlap_frac", 0.0)) >= 0.5)
 	return {
 		"robot_pose": [snappedf(pose_v.x, 0.1), snappedf(pose_v.y, 0.1), snappedf(pose_v.z, 0.01)],
 		"ekf_pose": [snappedf(ekf_p.x, 0.1), snappedf(ekf_p.y, 0.1), snappedf(ekf_p.z, 0.01)],
 		"chassis_shape": cfg.chassis_shape if cfg != null else "square",
 		"chassis_w_in": snappedf(cfg.chassis_width_in, 0.05) if cfg != null else 10.0,
 		"chassis_l_in": snappedf(cfg.chassis_length_in, 0.05) if cfg != null else 10.0,
-		"assigned_box": int(last_out.get("resolved_box", world.assigned_box if world != null else 1)),
-		"parked": bool(sc_d.get("parked", false)),
+		"assigned_box": int(last_out.get("assigned_box", last_out.get("resolved_box", world.assigned_box if world != null else 1))),
+		"parked": parked_flag,
 		"direction": world.direction if world != null else "ccw",
 		"obstacles": obs_arr,
 		"human_discs": hum_arr,
@@ -1057,8 +1078,8 @@ func build_minimap_data(main: Node) -> Dictionary:
 		"checker_band": to_json_safe(world.checker_band_in) if world != null else {},
 		"pit_boxes": to_json_safe(world.pit_boxes_in) if world != null else {},
 		"start_box": to_json_safe(world.start_box_in) if world != null else {},
-		"pit_divider": to_json_safe(world.pit_divider_in) if world != null else {},
-		"center_divider": to_json_safe(world.center_divider_in) if world != null else {},
+		"pit_divider": pit_div_out,
+		"center_divider": ctr_div_out,
 	}
 
 

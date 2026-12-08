@@ -113,6 +113,7 @@ class BenchRuntime:
         self.default_cmd: dict[str, float] = dict(spec.get("default_command", {}))
         self._c_vec = np.zeros(6, dtype=np.float64)
         self._base_body_mass = self.model.body_mass.copy()
+        self._base_body_inertia = self.model.body_inertia.copy()
         self._base_geom_friction = self.model.geom_friction.copy()
         self.robot_params: dict[str, Any] = {}
         self.reset()
@@ -122,6 +123,7 @@ class BenchRuntime:
             return
         self.robot_params = dict(robot_params)
         self.model.body_mass[:] = self._base_body_mass
+        self.model.body_inertia[:] = self._base_body_inertia
         self.model.geom_friction[:] = self._base_geom_friction
         if self.bench_id == "plush_obstacle_contact_bench":
             raw_m = robot_params.get("total_mass_kg", 1.33)
@@ -140,13 +142,35 @@ class BenchRuntime:
                 for g in range(int(self.model.ngeom)):
                     if self.model.geom(g).name in ("arena_floor_slab_col", "left_wheel_col", "right_wheel_col"):
                         self.model.geom_friction[g][0] = float(raw_mu)
-        elif self.bench_id == "flat_floor_tire_acquisition_bench":
-            raw_mu = robot_params.get("tire_ground_mu", robot_params.get("surface_mu", 0.65))
+        elif self.bench_id in ("tire_acquisition_bench", "flat_floor_tire_acquisition_bench"):
+            raw_tm = robot_params.get("tire_mass_g")
+            if not isinstance(raw_tm, bool) and isinstance(raw_tm, (int, float)) and math.isfinite(float(raw_tm)):
+                tire_kg = max(0.04, min(0.25, float(raw_tm) * 0.001))
+                tire_bid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "spare_tire")
+                if tire_bid >= 1 and float(self._base_body_mass[tire_bid]) > 1e-6:
+                    scale = tire_kg / float(self._base_body_mass[tire_bid])
+                    self.model.body_mass[tire_bid] = tire_kg
+                    self.model.body_inertia[tire_bid] = self._base_body_inertia[tire_bid] * scale
+            raw_mu = robot_params.get("tire_ground_mu")
+            if raw_mu is None and self.bench_id == "flat_floor_tire_acquisition_bench":
+                raw_mu = robot_params.get("surface_mu", 0.65)
             if not isinstance(raw_mu, bool) and isinstance(raw_mu, (int, float)) and math.isfinite(float(raw_mu)) and float(raw_mu) > 0.01:
+                mu_clamped = max(0.10, min(1.50, float(raw_mu)))
                 for g in range(int(self.model.ngeom)):
                     gname = self.model.geom(g).name
-                    if gname == "bare_floor_plinth_col" or gname.startswith("spare_tire_seg_"):
-                        self.model.geom_friction[g][0] = float(raw_mu)
+                    if self.bench_id == "flat_floor_tire_acquisition_bench":
+                        if gname == "bare_floor_plinth_col" or gname.startswith("spare_tire_seg_"):
+                            self.model.geom_friction[g][0] = mu_clamped
+                    else:
+                        if gname in (
+                            "pit_bench_plinth_col",
+                            "spare_tire_col",
+                            "source_rail_left_col",
+                            "source_rail_right_col",
+                            "dest_rail_left_col",
+                            "dest_rail_right_col",
+                        ):
+                            self.model.geom_friction[g][0] = mu_clamped
 
     def reset(self, robot_params: dict[str, Any] | None = None) -> dict[str, Any]:
         if robot_params is not None:
@@ -214,6 +238,15 @@ class BenchRuntime:
             self.reset(robot_params)
         elif robot_params is not None:
             self._apply_robot_params(robot_params)
+
+        if (
+            self.bench_id == "flat_floor_tire_acquisition_bench"
+            and "surface_mu" not in cmd
+            and isinstance(self.robot_params.get("tire_ground_mu"), (int, float))
+            and not isinstance(self.robot_params.get("tire_ground_mu"), bool)
+            and math.isfinite(float(self.robot_params["tire_ground_mu"]))
+        ):
+            merged["surface_mu"] = float(self.robot_params["tire_ground_mu"])
 
         self._last_cmd = merged
 

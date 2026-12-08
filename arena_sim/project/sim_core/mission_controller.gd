@@ -686,7 +686,7 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_telemetry_log.reset(_sim_pose_in, preset_id, _route_planner.lap_length_in)
 
 
-func _is_rl_mode(mode_name: String) -> bool:
+static func _is_rl_mode(mode_name: String) -> bool:
 	return mode_name in [
 		"rl_single_plush_policy",
 		"rl_compact_8_5_policy",
@@ -2352,15 +2352,25 @@ func _step_pico2_firmware_loop(
 	var req_v_m_s := clampf(v_cmd, -1.0, 1.0) * _v_max_in_s * RobotConfig.IN_TO_M
 	var req_w_rad_s := clampf(w_cmd, -1.0, 1.0) * _w_max_rad_s
 
-	# WheelSpeedController params matching firmware/pico2/motor.py
+	# WheelSpeedController params matching firmware/pico2/motor.py (prefer runtime noise override, else persisted RobotConfig L/R cal)
 	var k_rpm_l := float(_hw_noise.get("k_rpm_per_duty_l", 0.0)) if not _hw_noise.is_empty() else 0.0
 	var k_rpm_r := float(_hw_noise.get("k_rpm_per_duty_r", 0.0)) if not _hw_noise.is_empty() else 0.0
+	if k_rpm_l <= 0.0 and eff_cfg.k_rpm_per_duty_l > 0.0:
+		k_rpm_l = eff_cfg.k_rpm_per_duty_l
+	if k_rpm_r <= 0.0 and eff_cfg.k_rpm_per_duty_r > 0.0:
+		k_rpm_r = eff_cfg.k_rpm_per_duty_r
 	var max_rpm_l := k_rpm_l if k_rpm_l > 0.0 else eff_cfg.motor_no_load_rpm
 	var max_rpm_r := k_rpm_r if k_rpm_r > 0.0 else eff_cfg.motor_no_load_rpm
 	var kff_l := 1.0 / maxf(1.0, max_rpm_l)
 	var kff_r := 1.0 / maxf(1.0, max_rpm_r)
-	var static_l := clampf(float(_hw_noise.get("deadband_duty_l", 0.0)), 0.0, 0.9) if not _hw_noise.is_empty() else 0.0
-	var static_r := clampf(float(_hw_noise.get("deadband_duty_r", 0.0)), 0.0, 0.9) if not _hw_noise.is_empty() else 0.0
+	var raw_db_l := float(_hw_noise.get("deadband_duty_l", 0.0)) if not _hw_noise.is_empty() else 0.0
+	var raw_db_r := float(_hw_noise.get("deadband_duty_r", 0.0)) if not _hw_noise.is_empty() else 0.0
+	if absf(raw_db_l) <= 1e-9 and absf(eff_cfg.deadband_duty_l) > 1e-9:
+		raw_db_l = eff_cfg.deadband_duty_l
+	if absf(raw_db_r) <= 1e-9 and absf(eff_cfg.deadband_duty_r) > 1e-9:
+		raw_db_r = eff_cfg.deadband_duty_r
+	var static_l := clampf(raw_db_l, 0.0, 0.9)
+	var static_r := clampf(raw_db_r, 0.0, 0.9)
 	var kp := 0.004
 	var ki := 0.03
 	var max_slew := 4.0

@@ -284,14 +284,33 @@ func _default_cmd_for(bench_id: String) -> Dictionary:
 		base["surface_mu"] = float(robot_params["surface_mu"])
 	elif bench_id == "flat_floor_tire_acquisition_bench" and (robot_params.has("tire_ground_mu") or robot_params.has("surface_mu")):
 		base["surface_mu"] = float(robot_params.get("tire_ground_mu", robot_params.get("surface_mu", 0.65)))
+	elif bench_id == "tire_acquisition_bench" and robot_params.has("tire_ground_mu"):
+		base["surface_mu"] = float(robot_params.get("tire_ground_mu", 0.65))
 	return base
 
 
 func update_robot_params(p_params: Dictionary) -> void:
 	if p_params is Dictionary and not p_params.is_empty():
+		var prev_tm: Variant = robot_params.get("tire_mass_g", null)
+		var prev_mu: Variant = robot_params.get("tire_ground_mu", null)
 		robot_params = p_params.duplicate(true)
+		if not robot_params.has("tire_mass_g") and prev_tm != null:
+			robot_params["tire_mass_g"] = prev_tm
+		if not robot_params.has("tire_ground_mu") and prev_mu != null:
+			robot_params["tire_ground_mu"] = prev_mu
 		if active_bench_id == "drivetrain_traction_curb_bench" and robot_params.has("surface_mu"):
 			current_cmd["surface_mu"] = float(robot_params["surface_mu"])
+		elif (active_bench_id == "flat_floor_tire_acquisition_bench" or active_bench_id == "tire_acquisition_bench") and robot_params.has("tire_ground_mu"):
+			current_cmd["surface_mu"] = float(robot_params["tire_ground_mu"])
+
+
+func update_tire_overrides(tire_mass_g: float, tire_ground_mu: float) -> void:
+	if is_finite(tire_mass_g):
+		robot_params["tire_mass_g"] = clampf(tire_mass_g, 60.0, 160.0)
+	if is_finite(tire_ground_mu):
+		robot_params["tire_ground_mu"] = clampf(tire_ground_mu, 0.35, 0.90)
+		if active_bench_id == "flat_floor_tire_acquisition_bench" or active_bench_id == "tire_acquisition_bench":
+			current_cmd["surface_mu"] = float(robot_params["tire_ground_mu"])
 
 
 func load_bench(bench_id: String, p_robot_params: Dictionary = {}) -> Dictionary:
@@ -300,7 +319,13 @@ func load_bench(bench_id: String, p_robot_params: Dictionary = {}) -> Dictionary
 		return {"ok": false, "error": "unknown_bench_id", "bench_id": active_bench_id}
 	active_bench_id = clean
 	if p_robot_params is Dictionary and not p_robot_params.is_empty():
+		var prev_tm: Variant = robot_params.get("tire_mass_g", null)
+		var prev_mu: Variant = robot_params.get("tire_ground_mu", null)
 		robot_params = p_robot_params.duplicate(true)
+		if not robot_params.has("tire_mass_g") and prev_tm != null:
+			robot_params["tire_mass_g"] = prev_tm
+		if not robot_params.has("tire_ground_mu") and prev_mu != null:
+			robot_params["tire_ground_mu"] = prev_mu
 	current_cmd = _default_cmd_for(active_bench_id)
 	_reset_state_fields()
 	var out := get_state_summary()
@@ -550,7 +575,8 @@ func _step_analytical_tire(spec: Dictionary, cmd: Dictionary, n_steps: int, dt: 
 	var min_lift := float(thr.get("min_lift_height_mm", 12.0))
 	var max_tilt := float(thr.get("max_tire_tilt_deg", 18.0))
 
-	var m_car := 0.28
+	var tire_kg := clampf(float(robot_params.get("tire_mass_g", 80.0)) * 0.001, 0.04, 0.25)
+	var m_car := 0.20 + tire_kg
 	var c_lift := 42.0
 	var sub_dt := dt / float(ANALYTICAL_MICROSTEPS)
 	var m_pinch := maxf(0.02, k_eff / (180.0 * 180.0))
@@ -576,10 +602,10 @@ func _step_analytical_tire(spec: Dictionary, cmd: Dictionary, n_steps: int, dt: 
 		step_count += 1
 
 		var f_pinch := maxf(0.0, k_eff * _pinch_comp_m + c_eff * _pinch_v_m_s)
-		var f_support := (0.08 * 9.81 + maxf(0.0, lift_f - resist_f) * 0.65) if s_idx >= 35 else 0.785
+		var f_support := (tire_kg * 9.81 + maxf(0.0, lift_f - resist_f) * 0.65) if s_idx >= 35 else (tire_kg * 9.81)
 		var f_total := f_support + 2.0 * f_pinch
 		if s_idx < 35:
-			f_total = 0.785
+			f_total = tire_kg * 9.81
 		else:
 			_peak_pinch_force_n = maxf(_peak_pinch_force_n, f_pinch)
 		contact_force_n = f_total
@@ -793,7 +819,8 @@ func _step_analytical_flat_floor_tire(spec: Dictionary, cmd: Dictionary, n_steps
 	var min_lift := float(thr.get("min_lift_height_mm", 12.0))
 	var max_tilt := float(thr.get("max_tire_tilt_deg", 18.0))
 
-	var m_car := 0.28
+	var tire_kg_ff := clampf(float(robot_params.get("tire_mass_g", 78.0)) * 0.001, 0.04, 0.25)
+	var m_car := 0.202 + tire_kg_ff
 	var c_lift := 42.0
 	var sub_dt := dt / float(ANALYTICAL_MICROSTEPS)
 	var m_pinch := maxf(0.02, k_eff / (180.0 * 180.0))
@@ -828,10 +855,10 @@ func _step_analytical_flat_floor_tire(spec: Dictionary, cmd: Dictionary, n_steps
 			_peak_scoop_floor_n = maxf(_peak_scoop_floor_n, 4.5 + spd * 4.0)
 
 		var f_pinch := maxf(0.0, k_eff * _pinch_comp_m + c_eff * _pinch_v_m_s)
-		var f_support := (0.078 * 9.81 + maxf(0.0, lift_f - resist_f) * 0.62) if s_idx >= 80 else 0.765
+		var f_support := (tire_kg_ff * 9.81 + maxf(0.0, lift_f - resist_f) * 0.62) if s_idx >= 80 else (tire_kg_ff * 9.81)
 		var f_total := f_support + 2.0 * f_pinch
 		if s_idx < 80:
-			f_total = 0.765
+			f_total = tire_kg_ff * 9.81
 		elif tire_slides_away:
 			f_total = 2.4 + spd * 1.4
 		else:

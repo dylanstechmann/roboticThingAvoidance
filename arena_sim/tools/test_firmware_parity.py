@@ -183,6 +183,10 @@ class TestLiveFirmwareParity(unittest.TestCase):
         cls.e03_spn_path = cls.tmp_dir / "e03_spin.jsonl"
         cls.e03_comb_path = cls.tmp_dir / "e03_combined.jsonl"
         cls.e02_asym_path = cls.tmp_dir / "e02_asym.jsonl"
+        cls.e02_in_app_fit_path = cls.tmp_dir / "e02_in_app_fit.json"
+        cls.config_persisted_lr_path = cls.tmp_dir / "config_persisted_lr.py"
+        cls.rt_slow_cfg_path = cls.tmp_dir / "route_slow_cfg.rt"
+        cls.rt_fast_cfg_path = cls.tmp_dir / "route_fast_cfg.rt"
         cls.bench_summary_path = cls.tmp_dir / "bench_summary.json"
         cls.flash_extract_dir = cls.tmp_dir / "flash_extracted"
 
@@ -291,6 +295,39 @@ func _init() -> void:
 \tvar f_e02a := FileAccess.open("{cls.e02_asym_path.as_posix()}", FileAccess.WRITE)
 \tf_e02a.store_string(str(bench_asym.get("e02_jsonl", "")))
 \tf_e02a.close()
+
+\tvar in_app_fit := HardwareBridge.fit_motor_calibration_from_jsonl(str(bench_asym.get("e02_jsonl", "")))
+\tvar f_iaf := FileAccess.open("{cls.e02_in_app_fit_path.as_posix()}", FileAccess.WRITE)
+\tf_iaf.store_string(JSON.stringify(in_app_fit, "  "))
+\tf_iaf.close()
+
+\t# Verify persisted asymmetric L/R calibration on RobotConfig exports automatically without extra motor_cal arg
+\tvar cfg_lr := cfg.clone()
+\tcfg_lr.apply_patch({{
+\t\t"motor_id": "custom",
+\t\t"k_rpm_per_duty_l": 166.0,
+\t\t"k_rpm_per_duty_r": 134.0,
+\t\t"deadband_duty_l": 0.036,
+\t\t"deadband_duty_r": 0.072,
+\t\t"tau_s_l": 0.034,
+\t\t"tau_s_r": 0.071,
+\t}})
+\tvar f_cpl := FileAccess.open("{cls.config_persisted_lr_path.as_posix()}", FileAccess.WRITE)
+\tf_cpl.store_string(HardwareBridge.format_pico2_config_py(cfg_lr, "nominal", cat.get_catalog_sha256()))
+\tf_cpl.close()
+
+\t# Verify RobotConfig-aware RT10 route packing scales speed profile with motor/wheel/surface_mu
+\tvar cfg_slow := cfg.clone()
+\tcfg_slow.apply_patch({{"motor_id": "high_torque_100to1", "wheel_id": "60mm_high_grip", "surface_mu": 0.25}})
+\tvar cfg_fast := cfg.clone()
+\tcfg_fast.apply_patch({{"motor_id": "high_speed_50to1", "wheel_id": "90mm_wide", "surface_mu": 0.60}})
+\tvar turn_pts := PackedVector2Array([Vector2(44.0, 12.0), Vector2(78.0, 12.0), Vector2(86.0, 24.0), Vector2(78.0, 36.0), Vector2(44.0, 36.0)])
+\tvar f_rs := FileAccess.open("{cls.rt_slow_cfg_path.as_posix()}", FileAccess.WRITE)
+\tf_rs.store_buffer(HardwareBridge.build_rt10_route_bytes(turn_pts, 0.5, 24.0, cfg_slow))
+\tf_rs.close()
+\tvar f_rf := FileAccess.open("{cls.rt_fast_cfg_path.as_posix()}", FileAccess.WRITE)
+\tf_rf.store_buffer(HardwareBridge.build_rt10_route_bytes(turn_pts, 0.5, 24.0, cfg_fast))
+\tf_rf.close()
 
 \tvar f_sum := FileAccess.open("{cls.bench_summary_path.as_posix()}", FileAccess.WRITE)
 \tf_sum.store_string(JSON.stringify({{
@@ -605,6 +642,41 @@ func _init() -> void:
         self.assertAlmostEqual(summary["e03_straight_yaw_deg"], 0.0, delta=5.0)
         self.assertAlmostEqual(summary["e03_spin_yaw_deg"], 360.0, delta=35.0)
         self.assertGreater(summary["energy_mwh"], 0.0)
+
+    def test_wave4_in_app_fit_motor_parity_persisted_lr_and_cfg_aware_rt10(self) -> None:
+        fit_mod = _load_fit_motor()
+        asym_records = fit_mod.load([str(self.e02_asym_path)])
+        ref_l = fit_mod.fit(asym_records, "left")
+        ref_r = fit_mod.fit(asym_records, "right")
+
+        in_app = json.loads(self.e02_in_app_fit_path.read_text(encoding="utf-8"))
+        self.assertTrue(in_app["ok"], f"In-app E02 fit failed: {in_app}")
+        self.assertAlmostEqual(in_app["left"]["k_rpm_per_duty"], ref_l["k_rpm_per_duty"], places=2)
+        self.assertAlmostEqual(in_app["right"]["k_rpm_per_duty"], ref_r["k_rpm_per_duty"], places=2)
+        self.assertAlmostEqual(in_app["left"]["deadband_duty"], ref_l["deadband_duty"], places=3)
+        self.assertAlmostEqual(in_app["right"]["deadband_duty"], ref_r["deadband_duty"], places=3)
+        self.assertAlmostEqual(in_app["left"]["rms_residual_rpm"], ref_l["rms_residual_rpm"], places=2)
+        self.assertAlmostEqual(in_app["right"]["rms_residual_rpm"], ref_r["rms_residual_rpm"], places=2)
+        if ref_l["tau_s"] is not None:
+            self.assertAlmostEqual(in_app["left"]["tau_s"], ref_l["tau_s"], places=3)
+        if ref_r["tau_s"] is not None:
+            self.assertAlmostEqual(in_app["right"]["tau_s"], ref_r["tau_s"], places=3)
+
+        # Persisted asymmetric L/R calibration exports directly from RobotConfig
+        persisted_mod = _load_module("config_persisted_lr_test", self.config_persisted_lr_path)
+        self.assertAlmostEqual(persisted_mod.LEFT_K_RPM_PER_DUTY, 166.0, places=3)
+        self.assertAlmostEqual(persisted_mod.RIGHT_K_RPM_PER_DUTY, 134.0, places=3)
+        self.assertAlmostEqual(persisted_mod.LEFT_DEADBAND_DUTY, 0.036, places=4)
+        self.assertAlmostEqual(persisted_mod.RIGHT_DEADBAND_DUTY, 0.072, places=4)
+        self.assertAlmostEqual(persisted_mod.LEFT_TAU_S, 0.034, places=4)
+        self.assertAlmostEqual(persisted_mod.RIGHT_TAU_S, 0.071, places=4)
+
+        # RobotConfig-aware RT10 routes load cleanly through firmware/pico2/route_store.py and reflect robot limits
+        rs_mod = _load_module("route_store_wave4", FIRMWARE_ROUTE_STORE_PATH)
+        r_slow = rs_mod.load(str(self.rt_slow_cfg_path))
+        r_fast = rs_mod.load(str(self.rt_fast_cfg_path))
+        self.assertEqual(len(r_slow["speed"]), len(r_fast["speed"]))
+        self.assertGreater(max(r_fast["speed"]), max(r_slow["speed"]) + 2.0)
 
 
 if __name__ == "__main__":

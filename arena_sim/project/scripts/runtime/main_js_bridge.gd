@@ -250,6 +250,9 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     forkReplayLive: function() { return this._call("forkReplayLive", []); },
     exportPico2FlashBundleZipBase64: function() { return this._call("exportPico2FlashBundleZipBase64", []); },
     runVirtualE02E03Bench: function(optsObj) { return this._call("runVirtualE02E03Bench", [optsObj || {}]); },
+    exportVirtualE02Jsonl: function() { return this._call("exportVirtualE02Jsonl", []); },
+    exportVirtualE03Jsonl: function() { return this._call("exportVirtualE03Jsonl", []); },
+    fitAndApplyVirtualE02MotorCal: function(jsonlText) { return this._call("fitAndApplyVirtualE02MotorCal", [jsonlText === undefined ? "" : String(jsonlText)]); },
     getQualCardSummary: function() { return this._call("getQualCardSummary", []); },
     saveWorkspaceToVault: function() { return this._call("saveWorkspaceToVault", []); },
     restoreWorkspaceFromVault: function() { return this._call("restoreWorkspaceFromVault", []); },
@@ -726,6 +729,12 @@ func invoke_bridge_method(
 		"runVirtualE02E03Bench":
 			var e_raw: Variant = parse_dict_arg(args[0]) if args.size() > 0 else {}
 			result = main.run_virtual_e02_e03_bench(e_raw as Dictionary if (e_raw is Dictionary) else {})
+		"exportVirtualE02Jsonl":
+			result = main.export_virtual_e02_jsonl()
+		"exportVirtualE03Jsonl":
+			result = main.export_virtual_e03_jsonl()
+		"fitAndApplyVirtualE02MotorCal":
+			result = main.fit_and_apply_virtual_e02_motor_cal(arg_str(args, 0, ""))
 		"getQualCardSummary":
 			result = main.get_qual_card_summary()
 		"saveWorkspaceToVault":

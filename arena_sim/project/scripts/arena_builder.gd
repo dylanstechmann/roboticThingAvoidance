@@ -326,6 +326,23 @@ func get_blue_tire_source_box() -> int:
 	return _blue_tire_source_box
 
 
+func update_live_tire_properties(mass_g: float, ground_mu: float) -> void:
+	var tire_mass_kg := clampf(mass_g * 0.001, 0.04, 0.25)
+	var tire_mu := clampf(ground_mu, 0.1, 1.5)
+	for tb in [_red_tire, _blue_tire]:
+		if tb == null or not is_instance_valid(tb):
+			continue
+		tb.mass = tire_mass_kg
+		tb.set_meta("tire_mass_g", tire_mass_kg * 1000.0)
+		tb.set_meta("tire_ground_mu", tire_mu)
+		if tb.physics_material_override == null:
+			var pm := PhysicsMaterial.new()
+			pm.bounce = 0.0
+			tb.physics_material_override = pm
+		tb.physics_material_override.friction = tire_mu
+		tb.sleeping = false
+
+
 func get_table_body() -> StaticBody3D:
 	return _table_body
 
