@@ -216,6 +216,10 @@ var _fast_eval_mode: bool = false
 static var _bundled_policy_cache: Dictionary = {}
 
 var _ekf: EkfEstimator = EkfEstimator.new()
+var _phys_ray_ekf: EkfEstimator = EkfEstimator.new()
+var _cached_plush_sig: PackedFloat64Array = PackedFloat64Array()
+var _cached_plush_polys_raw: Array[PackedVector2Array] = []
+var _cached_plush_polys_valid: Array[PackedVector2Array] = []
 var _vmap: SensorSuite.VehicleMap = SensorSuite.VehicleMap.new(3, 6.0)
 var _sensor_rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _band_rings: Dictionary = {}
@@ -430,6 +434,14 @@ var _i2c_tof_accum_s: float = 1.0
 var _i2c_tof_fresh: bool = true
 var _i2c_tof_cached_hits: Array[Dictionary] = []
 var _i2c_wall_cached_sample: Array = [null, null, null, null]
+var _last_tof_hits: Array[Dictionary] = []
+var _contact_ekf_cooldown_s: float = 0.0
+var _ekf_range_reject_streak: int = 0
+var _park_tof_confirmed: bool = false
+var _park_tof_ema_front: float = -1.0
+var _park_tof_ema_y: float = -1.0
+var _park_tof_ema_count: int = 0
+var _park_tof_confirm_streak: int = 0
 
 var _pico2_shaper_speed_m_s: float = 0.0
 var _pico2_shaper_yaw_rad_s: float = 0.0
@@ -563,8 +575,20 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_i2c_tof_fresh = true
 	_i2c_tof_cached_hits.clear()
 	_i2c_wall_cached_sample = [null, null, null, null]
+	_last_tof_hits.clear()
+	_contact_ekf_cooldown_s = 0.0
+	_ekf_range_reject_streak = 0
+	_park_tof_confirmed = false
+	_park_tof_ema_front = -1.0
+	_park_tof_ema_y = -1.0
+	_park_tof_ema_count = 0
+	_park_tof_confirm_streak = 0
 	_pico2_shaper_speed_m_s = 0.0
 	_pico2_shaper_yaw_rad_s = 0.0
+	_cached_plush_sig.clear()
+	_cached_plush_polys_raw.clear()
+	_cached_plush_polys_valid.clear()
+	_phys_ray_ekf.init_pose(Vector3.ZERO)
 	_pico2_pi_int_l = 0.0
 	_pico2_pi_int_r = 0.0
 	_pico2_pi_out_l = 0.0
@@ -1116,13 +1140,15 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		cam_read = _sample_camera(cur_pose, state, true, plush_obstacles, cur_w_rad_s)
 		_last_cam_read = cam_read
 		tof_hits = _sample_tof(cur_pose, plush_obstacles)
+		_last_tof_hits = tof_hits
 		if step_dt > 0.0:
 			_run_ekf_step(state, cur_pose, cur_v_in_s, cur_w_rad_s, tof_hits, plush_obstacles, step_dt, false)
 		ekf_pose = _ekf.get_pose_in()
-		if contact_aware_lanes and zero_oracle:
-			if _vmap.prune_ray_cleared(tof_hits) > 0:
-				_route_planner.replanned_vehicle_count = mini(_route_planner.replanned_vehicle_count, maxi(0, _vmap.vehicles().size() - 1))
-		_vmap.add(tof_hits, ekf_pose)
+		if _i2c_tof_fresh:
+			if contact_aware_lanes and zero_oracle:
+				if _vmap.prune_ray_cleared(tof_hits) > 0:
+					_route_planner.replanned_vehicle_count = mini(_route_planner.replanned_vehicle_count, maxi(0, _vmap.vehicles().size() - 1))
+			_vmap.add(tof_hits, ekf_pose)
 		var ctrl_pose := ekf_pose if zero_oracle else cur_pose
 		_apply_post_motion(state, prev_pose, cur_pose, ctrl_pose, cur_lift_m, cur_gate_open, cam_read, plush_obstacles, step_dt)
 		if (contact_aware_lanes or pit_align_entry) and _phase == "EXIT_PIT" and not _route_planner.exit_pit_replanned:
@@ -1178,13 +1204,15 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 			_last_cam_read = cam_read
 		if (not _fast_eval_mode) or zero_oracle:
 			tof_hits = _sample_tof(cur_pose, plush_obstacles)
+			_last_tof_hits = tof_hits
 			if step_dt > 0.0:
 				_run_ekf_step(state, cur_pose, cur_v_in_s, cur_w_rad_s, tof_hits, plush_obstacles, step_dt, true)
 			ekf_pose = _ekf.get_pose_in()
-			if contact_aware_lanes and zero_oracle:
-				if _vmap.prune_ray_cleared(tof_hits) > 0:
-					_route_planner.replanned_vehicle_count = mini(_route_planner.replanned_vehicle_count, maxi(0, _vmap.vehicles().size() - 1))
-			_vmap.add(tof_hits, ekf_pose)
+			if _i2c_tof_fresh:
+				if contact_aware_lanes and zero_oracle:
+					if _vmap.prune_ray_cleared(tof_hits) > 0:
+						_route_planner.replanned_vehicle_count = mini(_route_planner.replanned_vehicle_count, maxi(0, _vmap.vehicles().size() - 1))
+				_vmap.add(tof_hits, ekf_pose)
 		var ctrl_pose_post := ekf_pose if zero_oracle else cur_pose
 		_apply_post_motion(state, prev_pose, cur_pose, ctrl_pose_post, cur_lift_m, cur_gate_open, cam_read, plush_obstacles, step_dt)
 		if (contact_aware_lanes or pit_align_entry) and _phase == "EXIT_PIT" and not _route_planner.exit_pit_replanned:
@@ -1306,9 +1334,11 @@ func _sample_camera(
 		eff_plush = _layout.get_plush_obstacles()
 	var eff_plush_cam: Array = []
 	var eff_plush_polys: Array[PackedVector2Array] = []
-	for po in eff_plush:
+	var cached_raw: Array[PackedVector2Array] = _get_cached_plush_polys_pair(eff_plush)["raw"]
+	for idx_p in range(eff_plush.size()):
+		var po: Variant = eff_plush[idx_p]
 		if po is Dictionary:
-			var p_poly := SensorSuite.obstacle_to_polygon(po as Dictionary)
+			var p_poly: PackedVector2Array = cached_raw[idx_p] if idx_p < cached_raw.size() else SensorSuite.obstacle_to_polygon(po as Dictionary)
 			if p_poly.size() >= 3 and SensorSuite.circle_polygon_distance(flag_pose.x, flag_pose.y, 0.1, p_poly) < 0.0:
 				continue
 			eff_plush_cam.append(po)
@@ -1356,7 +1386,8 @@ func _sample_camera(
 				and est_pt.y <= float(box_chk.get("y1", 15.0)) + 2.0
 			):
 				if _has_sensed_blue_tire_est:
-					var alpha_bt := 0.65 if (_phase == "EXCHANGE" and est_rng <= 18.0) else 0.35
+					var pit_locked_cam := (_phase == "EXCHANGE" and est_rng <= 16.5 and absf(cos(nav_cam_pose.z)) >= 0.85 and nav_cam_pose.x <= 16.8)
+					var alpha_bt := 0.90 if pit_locked_cam else (0.65 if (_phase == "EXCHANGE" and est_rng <= 18.0) else 0.35)
 					_sensed_blue_tire_est_in = _sensed_blue_tire_est_in.lerp(est_pt, alpha_bt)
 				else:
 					_sensed_blue_tire_est_in = est_pt
@@ -1384,18 +1415,25 @@ func _sample_tof(pose_in: Vector3, plush_obstacles: Array) -> Array[Dictionary]:
 		var cone_rng := _sensor_rng if (hw_active or _sensor_noise_enabled) else null
 		_i2c_tof_cached_hits = _scan_tof_cone(pose_in, plush_obstacles, suite_id, cone_rng, eff_noise, eff_drop, fov_deg, sub_cnt)
 		return _i2c_tof_cached_hits.duplicate(true)
+	var obs_polys_tof: Array[PackedVector2Array] = _get_cached_plush_polys_pair(plush_obstacles)["valid"]
 	if hw_active:
+		var hw_noise := float(_hw_noise.get("tof_noise_in", SensorSuite.TOF_NOISE_IN))
+		var hw_gate := maxf(SensorSuite.VEHICLE_GATE_IN, 2.85 * hw_noise)
 		return SensorSuite.scan_tof(
 			pose_in,
 			_world,
 			plush_obstacles,
 			suite_id,
 			_sensor_rng,
-			float(_hw_noise.get("tof_noise_in", SensorSuite.TOF_NOISE_IN)),
-			float(_hw_noise.get("tof_dropout", SensorSuite.TOF_DROPOUT))
+			hw_noise,
+			float(_hw_noise.get("tof_dropout", SensorSuite.TOF_DROPOUT)),
+			SensorSuite.MAX_RANGE_IN,
+			hw_gate,
+			obs_polys_tof,
+			true
 		)
 	var scan_rng := _sensor_rng if _sensor_noise_enabled else null
-	return SensorSuite.scan_tof(pose_in, _world, plush_obstacles, suite_id, scan_rng)
+	return SensorSuite.scan_tof(pose_in, _world, plush_obstacles, suite_id, scan_rng, -1.0, -1.0, SensorSuite.MAX_RANGE_IN, SensorSuite.VEHICLE_GATE_IN, obs_polys_tof, true)
 
 
 func _scan_tof_cone(
@@ -1412,10 +1450,9 @@ func _scan_tof_cone(
 	var results: Array[Dictionary] = []
 	if rays.is_empty():
 		return results
-	var nominal_barrier_polys: Array[PackedVector2Array] = _world.get_nominal_barrier_polygons() if _world != null else ([] as Array[PackedVector2Array])
-	var phys_barrier_polys: Array[PackedVector2Array] = _world.get_physical_barrier_polygons() if _world != null else nominal_barrier_polys
 	var g02_differs := (_world != null and _world.g02_tolerance_in > 0.0)
-	var obs_polys := SensorSuite.obstacles_to_polygons(plush_obstacles)
+	var phys_barriers_ro: Array = _world.get_physical_barriers_readonly() if (_world != null and g02_differs) else []
+	var obs_polys: Array[PackedVector2Array] = _get_cached_plush_polys_pair(plush_obstacles)["valid"]
 	var has_obs := not obs_polys.is_empty()
 	var half_cone := deg_to_rad(0.5 * fov_cone_deg)
 	var pose_c := cos(pose_in.z)
@@ -1442,15 +1479,16 @@ func _scan_tof_cone(
 				"dropped": true,
 			})
 			continue
+		var eff_gate := maxf(SensorSuite.VEHICLE_GATE_IN, 2.85 * eff_noise)
 		var min_d := INF
 		var min_exp := INF
 		for si in range(subray_count):
 			var frac := 0.0 if subray_count == 1 else (-1.0 + 2.0 * float(si) / float(subray_count - 1))
 			var sub_ang := angle_world + frac * half_cone
-			var se := SensorSuite.ray_cast_polygons(origin, sub_ang, nominal_barrier_polys, SensorSuite.MAX_RANGE_IN)
+			var se := float(_ekf._ray_cast_barriers_cached(origin, sub_ang, _world.barriers_in, SensorSuite.MAX_RANGE_IN + eff_gate + 0.5).get("hit_dist", -1.0)) if _world != null else -1.0
 			if se >= 0.0 and se < min_exp:
 				min_exp = se
-			var d_wall := SensorSuite.ray_cast_polygons(origin, sub_ang, phys_barrier_polys, SensorSuite.MAX_RANGE_IN) if g02_differs else se
+			var d_wall := float(_phys_ray_ekf._ray_cast_barriers_cached(origin, sub_ang, phys_barriers_ro, SensorSuite.MAX_RANGE_IN).get("hit_dist", -1.0)) if (_world != null and g02_differs) else (se if se <= SensorSuite.MAX_RANGE_IN else -1.0)
 			var sd := d_wall
 			if has_obs:
 				var obs_lim := d_wall if d_wall >= 0.0 else SensorSuite.MAX_RANGE_IN
@@ -1468,7 +1506,7 @@ func _scan_tof_cone(
 				"angle_local_rad": angle_local,
 				"origin_world_in": origin,
 				"range_in": -1.0,
-				"expected_in": -1.0 if expected < 0.0 else snappedf(expected, 0.001),
+				"expected_in": -1.0 if (expected < 0.0 or expected > SensorSuite.MAX_RANGE_IN) else snappedf(expected, 0.001),
 				"world_xy": origin,
 				"is_vehicle": false,
 				"dropped": true,
@@ -1478,7 +1516,7 @@ func _scan_tof_cone(
 		if rng != null and eff_noise > 0.0:
 			measured = maxf(0.0, d + rng.randfn(0.0, eff_noise))
 		var world_hit := Vector2(origin.x + measured * cos(angle_world), origin.y + measured * sin(angle_world))
-		var exp_out := -1.0 if expected < 0.0 else snappedf(expected, 0.001)
+		var exp_out := -1.0 if (expected < 0.0 or expected > SensorSuite.MAX_RANGE_IN) else snappedf(expected, 0.001)
 		results.append({
 			"ray": idx,
 			"origin_local_in": local_origin,
@@ -1487,7 +1525,7 @@ func _scan_tof_cone(
 			"range_in": snappedf(measured, 0.001),
 			"expected_in": exp_out,
 			"world_xy": world_hit,
-			"is_vehicle": SensorSuite.classify_tof_hit(measured, expected, SensorSuite.VEHICLE_GATE_IN),
+			"is_vehicle": SensorSuite.classify_tof_hit(measured, expected, eff_gate),
 			"dropped": false,
 		})
 	return results
@@ -1522,12 +1560,18 @@ func _run_ekf_step(
 		gyro_val += g_bias + (_sensor_rng.randfn(0.0, g_std) if g_std > 0.0 else 0.0)
 	_ekf.predict(enc_delta, gyro_val, dt)
 	_telemetry_log.accumulate_ekf_imu(enc_delta, gyro_val)
-	if (state.has("plush_obstacles_live") and (bool(state.get("wall_contact", false)) or bool(state.get("vehicle_contact", false)))) or (use_internal_enc and (_sim_wall_contact_tick or _sim_vehicle_contact_tick)):
+	var wall_col := bool(state.get("wall_contact", false)) if state.has("wall_contact") else _sim_wall_contact_tick
+	var veh_col := bool(state.get("vehicle_contact", false)) if state.has("vehicle_contact") else _sim_vehicle_contact_tick
+	var active_contact := wall_col or veh_col
+	if active_contact:
+		_contact_ekf_cooldown_s = 0.25
 		_ekf.inflate_contact_uncertainty(dt)
+	else:
+		_contact_ekf_cooldown_s = maxf(0.0, _contact_ekf_cooldown_s - dt)
 	if enc_delta == Vector2.ZERO:
 		_ekf.update_stillness(gyro_val)
-	_update_ekf_lines(pose_in, dt)
-	_update_ekf_ranges(pose_in, tof_hits, plush_obstacles)
+	_update_ekf_lines(pose_in, dt, active_contact, _contact_ekf_cooldown_s > 0.0)
+	_update_ekf_ranges(pose_in, tof_hits, plush_obstacles, active_contact, veh_col, _contact_ekf_cooldown_s > 0.0)
 
 
 func _apply_post_motion(
@@ -1561,8 +1605,11 @@ func _apply_post_motion(
 		_contact_cooldown_s = maxf(0.0, _contact_cooldown_s - dt)
 
 	if not (_phase in ["DONE", "STOPPED", "WAIT_START", "SWITCH_HOLD"]):
+		var need_contacts := (not state.has("wall_contact")) or (not state.has("vehicle_contact"))
 		var is_round_body := _cfg != null and _cfg.chassis_shape == "round"
-		var robot_poly := PackedVector2Array() if is_round_body else _get_robot_footprint(cur_pose)
+		var robot_poly := PackedVector2Array()
+		if (need_contacts or not _fast_eval_mode) and not is_round_body:
+			robot_poly = _get_robot_footprint(cur_pose)
 		_record_wall_and_vehicle_contacts(state, robot_poly, plush_obstacles, cur_pose)
 		if not _fast_eval_mode:
 			_update_clearance_margins(robot_poly, plush_obstacles, cur_pose)
@@ -1698,6 +1745,17 @@ func _load_catalog_policies() -> void:
 	_loaded_catalog_sha = cat_sha
 
 
+func get_bundled_rl_summary() -> Dictionary:
+	return {
+		"rl_single_plush": _rl_single_plush_meta.duplicate(true),
+		"rl_compact_8_5": _rl_compact_8_5_meta.duplicate(true),
+		"legacy_2d_jolt_oracle": {
+			"rl_v2": {"done": 0, "n": 5, "mean_score": 10.0, "note": "stalls pre-flag WAIT_START in 120 Hz Jolt oracle due to reverse-spin/transfer delta"},
+			"rl_v3_primary": {"done": 0, "n": 5, "mean_score": 10.0, "note": "stalls pre-flag WAIT_START in 120 Hz Jolt oracle due to reverse-spin/transfer delta"},
+		},
+	}
+
+
 static func _load_bundled_linear_policy(path: String, fallback_id: String, fallback_label: String) -> Dictionary:
 	if _bundled_policy_cache.has(path):
 		return _bundled_policy_cache[path] as Dictionary
@@ -1716,6 +1774,8 @@ static func _load_bundled_linear_policy(path: String, fallback_id: String, fallb
 		if not _is_finite_number(wv):
 			return {}
 		parsed_w.append(float(wv))
+	var jolt_ev_raw: Variant = d.get("jolt_eval_120hz", {})
+	var jolt_ev_dict: Dictionary = (jolt_ev_raw as Dictionary).duplicate(true) if (jolt_ev_raw is Dictionary) else {}
 	var res := {
 		"weights": parsed_w,
 		"meta": {
@@ -1724,6 +1784,8 @@ static func _load_bundled_linear_policy(path: String, fallback_id: String, fallb
 			"obstacle_preset": str(d.get("obstacle_preset", "single_plush")),
 			"training_world_id": str(d.get("training_world_id", "world-ccw-line-sq-adv-align")),
 			"robot_config_sha256": str(d.get("robot_config_sha256", "")),
+			"catalog_sha256": str(d.get("catalog_sha256", "")),
+			"jolt_eval_120hz": jolt_ev_dict,
 		},
 	}
 	_bundled_policy_cache[path] = res
@@ -1924,6 +1986,11 @@ func _update_supervisor_and_exchange(
 				else:
 					_exchange_result = "skipped"
 			if _phase == "LAP":
+				if _world != null and _world.lane_rule == "enforced" and nav_pose.x >= 38.0 and nav_pose.x <= 86.0:
+					var enf_s_w := "low" if nav_pose.y < 24.0 else "high"
+					_route_planner._enforced_lock_active = true
+					_route_planner._enforced_lock_side = enf_s_w
+					_route_planner._enforced_lock_outer = (nav_pose.y < 11.98) if enf_s_w == "low" else (nav_pose.y > 36.02)
 				if contact_aware_lanes and zero_oracle:
 					var cur_sensed := _vmap.vehicles()
 					_route_planner.replanned_vehicle_count = cur_sensed.size()
@@ -1933,6 +2000,7 @@ func _update_supervisor_and_exchange(
 						_rebuild_lap_route(state["plush_obstacles_live"] as Array)
 					elif not _sim_plush_live.is_empty():
 						_rebuild_lap_route(_sim_plush_live)
+				_route_planner._enforced_lock_active = false
 				_route_index = 0
 				_route_done = false
 
@@ -1959,6 +2027,11 @@ func _update_supervisor_and_exchange(
 			_lap_ref_odo_m = _odometry_m
 			if _laps == 2:
 				_flag_servo_up = true
+			if _world != null and _world.lane_rule == "enforced":
+				var enf_s_ex := "low" if nav_pose.y < 24.0 else "high"
+				_route_planner._enforced_lock_active = true
+				_route_planner._enforced_lock_side = enf_s_ex
+				_route_planner._enforced_lock_outer = (nav_pose.y < 11.98) if enf_s_ex == "low" else (nav_pose.y > 36.02)
 			if contact_aware_lanes and zero_oracle:
 				var cur_sensed_exit := _vmap.vehicles()
 				_route_planner.replanned_vehicle_count = cur_sensed_exit.size()
@@ -1968,6 +2041,7 @@ func _update_supervisor_and_exchange(
 					_rebuild_lap_route(state["plush_obstacles_live"] as Array)
 				elif not _sim_plush_live.is_empty():
 					_rebuild_lap_route(_sim_plush_live)
+			_route_planner._enforced_lock_active = false
 			_phase = "LAP"
 
 	elif _phase == "PARK":
@@ -1977,21 +2051,87 @@ func _update_supervisor_and_exchange(
 		var true_overlap := SensorSuite.overlap_fraction(true_poly, box)
 		_park_overlap_frac = true_overlap
 		var nav_overlap := true_overlap if (not zero_oracle) else SensorSuite.overlap_fraction(_get_robot_footprint(nav_pose), box)
+		var tof_park_ok := true
+		var park_aligned_in_box := true
+		var front_tof := -1.0
+		var park_check := {}
+		var eff_y_ok := true
+		var eff_front_deep := true
+		var eff_sensed_ov_ok := true
+		if zero_oracle and pit_align_entry:
+			_park_tof_confirmed = false
+			var box_cy_pchk := 0.5 * (float(box.get("y0", 18.0)) + float(box.get("y1", 30.0)))
+			var hw_active_p := (not _hw_noise.is_empty()) and (not bool(_hw_noise.get("is_nominal", true)))
+			var tof_noisy := _sensor_noise_enabled or hw_active_p
+			var i2c_on_p := bool(HardwareNoiseProfile.get_i2c_tof_options(_hw_noise).get("enabled", false))
+			var fresh_sample := (not i2c_on_p) or _i2c_tof_fresh
+			park_check = _zero_oracle_park_tof_check(nav_pose)
+			var raw_has_xy := bool(park_check.get("has_x", false)) and bool(park_check.get("has_y", false))
+			if fresh_sample:
+				if raw_has_xy and not bool(park_check.get("wrong_box", false)):
+					var ema_alpha := 0.25 if i2c_on_p else 0.15
+					if _park_tof_ema_count <= 0:
+						_park_tof_ema_front = float(park_check["front_tof"])
+						_park_tof_ema_y = float(park_check["y_sensed"])
+						_park_tof_ema_count = 1
+					else:
+						_park_tof_ema_front = lerpf(_park_tof_ema_front, float(park_check["front_tof"]), ema_alpha)
+						_park_tof_ema_y = lerpf(_park_tof_ema_y, float(park_check["y_sensed"]), ema_alpha)
+						_park_tof_ema_count += 1
+				elif not bool(park_check.get("has_x", false)) or bool(park_check.get("wrong_box", false)):
+					_park_tof_ema_count = 0
+					_park_tof_confirm_streak = 0
+			var use_ema := tof_noisy and _park_tof_ema_count > 0
+			front_tof = _park_tof_ema_front if use_ema else float(park_check.get("front_tof", -1.0))
+			var eff_y := _park_tof_ema_y if use_ema else float(park_check.get("y_sensed", -1.0))
+			var eff_x := (1.0 + (5.0 + front_tof) * absf(cos(nav_pose.z))) if (use_ema and cos(nav_pose.z) <= -0.965) else float(park_check.get("x_sensed", -1.0))
+			if bool(park_check.get("can_reloc", false)) and ((not tof_noisy) or _park_tof_ema_count >= 3 or bool(park_check.get("wrong_box", false))):
+				var reloc_x := float(park_check["x_sensed"]) if bool(park_check.get("wrong_box", false)) else eff_x
+				var reloc_y := float(park_check["y_sensed"]) if bool(park_check.get("wrong_box", false)) else eff_y
+				var reloc_thr := 2.2 if tof_noisy else 1.8
+				if absf(reloc_x - nav_pose.x) > reloc_thr or absf(reloc_y - nav_pose.y) > reloc_thr:
+					_ekf.init_pose(Vector3(reloc_x, reloc_y, nav_pose.z), 0.25, 0.25, 0.03)
+					nav_pose = _ekf.get_pose_in()
+					nav_overlap = SensorSuite.overlap_fraction(_get_robot_footprint(nav_pose), box)
+			var eff_sensed_ov := SensorSuite.overlap_fraction(_get_robot_footprint(Vector3(eff_x, eff_y, nav_pose.z)), box) if (raw_has_xy and cos(nav_pose.z) <= -0.965) else 0.0
+			park_aligned_in_box = (_route_done or _pit_stage == "enter") and absf(nav_pose.y - box_cy_pchk) <= 2.65 and nav_pose.x <= 13.5 and cos(nav_pose.z) <= -0.965
+			eff_y_ok = bool(park_check.get("has_y", false)) and absf(eff_y - box_cy_pchk) <= 2.65
+			eff_front_deep = cos(nav_pose.z) <= -0.965 and front_tof >= 0.1 and front_tof <= 2.65
+			eff_sensed_ov_ok = raw_has_xy and eff_sensed_ov >= 0.83
+			var sample_confirmed := park_aligned_in_box and eff_front_deep and eff_y_ok and eff_sensed_ov_ok
+			var req_confirm := (4 if i2c_on_p else 8) if tof_noisy else 1
+			if fresh_sample:
+				if sample_confirmed:
+					_park_tof_confirm_streak += 1
+				else:
+					_park_tof_confirm_streak = maxi(0, _park_tof_confirm_streak - 1)
+			if sample_confirmed and _park_tof_confirm_streak >= req_confirm:
+				_park_tof_confirmed = true
+			tof_park_ok = _park_tof_confirmed
 		if pit_align_entry:
 			var cg_park := _pit_corner_and_goal()
 			var g_park: Vector2 = cg_park[1]
 			var park_dist := Vector2(nav_pose.x, nav_pose.y).distance_to(g_park)
-			if (nav_overlap >= 0.75 and park_dist < 3.0) or (nav_overlap >= 0.80 and park_dist < 4.8):
+			var req_park_ov := 0.82 if zero_oracle else 0.75
+			var y_park_ok := (not zero_oracle) or eff_y_ok
+			var tof_wall_seated := zero_oracle and park_aligned_in_box and _park_tof_confirmed and y_park_ok and nav_overlap >= 0.80 and eff_front_deep and eff_sensed_ov_ok
+			if tof_park_ok and y_park_ok and ((nav_overlap >= req_park_ov and park_dist < 3.0) or (nav_overlap >= 0.84 and park_dist < 4.8) or tof_wall_seated):
 				_parked = (true_overlap >= 0.75) or (not zero_oracle)
 				_events["parked"] = _t
 				_phase = "DONE"
 		if _phase == "PARK":
-			if _route_done or (not zero_oracle and bool(state.get("in_assigned_box", false))):
-				var nav_ok := (nav_overlap >= 0.75) or (not zero_oracle and bool(state.get("in_assigned_box", false)))
+			if (_route_done and tof_park_ok) or (not zero_oracle and bool(state.get("in_assigned_box", false))):
+				var req_done_ov := 0.82 if (zero_oracle and pit_align_entry) else 0.75
+				var y_done_ok := (not zero_oracle) or (not pit_align_entry) or eff_y_ok
+				var tof_wall_done := zero_oracle and pit_align_entry and park_aligned_in_box and _park_tof_confirmed and y_done_ok and nav_overlap >= 0.80 and eff_front_deep and eff_sensed_ov_ok
+				var nav_ok := ((nav_overlap >= req_done_ov) or tof_wall_done or (not zero_oracle and bool(state.get("in_assigned_box", false)))) and y_done_ok
 				if nav_ok:
 					_parked = (true_overlap >= 0.75) or (not zero_oracle and bool(state.get("in_assigned_box", false)))
 					_events["parked"] = _t
 					_phase = "DONE"
+	else:
+		_park_tof_ema_count = 0
+		_park_tof_confirm_streak = 0
 
 	if _phase != prev_phase or _route_name.is_empty():
 		_set_route_for_phase(_phase)
@@ -2025,10 +2165,13 @@ func _step_exchange_machine(state: Dictionary, pose_in: Vector3, lift_m: float, 
 		"surrogate_intake_ok": _sim_blue_tire_in_intake,
 		"surrogate_bare_floor_blocked": surrogate_bare_floor_blocked,
 	}
+	var prev_sub := _exchange_subphase
 	var res := _exchange_sm.step_exchange_machine(ctx, dt)
 	var evs: Dictionary = res.get("events", {}) as Dictionary
 	for k in evs.keys():
 		_events[k] = evs[k]
+	if _exchange_subphase == "stage_blue" and prev_sub != "stage_blue":
+		_has_sensed_blue_tire_est = false
 	var next_p := str(res.get("next_phase", _phase))
 	if next_p != _phase:
 		_phase = next_p
@@ -2090,9 +2233,62 @@ func _compute_command(
 		return _watchdog.get_recovery_command(pose_in, tp_rec, lift_target_m, gate_target_open)
 
 	if pit_align_entry and (_phase in ["TO_PIT", "PARK"]) and not _route_done and not _pit_stage.is_empty():
-		var pc := _pit_entry_command(pose_in, lift_target_m, gate_target_open)
-		if not pc.is_empty():
-			return pc
+		if _phase == "PARK" and _is_zero_oracle_active() and _pit_stage == "enter" and cos(pose_in.z) <= -0.965 and pose_in.x <= 13.5:
+			var chk_early := _zero_oracle_park_tof_check(pose_in)
+			var box_early := _world.get_pit_box(_resolved_box) if _world != null else {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0}
+			var box_cy_early := 0.5 * (float(box_early.get("y0", 18.0)) + float(box_early.get("y1", 30.0)))
+			var nav_ov_early := SensorSuite.overlap_fraction(_get_robot_footprint(pose_in), box_early)
+			if absf(pose_in.y - box_cy_early) <= 2.65 and bool(chk_early.get("y_ok", false)) and bool(chk_early.get("front_deep", false)) and bool(chk_early.get("sensed_ov_ok", false)) and nav_ov_early >= 0.82:
+				var f_tof_early := _park_tof_ema_front if (_park_tof_ema_count > 0) else float(chk_early.get("front_tof", -1.0))
+				if f_tof_early >= 0.1 and f_tof_early <= 1.85:
+					return {
+						"v_cmd": 0.0,
+						"w_cmd": 0.0,
+						"lift_target_m": lift_target_m,
+						"gate_target_open": gate_target_open,
+					}
+		if not (_route_planner.to_pit_detour_active and _pit_stage == "approach"):
+			var pc := _pit_entry_command(pose_in, lift_target_m, gate_target_open)
+			if not pc.is_empty():
+				return pc
+
+	if pit_align_entry and _phase == "PARK" and _is_zero_oracle_active() and (_route_done or _pit_stage == "enter"):
+		var g_cmd_creep: Vector2 = _pit_corner_and_goal()[1]
+		var chk_creep := _zero_oracle_park_tof_check(pose_in)
+		var f_tof_park := float(chk_creep.get("front_tof", -1.0))
+		var eff_f_creep := _park_tof_ema_front if (_park_tof_ema_count > 0) else f_tof_park
+		if pose_in.x <= 15.5:
+			if pose_in.x <= 13.0 and bool(chk_creep.get("wrong_box", false)):
+				if pose_in.x >= 12.6 and f_tof_park >= 7.5:
+					_route_done = false
+					_pit_stage = "approach"
+				else:
+					var lat_rev_err := clampf(g_cmd_creep.y - pose_in.y, -2.0, 2.0)
+					var pi_err_rev := SensorSuite.wrap_angle(PI + clampf(lat_rev_err * 0.18, -0.25, 0.25) - pose_in.z)
+					return {
+						"v_cmd": -0.32,
+						"w_cmd": clampf(1.2 * pi_err_rev, -0.35, 0.35),
+						"lift_target_m": lift_target_m,
+						"gate_target_open": gate_target_open,
+					}
+			elif pose_in.x <= 13.0 and cos(pose_in.z) > -0.965:
+				var yaw_err := SensorSuite.wrap_angle(PI - pose_in.z)
+				return {
+					"v_cmd": 0.0,
+					"w_cmd": clampf(1.6 * yaw_err, -0.55, 0.55),
+					"lift_target_m": lift_target_m,
+					"gate_target_open": gate_target_open,
+				}
+			elif (not _park_tof_confirmed) and eff_f_creep > 1.55 and eff_f_creep <= 18.0:
+				var lat_err := clampf(g_cmd_creep.y - pose_in.y, -2.0, 2.0)
+				var target_yaw := SensorSuite.wrap_angle(PI - clampf(lat_err * 0.22, -0.30, 0.30))
+				var pi_err := SensorSuite.wrap_angle(target_yaw - pose_in.z)
+				return {
+					"v_cmd": 0.24,
+					"w_cmd": clampf(1.35 * pi_err, -0.45, 0.45),
+					"lift_target_m": lift_target_m,
+					"gate_target_open": gate_target_open,
+				}
 
 	if pit_align_entry and physical_exchange and _phase == "EXIT_PIT" and not _route_done and not _exit_pit_cleared_rails:
 		var need_box1_lift := (_resolved_box == 1) and (pose_in.y < 8.55) and (pose_in.x < 20.5)
@@ -3029,13 +3225,15 @@ func _record_wall_and_vehicle_contacts(
 
 	var veh_hit := bool(state.get("vehicle_contact", _sim_vehicle_contact_tick))
 	if not state.has("vehicle_contact") and not veh_hit:
-		for obs in plush_obstacles:
+		var obs_polys_raw: Array[PackedVector2Array] = _get_cached_plush_polys_pair(plush_obstacles)["raw"]
+		for oi in range(plush_obstacles.size()):
+			var obs: Dictionary = plush_obstacles[oi]
 			var ocx := float(obs.get("cx_in", 0.0))
 			var ocy := float(obs.get("cy_in", 0.0))
 			var orad := 0.5 * hypot(float(obs.get("length_in", 8.55)), float(obs.get("width_in", 8.2)))
 			if r_max_x < ocx - orad or r_min_x > ocx + orad or r_max_y < ocy - orad or r_min_y > ocy + orad:
 				continue
-			var obs_poly := SensorSuite.obstacle_to_polygon(obs)
+			var obs_poly: PackedVector2Array = obs_polys_raw[oi] if oi < obs_polys_raw.size() else SensorSuite.obstacle_to_polygon(obs)
 			var hit_v := (SensorSuite.circle_polygon_distance(cur_pose.x, cur_pose.y, r_rad, obs_poly) < 0.0) if is_round else (SensorSuite.polygon_separation(robot_poly, obs_poly) < 0.0)
 			if hit_v:
 				veh_hit = true
@@ -3123,7 +3321,108 @@ func _compute_encoder_delta(v_in_s: float, w_rad_s: float, dt: float) -> Vector2
 	return delta
 
 
-func _update_ekf_lines(pose_in: Vector3, dt: float = 1.0 / 120.0) -> void:
+func _park_front_tof_min_in() -> float:
+	var best_center := INF
+	var best_wide := INF
+	for h in _last_tof_hits:
+		if bool(h.get("dropped", false)) or bool(h.get("is_vehicle", false)):
+			continue
+		var r := float(h.get("range_in", -1.0))
+		if r < 0.0:
+			continue
+		var ang := absf(float(h.get("angle_local_rad", 0.0)))
+		if ang <= 0.12:
+			best_center = minf(best_center, r)
+		if ang <= 0.38:
+			best_wide = minf(best_wide, r)
+	var chosen := best_center if not is_inf(best_center) else best_wide
+	return -1.0 if is_inf(chosen) else chosen
+
+
+func _zero_oracle_park_tof_check(pose_in: Vector3) -> Dictionary:
+	var front_tof := _park_front_tof_min_in()
+	var cos_west := cos(pose_in.z)
+	var west_facing := cos_west <= -0.965
+	var front_origin_x := 5.0
+	var half_w := 5.0
+	var has_x := west_facing and front_tof >= 0.1 and front_tof <= 16.0
+	var x_sensed := (1.0 + (front_origin_x + front_tof) * absf(cos_west)) if has_x else -1.0
+
+	var d_fwd_l30 := -1.0
+	var d_fwd_r30 := -1.0
+	var d_south := -1.0
+	var d_north := -1.0
+	if _mlog_last_wall_tof.size() >= 4:
+		for fi in range(2):
+			var fv: Variant = _mlog_last_wall_tof[fi]
+			if fv != null and (fv is float or fv is int):
+				var fd := float(fv)
+				if is_finite(fd) and fd >= 0.1 and fd < SensorSuite.MAX_RANGE_IN - 0.5:
+					if fi == 0:
+						d_fwd_l30 = fd
+					else:
+						d_fwd_r30 = fd
+		var ds_v: Variant = _mlog_last_wall_tof[2]
+		if ds_v != null and (ds_v is float or ds_v is int):
+			var ds := float(ds_v)
+			if is_finite(ds) and ds >= 0.1 and ds < SensorSuite.MAX_RANGE_IN - 0.5:
+				d_south = ds
+		var dn_v: Variant = _mlog_last_wall_tof[3]
+		if dn_v != null and (dn_v is float or dn_v is int):
+			var dn := float(dn_v)
+			if is_finite(dn) and dn >= 0.1 and dn < SensorSuite.MAX_RANGE_IN - 0.5:
+				d_north = dn
+
+	var box := _world.get_pit_box(_resolved_box) if _world != null else {"x0": 1.0, "y0": 18.0, "x1": 13.0, "y1": 30.0}
+	var box_cy := 0.5 * (float(box.get("y0", 18.0)) + float(box.get("y1", 30.0)))
+	var has_y := false
+	var y_pair_ok := false
+	var y_sensed := -1.0
+	if west_facing:
+		var y_from_south := (1.0 + (half_w + d_south) * absf(cos_west)) if d_south >= 0.1 else -1.0
+		var y_from_north := (47.0 - (half_w + d_north) * absf(cos_west)) if d_north >= 0.1 else -1.0
+		if y_from_south > 0.0 and y_from_north > 0.0 and absf(y_from_south - y_from_north) <= 3.0:
+			y_sensed = 0.5 * (y_from_south + y_from_north)
+			has_y = true
+			y_pair_ok = true
+		elif d_fwd_l30 >= 0.1 and d_fwd_l30 <= 4.8 and d_fwd_r30 >= 0.1 and d_fwd_r30 <= 4.8:
+			# One side wall ray may be occluded by an arena obstacle (e.g. world_default); accept single unobstructed outer wall when it agrees with box & EKF
+			var s_ok := y_from_south > 0.0 and absf(y_from_south - box_cy) <= 2.65 and absf(y_from_south - pose_in.y) <= 2.50
+			var n_ok := y_from_north > 0.0 and absf(y_from_north - box_cy) <= 2.65 and absf(y_from_north - pose_in.y) <= 2.50
+			if s_ok and n_ok:
+				y_sensed = 0.5 * (y_from_south + y_from_north)
+				has_y = true
+			elif s_ok:
+				y_sensed = y_from_south
+				has_y = true
+			elif n_ok:
+				y_sensed = y_from_north
+				has_y = true
+
+	var sensed_overlap := 0.0
+	if has_x and has_y:
+		sensed_overlap = SensorSuite.overlap_fraction(_get_robot_footprint(Vector3(x_sensed, y_sensed, pose_in.z)), box)
+	var y_ok := has_y and absf(y_sensed - box_cy) <= 2.65
+	var wrong_box := y_pair_ok and absf(y_sensed - box_cy) > 4.5
+	var front_deep := west_facing and front_tof >= 0.1 and front_tof <= 2.65
+	var sensed_ov_ok := has_x and has_y and sensed_overlap >= 0.83
+	var can_reloc := west_facing and has_x and y_pair_ok and pose_in.x <= 20.5 and absf(x_sensed - pose_in.x) <= 22.0 and absf(y_sensed - pose_in.y) <= 22.0
+	return {
+		"front_tof": front_tof,
+		"front_deep": front_deep,
+		"has_x": has_x,
+		"x_sensed": x_sensed,
+		"has_y": has_y,
+		"y_sensed": y_sensed,
+		"y_ok": y_ok,
+		"sensed_overlap": sensed_overlap,
+		"sensed_ov_ok": sensed_ov_ok,
+		"wrong_box": wrong_box,
+		"can_reloc": can_reloc,
+	}
+
+
+func _update_ekf_lines(pose_in: Vector3, dt: float = 1.0 / 120.0, active_contact: bool = false, contact_cooldown: bool = false) -> void:
 	var outer: PackedVector2Array = _band_rings.get("outer", PackedVector2Array())
 	var inner: PackedVector2Array = _band_rings.get("inner", PackedVector2Array())
 	if outer.is_empty() or inner.is_empty():
@@ -3150,6 +3449,8 @@ func _update_ekf_lines(pose_in: Vector3, dt: float = 1.0 / 120.0) -> void:
 			_refl_cand_streak.append(0)
 		_has_prev_white = true
 		return
+	var suppress_line_update := active_contact
+	var damp_line_heading := active_contact or contact_cooldown
 	if scuff_on:
 		# Time-aware scuff debounce (~25 ms window: 3 frames at 120 Hz, 2 at 80 Hz, 1 at 20 Hz)
 		# so 120 Hz single-frame scuff spikes are rejected without blinding 20 Hz / 80 Hz surrogates.
@@ -3172,15 +3473,24 @@ func _update_ekf_lines(pose_in: Vector3, dt: float = 1.0 / 120.0) -> void:
 				if _refl_cand_streak[k] >= req_frames:
 					_last_white_bits[k] = bits[k]
 					_refl_cand_streak[k] = 0
-					_ekf.update_line_crossing(SensorSuite.REFLECTANCE_OFFSETS[k], bits[k], outer, inner, 1.8)
+					if not suppress_line_update:
+						_ekf.update_line_crossing(SensorSuite.REFLECTANCE_OFFSETS[k], bits[k], outer, inner, 1.8, damp_line_heading)
 	else:
 		for k in range(bits.size()):
 			if bits[k] != _last_white_bits[k]:
-				_ekf.update_line_crossing(SensorSuite.REFLECTANCE_OFFSETS[k], bits[k], outer, inner)
+				if not suppress_line_update:
+					_ekf.update_line_crossing(SensorSuite.REFLECTANCE_OFFSETS[k], bits[k], outer, inner, 1.0, damp_line_heading)
 		_last_white_bits = bits
 
 
-func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obstacles: Array = []) -> void:
+func _update_ekf_ranges(
+	pose_in: Vector3,
+	tof_hits: Array[Dictionary],
+	plush_obstacles: Array = [],
+	active_contact: bool = false,
+	veh_contact: bool = false,
+	contact_cooldown: bool = false
+) -> void:
 	if _cfg != null and _cfg.tof_ray_count <= 0:
 		return
 	if _world == null:
@@ -3197,15 +3507,24 @@ func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obs
 		_mlog_last_wall_tof = _i2c_wall_cached_sample.duplicate()
 		return
 
-	var barriers_polys := _world.get_nominal_barrier_polygons()
 	var sensed_polys: Array[PackedVector2Array] = []
-	var filter_sensed_occlusion := (controller_mode == "sensed_recovery" or _is_zero_oracle_active()) and _vmap != null and not _vmap.clusters.is_empty()
+	var zero_oracle := _is_zero_oracle_active()
+	var filter_sensed_occlusion := (controller_mode == "sensed_recovery" or zero_oracle) and _vmap != null and not _vmap.clusters.is_empty()
 	if filter_sensed_occlusion:
 		sensed_polys = SensorSuite.obstacles_to_polygons(_vmap.vehicles(), 0.75)
 	var ekf_pose_cur := _ekf.get_pose_in()
 
 	var i2c_fov_deg := float(i2c_opts.get("fov_cone_deg", 20.0)) if i2c_on else 0.0
 	var i2c_sub_cnt := maxi(1, int(i2c_opts.get("subray_count", 3))) if i2c_on else 1
+
+	var high_cov := _ekf.get_covariance_xy_trace() > 2.5
+	var eff_tof_sigma := tof_sigma
+	var eff_max_h2 := 25.0 if (contact_cooldown or high_cov) else 400.0
+	var suppress_head := active_contact
+	var skip_wall_updates := veh_contact
+	var attempted := 0
+	var accepted := 0
+	var recovery_samples: Array[Dictionary] = []
 
 	for h in tof_hits:
 		if bool(h.get("dropped", false)):
@@ -3215,30 +3534,37 @@ func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obs
 			continue
 		var orig_local: Vector2 = h["origin_local_in"]
 		var ang_local := float(h["angle_local_rad"])
+		var ro_w := SensorSuite.to_world(ekf_pose_cur, orig_local)
+		var ra_w := ekf_pose_cur.z + ang_local
+		var d_wall_ekf := float(_ekf._ray_cast_barriers_cached(ro_w, ra_w, _world.barriers_in, SensorSuite.MAX_RANGE_IN).get("hit_dist", -1.0))
 		if filter_sensed_occlusion and not sensed_polys.is_empty():
-			var ro_w := SensorSuite.to_world(ekf_pose_cur, orig_local)
-			var ra_w := ekf_pose_cur.z + ang_local
 			var d_sensed := SensorSuite.ray_cast_polygons(ro_w, ra_w, sensed_polys, SensorSuite.MAX_RANGE_IN)
-			var d_wall := SensorSuite.ray_cast_polygons(ro_w, ra_w, barriers_polys, SensorSuite.MAX_RANGE_IN)
-			if d_sensed >= 0.0 and d_wall >= 0.0 and d_sensed < d_wall - 1.5 and d_sensed <= r + 2.5:
+			if d_sensed >= 0.0 and d_wall_ekf >= 0.0 and d_sensed < d_wall_ekf - 1.5 and d_sensed <= r + 2.5:
 				continue
-		_ekf.update_range_wall(
+		# Skip ToF updates during active vehicle collision; during high covariance reject > 5.0 in outliers cleanly toward range_rejected streak
+		if skip_wall_updates:
+			continue
+		recovery_samples.append({"origin_local_in": orig_local, "angle_local_rad": ang_local, "range_in": r})
+		attempted += 1
+		if high_cov and d_wall_ekf >= 0.0 and absf(r - d_wall_ekf) > 5.0:
+			_ekf.range_rejected += 1
+			continue
+		if _ekf.update_range_wall(
 			orig_local,
 			ang_local,
 			r,
 			_world.barriers_in,
-			tof_sigma,
+			eff_tof_sigma,
 			EkfEstimator.TOF_GATE_SIGMA,
 			SensorSuite.MAX_RANGE_IN,
 			i2c_fov_deg,
-			i2c_sub_cnt
-		)
-	var phys_barriers_polys := _world.get_physical_barrier_polygons()
+			i2c_sub_cnt,
+			eff_max_h2,
+			suppress_head
+		):
+			accepted += 1
 	var eff_obs: Array = plush_obstacles if not plush_obstacles.is_empty() else (_layout.get_plush_obstacles() if _layout != null else [])
-	var obs_polys := SensorSuite.obstacles_to_polygons(eff_obs)
-	var all_polys: Array[PackedVector2Array] = []
-	all_polys.append_array(phys_barriers_polys)
-	all_polys.append_array(obs_polys)
+	var obs_polys: Array[PackedVector2Array] = _get_cached_plush_polys_pair(eff_obs)["valid"]
 	var wall_tof_sample: Array = []
 	var wall_noise_in := float(_hw_noise.get("tof_noise_in", 0.0)) if hw_active else 0.0
 	var half_cone := deg_to_rad(0.5 * float(i2c_opts.get("fov_cone_deg", 20.0)))
@@ -3256,7 +3582,7 @@ func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obs
 			var min_inc := 0.0
 			for si in range(sub_cnt):
 				var frac := 0.0 if sub_cnt == 1 else (-1.0 + 2.0 * float(si) / float(sub_cnt - 1))
-				var hit_info := _ray_cast_polys_with_incidence(world_orig, world_ang + frac * half_cone, all_polys, SensorSuite.MAX_RANGE_IN)
+				var hit_info := _ray_cast_phys_env(world_orig, world_ang + frac * half_cone, obs_polys, SensorSuite.MAX_RANGE_IN, true)
 				var sd := float(hit_info["dist"])
 				if sd >= 0.0 and sd < min_d:
 					min_d = sd
@@ -3264,11 +3590,12 @@ func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obs
 			d = -1.0 if is_inf(min_d) else min_d
 			inc_deg = min_inc
 		elif hw_active:
-			var hit_hw := _ray_cast_polys_with_incidence(world_orig, world_ang, all_polys, SensorSuite.MAX_RANGE_IN)
+			var hit_hw := _ray_cast_phys_env(world_orig, world_ang, obs_polys, SensorSuite.MAX_RANGE_IN, true)
 			d = float(hit_hw["dist"])
 			inc_deg = float(hit_hw["incidence_deg"])
 		else:
-			d = SensorSuite.ray_cast_polygons(world_orig, world_ang, all_polys, SensorSuite.MAX_RANGE_IN)
+			var hit_nom := _ray_cast_phys_env(world_orig, world_ang, obs_polys, SensorSuite.MAX_RANGE_IN, false)
+			d = float(hit_nom["dist"])
 
 		var eff_d := d
 		if hw_active:
@@ -3286,26 +3613,143 @@ func _update_ekf_ranges(pose_in: Vector3, tof_hits: Array[Dictionary], plush_obs
 			wall_tof_sample.append(snappedf(eff_d, 0.001) if eff_d >= 0.0 else null)
 
 		if eff_d >= 0.0:
+			var ro_ww := SensorSuite.to_world(ekf_pose_cur, local_orig)
+			var ra_ww := ekf_pose_cur.z + ang_local
+			var d_wall_w := float(_ekf._ray_cast_barriers_cached(ro_ww, ra_ww, _world.barriers_in, SensorSuite.MAX_RANGE_IN).get("hit_dist", -1.0))
 			if filter_sensed_occlusion and not sensed_polys.is_empty():
-				var ro_ww := SensorSuite.to_world(ekf_pose_cur, local_orig)
-				var ra_ww := ekf_pose_cur.z + ang_local
 				var d_sensed_w := SensorSuite.ray_cast_polygons(ro_ww, ra_ww, sensed_polys, SensorSuite.MAX_RANGE_IN)
-				var d_wall_w := SensorSuite.ray_cast_polygons(ro_ww, ra_ww, barriers_polys, SensorSuite.MAX_RANGE_IN)
 				if d_sensed_w >= 0.0 and d_wall_w >= 0.0 and d_sensed_w < d_wall_w - 1.5 and d_sensed_w <= eff_d + 2.5:
 					continue
-			_ekf.update_range_wall(
+			if skip_wall_updates:
+				continue
+			recovery_samples.append({"origin_local_in": local_orig, "angle_local_rad": ang_local, "range_in": eff_d})
+			attempted += 1
+			if high_cov and d_wall_w >= 0.0 and absf(eff_d - d_wall_w) > 5.0:
+				_ekf.range_rejected += 1
+				continue
+			if _ekf.update_range_wall(
 				local_orig,
 				ang_local,
 				eff_d,
 				_world.barriers_in,
-				tof_sigma,
+				eff_tof_sigma,
 				EkfEstimator.TOF_GATE_SIGMA,
 				SensorSuite.MAX_RANGE_IN,
 				i2c_fov_deg,
-				i2c_sub_cnt
-			)
+				i2c_sub_cnt,
+				eff_max_h2,
+				suppress_head
+			):
+				accepted += 1
 	_mlog_last_wall_tof = wall_tof_sample
 	_i2c_wall_cached_sample = wall_tof_sample.duplicate()
+
+	if accepted > 0:
+		_ekf_range_reject_streak = 0
+	elif attempted >= 2 and not active_contact:
+		_ekf_range_reject_streak += 1
+		var need_streak := 5 if i2c_on else 10
+		if _ekf_range_reject_streak >= need_streak and recovery_samples.size() >= 3:
+			var rec_res := _ekf.recover_yaw_from_tof_rays(recovery_samples, _world.barriers_in, SensorSuite.MAX_RANGE_IN)
+			if bool(rec_res.get("applied", false)):
+				_ekf_range_reject_streak = 0
+				if zero_oracle and _vmap != null:
+					_vmap.prune_ray_cleared(tof_hits, 2)
+			else:
+				_ekf_range_reject_streak = 0
+
+
+func _get_cached_plush_polys_pair(obstacles: Array) -> Dictionary:
+	var n := obstacles.size()
+	if n == 0:
+		return {"raw": ([] as Array[PackedVector2Array]), "valid": ([] as Array[PackedVector2Array])}
+	var all_obb := true
+	var sig_match := (_cached_plush_sig.size() == n * 5) and (_cached_plush_polys_raw.size() == n)
+	for i in range(n):
+		var obs: Variant = obstacles[i]
+		if not (obs is Dictionary):
+			all_obb = false
+			sig_match = false
+			break
+		var d := obs as Dictionary
+		if d.has("x0") or str(d.get("kind", "")) == "human_disc" or (d.has("radius_in") and float(d.get("radius_in", 0.0)) > 0.0):
+			all_obb = false
+			sig_match = false
+			break
+		if sig_match:
+			var base := i * 5
+			if (
+				float(d.get("cx_in", d.get("cx", 0.0))) != _cached_plush_sig[base]
+				or float(d.get("cy_in", d.get("cy", 0.0))) != _cached_plush_sig[base + 1]
+				or float(d.get("yaw_rad", d.get("yaw", 0.0))) != _cached_plush_sig[base + 2]
+				or float(d.get("length_in", 8.55)) != _cached_plush_sig[base + 3]
+				or float(d.get("width_in", 8.2)) != _cached_plush_sig[base + 4]
+			):
+				sig_match = false
+	if sig_match:
+		return {"raw": _cached_plush_polys_raw, "valid": _cached_plush_polys_valid}
+
+	var raw_polys: Array[PackedVector2Array] = []
+	var valid_polys: Array[PackedVector2Array] = []
+	var new_sig := PackedFloat64Array()
+	if all_obb:
+		new_sig.resize(n * 5)
+	for i in range(n):
+		var obs: Variant = obstacles[i]
+		if all_obb:
+			var d := obs as Dictionary
+			var base := i * 5
+			new_sig[base] = float(d.get("cx_in", d.get("cx", 0.0)))
+			new_sig[base + 1] = float(d.get("cy_in", d.get("cy", 0.0)))
+			new_sig[base + 2] = float(d.get("yaw_rad", d.get("yaw", 0.0)))
+			new_sig[base + 3] = float(d.get("length_in", 8.55))
+			new_sig[base + 4] = float(d.get("width_in", 8.2))
+		var poly := SensorSuite.obstacle_to_polygon(obs)
+		raw_polys.append(poly)
+		if poly.size() >= 3:
+			valid_polys.append(poly)
+	if all_obb:
+		_cached_plush_sig = new_sig
+		_cached_plush_polys_raw = raw_polys
+		_cached_plush_polys_valid = valid_polys
+	else:
+		_cached_plush_sig.clear()
+		_cached_plush_polys_raw.clear()
+		_cached_plush_polys_valid.clear()
+	return {"raw": raw_polys, "valid": valid_polys}
+
+
+func _ray_cast_phys_env(
+	origin: Vector2,
+	angle_rad: float,
+	obs_polys: Array[PackedVector2Array],
+	max_range_in: float,
+	need_incidence: bool
+) -> Dictionary:
+	var use_g02 := (_world != null and _world.g02_tolerance_in > 0.0)
+	var raycaster: EkfEstimator = _phys_ray_ekf if use_g02 else _ekf
+	var phys_barriers := _world.get_physical_barriers_readonly() if use_g02 else _world.barriers_in
+	var b_hit := raycaster._ray_cast_barriers_cached(origin, angle_rad, phys_barriers, max_range_in)
+	var best_d := float(b_hit.get("hit_dist", -1.0))
+	var best_inc := 0.0
+	if need_incidence and best_d >= 0.0:
+		var bn: Vector2 = b_hit.get("normal", Vector2.ZERO)
+		var u := Vector2(cos(angle_rad), sin(angle_rad))
+		var cos_i := clampf(absf(u.dot(bn)), 0.0, 1.0)
+		best_inc = rad_to_deg(acos(cos_i))
+	if not obs_polys.is_empty():
+		var obs_lim := best_d if best_d >= 0.0 else max_range_in
+		if need_incidence:
+			var obs_hit := _ray_cast_polys_with_incidence(origin, angle_rad, obs_polys, obs_lim)
+			var d_o := float(obs_hit["dist"])
+			if d_o >= 0.0 and (best_d < 0.0 or d_o < best_d):
+				best_d = d_o
+				best_inc = float(obs_hit["incidence_deg"])
+		else:
+			var d_o := SensorSuite.ray_cast_polygons(origin, angle_rad, obs_polys, obs_lim)
+			if d_o >= 0.0 and (best_d < 0.0 or d_o < best_d):
+				best_d = d_o
+	return {"dist": best_d, "incidence_deg": best_inc}
 
 
 static func _ray_cast_polys_with_incidence(

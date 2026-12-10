@@ -70,6 +70,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 				"motor_id": "pololu_4754_70to1",
 				"wheel_id": "80mm_rubber",
 				"track_mm": 190.0,
+				"source_voltage_v": 12.0,
 				"mechanism_id": "fork_and_54mm_gate",
 				"sensor_suite_id": "tof_5ray_plus_cam",
 			},
@@ -82,6 +83,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 				"motor_id": "pololu_4754_70to1",
 				"wheel_id": "80mm_rubber",
 				"track_mm": 202.0,
+				"source_voltage_v": 12.0,
 				"mechanism_id": "fork_and_54mm_gate",
 				"sensor_suite_id": "tof_5ray_plus_cam",
 			},
@@ -94,6 +96,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 				"motor_id": "pololu_4754_70to1",
 				"wheel_id": "80mm_rubber",
 				"track_mm": 202.0,
+				"source_voltage_v": 12.0,
 				"mechanism_id": "compliant_roller_scoop",
 				"sensor_suite_id": "tof_5ray_plus_cam",
 			},
@@ -106,6 +109,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 				"motor_id": "pololu_4754_70to1",
 				"wheel_id": "80mm_rubber",
 				"track_mm": 202.0,
+				"source_voltage_v": 12.0,
 				"mechanism_id": "compliant_roller_scoop",
 				"sensor_suite_id": "tof_5ray_plus_cam",
 			},
@@ -118,6 +122,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 				"motor_id": "pololu_4754_70to1",
 				"wheel_id": "80mm_rubber",
 				"track_mm": 202.0,
+				"source_voltage_v": 12.0,
 				"mechanism_id": "beveled_wedge_roller_scoop",
 				"sensor_suite_id": "tof_5ray_plus_cam",
 			},
@@ -479,16 +484,27 @@ func on_reset_bench_nominal(refs: Dictionary, call_main: Callable) -> void:
 	var rc: Dictionary = last_diag.get("robot_config", {})
 	var ch_id := str(rc.get("chassis_id", "square_10in"))
 	var m_id := str(rc.get("motor_id", "pololu_4754_70to1"))
-	var w_id := str(rc.get("wheel_id", "pololu_80mm"))
-	if m_id == "custom":
+	var w_id := str(rc.get("wheel_id", "80mm_rubber"))
+	if ch_id == "custom" or not (ch_id in RobotConfig.list_chassis_presets()):
+		ch_id = "square_10in"
+	if m_id == "custom" or not (m_id in RobotConfig.list_motor_presets()):
 		m_id = "pololu_4754_70to1"
+	if w_id == "custom" or not (w_id in RobotConfig.list_wheel_presets()):
+		w_id = "80mm_rubber"
 	refs["bench_cal_dirty"] = false
+	refs["last_synced_robot_sig"] = ""
 	call_main.call("apply_robot_patch", [{
 		"chassis_id": ch_id,
 		"motor_id": m_id,
 		"wheel_id": w_id,
-		"surface_mu": 0.35,
+		"track_mm": 190.0,
 		"source_voltage_v": 12.0,
+		"k_rpm_per_duty_l": 0.0,
+		"k_rpm_per_duty_r": 0.0,
+		"deadband_duty_l": 0.0,
+		"deadband_duty_r": 0.0,
+		"tau_s_l": 0.0,
+		"tau_s_r": 0.0,
 	}])
 	var toast_cb: Variant = refs.get("show_toast")
 	if toast_cb is Callable:
@@ -630,4 +646,4 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 		if spin_bench_mu != null:
 			spin_bench_mu.set_value_no_signal(float(rc.get("surface_mu", 0.35)))
 		if spin_bench_mass != null:
-			spin_bench_mass.set_value_no_signal(float(rc.get("chassis_mass_kg", 0.45)))
+			spin_bench_mass.set_value_no_signal(float(rc.get("chassis_mass_kg", 0.32)))

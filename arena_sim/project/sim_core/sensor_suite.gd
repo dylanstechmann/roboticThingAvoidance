@@ -1241,7 +1241,9 @@ static func scan_tof(
 	noise_in: float = -1.0,
 	dropout: float = -1.0,
 	max_range_in: float = MAX_RANGE_IN,
-	gate_in: float = VEHICLE_GATE_IN
+	gate_in: float = VEHICLE_GATE_IN,
+	precomputed_obs_polys: Array[PackedVector2Array] = [],
+	use_precomputed_obs_polys: bool = false
 ) -> Array[Dictionary]:
 	var rays := get_tof_rays(suite_id)
 	var results: Array[Dictionary] = []
@@ -1251,7 +1253,7 @@ static func scan_tof(
 	var nominal_barrier_polys: Array[PackedVector2Array] = world.get_nominal_barrier_polygons() if world != null else ([] as Array[PackedVector2Array])
 	var phys_barrier_polys: Array[PackedVector2Array] = world.get_physical_barrier_polygons() if world != null else nominal_barrier_polys
 	var g02_differs := (world != null and world.g02_tolerance_in > 0.0)
-	var obs_polys := obstacles_to_polygons(obstacles)
+	var obs_polys := precomputed_obs_polys if use_precomputed_obs_polys else obstacles_to_polygons(obstacles)
 	var has_obs := not obs_polys.is_empty()
 
 	var eff_noise := noise_in if noise_in >= 0.0 else (TOF_NOISE_IN if rng != null else 0.0)

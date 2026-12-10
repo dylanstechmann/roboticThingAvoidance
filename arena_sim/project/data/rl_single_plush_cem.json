@@ -1,5 +1,5 @@
 {
-  "catalog_sha256": "6851f9024088e315bbe50f47b0e97411857c0537431c26b71946db5ee3456a96",
+  "catalog_sha256": "df898542cf4e916bf24325527270c6d0b92ee7fcc62b78b4162b5b36313770e0",
   "domain_randomization": {
     "gyro_bias_sd_rad_s": 0.01,
     "gyro_noise_rad_s": 0.02,
@@ -39,6 +39,24 @@
     "mean_wall_contacts": 50.0
   },
   "generations": 35,
+  "jolt_eval_120hz": {
+    "oracle": {
+      "done": 20,
+      "mean_done_s": 62.1,
+      "mean_score": 324.5,
+      "n": 20,
+      "perfect_390": 3
+    },
+    "seeds": "100-119",
+    "sensed_rl": {
+      "done": 20,
+      "mean_done_s": 63.3,
+      "mean_score": 302.5,
+      "n": 20,
+      "perfect_390": 1
+    },
+    "track_mm": 190.0
+  },
   "label": "Modular CEM (square_10in, pololu_4754_70to1, 80mm_rubber, single_plush)",
   "master_seed": 20261205,
   "max_steps": 2200,

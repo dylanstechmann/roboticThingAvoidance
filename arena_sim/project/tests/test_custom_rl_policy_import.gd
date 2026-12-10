@@ -515,6 +515,27 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 			if snap_opt_mis != null and snap_opt_mis.item_count >= 1:
 				t.assert_contains(snap_opt_mis.get_item_text(0), "diff chassis", "Wave 81b: BrowserCemSnapshotOption labels [diff chassis] when chassis changed")
 
+	# 9. Wave 4 v11: live catalog_sha256 sync & metadata-driven honest RL portfolio summary
+	var diag_rl: Dictionary = main.get_diagnostics()
+	var brl: Dictionary = diag_rl.get("bundled_rl_summary", {}) as Dictionary
+	var live_cat_sha := str(main._catalog.get_catalog_sha256()) if main._catalog != null else ""
+	var sp_meta: Dictionary = brl.get("rl_single_plush", {}) as Dictionary
+	var c85_meta: Dictionary = brl.get("rl_compact_8_5", {}) as Dictionary
+	t.assert_eq(str(sp_meta.get("catalog_sha256", "")), live_cat_sha, "Wave 4 v11: rl_single_plush_cem catalog_sha256 matches live arena-catalog.json")
+	t.assert_eq(str(c85_meta.get("catalog_sha256", "")), live_cat_sha, "Wave 4 v11: rl_compact_8_5_cem catalog_sha256 matches live arena-catalog.json")
+	t.assert_eq(int(((sp_meta.get("jolt_eval_120hz", {}) as Dictionary).get("sensed_rl", {}) as Dictionary).get("done", 0)), 20, "Wave 4 v11: rl_single_plush_cem metadata records 20/20 --sensed-rl DONE")
+	t.assert_eq(int(((c85_meta.get("jolt_eval_120hz", {}) as Dictionary).get("sensed_rl", {}) as Dictionary).get("done", 0)), 20, "Wave 4 v11: rl_compact_8_5_cem metadata records 20/20 --sensed-rl DONE")
+	var leg_rl: Dictionary = brl.get("legacy_2d_jolt_oracle", {}) as Dictionary
+	t.assert_eq(int((leg_rl.get("rl_v2", {}) as Dictionary).get("done", -1)), 0, "Wave 4 v11: rl_v2 legacy 2D records 0/5 stall")
+	t.assert_eq(int((leg_rl.get("rl_v3_primary", {}) as Dictionary).get("done", -1)), 0, "Wave 4 v11: rl_v3_primary legacy 2D records 0/5 stall")
+	var hud_rl_check: Node = main.get_node_or_null("HudController")
+	if hud_rl_check != null:
+		hud_rl_check.refresh_from_diagnostics(diag_rl)
+		var hint_lbl := hud_rl_check.find_child("RlTrainerHintLabel", true, false) as Label
+		if hint_lbl != null:
+			t.assert_false("320.8/390" in hint_lbl.text, "Wave 4 v11: RlTrainerHintLabel drops stale 320.8/390 string")
+			t.assert_contains(hint_lbl.text, "WAIT_START", "Wave 4 v11: RlTrainerHintLabel explains legacy 2D WAIT_START stall")
+
 
 func _resolve_uv_command() -> String:
 	var out: Array = []

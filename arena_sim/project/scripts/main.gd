@@ -661,6 +661,7 @@ func get_diagnostics() -> Dictionary:
 		"browser_cem_snapshots": list_browser_cem_snapshots(),
 		"selected_cem_snapshot_id": _batch_cem.selected_cem_snapshot_id,
 		"policy_inspection": _mission.get_policy_inspection() if _mission != null else {},
+		"bundled_rl_summary": _mission.get_bundled_rl_summary() if _mission != null else {},
 		"clearance_margins": _last_mission_out.get("clearance_margins", _mission.get_clearance_margins() if _mission != null else {}),
 		"pit_fixture_enabled": _pit_fixture_enabled,
 		"tire_mass_g": snappedf(_tire_mass_g, 0.1),

@@ -446,6 +446,7 @@ func _prepare_next_jolt_verify_seed(main: Node) -> void:
 		"sensor_noise": _jolt_verify_noise_profile != "nominal",
 		"hardware_noise": hw_realized,
 		"sensor_seed": cur_seed,
+		"fast_eval_mode": true,
 	}
 	var jv_reset_opts: Dictionary = main.build_mission_reset_options(jv_reset_overrides) if main.has_method("build_mission_reset_options") else {
 		"controller_mode": _jolt_verify_controller_mode,
@@ -459,6 +460,7 @@ func _prepare_next_jolt_verify_seed(main: Node) -> void:
 		"sensed_rl_enabled": bool(main.get("_sensed_rl_enabled")),
 		"pico2_firmware_loop_enabled": bool(main.get("_pico2_firmware_loop_enabled")),
 		"start_trigger_mode": jv_trig,
+		"fast_eval_mode": true,
 	}
 	mc.reset(w, _jolt_verify_cfg, lay, jv_reset_opts)
 	_jolt_verify_t = 0.0

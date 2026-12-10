@@ -92,6 +92,7 @@ var _gate: AnimatableBody3D = null
 var _front_nose_gate_col: CollisionShape3D = null
 var _mandrel_shoes: Array[CollisionShape3D] = []
 var _mandrel_shoe_visuals: Array[MeshInstance3D] = []
+var _mandrel_stripper_vis: MeshInstance3D = null
 var _prev_lift_m: float = FORK_CARRY_LIFT_M
 var _onboard_cam_anchor: Node3D = null
 var _sizing_box: Node3D = null
@@ -590,14 +591,14 @@ func _ensure_tire_contact_cache(
 			var px := _pocket_x_m()
 			var mech_id_b := _resolve_pickup_mechanism()
 			if mech_id_b == "bore_mandrel_fork":
-				blue_in_intake = (
-					Vector2(local_bp.x - px, local_bp.z).length() <= 0.015
+				blue_in_intake = blue_carried or (
+					Vector2(local_bp.x - px, local_bp.z).length() <= 0.0195
 					and absf(local_bp.y - _current_lift_m) <= 0.065
 				)
 			elif mech_id_b == "beveled_wedge_roller_scoop":
-				blue_in_intake = (
+				blue_in_intake = blue_carried or (
 					local_bp.x >= px - 0.027
-					and local_bp.x <= px + 0.018
+					and local_bp.x <= px + 0.025
 					and absf(local_bp.z) <= 0.045
 					and absf(local_bp.y - _current_lift_m) <= 0.065
 				)
@@ -988,6 +989,7 @@ func _clear_robot_children() -> void:
 	_front_nose_gate_col = null
 	_mandrel_shoes.clear()
 	_mandrel_shoe_visuals.clear()
+	_mandrel_stripper_vis = null
 	_onboard_cam_anchor = null
 	_sizing_box = null
 	_ekf_ghost = null
@@ -1605,19 +1607,29 @@ func _build_mechanism() -> void:
 		pcs.name = "Col_MandrelPin"
 		var pcyl := CylinderShape3D.new()
 		pcyl.radius = pin_r
-		pcyl.height = pin_base_h
+		pcyl.height = 0.010
 		pcs.shape = pcyl
-		pcs.position = Vector3(pocket_x, 0.023, 0.0)
+		pcs.position = Vector3(pocket_x, 0.027, 0.0)
 		_carriage.add_child(pcs)
 		_mech_colliders.append(pcs)
+
+		var ccs_chamfer := CollisionShape3D.new()
+		ccs_chamfer.name = "Col_MandrelChamfer"
+		var ch_cyl := CylinderShape3D.new()
+		ch_cyl.radius = 0.0095
+		ch_cyl.height = 0.007
+		ccs_chamfer.shape = ch_cyl
+		ccs_chamfer.position = Vector3(pocket_x, 0.0185, 0.0)
+		_carriage.add_child(ccs_chamfer)
+		_mech_colliders.append(ccs_chamfer)
 
 		var tcs := CollisionShape3D.new()
 		tcs.name = "Col_MandrelPinTip"
 		var tcyl := CylinderShape3D.new()
-		tcyl.radius = 0.0065
-		tcyl.height = pin_tip_h
+		tcyl.radius = 0.0045
+		tcyl.height = 0.010
 		tcs.shape = tcyl
-		tcs.position = Vector3(pocket_x, 0.009, 0.0)
+		tcs.position = Vector3(pocket_x, 0.010, 0.0)
 		_carriage.add_child(tcs)
 		_mech_colliders.append(tcs)
 
@@ -1705,6 +1717,21 @@ func _build_mechanism() -> void:
 				svis.material_override = shoe_mat
 				_gate.add_child(svis)
 				_mandrel_shoe_visuals.append(svis)
+
+		# Coaxial visual stripper collar (physical push-off is applied by in_mandrel_release without side-clipping the dropping bore)
+		if not physics_only:
+			var st_vis := MeshInstance3D.new()
+			st_vis.name = "MandrelStripperVisual"
+			var st_mesh := CylinderMesh.new()
+			st_mesh.top_radius = 0.0255
+			st_mesh.bottom_radius = 0.0255
+			st_mesh.height = 0.004
+			st_mesh.radial_segments = 24
+			st_vis.mesh = st_mesh
+			st_vis.position = Vector3(pocket_x, 0.032, 0.0)
+			st_vis.material_override = shoe_mat
+			_gate.add_child(st_vis)
+			_mandrel_stripper_vis = st_vis
 		add_child(_gate)
 		return
 
@@ -1981,7 +2008,7 @@ func _apply_bare_floor_mechanism_forces(dt: float) -> void:
 				or (_cmd_gate_target_open < _current_gate_open - 0.02)
 			)
 			if in_intake_mode:
-				if local_p.x >= pocket_x - 0.024 and local_p.x <= gate_x + 0.056 and absf(local_p.z) <= side_z + 0.020 and local_p.y >= 0.005 and local_p.y <= 0.058:
+				if local_p.x >= pocket_x - 0.024 and local_p.x <= gate_x + 0.056 and absf(local_p.z) <= side_z - 0.004 and local_p.y >= 0.005 and local_p.y <= 0.058:
 					var rel_v := tire.linear_velocity - linear_velocity
 					var pull_ramp := clampf((local_p.x - (pocket_x - 0.004)) / 0.020, 0.0, 1.0)
 					# Motorized compliant urethane top roller:
@@ -2004,22 +2031,45 @@ func _apply_bare_floor_mechanism_forces(dt: float) -> void:
 					tire.apply_torque(level_axis * 0.035 + Vector3(-av.x * 0.006, 0.0, -av.z * 0.006))
 			elif in_eject_mode:
 				if local_p.x >= pocket_x - 0.038 and local_p.x <= gate_x + 0.022 and absf(local_p.z) <= side_z + 0.008 and local_p.y <= 0.050:
-					var f_eject := fwd_dir * (2.2 * g_n)
-					tire.apply_central_force(f_eject)
-					apply_central_force(-f_eject)
+					var f_eject := Vector3.ZERO
+					if local_p.x <= pocket_x + 0.024:
+						f_eject += fwd_dir * (1.20 * g_n)
+					if local_p.x > pocket_x + 0.006:
+						f_eject += Vector3(0.0, -0.35 * g_n, 0.0)
+					if f_eject != Vector3.ZERO:
+						tire.apply_central_force(f_eject)
+						apply_central_force(-f_eject)
+					var av_e := tire.angular_velocity
+					var level_axis_e := tire.global_basis.y.cross(Vector3.UP)
+					tire.apply_torque(level_axis_e * 0.055 + Vector3(-av_e.x * 0.008, 0.0, -av_e.z * 0.008))
 		elif mech_id == "bore_mandrel_fork":
 			var err_xz := Vector2(local_p.x - pocket_x, local_p.z)
 			var radial_err := err_xz.length()
 			var tire_cy_car := local_p.y - (_current_lift_m + CARRIAGE_BASE_Y_M)
 			var mandrel_world := global_transform * Vector3(pocket_x, _current_lift_m + CARRIAGE_BASE_Y_M + 0.0168, 0.0)
-			# 1. Tapered lead-in chamfer self-centering during downward insertion (strictly gated inside Ø40.30 mm bore radius)
-			if _current_gate_open > 0.35 and (_cmd_lift_target_m < _current_lift_m - 0.001 or _current_lift_m <= 0.008) and radial_err <= 0.019 and radial_err > 1e-4 and tire_cy_car >= -0.008 and tire_cy_car <= 0.036:
-				var f_lat_local := -err_xz / radial_err * minf(2.0 * g_n, radial_err * 180.0 * g_n)
-				var f_lead := fwd_dir * f_lat_local.x + right_dir * f_lat_local.y
+			var tire_h_floor := tire.global_position.y - _arena_y - 0.5 * ArenaBuilder.TIRE_THICKNESS_M
+			var in_mandrel_release := _current_gate_open >= 0.45 and _cmd_gate_target_open >= 0.85 and _current_lift_m <= 0.028 and radial_err <= 0.032 and tire_cy_car >= -0.010 and tire_cy_car <= 0.042
+			if in_mandrel_release:
+				# Coaxial stripper collar presses tire flat onto the floor so the smooth mandrel pulls cleanly out of the bore
+				var strip_down := (-3.2 * g_n) if tire_h_floor > 0.001 else (-0.8 * g_n)
+				var f_strip := Vector3(0.0, strip_down, 0.0)
+				tire.apply_central_force(f_strip)
+				apply_central_force(-f_strip)
+				var av_r := tire.angular_velocity
+				var level_axis_r := tire.global_basis.y.cross(Vector3.UP)
+				tire.apply_torque(level_axis_r * 0.095 + Vector3(-av_r.x * 0.010, 0.0, -av_r.z * 0.010))
+			# 1. Tapered lead-in chamfer self-centering during downward insertion (strictly gated inside Ø40.30 mm bore chamfer funnel)
+			elif _current_gate_open > 0.35 and (_cmd_lift_target_m < _current_lift_m - 0.001 or _current_lift_m <= 0.008) and radial_err <= 0.024 and radial_err > 1e-4 and tire_cy_car >= -0.024 and tire_cy_car <= 0.036:
+				var rel_v_i := tire.linear_velocity - linear_velocity
+				var f_lat_local := -err_xz / radial_err * minf(3.8 * g_n, radial_err * 300.0 * g_n)
+				var f_lead := fwd_dir * f_lat_local.x + right_dir * f_lat_local.y - Vector3(rel_v_i.x, 0.0, rel_v_i.z) * (5.5 * m_tire)
 				tire.apply_central_force(f_lead)
 				apply_central_force(-f_lead)
+				var av_i := tire.angular_velocity
+				var level_axis_i := tire.global_basis.y.cross(Vector3.UP)
+				tire.apply_torque(level_axis_i * 0.14 + Vector3(-av_i.x * 0.012, 0.0, -av_i.z * 0.012))
 			# 2. Spring-loaded 3-jaw radial bore-catch collet friction (ONLY when shoes deployed & bore concentric on mandrel)
-			elif _current_gate_open <= 0.35 and radial_err <= 0.018 and tire_cy_car >= -0.004 and tire_cy_car <= 0.034:
+			elif _current_gate_open <= 0.35 and radial_err <= 0.020 and tire_cy_car >= -0.006 and tire_cy_car <= 0.036:
 				var engage := clampf(1.0 - (_current_gate_open / 0.35), 0.0, 1.0)
 				var max_fric_n := 8.5 * engage  # 3 radial shoes * ~2.4 N clamp * mu=1.2
 				var r_arm := mandrel_world - global_position
@@ -2038,7 +2088,7 @@ func _apply_bare_floor_mechanism_forces(dt: float) -> void:
 				tire.apply_central_force(f_collet)
 				apply_central_force(-f_collet)
 				var level_axis_m := tire.global_basis.y.cross(Vector3.UP)
-				tire.apply_torque(level_axis_m * (0.045 * engage) - tire.angular_velocity * (0.006 * engage))
+				tire.apply_torque(level_axis_m * (0.085 * engage) - tire.angular_velocity * (0.009 * engage))
 
 
 func _sync_mechanism_transforms(snap: bool) -> void:
@@ -2051,7 +2101,11 @@ func _sync_mechanism_transforms(snap: bool) -> void:
 		_front_nose_gate_col.position.y = FRONT_SKIRT_CLEARANCE_M + 0.023 + _current_gate_open * gate_travel_m
 
 	var release_blend := clampf((0.003 - _current_lift_m) / 0.003, 0.0, 1.0) * clampf((_current_gate_open - 0.5) / 0.5, 0.0, 1.0)
-	var pitch_rad := 0.0 if mech_id == "bore_mandrel_fork" else (-deg_to_rad(14.0) * release_blend)
+	var pitch_rad := 0.0
+	if mech_id == "beveled_wedge_roller_scoop":
+		pitch_rad = -deg_to_rad(4.0) * release_blend
+	elif mech_id != "bore_mandrel_fork":
+		pitch_rad = -deg_to_rad(14.0) * release_blend
 	var tip_x := _pocket_x_m() + 0.039
 	var pivot := Vector3(tip_x, _current_lift_m + CARRIAGE_BASE_Y_M, 0.0)
 	var fork_local := Transform3D(Basis(Vector3.BACK, pitch_rad), pivot) * Transform3D(Basis.IDENTITY, Vector3(-tip_x, 0.0, 0.0))
@@ -2072,6 +2126,14 @@ func _sync_mechanism_transforms(snap: bool) -> void:
 					var svis := _mandrel_shoe_visuals[si]
 					if svis != null and is_instance_valid(svis):
 						svis.position = spos
+		if _mandrel_stripper_vis != null and is_instance_valid(_mandrel_stripper_vis):
+			var in_strip_release := _cmd_gate_target_open >= 0.85 and _current_lift_m <= 0.016 and (
+				_cmd_lift_target_m >= _current_lift_m - 0.0005 or _current_lift_m <= 0.0012
+			)
+			var strip_t := clampf((_current_gate_open - 0.45) / 0.55, 0.0, 1.0) if in_strip_release else 0.0
+			var strip_down_y := maxf(0.0105, 0.0265 - _current_lift_m)
+			var strip_y := lerpf(0.032, strip_down_y, strip_t)
+			_mandrel_stripper_vis.position = Vector3(px_m, strip_y, 0.0)
 
 	var base_xf := global_transform if is_inside_tree() else transform
 	var c_xf := base_xf * fork_local

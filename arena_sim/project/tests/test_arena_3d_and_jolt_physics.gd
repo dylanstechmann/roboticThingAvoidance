@@ -16,6 +16,7 @@ func run(t: TestHarness) -> void:
 	await _test_main_scene_loads(t)
 	await _test_live_mission_progress_seed_100(t)
 	await _test_live_mission_controller_physical_exchange(t)
+	await _test_wave0_multiseed_subviewport_jolt_determinism(t)
 
 
 func _test_coordinate_mapping(t: TestHarness) -> void:
@@ -964,6 +965,127 @@ func _test_live_mission_controller_physical_exchange(t: TestHarness) -> void:
 	arena.free()
 	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
 	t.assert_eq(int(end_orphans), int(base_orphans), "live physical exchange test leaks zero orphan nodes")
+
+
+func _run_isolated_jolt_seed_sample(t: TestHarness, catalog: ArenaCatalog, seed_val: int, ticks: int) -> Dictionary:
+	var sv := SubViewport.new()
+	sv.name = "ParitySv_%d" % seed_val
+	sv.own_world_3d = true
+	sv.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	t.tree.root.add_child(sv)
+
+	var root3d := Node3D.new()
+	sv.add_child(root3d)
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, seed_val, "single_plush", {})
+	var layout := ArenaLayoutModel.from_world(world)
+	var cfg := RobotConfig.default_config(catalog)
+
+	var ab := ArenaBuilder.new()
+	ab.auto_build_on_ready = false
+	ab.physics_only = true
+	root3d.add_child(ab)
+	ab.rebuild_arena(world, layout, true, true)
+
+	var rig := RobotRig3D.new()
+	rig.auto_build_on_ready = false
+	rig.physics_only = true
+	root3d.add_child(rig)
+	rig.set_arena_refs(ab)
+	var start_c := Vector2(19.479, 39.0)
+	if world.start_box_in.has("center_in"):
+		start_c = world.start_box_in["center_in"]
+	var spawn_pose := Vector3(start_c.x, start_c.y, 0.0)
+	rig.rebuild_from_config(cfg, spawn_pose, ab.get_arena_surface_y())
+	ab.seat_red_tire_on_robot(rig)
+
+	var mc := MissionController.new()
+	mc.reset(world, cfg, layout, {
+		"controller_mode": "classical",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	var dt := 1.0 / 120.0
+	mc.step({"sim_time_s": 0.0, "pose_in": spawn_pose, "flag_up": false}, 0.0)
+	for tick in range(1, ticks + 1):
+		var t_s := float(tick) * dt
+		var flag_up := t_s >= 0.15
+		ab.set_start_flag_up(flag_up)
+		var snap := rig.get_state_snapshot()
+		var sd := {
+			"pose_in": snap.get("pose_in", Vector3.ZERO),
+			"v_in_s": float(snap.get("v_in_s", 0.0)),
+			"w_rad_s": float(snap.get("w_rad_s", 0.0)),
+			"tilt_deg": float(snap.get("tilt_deg", 0.0)),
+			"lift_height_m": float(snap.get("lift_height_m", 0.0)),
+			"gate_open": float(snap.get("gate_open", 0.0)),
+			"wall_contact": bool(snap.get("wall_contact", false)),
+			"vehicle_contact": bool(snap.get("vehicle_contact", false)),
+			"human_contact": bool(snap.get("human_contact", false)),
+			"red_tire_pos_in": snap.get("red_tire_pos_in", Vector2.ZERO),
+			"blue_tire_pos_in": snap.get("blue_tire_pos_in", Vector2.ZERO),
+			"blue_tire_in_intake": bool(snap.get("blue_tire_in_intake", false)),
+			"blue_tire_source_box": int(snap.get("blue_tire_source_box", 0)),
+			"plush_obstacles_live": ab.get_live_plush_obstacles(),
+			"sim_time_s": t_s,
+			"flag_up": flag_up,
+		}
+		if tick > 4 and not (mc._phase in ["WAIT_START", "SWITCH_HOLD"]):
+			sd["red_tire_carried"] = bool(snap.get("red_tire_carried", false))
+			sd["blue_tire_carried"] = bool(snap.get("blue_tire_carried", false))
+		var out := mc.step(sd, dt)
+		rig.apply_drive_command(
+			float(out.get("v_cmd", 0.0)),
+			float(out.get("w_cmd", 0.0)),
+			float(out.get("lift_target_m", 0.0)),
+			float(out.get("gate_target_open", 0.0)),
+			dt
+		)
+		await t.tree.physics_frame
+
+	var final_snap := rig.get_state_snapshot()
+	var res := {
+		"pose_in": final_snap.get("pose_in", Vector3.ZERO),
+		"v_in_s": float(final_snap.get("v_in_s", 0.0)),
+		"w_rad_s": float(final_snap.get("w_rad_s", 0.0)),
+		"wheel_angles": final_snap.get("wheel_angles_rad", Vector2.ZERO),
+		"red_pos": final_snap.get("red_tire_pos_in", Vector2.ZERO),
+		"ekf_pose": mc._ekf.get_pose_in(),
+		"phase": str(mc._phase),
+	}
+	t.tree.root.remove_child(sv)
+	sv.free()
+	return res
+
+
+func _test_wave0_multiseed_subviewport_jolt_determinism(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	t.assert_not_null(catalog, "Wave 0 determinism test loads catalog")
+	if catalog == null:
+		return
+	var base_orphans := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))
+
+	# Run seed 100 standalone
+	var solo_100: Dictionary = await _run_isolated_jolt_seed_sample(t, catalog, 100, 120)
+	# Run seed 101 first, tear down, then run seed 100 in same SceneTree
+	var _warmup_101: Dictionary = await _run_isolated_jolt_seed_sample(t, catalog, 101, 120)
+	var seq_100: Dictionary = await _run_isolated_jolt_seed_sample(t, catalog, 100, 120)
+
+	var p_solo: Vector3 = solo_100["pose_in"]
+	var p_seq: Vector3 = seq_100["pose_in"]
+	t.assert_near(p_solo.x, p_seq.x, 1e-6, "Wave 0 isolated SubViewport seed 100 x matches solo after prior seed")
+	t.assert_near(p_solo.y, p_seq.y, 1e-6, "Wave 0 isolated SubViewport seed 100 y matches solo after prior seed")
+	t.assert_near(p_solo.z, p_seq.z, 1e-6, "Wave 0 isolated SubViewport seed 100 yaw matches solo after prior seed")
+	t.assert_near(float(solo_100["v_in_s"]), float(seq_100["v_in_s"]), 1e-6, "Wave 0 v_in_s matches solo bit-closely")
+	t.assert_near(float(solo_100["w_rad_s"]), float(seq_100["w_rad_s"]), 1e-6, "Wave 0 w_rad_s matches solo bit-closely")
+	var wa_solo: Vector2 = solo_100["wheel_angles"]
+	var wa_seq: Vector2 = seq_100["wheel_angles"]
+	t.assert_near(wa_solo.x, wa_seq.x, 1e-6, "Wave 0 left wheel angle matches solo")
+	t.assert_near(wa_solo.y, wa_seq.y, 1e-6, "Wave 0 right wheel angle matches solo")
+	t.assert_eq(str(solo_100["phase"]), str(seq_100["phase"]), "Wave 0 phase matches solo")
+	var end_orphans := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))
+	t.assert_eq(end_orphans, base_orphans, "Wave 0 SubViewport multi-seed determinism test leaks zero orphan nodes")
 
 
 func _count_physics_nodes(root_node: Node) -> int:

@@ -307,7 +307,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	refs["lbl_custom_policy_meta"] = lbl_custom_policy_meta
 
 	var rl_hint := HudThemeHelpers.make_label(
-		"Built-in synthetic CEM policies (disjoint train seeds 0-5, agent-run 120 Hz Jolt eval 100-119): rl_single_plush_cem.json (10\" sq: 20/20 DONE, mean 320.8/390) & rl_compact_8_5_cem.json (8.5\" round bidir: 20/20 DONE, 20/20 390/390, 63.0s). Train via train_modular_rl.py or sweep via benchmark_suite.py.",
+		"Built-in synthetic CEM policies (disjoint train seeds 0-5; 120 Hz Jolt eval on arena seeds): rl_single_plush_cem.json & rl_compact_8_5_cem.json (read from policy metadata on refresh). Sealed legacy 2D catalog policies rl_v2 & rl_v3_primary stall at pre-flag WAIT_START in 120 Hz Jolt oracle (0/5, 10.0/390). Train via train_modular_rl.py.",
 		HudThemeHelpers.COL_MUTED,
 		11
 	)
@@ -316,6 +316,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	rl_hint.custom_minimum_size = Vector2(40.0, 0.0)
 	rl_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	act_card.add_child(rl_hint)
+	refs["rl_hint"] = rl_hint
 
 	act_card.add_child(json_text_edit)
 
@@ -621,12 +622,36 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 		]
 		lbl_vault_status.add_theme_color_override("font_color", HudThemeHelpers.COL_EMERALD if v_saved else HudThemeHelpers.COL_MUTED)
 
+	var rl_hint_lbl := refs.get("rl_hint") as Label
+	if rl_hint_lbl != null:
+		var brl: Dictionary = diag.get("bundled_rl_summary", {}) as Dictionary
+		if not brl.is_empty():
+			var sp_meta: Dictionary = brl.get("rl_single_plush", {}) as Dictionary
+			var c85_meta: Dictionary = brl.get("rl_compact_8_5", {}) as Dictionary
+			var leg: Dictionary = brl.get("legacy_2d_jolt_oracle", {}) as Dictionary
+			var sp_j: Dictionary = sp_meta.get("jolt_eval_120hz", {}) as Dictionary
+			var c85_j: Dictionary = c85_meta.get("jolt_eval_120hz", {}) as Dictionary
+			var sp_or: Dictionary = sp_j.get("oracle", {}) as Dictionary
+			var sp_sr: Dictionary = sp_j.get("sensed_rl", {}) as Dictionary
+			var c85_or: Dictionary = c85_j.get("oracle", {}) as Dictionary
+			var c85_sr: Dictionary = c85_j.get("sensed_rl", {}) as Dictionary
+			var v2_d: Dictionary = leg.get("rl_v2", {}) as Dictionary
+			var v3_d: Dictionary = leg.get("rl_v3_primary", {}) as Dictionary
+			rl_hint_lbl.text = "Built-in synthetic CEM (seeds 100-119 @ 120 Hz Jolt, 190mm): rl_single_plush_cem.json oracle %d/%d DONE (mean %.1f/390), --sensed-rl %d/%d (%.1f) | rl_compact_8_5_cem.json oracle %d/%d (mean %.1f/390, %.1fs), --sensed-rl %d/%d (%.1f). Legacy 2D catalog rl_v2 (%d/%d, %.1f/390) & rl_v3_primary (%d/%d, %.1f/390) stall at pre-flag WAIT_START in 120 Hz Jolt oracle." % [
+				int(sp_or.get("done", 0)), int(sp_or.get("n", 0)), float(sp_or.get("mean_score", 0.0)),
+				int(sp_sr.get("done", 0)), int(sp_sr.get("n", 0)), float(sp_sr.get("mean_score", 0.0)),
+				int(c85_or.get("done", 0)), int(c85_or.get("n", 0)), float(c85_or.get("mean_score", 0.0)), float(c85_or.get("mean_done_s", 0.0)),
+				int(c85_sr.get("done", 0)), int(c85_sr.get("n", 0)), float(c85_sr.get("mean_score", 0.0)),
+				int(v2_d.get("done", 0)), int(v2_d.get("n", 5)), float(v2_d.get("mean_score", 10.0)),
+				int(v3_d.get("done", 0)), int(v3_d.get("n", 5)), float(v3_d.get("mean_score", 10.0)),
+			]
+
 	var lbl_custom_policy_meta := refs.get("lbl_custom_policy_meta") as Label
 	if lbl_custom_policy_meta == null:
 		return
 	var loaded := bool(diag.get("custom_policy_loaded", false))
 	if not loaded:
-		lbl_custom_policy_meta.text = "Custom RL: none loaded (rl_single_plush, rl_compact_8_5, rl_v2 & rl_v3_primary built in)"
+		lbl_custom_policy_meta.text = "Custom RL: none loaded (trainable CEM: rl_single_plush, rl_compact_8_5; legacy 2D stall 0/5: rl_v2, rl_v3_primary)"
 		lbl_custom_policy_meta.add_theme_color_override("font_color", HudThemeHelpers.COL_MUTED)
 	else:
 		var meta: Dictionary = diag.get("custom_policy_meta", {})

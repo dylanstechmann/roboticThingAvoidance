@@ -388,6 +388,27 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertIn("--start-trigger=flag_lower", cmd)
         self.assertIn("--pico2-loop=true", cmd)
 
+    def test_wave0_multiseed_subviewport_isolation_and_worker_equivalence(self) -> None:
+        sweep_src = (Path(__file__).resolve().parent / "live_mission_sweep.gd").read_text(encoding="utf-8")
+        self.assertIn("_sweep_viewport.own_world_3d = true", sweep_src)
+        self.assertIn("UPDATE_DISABLED", sweep_src)
+        # Ensure _need_apply_seed transition does not return early skipping tick 1
+        marker = "if not _apply_sweep_config(_seed):"
+        idx = sweep_src.index(marker)
+        block = sweep_src[idx : idx + 120]
+        self.assertEqual(block.count("return false"), 1, "Only failure exit should return early in _need_apply_seed")
+
+        # Across workers=1, 4, 16 on 4 seeds, batching partitions cover the exact same seed set
+        spec = bs.SuiteSpec(label="w0", world_id="world-ccw-line-sq-adv-align", obstacle_preset="single_plush", seeds=(100, 101, 102, 103))
+        seen_cmds: dict[int, list[int]] = {}
+        for workers in (1, 4, 16):
+            chunks = bs._partition_seeds(spec.seeds, 1 if workers == 1 else min(workers, len(spec.seeds)))
+            flat = [s for ch in chunks for s in ch]
+            seen_cmds[workers] = sorted(flat)
+            self.assertEqual(len(flat), len(spec.seeds))
+        self.assertEqual(seen_cmds[1], seen_cmds[4])
+        self.assertEqual(seen_cmds[4], seen_cmds[16])
+
 
 if __name__ == "__main__":
     unittest.main()

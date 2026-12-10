@@ -10,6 +10,8 @@ func run(t: TestHarness) -> void:
 	_test_wave3_blue_tire_cam_and_partial_obb(t)
 	_test_wave3_i2c_cone_scuff_debounce_and_sensed_rl_watchdog(t)
 	_test_wave3_enforced_lanes_qa08_and_share_url_parity(t)
+	_test_wave1_zero_oracle_park_tof_wall_confirmation(t)
+	_test_wave3_hotpath_poly_cache_and_crn_parity(t)
 
 
 func _test_zero_oracle_exchange_sm(t: TestHarness) -> void:
@@ -960,8 +962,348 @@ func _test_wave3_enforced_lanes_qa08_and_share_url_parity(t: TestHarness) -> voi
 
 	# 4. Share URL lossless round-trip on MainExportFacade (never emits mode=st|mt)
 	var facade := MainExportFacade.new()
-	var parsed_q := facade.parse_query_string("?mode=st&world=world-ccw-line-sq-enf-align&seed=104&mech=bore_mandrel_fork&g02_tol=0.75&tire_mass_g=95&tire_mu=0.48&sensed_rl=1&pico2_loop=1&scuff=1&i2c_tof=1&start_trigger=flag_lower&quadrant=true_quadrant&tag_mount=outer_wall")
+	var parsed_q := facade.parse_query_string("?mode=st&world=world-ccw-line-sq-enf-align&seed=104&mech=bore_mandrel_fork&g02_tol=0.75&tire_mass_g=95&tire_mu=0.48&sensed_rl=1&pico2_loop=1&scuff=1&i2c_tof=1&start_trigger=flag_lower&quadrant=sixteen_from_wall&tag_mount=east_divider")
 	t.assert_eq(str(parsed_q.get("mech", "")), "bore_mandrel_fork", "parse_query_string parses mech")
 	t.assert_eq(str(parsed_q.get("g02_tol", "")), "0.75", "parse_query_string parses g02_tol")
 	t.assert_eq(str(parsed_q.get("start_trigger", "")), "flag_lower", "parse_query_string parses start_trigger")
-	t.assert_eq(str(parsed_q.get("tag_mount", "")), "outer_wall", "parse_query_string parses tag_mount")
+	t.assert_eq(str(parsed_q.get("quadrant", "")), "sixteen_from_wall", "parse_query_string parses valid quadrant enum")
+	t.assert_eq(str(parsed_q.get("tag_mount", "")), "east_divider", "parse_query_string parses valid tag_mount enum")
+
+	# 5. Wave 5 v11: bench reset nominal + custom share URL round-trip on live Main scene
+	var packed_w5 := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	if packed_w5 != null:
+		var main_w5 := packed_w5.instantiate()
+		t.tree.root.add_child(main_w5)
+		await t.tree.physics_frame
+		main_w5.apply_robot_patch({
+			"chassis_id": "custom",
+			"chassis_width_in": 9.25,
+			"chassis_length_in": 9.5,
+			"chassis_mass_kg": 0.61,
+			"motor_id": "high_speed_50to1",
+			"wheel_id": "60mm_high_grip",
+			"track_mm": 212.0,
+			"k_rpm_per_duty_l": 12.0,
+			"k_rpm_per_duty_r": 14.0,
+		})
+		var custom_sha_before: String = main_w5.get_robot_config_sha256()
+		var share_custom: String = main_w5.build_share_query()
+		t.assert_contains(share_custom, "chassis=custom", "Wave 5 v11: build_share_query encodes custom chassis")
+		t.assert_contains(share_custom, "motor=high_speed_50to1", "Wave 5 v11: build_share_query encodes non-default motor")
+		t.assert_contains(share_custom, "wheel=60mm_high_grip", "Wave 5 v11: build_share_query encodes non-default wheel")
+		t.assert_contains(share_custom, "track_mm=212.0", "Wave 5 v11: build_share_query encodes non-default track_mm")
+
+		var parts_tab := HudPartsTab.new()
+		var reset_refs := {"last_diag": main_w5.get_diagnostics(), "bench_cal_dirty": true}
+		parts_tab.on_reset_bench_nominal(reset_refs, Callable(main_w5, "callv"))
+		var cfg_after_rst: RobotConfig = main_w5._robot_cfg
+		t.assert_eq(cfg_after_rst.chassis_id, "square_10in", "Wave 5 v11: on_reset_bench_nominal guards custom chassis -> square_10in")
+		t.assert_eq(cfg_after_rst.motor_id, "high_speed_50to1", "Wave 5 v11: on_reset_bench_nominal keeps valid motor preset")
+		t.assert_eq(cfg_after_rst.wheel_id, "60mm_high_grip", "Wave 5 v11: on_reset_bench_nominal keeps valid wheel preset")
+		t.assert_near(cfg_after_rst.track_mm, 190.0, 1e-4, "Wave 5 v11: on_reset_bench_nominal restores track_mm = 190.0")
+		t.assert_near(cfg_after_rst.chassis_mass_kg, 0.32, 1e-4, "Wave 5 v11: on_reset_bench_nominal restores square_10in chassis_mass_kg = 0.32")
+		t.assert_near(cfg_after_rst.surface_mu, 0.55, 1e-4, "Wave 5 v11: on_reset_bench_nominal restores catalog surface_mu (0.55 for 60mm_high_grip)")
+		t.assert_near(cfg_after_rst.k_rpm_per_duty_l, 0.0, 1e-6, "Wave 5 v11: on_reset_bench_nominal clears asymmetric k_rpm_per_duty_l")
+		t.assert_near(cfg_after_rst.k_rpm_per_duty_r, 0.0, 1e-6, "Wave 5 v11: on_reset_bench_nominal clears asymmetric k_rpm_per_duty_r")
+
+		# Also verify custom wheel/fallback when rc has unknown/custom wheel_id
+		parts_tab.on_reset_bench_nominal({"last_diag": {"robot_config": {"chassis_id": "custom", "motor_id": "custom", "wheel_id": "custom"}}}, Callable(main_w5, "callv"))
+		t.assert_eq(main_w5._robot_cfg.wheel_id, "80mm_rubber", "Wave 5 v11: on_reset_bench_nominal guards custom wheel -> 80mm_rubber")
+		t.assert_near(main_w5._robot_cfg.surface_mu, 0.35, 1e-4, "Wave 5 v11: 80mm_rubber catalog friction = 0.35")
+
+		# Now apply share_custom back via apply_url_params and verify custom robot config restores
+		var parsed_custom: Dictionary = facade.parse_query_string(share_custom)
+		parsed_custom["quadrant"] = "sixteen_from_wall"
+		parsed_custom["tag_mount"] = "east_divider"
+		facade.apply_url_params(main_w5, parsed_custom)
+		t.assert_eq(main_w5._robot_cfg.chassis_id, "custom", "Wave 5 v11: share URL round-trips chassis=custom")
+		t.assert_eq(main_w5._robot_cfg.motor_id, "high_speed_50to1", "Wave 5 v11: share URL round-trips motor_id")
+		t.assert_eq(main_w5._robot_cfg.wheel_id, "60mm_high_grip", "Wave 5 v11: share URL round-trips wheel_id")
+		t.assert_near(main_w5._robot_cfg.track_mm, 212.0, 1e-4, "Wave 5 v11: share URL round-trips track_mm")
+		t.assert_near(main_w5._robot_cfg.chassis_mass_kg, 0.61, 1e-3, "Wave 5 v11: share URL round-trips chassis_mass")
+		t.assert_eq(main_w5._quadrant_reading_mode, "sixteen_from_wall", "Wave 5 v11: apply_url_params applies quadrant=sixteen_from_wall")
+		t.assert_eq(main_w5._apriltag_mount_variant, "east_divider", "Wave 5 v11: apply_url_params applies tag_mount=east_divider")
+		t.assert_ne(custom_sha_before, "", "Wave 5 v11: custom config hash non-empty")
+		t.assert_near(main_w5._robot_cfg.k_rpm_per_duty_l, 12.0, 1e-4, "Wave 5 v11: share URL round-trips k_rpm_per_duty_l")
+		t.assert_near(main_w5._robot_cfg.k_rpm_per_duty_r, 14.0, 1e-4, "Wave 5 v11: share URL round-trips k_rpm_per_duty_r")
+		t.assert_eq(main_w5.get_robot_config_sha256(), custom_sha_before, "Wave 5 v11: share URL round-trip preserves exact robot_config_sha256")
+
+		# Also verify stock drivetrain + custom motor bench overrides do NOT collapse to nominal
+		main_w5.apply_robot_patch({
+			"chassis_id": "square_10in",
+			"motor_id": "pololu_4754_70to1",
+			"wheel_id": "80mm_rubber",
+			"mechanism_id": "fork_and_54mm_gate",
+			"track_mm": 202.0,
+			"motor_no_load_rpm": 135.0,
+			"source_voltage_v": 11.1,
+			"k_rpm_per_duty_l": 10.5,
+			"k_rpm_per_duty_r": 0.0,
+			"deadband_duty_l": 0.06,
+			"tau_s_r": 0.08,
+		})
+		var bench_sha_before: String = main_w5.get_robot_config_sha256()
+		var share_bench: String = main_w5.build_share_query()
+		t.assert_false("profile=mule_202" in share_bench, "Wave 5 v11: custom motor_rpm/bus_v/k_rpm prevents collapsing to profile=mule_202")
+		t.assert_contains(share_bench, "motor_rpm=135.0", "Wave 5 v11: share URL encodes motor_rpm")
+		t.assert_contains(share_bench, "bus_v=11.10", "Wave 5 v11: share URL encodes bus_v")
+		t.assert_contains(share_bench, "k_rpm_l=10.500", "Wave 5 v11: share URL encodes k_rpm_l")
+		t.assert_contains(share_bench, "db_l=0.0600", "Wave 5 v11: share URL encodes db_l")
+		t.assert_contains(share_bench, "tau_r=0.0800", "Wave 5 v11: share URL encodes tau_r")
+		parts_tab.on_reset_bench_nominal({"last_diag": main_w5.get_diagnostics()}, Callable(main_w5, "callv"))
+		facade.apply_url_params(main_w5, facade.parse_query_string(share_bench))
+		t.assert_eq(main_w5.get_robot_config_sha256(), bench_sha_before, "Wave 5 v11: bench-calibrated stock drivetrain Share URL preserves robot_config_sha256")
+		# Applying a stock build profile after a bench-fitted bus voltage cleanly resets source_voltage_v back to 12.0 V
+		facade.apply_url_params(main_w5, {"profile": "round_scoop_202"})
+		t.assert_near(main_w5._robot_cfg.source_voltage_v, 12.0, 1e-4, "Wave 5 v11: profile=round_scoop_202 resets stale bench bus_v to 12.0 V")
+		t.assert_contains(main_w5.build_share_query(), "profile=round_scoop_202", "Wave 5 v11: stock profile encodes compact profile=round_scoop_202 cleanly")
+
+		t.tree.root.remove_child(main_w5)
+		main_w5.free()
+
+
+func _test_wave1_zero_oracle_park_tof_wall_confirmation(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	t.assert_not_null(catalog, "catalog loads for Wave 1 PARK ToF confirmation test")
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush")
+	var cfg := RobotConfig.default_config(catalog)
+	t.assert_not_null(world, "world builds for Wave 1 PARK ToF confirmation test")
+	t.assert_not_null(cfg, "cfg builds for Wave 1 PARK ToF confirmation test")
+	if world == null or cfg == null:
+		return
+	var lay := ArenaLayoutModel.from_world(world)
+	var mc := MissionController.new()
+	mc.reset(world, cfg, lay, {
+		"controller_mode": "sensed_recovery",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"sensor_noise": false,
+		"catalog": catalog,
+	})
+	mc._phase = "PARK"
+	mc._laps = 3
+	mc._resolved_box = 2
+	mc._box_source = "tag"
+	mc._pit_stage = ""
+	mc._park_tof_confirmed = false
+	mc._set_route_for_phase("PARK")
+	mc._route_done = true
+	# Drifted EKF believes robot is centered in Box 2 (x=7.0, y=24.0), while physical pose is drifted East (x=18.0 -> 0% overlap, front ToF = 12.0 in > 3.6 in)
+	var drifted_ekf := Vector3(7.0, 24.0, PI)
+	mc._ekf.init_pose(drifted_ekf, 0.2, 0.01, 0.01)
+	var out_far := mc.step({
+		"pose_in": Vector3(18.0, 24.0, PI),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"flag_up": true,
+		"sim_time_s": 80.0,
+	}, 1.0 / 120.0)
+	t.assert_eq(mc._phase, "PARK", "zero-oracle PARK blocks premature DONE when forward ToF > 3.6 in even if drifted EKF overlaps box")
+	t.assert_false(mc._park_tof_confirmed, "forward ToF wall depth not confirmed at 12.0 in")
+	t.assert_false(mc._parked, "drifted 0% pose does not falsely record parked=true")
+	t.assert_gt(float(out_far.get("v_cmd", 0.0)), 0.1, "unconfirmed zero-oracle PARK creeps forward toward West pit wall")
+
+	# Now robot is genuinely seated in Box 2 (x=8.2, y=24.0, yaw=PI -> front ToF ~ 2.2 in <= 3.6 in, overlap >= 0.78)
+	mc._ekf.init_pose(Vector3(7.5, 24.0, PI), 0.2, 0.01, 0.01)
+	mc._park_tof_confirmed = false
+	mc.step({
+		"pose_in": Vector3(8.2, 24.0, PI),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"flag_up": true,
+		"sim_time_s": 82.0,
+	}, 1.0 / 120.0)
+	t.assert_true(mc._park_tof_confirmed, "forward ToF <= 2.75 in + sensed_overlap >= 0.82 confirms genuine West pit-wall proximity")
+	t.assert_eq(mc._phase, "DONE", "zero-oracle PARK completes cleanly to DONE after ToF wall confirmation")
+	t.assert_true(mc._parked, "true pit-box overlap >= 75% recorded as parked=true")
+
+	# Positive fork-stop edge case: fork_and_54mm_gate seated against West wall at x=8.25, y=22.0, yaw=3.005 (front_tof=2.32 in, overlap=87.1%) must complete cleanly
+	mc.reset(world, cfg, lay, {
+		"controller_mode": "sensed_recovery",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"sensor_noise": false,
+		"catalog": catalog,
+	})
+	mc._phase = "PARK"
+	mc._laps = 3
+	mc._resolved_box = 2
+	mc._box_source = "tag"
+	mc._pit_stage = "enter"
+	mc._route_done = false
+	mc._ekf.init_pose(Vector3(8.26, 21.98, 3.009), 0.1, 0.01, 0.01)
+	mc.step({
+		"pose_in": Vector3(8.25, 21.97, 3.005),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"flag_up": true,
+		"sim_time_s": 74.0,
+	}, 1.0 / 120.0)
+	t.assert_true(mc._park_tof_confirmed, "fork-tine physical stop pose (x=8.25, f=2.32 in, ov=87%) confirms West pit-wall parking")
+	t.assert_eq(mc._phase, "DONE", "fork-tine stop pose completes cleanly to DONE instead of stalling")
+	t.assert_true(mc._parked, "fork-tine stop pose records parked=true")
+
+	# Adversarial check A: Wrong pit box (Box 1 y=9.0 while EKF drifted to Box 2 y=24.0) must NOT complete even if front ToF <= 2.2 in
+	mc.reset(world, cfg, lay, {
+		"controller_mode": "sensed_recovery",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc._phase = "PARK"
+	mc._laps = 3
+	mc._resolved_box = 2
+	mc._box_source = "tag"
+	mc._pit_stage = "enter"
+	mc._route_done = true
+	mc._ekf.init_pose(Vector3(7.5, 24.0, PI), 0.2, 0.01, 0.01)
+	mc.step({
+		"pose_in": Vector3(8.2, 9.0, PI),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"flag_up": true,
+		"sim_time_s": 83.0,
+	}, 1.0 / 120.0)
+	t.assert_eq(mc._phase, "PARK", "wrong-box lateral outer-wall ToF blocks false 0%-overlap DONE even when front_tof=2.2 in")
+	t.assert_false(mc._parked, "wrong-box run must never record parked=true")
+
+	# Adversarial check B: Premature doorway front_tof=3.5 in with edge y=21.0 must NOT trigger DONE
+	mc._ekf.init_pose(Vector3(7.5, 24.0, PI), 0.2, 0.01, 0.01)
+	mc.step({
+		"pose_in": Vector3(9.5, 21.0, PI),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"flag_up": true,
+		"sim_time_s": 84.0,
+	}, 1.0 / 120.0)
+	t.assert_eq(mc._phase, "PARK", "premature front_tof=3.5 in off-center y=21.0 blocks false DONE")
+	t.assert_false(mc._parked, "premature off-center pose must not record parked=true")
+
+
+	# Adversarial check C: Noisy ToF single-frame spike must NOT trigger DONE in 1 tick (requires multi-frame EMA confirmation)
+	mc.reset(world, cfg, lay, {
+		"controller_mode": "sensed_recovery",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+		"hardware_noise": HardwareNoiseProfile.sample_realization("harsh_floor", 100),
+	})
+	mc._phase = "PARK"
+	mc._laps = 3
+	mc._resolved_box = 2
+	mc._box_source = "tag"
+	mc._pit_stage = "enter"
+	mc._route_done = true
+	mc._ekf.init_pose(Vector3(8.2, 24.0, PI), 0.2, 0.01, 0.01)
+	mc.step({
+		"pose_in": Vector3(8.2, 24.0, PI),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"flag_up": true,
+		"sim_time_s": 85.0,
+	}, 1.0 / 120.0)
+	t.assert_eq(mc._phase, "PARK", "noisy harsh_floor PARK requires multi-frame EMA confirmation instead of single-frame DONE")
+	t.assert_false(mc._park_tof_confirmed, "single noisy frame does not confirm PARK")
+
+
+func _test_wave3_hotpath_poly_cache_and_crn_parity(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	t.assert_not_null(catalog, "catalog loads for Wave 3 poly cache & CRN parity test")
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 102, "guide_4pack", {"g02_tolerance_in": 1.0})
+	var cfg := RobotConfig.default_config(catalog)
+	t.assert_not_null(world, "world builds for Wave 3 poly cache & CRN parity test")
+	t.assert_not_null(cfg, "cfg builds for Wave 3 poly cache & CRN parity test")
+	if world == null or cfg == null:
+		return
+	var lay := ArenaLayoutModel.from_world(world)
+	var obs_arr: Array = lay.get_plush_obstacles()
+
+	# 1. Per-tick / stationary plush polygon cache reuses array on unchanged state & invalidates on move
+	var mc_fast := MissionController.new()
+	var hw := HardwareNoiseProfile.sample_realization("bench_conservative", 102, {"realistic_i2c_tof": true, "reflectance_scuff_dropout": true})
+	var base_opts := {
+		"controller_mode": "sensed_recovery",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"sensor_noise": true,
+		"hardware_noise": hw,
+		"sensor_seed": 102,
+		"catalog": catalog,
+		"fast_eval_mode": true,
+	}
+	mc_fast.reset(world, cfg, lay, base_opts)
+	var p1: Dictionary = mc_fast._get_cached_plush_polys_pair(obs_arr)
+	var p2: Dictionary = mc_fast._get_cached_plush_polys_pair(obs_arr)
+	var expected_polys := SensorSuite.obstacles_to_polygons(obs_arr)
+	t.assert_true(is_same(p1["valid"], p2["valid"]), "plush poly cache reuses array when stationary")
+	t.assert_eq((p1["valid"] as Array).size(), expected_polys.size(), "cached plush poly count matches obstacles_to_polygons")
+	for pi in range(expected_polys.size()):
+		t.assert_eq((p1["valid"] as Array)[pi], expected_polys[pi], "cached plush poly matches vertex-for-vertex")
+
+	var moved_obs: Array = obs_arr.duplicate(true)
+	if not moved_obs.is_empty():
+		(moved_obs[0] as Dictionary)["cx_in"] = float((moved_obs[0] as Dictionary).get("cx_in", 40.0)) + 1.5
+		var p3: Dictionary = mc_fast._get_cached_plush_polys_pair(moved_obs)
+		t.assert_false(is_same(p1["valid"], p3["valid"]), "plush poly cache invalidates when obstacle moves")
+		t.assert_eq((p3["valid"] as Array)[0], SensorSuite.obstacle_to_polygon(moved_obs[0] as Dictionary), "recomputed moved plush poly matches")
+
+	# 2. _ray_cast_phys_env with G02 barriers matches uncached all_polys distance & incidence
+	var all_polys: Array[PackedVector2Array] = []
+	all_polys.append_array(world.get_physical_barrier_polygons())
+	all_polys.append_array(expected_polys)
+	var test_orig := Vector2(46.0, 22.0)
+	for deg_i in [15, 73, 145, 220, 310]:
+		var ang := deg_to_rad(float(deg_i))
+		var ref_hit := MissionController._ray_cast_polys_with_incidence(test_orig, ang, all_polys, SensorSuite.MAX_RANGE_IN)
+		var fast_hit := mc_fast._ray_cast_phys_env(test_orig, ang, expected_polys, SensorSuite.MAX_RANGE_IN, true)
+		t.assert_near(float(fast_hit["dist"]), float(ref_hit["dist"]), 1e-4, "cached G02 _ray_cast_phys_env dist matches (%d deg)" % deg_i)
+		if float(ref_hit["dist"]) >= 0.0:
+			t.assert_near(float(fast_hit["incidence_deg"]), float(ref_hit["incidence_deg"]), 1e-3, "cached G02 incidence_deg matches (%d deg)" % deg_i)
+
+	# 3. Bitwise CRN parity between fast_eval_mode=true and fast_eval_mode=false on external-pose 120 Hz steps
+	var opts_slow := base_opts.duplicate(true)
+	opts_slow["fast_eval_mode"] = false
+	var mc_slow := MissionController.new()
+	mc_slow.reset(world, cfg, lay, opts_slow)
+	var mc_f2 := MissionController.new()
+	mc_f2.reset(world, cfg, lay, base_opts)
+
+	var p_cur := Vector3(19.479, 39.0, 0.0)
+	for step_i in range(240):
+		var t_s := float(step_i + 1) / 120.0
+		var st_ext := {
+			"pose_in": p_cur,
+			"v_in_s": 0.0 if t_s < 0.7 else 8.0,
+			"w_rad_s": 0.25 if t_s >= 1.2 else 0.0,
+			"tilt_deg": 0.0,
+			"lift_height_m": 0.0,
+			"gate_open": 0.0,
+			"wall_contact": false,
+			"pit_wall_contact": false,
+			"vehicle_contact": false,
+			"human_contact": false,
+			"plush_obstacles_live": obs_arr,
+			"sim_time_s": t_s,
+			"flag_up": t_s >= 0.6,
+		}
+		var out_f := mc_f2.step(st_ext, 1.0 / 120.0)
+		var out_s := mc_slow.step(st_ext, 1.0 / 120.0)
+		if step_i == 239:
+			t.assert_eq(float(out_f["v_cmd"]), float(out_s["v_cmd"]), "fast_eval CRN v_cmd bitwise match")
+			t.assert_eq(float(out_f["w_cmd"]), float(out_s["w_cmd"]), "fast_eval CRN w_cmd bitwise match")
+			t.assert_eq(mc_f2._sensor_rng.state, mc_slow._sensor_rng.state, "fast_eval does not alter _sensor_rng.state")
+			t.assert_eq(out_f["ekf_pose_in"], out_s["ekf_pose_in"], "fast_eval CRN ekf_pose_in bitwise match")
+			t.assert_eq(mc_f2.compute_score(), mc_slow.compute_score(), "fast_eval CRN score_breakdown match")
+		if t_s >= 0.7:
+			p_cur.x += float(out_f["v_cmd"]) * (1.0 / 120.0) * cos(p_cur.z) * 0.5
+			p_cur.y += float(out_f["v_cmd"]) * (1.0 / 120.0) * sin(p_cur.z) * 0.5
+			p_cur.z = SensorSuite.wrap_angle(p_cur.z + float(out_f["w_cmd"]) * (1.0 / 120.0))
