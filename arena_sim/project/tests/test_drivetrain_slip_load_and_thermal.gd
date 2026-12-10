@@ -73,7 +73,20 @@ func _test_wheelspin_encoder_slip_and_lr_asymmetry(t: TestHarness) -> void:
 	t.assert_gt(float(spin_dyn["slip_ratio_l"]), 0.2, "low mu full throttle produces wheelspin slip_ratio_l > 0.2")
 	t.assert_gt(float(spin_dyn["omega_enc_l"]), float(spin_dyn["omega_ground_l"]), "wheelspin causes omega_enc_l to over-report vs omega_ground_l")
 	var expected_omega_enc := float(spin_dyn["omega_ground_l"]) * (1.0 + 0.35 * float(spin_dyn["slip_ratio_l"]))
-	t.assert_near(float(spin_dyn["omega_enc_l"]), expected_omega_enc, 1e-5, "omega_enc matches omega_ground * (1 + sign(u)*0.35*s)")
+	t.assert_near(float(spin_dyn["omega_enc_l"]), expected_omega_enc, 1e-5, "omega_enc matches omega_ground * (1 + sign(omega*u)*0.35*s)")
+
+	# Wave 0 v12: reverse wheelspin must ALSO over-report magnitude (|omega_enc| > |omega_ground|),
+	# while opposing-direction braking lockup under-reports magnitude (|omega_enc| < |omega_ground|).
+	var rev_spin_dyn := RobotDynamics.wheel_commands_to_forces(cfg, -1.0, 0.0, -0.25, 0.0, 0.12)
+	t.assert_gt(float(rev_spin_dyn["slip_ratio_l"]), 0.2, "Wave 0: low mu full reverse produces wheelspin slip_ratio_l > 0.2")
+	t.assert_lt(float(rev_spin_dyn["omega_enc_l"]), float(rev_spin_dyn["omega_ground_l"]), "Wave 0: reverse wheelspin makes omega_enc_l more negative than omega_ground_l")
+	t.assert_gt(absf(float(rev_spin_dyn["omega_enc_l"])), absf(float(rev_spin_dyn["omega_ground_l"])), "Wave 0: reverse wheelspin over-reports wheel speed magnitude")
+	var expected_rev_enc := float(rev_spin_dyn["omega_ground_l"]) * (1.0 + 0.35 * float(rev_spin_dyn["slip_ratio_l"]))
+	t.assert_near(float(rev_spin_dyn["omega_enc_l"]), expected_rev_enc, 1e-5, "Wave 0: reverse wheelspin matches omega_ground * (1 + 0.35*s)")
+	var fwd_brake_enc := RobotDynamics.compute_slipped_encoder_omega(10.0, -1.0, 0.5)
+	var rev_brake_enc := RobotDynamics.compute_slipped_encoder_omega(-10.0, 1.0, 0.5)
+	t.assert_near(fwd_brake_enc, 10.0 * (1.0 - 0.35 * 0.5), 1e-5, "Wave 0: forward braking slip under-reports speed")
+	t.assert_near(rev_brake_enc, -10.0 * (1.0 - 0.35 * 0.5), 1e-5, "Wave 0: reverse braking slip under-reports speed magnitude")
 
 	# High-mu gentle cruise has zero wheelspin and exact encoder match
 	var grip_dyn := RobotDynamics.wheel_commands_to_forces(cfg, 0.25, 0.0, 0.14, 0.0, 1.2)
@@ -241,6 +254,28 @@ func _test_robot_rig_stall_com_slip_energy_and_bare_floor_presets(t: TestHarness
 	t.assert_gt(float(drive_metrics["omega_enc_l"]), float(drive_metrics["omega_ground_l"]), "wheelspin causes omega_enc_l to over-report vs omega_ground_l")
 	t.assert_gt(enc_ang.x, ground_wheel_rad, "wheelspin causes cumulative encoder angle to over-report vs ground travel")
 	t.assert_gt((drive_metrics["encoder_ticks"] as Vector2i).x, 0, "quadrature encoder ticks advance under wheelspin")
+	t.assert_true(drive_snap.has("gate_touch"), "Wave 0: RobotRig3D snapshot exposes physical gate_touch boolean")
+
+	# Wave 0 v12: live-3D slipped encoder_delta propagates into MissionController EKF prediction
+	var mc_slip := MissionController.new()
+	mc_slip.reset(world, slick_cfg, ArenaLayoutModel.from_world(world), {
+		"controller_mode": "sensed_recovery",
+		"catalog": catalog,
+	})
+	mc_slip._ekf.init_pose(Vector3(48.0, 15.0, 0.0), 0.1, 0.01, 0.01)
+	var slipped_enc := Vector2(60.0, 60.0)
+	mc_slip.step({
+		"pose_in": Vector3(48.0, 15.0, 0.0),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"encoder_delta": slipped_enc,
+		"gyro_rad_s": 0.0,
+		"gate_touch": false,
+		"sim_time_s": 1.0,
+		"flag_up": true,
+	}, dt)
+	t.assert_gt(mc_slip._ekf.get_pose_in().x, 48.3, "Wave 0: live-3D slipped encoder_delta advances EKF even when ground v_in_s == 0")
+	t.assert_near(mc_slip._last_encoder_delta_step.x, 60.0, 1e-6, "Wave 0: MissionController records forwarded live-3D encoder_delta")
 
 	# 4. Bare-floor pickup preset: beveled_wedge_roller_scoop
 	var wedge_cfg := cfg.clone()

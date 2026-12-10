@@ -12,6 +12,7 @@ func run(t: TestHarness) -> void:
 	_test_wave3_enforced_lanes_qa08_and_share_url_parity(t)
 	_test_wave1_zero_oracle_park_tof_wall_confirmation(t)
 	_test_wave3_hotpath_poly_cache_and_crn_parity(t)
+	_test_v12_wave0_zero_oracle_integrity_and_wrong_box_referee(t)
 
 
 func _test_zero_oracle_exchange_sm(t: TestHarness) -> void:
@@ -1307,3 +1308,181 @@ func _test_wave3_hotpath_poly_cache_and_crn_parity(t: TestHarness) -> void:
 			p_cur.x += float(out_f["v_cmd"]) * (1.0 / 120.0) * cos(p_cur.z) * 0.5
 			p_cur.y += float(out_f["v_cmd"]) * (1.0 / 120.0) * sin(p_cur.z) * 0.5
 			p_cur.z = SensorSuite.wrap_angle(p_cur.z + float(out_f["w_cmd"]) * (1.0 / 120.0))
+
+
+func _test_v12_wave0_zero_oracle_integrity_and_wrong_box_referee(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	t.assert_not_null(catalog, "catalog loads for v12 Wave 0 integrity tests")
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 101, "single_plush")
+	var cfg := RobotConfig.default_config(catalog)
+	t.assert_not_null(world, "world builds for v12 Wave 0 integrity tests")
+	t.assert_not_null(cfg, "cfg builds for v12 Wave 0 integrity tests")
+	if world == null or cfg == null:
+		return
+	world.assigned_box = 1
+	var lay := ArenaLayoutModel.from_world(world)
+
+	# 1. Zero-oracle reset initializes _resolved_box to neutral Box 2 even when world.assigned_box == 1
+	var mc_zo := MissionController.new()
+	mc_zo.reset(world, cfg, lay, {
+		"controller_mode": "sensed_recovery",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	t.assert_eq(mc_zo._resolved_box, 2, "Wave 0: zero-oracle reset hides secret assigned_box=1 behind neutral Box 2")
+	t.assert_eq(mc_zo._sim_blue_tire_source_box, 1, "Wave 0: physical surrogate blue tire stays in true assigned_box=1")
+
+	# 2. True-pose poisoning of world_xy / origin_world_in / expected_in / is_vehicle changes 0 VehicleMap outputs
+	var ekf_pose := Vector3(50.0, 15.0, 0.0)
+	var clean_hits: Array[Dictionary] = [
+		{"ray": 0, "origin_local_in": Vector2(5.0, 0.0), "angle_local_rad": 0.0, "range_in": 12.0, "origin_world_in": Vector2(55.0, 15.0), "world_xy": Vector2(67.0, 15.0), "expected_in": 40.0, "is_vehicle": true, "dropped": false},
+		{"ray": 1, "origin_local_in": Vector2(5.0, 2.0), "angle_local_rad": 0.05, "range_in": 12.1, "origin_world_in": Vector2(55.0, 17.0), "world_xy": Vector2(67.08, 17.6), "expected_in": 40.0, "is_vehicle": true, "dropped": false},
+		{"ray": 2, "origin_local_in": Vector2(5.0, -2.0), "angle_local_rad": -0.05, "range_in": 12.1, "origin_world_in": Vector2(55.0, 13.0), "world_xy": Vector2(67.08, 12.4), "expected_in": 40.0, "is_vehicle": true, "dropped": false},
+	]
+	var poisoned_hits: Array[Dictionary] = []
+	for ch in clean_hits:
+		var ph := ch.duplicate(true)
+		ph["origin_world_in"] = Vector2(90.0, 42.0)
+		ph["world_xy"] = Vector2(5.0, 44.0)
+		ph["expected_in"] = 1.0
+		ph["is_vehicle"] = false
+		poisoned_hits.append(ph)
+
+	mc_zo._ekf.init_pose(ekf_pose, 0.1, 0.01, 0.01)
+	var proj_clean := mc_zo._project_tof_hits_for_ekf(clean_hits, ekf_pose)
+	var proj_poison := mc_zo._project_tof_hits_for_ekf(poisoned_hits, ekf_pose)
+	t.assert_eq(proj_clean.size(), proj_poison.size(), "Wave 0: projected ToF hit count invariant to true-pose poisoning")
+	var vm_clean := SensorSuite.VehicleMap.new(2, 4.5, 5.0, 4.2, SensorSuite.CENTRE_Y_IN, true)
+	var vm_poison := SensorSuite.VehicleMap.new(2, 4.5, 5.0, 4.2, SensorSuite.CENTRE_Y_IN, true)
+	vm_clean.add(proj_clean, ekf_pose)
+	vm_poison.add(proj_poison, ekf_pose)
+	var vc_out := vm_clean.vehicles()
+	var vp_out := vm_poison.vehicles()
+	t.assert_eq(vc_out.size(), 1, "Wave 0: EKF-projected VehicleMap forms 1 vehicle cluster")
+	t.assert_eq(vp_out.size(), vc_out.size(), "Wave 0: VehicleMap cluster count invariant under true-pose poisoning")
+	if vc_out.size() == 1 and vp_out.size() == 1:
+		t.assert_near(float(vp_out[0]["cx_in"]), float(vc_out[0]["cx_in"]), 1e-6, "Wave 0: VehicleMap cx_in bitwise invariant to true-pose world_xy/is_vehicle poisoning")
+		t.assert_near(float(vp_out[0]["cy_in"]), float(vc_out[0]["cy_in"]), 1e-6, "Wave 0: VehicleMap cy_in bitwise invariant to true-pose world_xy/is_vehicle poisoning")
+
+	# Poisoning prune_ray_cleared world_xy/origin_world_in also has 0 effect when pose_in is supplied
+	var clear_clean: Array[Dictionary] = [{"origin_local_in": Vector2(5.0, 0.0), "angle_local_rad": 0.0, "range_in": 30.0, "origin_world_in": Vector2(55.0, 15.0), "world_xy": Vector2(85.0, 15.0), "dropped": false}]
+	var clear_poison: Array[Dictionary] = [{"origin_local_in": Vector2(5.0, 0.0), "angle_local_rad": 0.0, "range_in": 30.0, "origin_world_in": Vector2(10.0, 40.0), "world_xy": Vector2(20.0, 40.0), "dropped": false}]
+	t.assert_eq(vm_clean.prune_ray_cleared(clear_clean, 1, ekf_pose), 1, "Wave 0: EKF-projected prune_ray_cleared clears cluster")
+	t.assert_eq(vm_poison.prune_ray_cleared(clear_poison, 1, ekf_pose), 1, "Wave 0: poisoned world_xy does not defeat EKF-projected prune_ray_cleared")
+
+	# _park_front_tof_min_in ignores poisoned is_vehicle on _last_tof_hits in zero-oracle mode
+	mc_zo._ekf.init_pose(Vector3(8.0, 24.0, PI), 0.1, 0.01, 0.01)
+	mc_zo._last_tof_hits = [{"ray": 0, "origin_local_in": Vector2(5.0, 0.0), "angle_local_rad": 0.0, "range_in": 2.0, "is_vehicle": true, "dropped": false}]
+	mc_zo._last_sensed_tof_hits.clear()
+	t.assert_near(mc_zo._park_front_tof_min_in(), 2.0, 1e-4, "Wave 0: _park_front_tof_min_in reclassifies via EKF + nominal barriers, ignoring poisoned is_vehicle=true")
+
+	# 3. Ground-truth contact & velocity poisoning changes 0 zero-oracle EKF/controller/RL outputs when encoder_delta & gyro_rad_s match
+	var mc_c1 := MissionController.new()
+	var mc_c2 := MissionController.new()
+	var zo_opts := {
+		"controller_mode": "rl_single_plush_policy",
+		"sensed_rl_enabled": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	}
+	mc_c1.reset(world, cfg, lay, zo_opts)
+	mc_c2.reset(world, cfg, lay, zo_opts)
+	var base_st := {
+		"pose_in": Vector3(50.0, 16.5, 0.0),
+		"v_in_s": 8.0,
+		"w_rad_s": 0.1,
+		"encoder_delta": Vector2(45.0, 47.0),
+		"gyro_rad_s": 0.1,
+		"wall_contact": false,
+		"vehicle_contact": false,
+		"flag_up": true,
+		"phase_override": "LAP",
+		"sim_time_s": 5.0,
+	}
+	var pois_st := base_st.duplicate(true)
+	pois_st["v_in_s"] = 99.0
+	pois_st["w_rad_s"] = -12.0
+	pois_st["wall_contact"] = true
+	pois_st["vehicle_contact"] = true
+	var o1 := mc_c1.step(base_st, 0.05)
+	var o2 := mc_c2.step(pois_st, 0.05)
+	t.assert_near(float(o1["v_cmd"]), float(o2["v_cmd"]), 1e-6, "Wave 0: zero-oracle RL v_cmd invariant to poisoned ground-truth v/w/wall_contact/vehicle_contact")
+	t.assert_near(float(o1["w_cmd"]), float(o2["w_cmd"]), 1e-6, "Wave 0: zero-oracle RL w_cmd invariant to poisoned ground-truth v/w/wall_contact/vehicle_contact")
+	t.assert_near((o1["ekf_pose_in"] as Vector3).distance_to(o2["ekf_pose_in"] as Vector3), 0.0, 1e-6, "Wave 0: zero-oracle EKF pose invariant to poisoned ground-truth contacts/velocities")
+
+	# 4. Wrong-box referee scoring across all 3 sites (world.assigned_box = 1, robot guessed _resolved_box = 2)
+	var mc_ref := MissionController.new()
+	mc_ref.reset(world, cfg, lay, {
+		"controller_mode": "sensed_recovery",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc_ref._resolved_box = 2
+	mc_ref._box_source = "fallback"
+	mc_ref._laps = 2
+	var box2_center := Vector2(7.0, 24.0)
+	mc_ref._update_physical_tires({
+		"red_tire_carried": false,
+		"red_tire_pos_in": box2_center,
+		"blue_tire_carried": true,
+		"blue_tire_source_box": 2,
+	}, Vector3(7.0, 24.0, PI))
+	var sc_wrong_exch := mc_ref.compute_score()
+	t.assert_eq(mc_ref._exchange_sm.red_drop_location, "other_box", "Wave 0: wrong-box red drop scored as other_box against world.assigned_box=1")
+	t.assert_eq(int(sc_wrong_exch["red_drop_pts"]), 12, "Wave 0: wrong-box red drop awards +12 (not +25)")
+	t.assert_eq(mc_ref._exchange_sm.blue_source_location, "other_box", "Wave 0: wrong-box blue pickup scored as other_box against world.assigned_box=1")
+	t.assert_eq(int(sc_wrong_exch["blue_pickup_pts"]), 20, "Wave 0: wrong-box blue pickup awards +20 (not +40)")
+
+	# Wrong-box PARK: robot parks cleanly inside Box 2 while true world.assigned_box == 1 -> 0% overlap, +0 park_pts
+	mc_ref._phase = "PARK"
+	mc_ref._laps = 3
+	mc_ref._pit_stage = "enter"
+	mc_ref._route_done = true
+	mc_ref._ekf.init_pose(Vector3(7.0, 24.0, PI), 0.1, 0.01, 0.01)
+	mc_ref.step({
+		"pose_in": Vector3(7.0, 24.0, PI),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"encoder_delta": Vector2.ZERO,
+		"gyro_rad_s": 0.0,
+		"flag_up": true,
+		"sim_time_s": 80.0,
+	}, 1.0 / 120.0)
+	var sc_wrong_park := mc_ref.compute_score()
+	t.assert_eq(mc_ref._phase, "DONE", "Wave 0: zero-oracle robot unaware of wrong box finishes PARK -> DONE inside guessed Box 2")
+	t.assert_false(mc_ref._parked, "Wave 0: wrong-box PARK sets _parked = false against world.assigned_box=1")
+	t.assert_near(float(sc_wrong_park["park_overlap_frac"]), 0.0, 1e-6, "Wave 0: wrong-box PARK records 0% overlap with assigned Box 1")
+	t.assert_eq(int(sc_wrong_park["final_parking_pts"]), 0, "Wave 0: wrong-box PARK awards +0 pts")
+
+	# Surrogate oracle-free wrong-box blue pickup also scores other_box (+20, not +40)
+	var sm_wrong := MissionExchangeSm.new()
+	sm_wrong.configure(world, cfg, {
+		"physical_exchange": true,
+		"pit_align_entry": true,
+		"attempt_exchange": true,
+		"resolved_box": 2,
+	})
+	sm_wrong.reset_state(Vector2(19.479, 39.0))
+	sm_wrong.exchange_started_s = 10.0
+	sm_wrong.exchange_attempt = 1
+	sm_wrong.exchange_subphase = "lift_blue"
+	sm_wrong.step_exchange_machine({
+		"state": {"blue_tire_source_box": 2},
+		"sensed_pose_in": Vector3(8.5, 22.0, PI),
+		"lift_m": 0.042,
+		"gate_open": 0.0,
+		"t_s": 12.0,
+		"phase": "EXCHANGE",
+		"oracle_free": true,
+		"live_physics": false,
+		"pit_fixture_enabled": true,
+		"surrogate_intake_ok": true,
+	}, 0.05)
+	t.assert_eq(sm_wrong.blue_source_location, "other_box", "Wave 0: surrogate wrong-box blue pickup scored as other_box against world.assigned_box=1")

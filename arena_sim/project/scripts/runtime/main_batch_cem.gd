@@ -499,7 +499,9 @@ func step_jolt_verify_budget(main: Node, max_ticks: int = 1) -> Dictionary:
 			"red_tire_pos_in": snap.get("red_tire_pos_in", Vector2.ZERO),
 			"blue_tire_pos_in": snap.get("blue_tire_pos_in", Vector2.ZERO),
 			"blue_tire_in_intake": bool(snap.get("blue_tire_in_intake", false)),
+			"gate_touch": bool(snap.get("gate_touch", false)),
 			"blue_tire_source_box": int(snap.get("blue_tire_source_box", 0)),
+			"encoder_delta": snap.get("encoder_delta", Vector2.ZERO),
 			"sim_time_s": _jolt_verify_t,
 			"flag_up": flag_up,
 		}

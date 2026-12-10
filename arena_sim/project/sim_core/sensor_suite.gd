@@ -320,23 +320,37 @@ class VehicleMap extends RefCounted:
 			var hit: Dictionary = h
 			if bool(hit.get("dropped", false)) or not bool(hit.get("is_vehicle", false)):
 				continue
-			var world_pt: Variant = hit.get("world_xy", null)
-			if not (world_pt is Vector2):
-				continue
-			var pt: Vector2 = world_pt
+			var has_local_ray := (
+				is_finite(pose_in.x) and is_finite(pose_in.y) and is_finite(pose_in.z)
+				and hit.has("origin_local_in") and (hit["origin_local_in"] is Vector2)
+				and hit.has("angle_local_rad") and hit.has("range_in")
+			)
+			var pt := Vector2.ZERO
+			var ray_dir := Vector2.ZERO
+			if has_local_ray:
+				var r_val := float(hit["range_in"])
+				if not is_finite(r_val) or r_val < 0.0:
+					continue
+				var orig_p := SensorSuite.to_world(pose_in, hit["origin_local_in"] as Vector2)
+				var ang_p := pose_in.z + float(hit["angle_local_rad"])
+				ray_dir = Vector2(cos(ang_p), sin(ang_p))
+				pt = orig_p + ray_dir * r_val
+			else:
+				var world_pt: Variant = hit.get("world_xy", null)
+				if not (world_pt is Vector2):
+					continue
+				pt = world_pt
+				var orig_v: Variant = hit.get("origin_world_in", null)
+				if orig_v is Vector2:
+					var rv: Vector2 = pt - (orig_v as Vector2)
+					if rv.length_squared() > 1e-6:
+						ray_dir = rv.normalized()
+				elif is_finite(pose_in.x) and is_finite(pose_in.y):
+					var rv2 := pt - Vector2(pose_in.x, pose_in.y)
+					if rv2.length_squared() > 1e-6:
+						ray_dir = rv2.normalized()
 			if not is_finite(pt.x) or not is_finite(pt.y):
 				continue
-
-			var ray_dir := Vector2.ZERO
-			var orig_v: Variant = hit.get("origin_world_in", null)
-			if orig_v is Vector2:
-				var rv: Vector2 = pt - (orig_v as Vector2)
-				if rv.length_squared() > 1e-6:
-					ray_dir = rv.normalized()
-			elif is_finite(pose_in.x) and is_finite(pose_in.y):
-				var rv2 := pt - Vector2(pose_in.x, pose_in.y)
-				if rv2.length_squared() > 1e-6:
-					ray_dir = rv2.normalized()
 
 			var best_idx := -1
 			var best_dist := INF
@@ -417,10 +431,11 @@ class VehicleMap extends RefCounted:
 		if estimate_center and clusters.size() >= 2:
 			_merge_overlapping_clusters()
 
-	func prune_ray_cleared(hits: Array, clear_threshold: int = 6) -> int:
+	func prune_ray_cleared(hits: Array, clear_threshold: int = 6, pose_in: Vector3 = Vector3(NAN, NAN, NAN)) -> int:
 		if clusters.is_empty() or hits.is_empty():
 			return 0
 		var removed := 0
+		var pose_valid := is_finite(pose_in.x) and is_finite(pose_in.y) and is_finite(pose_in.z)
 		for h in hits:
 			if not (h is Dictionary):
 				continue
@@ -430,16 +445,25 @@ class VehicleMap extends RefCounted:
 			var r_in := float(hit.get("range_in", -1.0))
 			if r_in <= 5.5:
 				continue
-			var orig_v: Variant = hit.get("origin_world_in", null)
-			var end_v: Variant = hit.get("world_xy", null)
-			if not (orig_v is Vector2) or not (end_v is Vector2):
-				continue
-			var orig: Vector2 = orig_v
-			var ray_vec: Vector2 = (end_v as Vector2) - orig
-			var ray_len := ray_vec.length()
-			if ray_len <= 5.5:
-				continue
-			var dir := ray_vec / ray_len
+			var orig := Vector2.ZERO
+			var dir := Vector2.ZERO
+			var ray_len := 0.0
+			if pose_valid and hit.has("origin_local_in") and (hit["origin_local_in"] is Vector2) and hit.has("angle_local_rad"):
+				orig = SensorSuite.to_world(pose_in, hit["origin_local_in"] as Vector2)
+				var ang_c := pose_in.z + float(hit["angle_local_rad"])
+				dir = Vector2(cos(ang_c), sin(ang_c))
+				ray_len = r_in
+			else:
+				var orig_v: Variant = hit.get("origin_world_in", null)
+				var end_v: Variant = hit.get("world_xy", null)
+				if not (orig_v is Vector2) or not (end_v is Vector2):
+					continue
+				orig = orig_v
+				var ray_vec: Vector2 = (end_v as Vector2) - orig
+				ray_len = ray_vec.length()
+				if ray_len <= 5.5:
+					continue
+				dir = ray_vec / ray_len
 			for c in clusters:
 				var rel := Vector2(float(c["cx"]), float(c["cy"])) - orig
 				var along := rel.dot(dir)

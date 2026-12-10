@@ -88,6 +88,10 @@ func _mech_id() -> String:
 	return cfg.mechanism_id if cfg != null else "fork_and_54mm_gate"
 
 
+func _true_assigned_box() -> int:
+	return world.assigned_box if world != null else resolved_box
+
+
 func pit_corner_and_goal(phase_name: String) -> Array:
 	var box := {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0, "center_in": Vector2(7.0, 9.0)}
 	if world != null:
@@ -446,7 +450,9 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 						blue_acquired = true
 						blue_tire_carried = true
 						blue_revoked = false
-						blue_source_location = "assigned_box"
+						var true_assigned_s := _true_assigned_box()
+						var src_box_s := int(state.get("blue_tire_source_box", resolved_box))
+						blue_source_location = "assigned_box" if src_box_s == true_assigned_s else ("other_box" if src_box_s > 0 else "other_area")
 					exchange_result = "done"
 					out_events["exchange_done"] = t_s
 					exchange_subphase = "complete"
@@ -481,7 +487,8 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 					blue_tire_carried = true
 					blue_revoked = false
 					var src_box := int(state.get("blue_tire_source_box", resolved_box))
-					blue_source_location = "assigned_box" if src_box == resolved_box else ("other_box" if src_box > 0 else "other_area")
+					var true_assigned_n := _true_assigned_box()
+					blue_source_location = "assigned_box" if src_box == true_assigned_n else ("other_box" if src_box > 0 else "other_area")
 					exchange_result = "done"
 					out_events["exchange_done"] = t_s
 					exchange_subphase = "complete"
@@ -658,7 +665,8 @@ func update_physical_tires(state: Dictionary, pose_in: Vector3, laps: int, t_s: 
 			else:
 				var bpos: Vector2 = state.get("blue_tire_pos_in", Vector2(pose_in.x, pose_in.y))
 				src_box = pit_box_at_point(bpos)
-			if src_box == resolved_box:
+			var true_assigned_p := _true_assigned_box()
+			if src_box == true_assigned_p:
 				blue_source_location = "assigned_box"
 			elif src_box > 0:
 				blue_source_location = "other_box"
@@ -673,7 +681,8 @@ func update_physical_tires(state: Dictionary, pose_in: Vector3, laps: int, t_s: 
 
 func evaluate_red_drop_credit(pos_in: Vector2, state: Dictionary) -> void:
 	var box_num := int(state.get("red_tire_in_box", pit_box_at_point(pos_in)))
-	if box_num == resolved_box:
+	var true_assigned := _true_assigned_box()
+	if box_num == true_assigned:
 		red_drop_location = "assigned_box"
 	elif box_num > 0:
 		red_drop_location = "other_box"

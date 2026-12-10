@@ -2067,7 +2067,9 @@ func _step_live_physics_tick(dt: float) -> void:
 		"red_tire_pos_in": snap.get("red_tire_pos_in", Vector2.ZERO),
 		"blue_tire_pos_in": snap.get("blue_tire_pos_in", Vector2.ZERO),
 		"blue_tire_in_intake": bool(snap.get("blue_tire_in_intake", false)),
+		"gate_touch": bool(snap.get("gate_touch", false)),
 		"blue_tire_source_box": int(snap.get("blue_tire_source_box", 0)),
+		"encoder_delta": snap.get("encoder_delta", Vector2.ZERO),
 		"sim_time_s": _sim_time_s,
 		"flag_up": flag_up,
 	}

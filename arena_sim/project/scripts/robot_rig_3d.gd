@@ -84,6 +84,7 @@ var _tire_cache_blue_height_m: float = 0.0
 var _tire_cache_blue_pos_in: Vector2 = Vector2.ZERO
 var _tire_cache_blue_carried: bool = false
 var _tire_cache_blue_in_intake: bool = false
+var _tire_cache_gate_touch: bool = false
 var _tire_cache_blue_source_box: int = 0
 var _tire_cache_carried_mass_kg: float = 0.0
 
@@ -483,23 +484,36 @@ func _is_tire_engaged_by_mandrel(tire: RigidBody3D) -> bool:
 	return radial_err <= 0.015 and tire_cy_car >= -0.002 and tire_cy_car <= 0.032
 
 
-func _is_tire_touching_robot(tire: RigidBody3D) -> bool:
+func _inspect_tire_robot_contacts(tire: RigidBody3D) -> Vector2i:
+	# Returns Vector2i(touching_robot, touching_gate) using physical separation cutoff for gate_touch.
 	if tire == null or not is_instance_valid(tire) or not tire.is_inside_tree():
-		return false
-	if _is_tire_engaged_by_mandrel(tire):
-		return true
+		return Vector2i.ZERO
+	var touching_robot := 1 if _is_tire_engaged_by_mandrel(tire) else 0
+	var touching_gate := 0
 	var ds := PhysicsServer3D.body_get_direct_state(tire.get_rid())
 	if ds != null:
 		var cc := ds.get_contact_count()
 		for k in range(cc):
 			var cb := ds.get_contact_collider_object(k)
 			if cb == self or cb == _carriage or cb == _gate:
-				return true
-		return false
+				touching_robot = 1
+			if cb == _gate and _gate != null and is_instance_valid(_gate):
+				var lp := ds.get_contact_local_position(k)
+				var cp := ds.get_contact_collider_position(k)
+				var nrm := ds.get_contact_local_normal(k)
+				if (lp - cp).dot(nrm) <= PHYSICAL_CONTACT_SEP_TOL_M:
+					touching_gate = 1
+		return Vector2i(touching_robot, touching_gate)
 	for cb in tire.get_colliding_bodies():
 		if cb == self or cb == _carriage or cb == _gate:
-			return true
-	return false
+			touching_robot = 1
+		if cb == _gate and _gate != null and is_instance_valid(_gate):
+			touching_gate = 1
+	return Vector2i(touching_robot, touching_gate)
+
+
+func _is_tire_touching_robot(tire: RigidBody3D) -> bool:
+	return _inspect_tire_robot_contacts(tire).x != 0
 
 
 func _ensure_tire_contact_cache(
@@ -571,6 +585,7 @@ func _ensure_tire_contact_cache(
 	var blue_height_m := 0.0
 	var blue_carried := false
 	var blue_in_intake := false
+	var gate_touch := false
 	var blue_source_box := 0
 	if blue_tire != null and is_instance_valid(blue_tire):
 		blue_source_box = int(blue_tire.get_meta("source_box", 0))
@@ -580,8 +595,11 @@ func _ensure_tire_contact_cache(
 		var bdx := blue_wpos.x - r_wpos.x
 		var bdz := blue_wpos.z - r_wpos.z
 		var b_dist_sq := (bdx * bdx + bdz * bdz) if is_inside_tree() else 9999.0
-		if not blue_contact and blue_tire.is_inside_tree() and b_dist_sq <= 0.09:
-			blue_contact = _is_tire_touching_robot(blue_tire)
+		if blue_tire.is_inside_tree() and b_dist_sq <= 0.09:
+			var b_contacts := _inspect_tire_robot_contacts(blue_tire)
+			if not blue_contact:
+				blue_contact = b_contacts.x != 0
+			gate_touch = b_contacts.y != 0
 		var b_near := b_dist_sq < 0.0625 # 0.25^2
 		blue_carried = blue_contact and blue_height_m >= 0.025 and b_near
 		if blue_contact and blue_height_m >= 0.018 and b_near:
@@ -619,6 +637,7 @@ func _ensure_tire_contact_cache(
 	_tire_cache_blue_pos_in = blue_pos_in
 	_tire_cache_blue_carried = blue_carried
 	_tire_cache_blue_in_intake = blue_in_intake
+	_tire_cache_gate_touch = gate_touch
 	_tire_cache_blue_source_box = blue_source_box
 	_tire_cache_carried_mass_kg = carried_mass
 
@@ -950,6 +969,7 @@ func get_state_snapshot() -> Dictionary:
 		"blue_tire_pos_in": blue_pos_in,
 		"blue_tire_carried": blue_carried,
 		"blue_tire_in_intake": blue_in_intake,
+		"gate_touch": _tire_cache_gate_touch,
 		"blue_tire_source_box": blue_source_box,
 		"wheel_angles_rad": _wheel_angles_rad,
 		"encoder_angles_rad": _encoder_angles_rad,

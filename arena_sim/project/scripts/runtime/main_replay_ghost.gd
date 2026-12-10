@@ -1106,6 +1106,13 @@ static func _capture_full_checkpoint(main: Node) -> Dictionary:
 		"oracle_reads_count": mc._oracle_reads_count,
 		"last_cam_read": mc._last_cam_read.duplicate(true),
 		"last_encoder_delta_step": mc._last_encoder_delta_step,
+		"sensed_v_in_s": mc._sensed_v_in_s,
+		"sensed_w_rad_s": mc._sensed_w_rad_s,
+		"prev_sensed_v_in_s": mc._prev_sensed_v_in_s,
+		"sensed_contact_cooldown_s": mc._sensed_contact_cooldown_s,
+		"sensed_stall_contact_s": mc._sensed_stall_contact_s,
+		"sensed_wall_contact_tick": mc._sensed_wall_contact_tick,
+		"sensed_vehicle_contact_tick": mc._sensed_vehicle_contact_tick,
 		"i2c_tof_accum_s": mc._i2c_tof_accum_s,
 		"i2c_tof_fresh": mc._i2c_tof_fresh,
 		"i2c_wall_cached_sample": mc._i2c_wall_cached_sample.duplicate(),
@@ -1366,6 +1373,13 @@ static func _restore_full_checkpoint(main: Node, cp: Dictionary) -> void:
 		mc._oracle_reads_count = int(md.get("oracle_reads_count", 0))
 		mc._last_cam_read = (md.get("last_cam_read", {}) as Dictionary).duplicate(true)
 		mc._last_encoder_delta_step = _to_v2(md.get("last_encoder_delta_step", Vector2.ZERO))
+		mc._sensed_v_in_s = float(md.get("sensed_v_in_s", 0.0))
+		mc._sensed_w_rad_s = float(md.get("sensed_w_rad_s", 0.0))
+		mc._prev_sensed_v_in_s = float(md.get("prev_sensed_v_in_s", 0.0))
+		mc._sensed_contact_cooldown_s = float(md.get("sensed_contact_cooldown_s", 0.0))
+		mc._sensed_stall_contact_s = float(md.get("sensed_stall_contact_s", 0.0))
+		mc._sensed_wall_contact_tick = bool(md.get("sensed_wall_contact_tick", false))
+		mc._sensed_vehicle_contact_tick = bool(md.get("sensed_vehicle_contact_tick", false))
 		mc._i2c_tof_accum_s = float(md.get("i2c_tof_accum_s", 1.0))
 		mc._i2c_tof_fresh = bool(md.get("i2c_tof_fresh", true))
 		mc._i2c_wall_cached_sample = (md.get("i2c_wall_cached_sample", [null, null, null, null]) as Array).duplicate()

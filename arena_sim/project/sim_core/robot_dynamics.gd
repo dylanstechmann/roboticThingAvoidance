@@ -40,7 +40,8 @@ static func compute_slipped_encoder_omega(omega_ground: float, u_cmd: float, sli
 	if not is_finite(omega_ground) or not is_finite(u_cmd) or not is_finite(slip_ratio):
 		return 0.0
 	var s := clampf(slip_ratio, 0.0, 1.0)
-	return omega_ground * (1.0 + signf(u_cmd) * WHEELSPIN_ENCODER_GAIN * s)
+	var dir_align := signf(omega_ground * u_cmd)
+	return omega_ground * (1.0 + dir_align * WHEELSPIN_ENCODER_GAIN * s)
 
 
 static func compute_electrical_power_w(bus_v: float, supply_current_a: float) -> float:
