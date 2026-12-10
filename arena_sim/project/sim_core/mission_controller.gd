@@ -1737,6 +1737,17 @@ func _load_catalog_policies() -> void:
 	_loaded_catalog_sha = cat_sha
 
 
+func get_bundled_rl_summary() -> Dictionary:
+	return {
+		"rl_single_plush": _rl_single_plush_meta.duplicate(true),
+		"rl_compact_8_5": _rl_compact_8_5_meta.duplicate(true),
+		"legacy_2d_jolt_oracle": {
+			"rl_v2": {"done": 0, "n": 5, "mean_score": 10.0, "note": "stalls pre-flag WAIT_START in 120 Hz Jolt oracle due to reverse-spin/transfer delta"},
+			"rl_v3_primary": {"done": 0, "n": 5, "mean_score": 10.0, "note": "stalls pre-flag WAIT_START in 120 Hz Jolt oracle due to reverse-spin/transfer delta"},
+		},
+	}
+
+
 static func _load_bundled_linear_policy(path: String, fallback_id: String, fallback_label: String) -> Dictionary:
 	if _bundled_policy_cache.has(path):
 		return _bundled_policy_cache[path] as Dictionary
@@ -1755,6 +1766,8 @@ static func _load_bundled_linear_policy(path: String, fallback_id: String, fallb
 		if not _is_finite_number(wv):
 			return {}
 		parsed_w.append(float(wv))
+	var jolt_ev_raw: Variant = d.get("jolt_eval_120hz", {})
+	var jolt_ev_dict: Dictionary = (jolt_ev_raw as Dictionary).duplicate(true) if (jolt_ev_raw is Dictionary) else {}
 	var res := {
 		"weights": parsed_w,
 		"meta": {
@@ -1763,6 +1776,8 @@ static func _load_bundled_linear_policy(path: String, fallback_id: String, fallb
 			"obstacle_preset": str(d.get("obstacle_preset", "single_plush")),
 			"training_world_id": str(d.get("training_world_id", "world-ccw-line-sq-adv-align")),
 			"robot_config_sha256": str(d.get("robot_config_sha256", "")),
+			"catalog_sha256": str(d.get("catalog_sha256", "")),
+			"jolt_eval_120hz": jolt_ev_dict,
 		},
 	}
 	_bundled_policy_cache[path] = res

@@ -8,8 +8,8 @@ const CONTROLLER_DEFS: Array[Dictionary] = [
 	{"id": "sensed_recovery", "label": "Sensed Recovery (ToF + Cam)"},
 	{"id": "rl_single_plush_policy", "label": "RL CEM (Single Plush 3D-Safe, Synthetic)"},
 	{"id": "rl_compact_8_5_policy", "label": "RL CEM (Compact 8.5\" Bidir, Synthetic)"},
-	{"id": "rl_v2_policy", "label": "RL v2 (Trained on v10 CCW gate)"},
-	{"id": "rl_v3_primary_policy", "label": "RL v3 (Trained on world-ccw-line-sq-adv-align)"},
+	{"id": "rl_v2_policy", "label": "RL v2 (Legacy 2D; stalls 0/5, 10/390 in 120 Hz Jolt)"},
+	{"id": "rl_v3_primary_policy", "label": "RL v3 (Legacy 2D; stalls 0/5, 10/390 in 120 Hz Jolt)"},
 	{"id": "custom_rl_policy", "label": "Custom rl-policy/1"},
 	{"id": "manual_teleop", "label": "Manual Teleop"},
 ]
