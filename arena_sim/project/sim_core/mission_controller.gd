@@ -1368,7 +1368,8 @@ func _sample_camera(
 				and est_pt.y <= float(box_chk.get("y1", 15.0)) + 2.0
 			):
 				if _has_sensed_blue_tire_est:
-					var alpha_bt := 0.65 if (_phase == "EXCHANGE" and est_rng <= 18.0) else 0.35
+					var pit_locked_cam := (_phase == "EXCHANGE" and est_rng <= 16.5 and absf(cos(nav_cam_pose.z)) >= 0.85 and nav_cam_pose.x <= 16.8)
+					var alpha_bt := 0.90 if pit_locked_cam else (0.65 if (_phase == "EXCHANGE" and est_rng <= 18.0) else 0.35)
 					_sensed_blue_tire_est_in = _sensed_blue_tire_est_in.lerp(est_pt, alpha_bt)
 				else:
 					_sensed_blue_tire_est_in = est_pt
@@ -2076,10 +2077,13 @@ func _step_exchange_machine(state: Dictionary, pose_in: Vector3, lift_m: float, 
 		"surrogate_intake_ok": _sim_blue_tire_in_intake,
 		"surrogate_bare_floor_blocked": surrogate_bare_floor_blocked,
 	}
+	var prev_sub := _exchange_subphase
 	var res := _exchange_sm.step_exchange_machine(ctx, dt)
 	var evs: Dictionary = res.get("events", {}) as Dictionary
 	for k in evs.keys():
 		_events[k] = evs[k]
+	if _exchange_subphase == "stage_blue" and prev_sub != "stage_blue":
+		_has_sensed_blue_tire_est = false
 	var next_p := str(res.get("next_phase", _phase))
 	if next_p != _phase:
 		_phase = next_p

@@ -356,7 +356,9 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 					else (local_blue_s.x <= pocket_off_s + seated_tol_s and absf(local_blue_s.y) <= 1.35)
 				)
 				var mandrel_aligned_s := is_mandrel and pocket_seated_s and absf(sim_v_in_s) < 2.0
-				if (tine_touch and (not gate_touch) and (pocket_seated_s or settled_s)) or mandrel_aligned_s:
+				var mandrel_pocket_breakbeam := is_mandrel and tine_touch and (not gate_touch) and absf(sim_v_in_s) < 2.0 and subphase_t >= 0.45
+				var wedge_pocket_breakbeam := (mech_id == "beveled_wedge_roller_scoop") and tine_touch and (not gate_touch) and (subphase_t >= 0.35 or (absf(local_blue_s.x - pocket_off_s) <= 0.45 and absf(local_blue_s.y) <= 1.35))
+				if (tine_touch and (not gate_touch) and (pocket_seated_s or settled_s or wedge_pocket_breakbeam)) or mandrel_aligned_s or mandrel_pocket_breakbeam:
 					exchange_subphase = "insert_mandrel" if is_mandrel else "close_gate"
 					subphase_t = 0.0
 				elif subphase_t >= 2.5:
@@ -450,7 +452,11 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 					next_phase = "EXIT_PIT"
 				elif exchange_attempt < max_exchange_attempts:
 					exchange_attempt += 1
-					exchange_subphase = "open_gate"
+					if live_tire:
+						align_retries = mini(align_retries + 1, 2)
+						exchange_subphase = "back_off_blue"
+					else:
+						exchange_subphase = "open_gate"
 					subphase_t = 0.0
 				else:
 					exchange_result = "bailed out"
@@ -481,7 +487,11 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 					next_phase = "EXIT_PIT"
 				elif exchange_attempt < max_exchange_attempts:
 					exchange_attempt += 1
-					exchange_subphase = "open_gate"
+					if live_tire:
+						align_retries = mini(align_retries + 1, 2)
+						exchange_subphase = "back_off_blue"
+					else:
+						exchange_subphase = "open_gate"
 					subphase_t = 0.0
 				else:
 					exchange_result = "bailed out"
@@ -537,12 +547,12 @@ func exchange_subphase_command(ctx: Dictionary) -> Dictionary:
 		var w_stage := 0.0
 		if blue_target.y < 8.4:
 			var err_pi_b1 := SensorSuite.wrap_angle(PI - pose_in.z)
-			if pose_in.y > blue_target.y + 1.2 and pose_in.x < 20.4:
+			if pose_in.y > blue_target.y + 1.2 and pose_in.x < 18.4:
 				var rev_yaw_b1 := PI - deg_to_rad(17.0)
 				var rev_err_b1 := SensorSuite.wrap_angle(rev_yaw_b1 - pose_in.z)
 				v_stage = -0.28
 				w_stage = clampf(1.6 * rev_err_b1, -0.45, 0.45)
-			elif pose_in.x > stage_pt.x + 0.5 and absf(pose_in.y - blue_target.y) > 0.30:
+			elif pose_in.x > stage_pt.x + 0.5 and absf(pose_in.y - blue_target.y) > 0.25:
 				var dx_b1 := maxf(1.5, pose_in.x - (stage_pt.x - 1.5))
 				var dy_b1 := blue_target.y - pose_in.y
 				var slope_rad := clampf(atan2(-dy_b1, dx_b1), -deg_to_rad(14.0), deg_to_rad(14.0))
@@ -550,48 +560,61 @@ func exchange_subphase_command(ctx: Dictionary) -> Dictionary:
 				var fwd_err_b1 := SensorSuite.wrap_angle(fwd_yaw_b1 - pose_in.z)
 				v_stage = clampf(0.18 * d_stage, 0.14, 0.25)
 				w_stage = clampf(2.0 * fwd_err_b1, -0.55, 0.55)
-			elif absf(err_pi_b1) > 0.04:
+			elif absf(err_pi_b1) > 0.03:
 				v_stage = 0.0
-				w_stage = signf(err_pi_b1) * clampf(2.0 * absf(err_pi_b1), 0.25, 0.65)
+				w_stage = clampf(2.0 * err_pi_b1, -0.45, 0.45)
 			elif d_stage > 0.65:
 				v_stage = 0.16 if pose_in.x > stage_pt.x else -0.16
 				w_stage = clampf(1.5 * err_pi_b1, -0.35, 0.35)
-		elif d_stage > 0.65 or absf(pose_in.y - blue_target.y) > 0.40:
+		elif d_stage > 0.65 or absf(pose_in.y - blue_target.y) > 0.25:
 			var ang_stage := SensorSuite.wrap_angle(atan2(stage_pt.y - pose_in.y, stage_pt.x - pose_in.x) - pose_in.z)
-			if absf(ang_stage) > deg_to_rad(45.0):
+			if absf(ang_stage) > deg_to_rad(25.0):
 				v_stage = 0.0
-				w_stage = clampf(ang_stage * 1.8, -0.75, 0.75)
+				w_stage = clampf(ang_stage * 1.6, -0.65, 0.65)
 			else:
-				v_stage = clampf(0.18 * d_stage, 0.12, 0.25)
-				w_stage = clampf(ang_stage * 1.8, -0.75, 0.75)
+				v_stage = clampf(0.16 * d_stage, 0.12, 0.22)
+				w_stage = clampf(ang_stage * 1.6, -0.55, 0.55)
 		else:
 			var err_pi := SensorSuite.wrap_angle(PI - pose_in.z)
 			v_stage = 0.0
-			w_stage = signf(err_pi) * clampf(2.0 * absf(err_pi), 0.25, 0.75) if absf(err_pi) > 0.02 else 0.0
-		return {"v_cmd": v_stage, "w_cmd": w_stage, "lift_target_m": approach_lift, "gate_target_open": approach_gate}
+			w_stage = clampf(2.0 * err_pi, -0.45, 0.45) if absf(err_pi) > 0.02 else 0.0
+		return {"v_cmd": v_stage, "w_cmd": w_stage, "lift_target_m": approach_lift, "gate_target_open": 1.0}
 	if exchange_subphase == "align_blue":
 		if use_live_align:
 			var pocket_off_in := FORK_POCKET_OFFSET_IN if cfg == null else minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * cfg.chassis_length_in - 1.732))
+			var retry_dx := (-0.40 if align_retries == 1 else (0.35 if align_retries >= 2 else 0.0)) if oracle_free else 0.0
 			if is_mandrel:
-				var goal_x_m := maxf(5.4, blue_target.x + pocket_off_in)
+				var goal_x_m := maxf(4.8, blue_target.x + pocket_off_in + retry_dx)
 				var dx_rem := pose_in.x - goal_x_m
 				if absf(dx_rem) <= 0.14:
+					var lat_off_m := SensorSuite.to_local(pose_in, blue_target).y
+					var lat_yaw := clampf(atan2(blue_target.y - pose_in.y, -3.2), -0.30, 0.30)
+					var ang_hold := SensorSuite.wrap_angle((PI + lat_yaw) - pose_in.z)
+					if subphase_t >= 1.6 and pose_in.x > 4.9:
+						return {"v_cmd": 0.12, "w_cmd": clampf(ang_hold * 1.5, -0.25, 0.25), "lift_target_m": approach_lift, "gate_target_open": approach_gate}
+					if absf(lat_off_m) > 0.22 or absf(ang_hold) > 0.04:
+						return {"v_cmd": 0.0, "w_cmd": clampf(ang_hold * 1.8, -0.40, 0.40), "lift_target_m": approach_lift, "gate_target_open": approach_gate}
 					return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": approach_lift, "gate_target_open": approach_gate}
 				if dx_rem < -0.14:
 					var err_pi_m := SensorSuite.wrap_angle(PI - pose_in.z)
-					return {"v_cmd": clampf(dx_rem * 0.35, -0.20, -0.10), "w_cmd": clampf(err_pi_m * 1.5, -0.4, 0.4), "lift_target_m": approach_lift, "gate_target_open": approach_gate}
-				var aim_x_m := maxf(goal_x_m - 0.8, pose_in.x - 2.6)
+					return {"v_cmd": clampf(dx_rem * 0.35, -0.20, -0.10), "w_cmd": clampf(err_pi_m * 1.5, -0.35, 0.35), "lift_target_m": approach_lift, "gate_target_open": approach_gate}
+				var aim_x_m := pose_in.x - maxf(3.2, pose_in.x - (blue_target.x - 0.5))
 				var ang_m := SensorSuite.wrap_angle(atan2(blue_target.y - pose_in.y, aim_x_m - pose_in.x) - pose_in.z)
-				var v_m := 0.0 if absf(ang_m) > 0.35 else clampf(0.12 + 0.08 * dx_rem, 0.12, 0.24)
-				var w_m := clampf(ang_m * 1.8, -0.65, 0.65)
+				var v_m := 0.0 if absf(ang_m) > 0.35 else clampf(0.16 + 0.09 * dx_rem, 0.16, 0.34)
+				var w_cap_m := 0.32 if dx_rem <= 2.5 else 0.55
+				var w_m := clampf(ang_m * 1.6, -w_cap_m, w_cap_m)
 				return {"v_cmd": v_m, "w_cmd": w_m, "lift_target_m": approach_lift, "gate_target_open": approach_gate}
-			var goal_x := maxf(5.4, blue_target.x + pocket_off_in - 0.35)
+			var goal_x := maxf(4.8, blue_target.x + pocket_off_in - 0.35 + retry_dx)
 			if pose_in.x <= goal_x - 0.2:
+				if subphase_t >= 1.5 and pose_in.x > 4.9:
+					var ang_sweep := SensorSuite.wrap_angle(atan2(blue_target.y - pose_in.y, -3.2) - pose_in.z)
+					return {"v_cmd": 0.14, "w_cmd": clampf(ang_sweep * 1.4, -0.30, 0.30), "lift_target_m": approach_lift, "gate_target_open": approach_gate}
 				return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": approach_lift, "gate_target_open": approach_gate}
-			var aim_x := maxf(goal_x - 0.8, pose_in.x - 2.8)
+			var aim_x := pose_in.x - maxf(3.2, pose_in.x - (blue_target.x - 0.5))
 			var ang_live := SensorSuite.wrap_angle(atan2(blue_target.y - pose_in.y, aim_x - pose_in.x) - pose_in.z)
-			var v_live := 0.0 if absf(ang_live) > 0.38 else (0.24 if is_wedge else 0.28)
-			var w_live := clampf(ang_live * 1.8, -0.7, 0.7)
+			var v_live := 0.0 if absf(ang_live) > 0.38 else ((0.30 if (pose_in.x - goal_x) > 2.5 else 0.24) if is_wedge else 0.28)
+			var w_cap := 0.30 if (pose_in.x - goal_x) <= 2.5 else 0.55
+			var w_live := clampf(ang_live * 1.6, -w_cap, w_cap)
 			return {"v_cmd": v_live, "w_cmd": w_live, "lift_target_m": approach_lift, "gate_target_open": approach_gate}
 		var ang := SensorSuite.wrap_angle(atan2(blue_target.y - pose_in.y, blue_target.x - pose_in.x) - pose_in.z)
 		var v_cmd := 0.0 if absf(ang) > 0.35 else 0.30
