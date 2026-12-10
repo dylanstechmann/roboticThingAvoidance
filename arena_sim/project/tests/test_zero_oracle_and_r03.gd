@@ -10,6 +10,7 @@ func run(t: TestHarness) -> void:
 	_test_wave3_blue_tire_cam_and_partial_obb(t)
 	_test_wave3_i2c_cone_scuff_debounce_and_sensed_rl_watchdog(t)
 	_test_wave3_enforced_lanes_qa08_and_share_url_parity(t)
+	_test_wave1_zero_oracle_park_tof_wall_confirmation(t)
 
 
 func _test_zero_oracle_exchange_sm(t: TestHarness) -> void:
@@ -965,3 +966,59 @@ func _test_wave3_enforced_lanes_qa08_and_share_url_parity(t: TestHarness) -> voi
 	t.assert_eq(str(parsed_q.get("g02_tol", "")), "0.75", "parse_query_string parses g02_tol")
 	t.assert_eq(str(parsed_q.get("start_trigger", "")), "flag_lower", "parse_query_string parses start_trigger")
 	t.assert_eq(str(parsed_q.get("tag_mount", "")), "outer_wall", "parse_query_string parses tag_mount")
+
+
+func _test_wave1_zero_oracle_park_tof_wall_confirmation(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "none")
+	var cfg := RobotConfig.default_config(catalog)
+	if world == null or cfg == null:
+		return
+	var lay := ArenaLayoutModel.from_world(world)
+	var mc := MissionController.new()
+	mc.reset(world, cfg, lay, {
+		"controller_mode": "sensed_recovery",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc.set_sensor_noise_enabled(false)
+	mc._phase = "PARK"
+	mc._laps = 3
+	mc._resolved_box = 2
+	mc._box_source = "tag"
+	mc._pit_stage = ""
+	mc._park_tof_confirmed = false
+	mc._set_route_for_phase("PARK")
+	mc._route_done = true
+	# Drifted EKF believes robot is centered in Box 2 (x=7.0, y=24.0), while physical pose is drifted East (x=18.0 -> 0% overlap, front ToF = 12.0 in > 3.6 in)
+	var drifted_ekf := Vector3(7.0, 24.0, PI)
+	mc._ekf.init_pose(drifted_ekf, 0.2, 0.01, 0.01)
+	var out_far := mc.step({
+		"pose_in": Vector3(18.0, 24.0, PI),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"flag_up": true,
+		"sim_time_s": 80.0,
+	}, 1.0 / 120.0)
+	t.assert_eq(mc._phase, "PARK", "zero-oracle PARK blocks premature DONE when forward ToF > 3.6 in even if drifted EKF overlaps box")
+	t.assert_false(mc._park_tof_confirmed, "forward ToF wall depth not confirmed at 12.0 in")
+	t.assert_false(mc._parked, "drifted 0% pose does not falsely record parked=true")
+	t.assert_gt(float(out_far.get("v_cmd", 0.0)), 0.1, "unconfirmed zero-oracle PARK creeps forward toward West pit wall")
+
+	# Now robot is genuinely seated in Box 2 (x=8.2, y=24.0, yaw=PI -> front ToF ~ 2.2 in <= 3.6 in, overlap >= 0.78)
+	mc._ekf.init_pose(Vector3(7.5, 24.0, PI), 0.2, 0.01, 0.01)
+	mc._park_tof_confirmed = false
+	mc.step({
+		"pose_in": Vector3(8.2, 24.0, PI),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"flag_up": true,
+		"sim_time_s": 82.0,
+	}, 1.0 / 120.0)
+	t.assert_true(mc._park_tof_confirmed, "forward ToF <= 3.6 in confirms genuine West pit-wall proximity")
+	t.assert_eq(mc._phase, "DONE", "zero-oracle PARK completes cleanly to DONE after ToF wall confirmation")
+	t.assert_true(mc._parked, "true pit-box overlap >= 75% recorded as parked=true")

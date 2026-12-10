@@ -228,9 +228,15 @@ func predict(encoder_delta: Vector2, gyro_rad_s: float, dt: float) -> void:
 func inflate_contact_uncertainty(dt: float) -> void:
 	if not is_finite(dt) or dt <= 0.0 or _P.size() < 4:
 		return
-	_P[0][0] = minf(16.0, float(_P[0][0]) + 6.0 * dt)
-	_P[1][1] = minf(16.0, float(_P[1][1]) + 6.0 * dt)
-	_P[2][2] = minf(0.25, float(_P[2][2]) + 0.15 * dt)
+	var p0 := float(_P[0][0])
+	var p1 := float(_P[1][1])
+	var p2 := float(_P[2][2])
+	var d0 := maxf(0.0, minf(12.0, p0 + 6.0 * dt) - p0)
+	var d1 := maxf(0.0, minf(12.0, p1 + 6.0 * dt) - p1)
+	var d2 := maxf(0.0, minf(0.03, p2 + 0.02 * dt) - p2)
+	_P[0][0] = p0 + d0
+	_P[1][1] = p1 + d1
+	_P[2][2] = p2 + d2
 
 
 func update_stillness(
@@ -256,7 +262,9 @@ func update_range_wall(
 	gate_sigma: float = TOF_GATE_SIGMA,
 	max_range_in: float = SensorSuite.MAX_RANGE_IN,
 	fov_cone_deg: float = 0.0,
-	subray_count: int = 1
+	subray_count: int = 1,
+	max_h2_jac: float = 400.0,
+	suppress_heading_update: bool = false
 ) -> bool:
 	if not is_finite(measured_in) or measured_in < 0.0 or not is_finite(ray_angle_local):
 		range_rejected += 1
@@ -330,11 +338,12 @@ func update_range_wall(
 	var h1_jac := -n.y / denom
 	var h2_jac := (-n.dot(p_perp) - h0 * n.dot(u_perp)) / denom
 
-	if absf(h0_jac) > 25.0 or absf(h1_jac) > 25.0 or absf(h2_jac) > 400.0:
+	if absf(h0_jac) > 25.0 or absf(h1_jac) > 25.0 or absf(h2_jac) > minf(400.0, maxf(1.0, max_h2_jac)):
 		range_rejected += 1
 		return false
 
-	var ok := _scalar_update_4(h0_jac, h1_jac, h2_jac, 0.0, measured_in - h0, eff_noise * eff_noise, gate_sigma)
+	var h2_eff := 0.0 if suppress_heading_update else h2_jac
+	var ok := _scalar_update_4(h0_jac, h1_jac, h2_eff, 0.0, measured_in - h0, eff_noise * eff_noise, gate_sigma)
 	if ok:
 		range_updates += 1
 	else:
@@ -588,7 +597,8 @@ func update_line_crossing(
 	turned_white: bool,
 	outer_ring: PackedVector2Array,
 	inner_ring: PackedVector2Array,
-	noise_scale: float = 1.0
+	noise_scale: float = 1.0,
+	suppress_heading_update: bool = false
 ) -> bool:
 	if outer_ring.size() < 3 or inner_ring.size() < 3:
 		return false
@@ -597,6 +607,9 @@ func update_line_crossing(
 	var sy := _x[1]
 	var sth := _x[2]
 	var eff_nscale := maxf(1.0, noise_scale) if is_finite(noise_scale) else 1.0
+	var xy_trace := get_covariance_xy_trace()
+	var cov_scale := 1.0 + maxf(0.0, xy_trace - 2.5) * 1.5
+	var damp_head := suppress_heading_update or (xy_trace > 2.5 and eff_nscale > 1.2)
 	if matching_mode == "nearest":
 		var pt0 := SensorSuite.to_world(Vector3(sx, sy, sth), sensor_offset_local_in)
 		var h0 := minf(SensorSuite.ring_distance(pt0, outer_ring), SensorSuite.ring_distance(pt0, inner_ring))
@@ -610,8 +623,9 @@ func update_line_crossing(
 		var ht := minf(SensorSuite.ring_distance(ptt, outer_ring), SensorSuite.ring_distance(ptt, inner_ring))
 		if not is_finite(hx) or not is_finite(hy) or not is_finite(ht):
 			return false
-		var r_near := (0.15 * eff_nscale) * (0.15 * eff_nscale)
-		var ok_near := _scalar_update_4((hx - h0) * 100.0, (hy - h0) * 100.0, (ht - h0) * 1000.0, 0.0, -h0, r_near, 3.0)
+		var r_near := (0.15 * eff_nscale) * (0.15 * eff_nscale) * cov_scale
+		var h2_n := 0.0 if damp_head else (ht - h0) * 1000.0
+		var ok_near := _scalar_update_4((hx - h0) * 100.0, (hy - h0) * 100.0, h2_n, 0.0, -h0, r_near, 3.0)
 		if ok_near:
 			line_updates += 1
 		return ok_near
@@ -634,7 +648,7 @@ func update_line_crossing(
 	var bx := -0.5 * mx
 	var by := -0.5 * my
 	var eff_line_sigma := LINE_NOISE_IN * eff_nscale
-	var r_var := eff_line_sigma * eff_line_sigma + (length * length) / 12.0
+	var r_var := (eff_line_sigma * eff_line_sigma + (length * length) / 12.0) * cov_scale
 
 	var rp0 := SensorSuite.to_world(Vector3(sx, sy, sth), sensor_offset_local_in)
 	var rh0 := SensorSuite.ring_distance(Vector2(rp0.x + bx, rp0.y + by), ring)
@@ -649,10 +663,168 @@ func update_line_crossing(
 	if not is_finite(rhx) or not is_finite(rhy) or not is_finite(rht):
 		return false
 
-	var ok := _scalar_update_4((rhx - rh0) * 100.0, (rhy - rh0) * 100.0, (rht - rh0) * 1000.0, 0.0, -rh0, r_var, 3.0)
+	var h2_ring := 0.0 if damp_head else (rht - rh0) * 1000.0
+	var ok := _scalar_update_4((rhx - rh0) * 100.0, (rhy - rh0) * 100.0, h2_ring, 0.0, -rh0, r_var, 3.0)
 	if ok:
 		line_updates += 1
 	return ok
+
+
+func _point_inside_any_barrier_pad(px: float, py: float, pad_in: float = 1.0) -> bool:
+	if px < 1.0 + pad_in or px > 95.0 - pad_in or py < 1.0 + pad_in or py > 47.0 - pad_in:
+		return true
+	for box in _cached_aabbs:
+		if (
+			px >= float(box["x0"]) - pad_in
+			and px <= float(box["x1"]) + pad_in
+			and py >= float(box["y0"]) - pad_in
+			and py <= float(box["y1"]) + pad_in
+		):
+			return true
+	return false
+
+
+func _score_tof_candidate(
+	cand: Vector3,
+	ray_samples: Array,
+	barriers_in: Array,
+	max_range_in: float
+) -> Dictionary:
+	var c := cos(cand.z)
+	var s := sin(cand.z)
+	var inliers := 0
+	var cost := 0.0
+	for rs in ray_samples:
+		var ol: Vector2 = rs["origin_local_in"]
+		var al := float(rs["angle_local_rad"])
+		var meas := float(rs["range_in"])
+		var ro := Vector2(cand.x + ol.x * c - ol.y * s, cand.y + ol.x * s + ol.y * c)
+		var hit := _ray_cast_barriers_cached(ro, cand.z + al, barriers_in, max_range_in)
+		var pred := float(hit.get("hit_dist", -1.0))
+		if pred < 0.0:
+			cost += 2.5
+			continue
+		var err := absf(meas - pred)
+		if err <= 1.5:
+			inliers += 1
+		cost += minf(err, 2.5)
+	return {"inliers": inliers, "cost": cost}
+
+
+func recover_yaw_from_tof_rays(
+	ray_samples: Array,
+	barriers_in: Array,
+	max_range_in: float = SensorSuite.MAX_RANGE_IN
+) -> Dictionary:
+	if ray_samples.size() < 3 or not _ensure_barrier_cache(barriers_in):
+		return {"applied": false, "reason": "insufficient_rays"}
+	var cur_pose := get_pose_in()
+	var cur_eval := _score_tof_candidate(cur_pose, ray_samples, barriers_in, max_range_in)
+	var cur_inliers := int(cur_eval["inliers"])
+	var cur_cost := float(cur_eval["cost"])
+
+	var best_pose := cur_pose
+	var best_inliers := cur_inliers
+	var best_score := cur_cost
+
+	# Pass 1a: pure yaw sweep [-75, +75] deg (step 3 deg) at current (x, y) first so valid
+	# position does not trade off against yaw via (dx, dy) ambiguity between parallel walls.
+	var pure_best_inliers := cur_inliers
+	var pure_best_score := cur_cost
+	var pure_best_pose := cur_pose
+	if not _point_inside_any_barrier_pad(cur_pose.x, cur_pose.y, 1.0):
+		for deg_i in range(-25, 26):
+			var dyaw := deg_to_rad(float(deg_i * 3))
+			var cand := Vector3(cur_pose.x, cur_pose.y, SensorSuite.wrap_angle(cur_pose.z + dyaw))
+			var ev := _score_tof_candidate(cand, ray_samples, barriers_in, max_range_in)
+			var inl := int(ev["inliers"])
+			var sc := float(ev["cost"]) + 0.015 * absf(dyaw)
+			if (inl > pure_best_inliers) or (inl == pure_best_inliers and sc < pure_best_score):
+				pure_best_inliers = inl
+				pure_best_score = sc
+				pure_best_pose = cand
+
+	# Fine 1-deg yaw polish at current (x, y)
+	if pure_best_inliers >= 3:
+		var pure_center := pure_best_pose
+		for fdeg in range(-3, 4):
+			var cand_f := Vector3(cur_pose.x, cur_pose.y, SensorSuite.wrap_angle(pure_center.z + deg_to_rad(float(fdeg))))
+			var dth_tot := absf(SensorSuite.wrap_angle(cand_f.z - cur_pose.z))
+			var ev_f := _score_tof_candidate(cand_f, ray_samples, barriers_in, max_range_in)
+			var inl_f := int(ev_f["inliers"])
+			var sc_f := float(ev_f["cost"]) + 0.015 * dth_tot
+			if (inl_f > pure_best_inliers) or (inl_f == pure_best_inliers and sc_f < pure_best_score):
+				pure_best_inliers = inl_f
+				pure_best_score = sc_f
+				pure_best_pose = cand_f
+
+	best_pose = pure_best_pose
+	best_inliers = pure_best_inliers
+	best_score = pure_best_score
+
+	# Pass 1b + 2: only search (dx, dy) grid if pure-yaw did not find strong full-ray consensus
+	if pure_best_inliers < ray_samples.size() or pure_best_score > 0.35 * float(ray_samples.size()):
+		var xy_shifts: Array[Vector2] = [
+			Vector2(-2.0, 0.0), Vector2(2.0, 0.0),
+			Vector2(0.0, -2.0), Vector2(0.0, 2.0),
+		]
+		for sh in xy_shifts:
+			var cx := cur_pose.x + sh.x
+			var cy := cur_pose.y + sh.y
+			if _point_inside_any_barrier_pad(cx, cy, 1.0):
+				continue
+			var xy_pen := 0.08 * sh.length()
+			for deg_i in range(-25, 26):
+				var dyaw := deg_to_rad(float(deg_i * 3))
+				var cand := Vector3(cx, cy, SensorSuite.wrap_angle(cur_pose.z + dyaw))
+				var ev := _score_tof_candidate(cand, ray_samples, barriers_in, max_range_in)
+				var inl := int(ev["inliers"])
+				var sc := float(ev["cost"]) + 0.015 * absf(dyaw) + xy_pen
+				if (inl > best_inliers) or (inl == best_inliers and sc < best_score):
+					best_inliers = inl
+					best_score = sc
+					best_pose = cand
+		if best_inliers >= 3:
+			var center_best := best_pose
+			for dx_i in range(-1, 2):
+				for dy_i in range(-1, 2):
+					var fx := center_best.x + float(dx_i) * 0.75
+					var fy := center_best.y + float(dy_i) * 0.75
+					if _point_inside_any_barrier_pad(fx, fy, 1.0):
+						continue
+					for fdeg in range(-3, 4):
+						var cand_f := Vector3(fx, fy, SensorSuite.wrap_angle(center_best.z + deg_to_rad(float(fdeg))))
+						var dth_tot := absf(SensorSuite.wrap_angle(cand_f.z - cur_pose.z))
+						var dxy_tot := Vector2(cand_f.x - cur_pose.x, cand_f.y - cur_pose.y).length()
+						var ev_f := _score_tof_candidate(cand_f, ray_samples, barriers_in, max_range_in)
+						var inl_f := int(ev_f["inliers"])
+						var sc_f := float(ev_f["cost"]) + 0.015 * dth_tot + 0.08 * dxy_tot
+						if (inl_f > best_inliers) or (inl_f == best_inliers and sc_f < best_score):
+							best_inliers = inl_f
+							best_score = sc_f
+							best_pose = cand_f
+
+	var improved := (best_inliers >= 3) and (best_inliers > cur_inliers or (best_inliers == cur_inliers and best_score < cur_cost - 0.65))
+	if not improved:
+		return {"applied": false, "cur_inliers": cur_inliers, "best_inliers": best_inliers}
+
+	_x[0] = best_pose.x
+	_x[1] = best_pose.y
+	_x[2] = best_pose.z
+	_before = best_pose
+	_after = best_pose
+	_ensure_p_matrix()
+	_P[0][0] = 0.64; _P[0][1] = 0.0; _P[0][2] = 0.0; _P[0][3] = 0.0
+	_P[1][0] = 0.0;  _P[1][1] = 0.64; _P[1][2] = 0.0; _P[1][3] = 0.0
+	_P[2][0] = 0.0;  _P[2][1] = 0.0;  _P[2][2] = 0.015; _P[2][3] = 0.0
+	_P[3][0] = 0.0;  _P[3][1] = 0.0;  _P[3][2] = 0.0;  _P[3][3] = maxf(1e-6, float(_P[3][3]))
+	return {
+		"applied": true,
+		"pose_in": best_pose,
+		"cur_inliers": cur_inliers,
+		"best_inliers": best_inliers,
+		"yaw_shift_deg": rad_to_deg(SensorSuite.wrap_angle(best_pose.z - cur_pose.z)),
+	}
 
 
 func get_errors(true_pose_in: Vector3, record_sample: bool = true) -> Dictionary:
@@ -743,7 +915,7 @@ func _scalar_update_4(
 	var ph3 := p30 * h0 + p31 * h1 + p32 * h2 + p33 * h3
 
 	var S := r_var + h0 * ph0 + h1 * ph1 + h2 * ph2 + h3 * ph3
-	if not is_finite(S) or S <= 1e-12:
+	if not is_finite(S) or S <= 1e-12 or S < 0.9 * r_var:
 		return false
 	if innov * innov > gate_sigma * gate_sigma * S:
 		return false
@@ -753,10 +925,6 @@ func _scalar_update_4(
 	var k1 := ph1 * inv_s
 	var k2 := ph2 * inv_s
 	var k3 := ph3 * inv_s
-	_x[0] += k0 * innov
-	_x[1] += k1 * innov
-	_x[2] = SensorSuite.wrap_angle(_x[2] + k2 * innov)
-	_x[3] += k3 * innov
 
 	# Unrolled Joseph stabilized covariance update:
 	# P_new = (I - K*H) * P * (I - K*H)^T + K * r_var * K^T (zero heap allocations)
@@ -794,6 +962,17 @@ func _scalar_update_4(
 	var n31 := b31 - k1 * bh3 + k3 * r_var * k1
 	var n32 := b32 - k2 * bh3 + k3 * r_var * k2
 	var n33 := b33 - k3 * bh3 + k3 * r_var * k3
+
+	if (
+		not is_finite(n00) or not is_finite(n11) or not is_finite(n22) or not is_finite(n33)
+		or n00 <= 0.0 or n11 <= 0.0 or n22 <= 0.0 or n33 < 0.0
+	):
+		return false
+
+	_x[0] += k0 * innov
+	_x[1] += k1 * innov
+	_x[2] = SensorSuite.wrap_angle(_x[2] + k2 * innov)
+	_x[3] += k3 * innov
 
 	var s01 := 0.5 * (n01 + n10)
 	var s02 := 0.5 * (n02 + n20)

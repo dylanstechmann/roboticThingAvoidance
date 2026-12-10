@@ -45,6 +45,7 @@ var last_cov_inflate_in: float = 0.0
 var oracle_free: bool = false
 var oracle_reads_count: int = 0
 
+var to_pit_detour_active: bool = false
 var _enforced_lock_side: String = ""
 var _enforced_lock_outer: bool = false
 var _enforced_lock_active: bool = false
@@ -94,6 +95,7 @@ func reset_state() -> void:
 	exit_pit_replanned = false
 	exit_pit_cleared_rails = false
 	to_pit_replanned = false
+	to_pit_detour_active = false
 	cw_merge_y = 31.5
 	stall_spot_count = 0
 	last_ekf_cov_xy_trace = 0.0
@@ -303,79 +305,111 @@ func rebuild_lap_route(obs_list: Array, ekf_cov_xy_trace: float = 0.0) -> void:
 			loop_pts.append_array(profile_straight(80.0, 44.0, HIGH_LANE, high_spans, HIGH_LANE))
 			loop_pts.append_array(arc_pts(Vector2(44.0, 24.0), 0.5 * PI, PI))
 	elif direction == "cw":
-		var x_east := 80.0
-		var r_east_eff := r_east
-		if needs_tight_east_exit(obs_list, robot_w, cov_inf):
+		var is_enf_cw := world != null and world.lane_rule == "enforced"
+		var x_west_cw := 40.5 if is_enf_cw else 44.0
+		var r_west_cw := minf(r_west, 5.75) if is_enf_cw else r_west
+		var x_east := 82.0 if is_enf_cw else 80.0
+		var r_east_eff := minf(r_east, 6.75) if is_enf_cw else r_east
+		if needs_tight_east_exit(obs_list, robot_w, cov_inf) or stall_spot_count >= 2:
 			x_east = 81.5
-			r_east_eff = minf(r_east, 6.25)
-		var high_spans := build_spans("high", high_obs, 44.0, x_east, robot_w, cov_inf)
-		var low_spans := build_spans("low", low_obs, x_east, 44.0, robot_w, cov_inf)
+			if robot_w < 9.5:
+				r_east_eff = minf(r_east, 6.25)
+			else:
+				r_east_eff = clampf(r_east, 7.25, maxf(7.25, 88.5 - x_east))
+		var max_safe_r_east := maxf(6.25, 95.0 - 0.5 * robot_w - 1.25 - x_east)
+		r_east_eff = minf(r_east_eff, max_safe_r_east)
+		var high_spans := build_spans("high", high_obs, x_west_cw, x_east, robot_w, cov_inf)
+		var low_spans := build_spans("low", low_obs, x_east, x_west_cw, robot_w, cov_inf)
 		var straight_blend := 12.0 if controller_mode == "sensed_recovery" else 18.0
-		var high_y_in := 24.0 + r_west
+		var high_y_in := 24.0 + r_west_cw
 		var high_y_out := 24.0 + r_east_eff
 		var low_y_in := 24.0 - r_east_eff
-		var low_y_out := 24.0 - r_west
-		if world != null and world.lane_rule == "enforced":
+		var low_y_out := 24.0 - r_west_cw
+		if is_enf_cw:
 			if not high_spans.is_empty():
 				high_y_in = float(high_spans[0]["y"])
 				high_y_out = float(high_spans[high_spans.size() - 1]["y"])
+			else:
+				var hy_def := (39.25 if _enforced_lock_outer else 32.75) if (_enforced_lock_active and _enforced_lock_side == "high") else 32.75
+				high_y_in = hy_def
+				high_y_out = hy_def
 			if not low_spans.is_empty():
 				low_y_in = float(low_spans[0]["y"])
 				low_y_out = float(low_spans[low_spans.size() - 1]["y"])
+			else:
+				var ly_def := (8.75 if _enforced_lock_outer else 15.25) if (_enforced_lock_active and _enforced_lock_side == "low") else 15.25
+				low_y_in = ly_def
+				low_y_out = ly_def
 		var is_compact_round_cw := cfg != null and cfg.chassis_shape == "round" and robot_w < 9.5
 		var sensed_lead_cw := 0.14 if (is_compact_round_cw and controller_mode == "sensed_recovery") else 0.0
-		var high_pts := profile_straight(44.0, x_east, high_y_in, high_spans, high_y_out, straight_blend, 2.0, true, is_compact_round_cw, sensed_lead_cw)
-		var low_pts := profile_straight(x_east, 44.0, low_y_in, low_spans, low_y_out, straight_blend, 2.0, true, is_compact_round_cw, sensed_lead_cw)
-		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_west)
+		var high_pts := profile_straight(x_west_cw, x_east, high_y_in, high_spans, high_y_out, straight_blend, 2.0, true, is_compact_round_cw, sensed_lead_cw)
+		var low_pts := profile_straight(x_east, x_west_cw, low_y_in, low_spans, low_y_out, straight_blend, 2.0, true, is_compact_round_cw, sensed_lead_cw)
+		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_west_cw)
 		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_east_eff)
 		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_east_eff)
-		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_west)
+		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_west_cw)
 		var min_ry_base_cw := 5.38 if is_compact_round_cw else 5.75
-		var min_ry_west := 6.75 if r_west < 6.5 else min_ry_base_cw
+		var min_ry_west := 6.75 if r_west_cw < 6.5 else min_ry_base_cw
 		var min_ry_east := 6.75 if r_east_eff < 6.5 else min_ry_base_cw
-		loop_pts.append_array(quarter_ellipse_pts(Vector2(44.0, 24.0), PI, 0.5 * PI, r_west, maxf(min_ry_west, high_y0 - 24.0)))
+		loop_pts.append_array(quarter_ellipse_pts(Vector2(x_west_cw, 24.0), PI, 0.5 * PI, r_west_cw, maxf(min_ry_west, high_y0 - 24.0)))
 		loop_pts.append_array(high_pts)
 		loop_pts.append_array(quarter_ellipse_pts(Vector2(x_east, 24.0), 0.5 * PI, 0.0, r_east_eff, maxf(min_ry_east, high_y1 - 24.0)))
 		loop_pts.append_array(quarter_ellipse_pts(Vector2(x_east, 24.0), 0.0, -0.5 * PI, r_east_eff, maxf(min_ry_east, 24.0 - low_y0)))
 		loop_pts.append_array(low_pts)
-		loop_pts.append_array(quarter_ellipse_pts(Vector2(44.0, 24.0), 1.5 * PI, PI, r_west, maxf(min_ry_west, 24.0 - low_y1)))
+		loop_pts.append_array(quarter_ellipse_pts(Vector2(x_west_cw, 24.0), 1.5 * PI, PI, r_west_cw, maxf(min_ry_west, 24.0 - low_y1)))
 	else:
-		var x_east := 80.0
-		var r_east_eff := r_east
-		if needs_tight_east_exit(obs_list, robot_w, cov_inf):
+		var is_enf_ccw := world != null and world.lane_rule == "enforced"
+		var x_west_ccw := 40.5 if is_enf_ccw else 44.0
+		var r_west_ccw := minf(r_west, 5.75) if is_enf_ccw else r_west
+		var x_east := 82.0 if is_enf_ccw else 80.0
+		var r_east_eff := minf(r_east, 6.75) if is_enf_ccw else r_east
+		if needs_tight_east_exit(obs_list, robot_w, cov_inf) or stall_spot_count >= 2:
 			x_east = 81.5
-			r_east_eff = minf(r_east, 6.25)
-		var low_spans := build_spans("low", low_obs, 44.0, x_east, robot_w, cov_inf)
-		var high_spans := build_spans("high", high_obs, x_east, 44.0, robot_w, cov_inf)
+			if robot_w < 9.5:
+				r_east_eff = minf(r_east, 6.25)
+			else:
+				r_east_eff = clampf(r_east, 7.25, maxf(7.25, 88.5 - x_east))
+		var max_safe_r_east := maxf(6.25, 95.0 - 0.5 * robot_w - 1.25 - x_east)
+		r_east_eff = minf(r_east_eff, max_safe_r_east)
+		var low_spans := build_spans("low", low_obs, x_west_ccw, x_east, robot_w, cov_inf)
+		var high_spans := build_spans("high", high_obs, x_east, x_west_ccw, robot_w, cov_inf)
 		var straight_blend := 12.0 if controller_mode == "sensed_recovery" else 18.0
-		var low_y_in := 24.0 - r_west
+		var low_y_in := 24.0 - r_west_ccw
 		var low_y_out := 24.0 - r_east_eff
 		var high_y_in := 24.0 + r_east_eff
-		var high_y_out := 24.0 + r_west
-		if world != null and world.lane_rule == "enforced":
+		var high_y_out := 24.0 + r_west_ccw
+		if is_enf_ccw:
 			if not low_spans.is_empty():
 				low_y_in = float(low_spans[0]["y"])
 				low_y_out = float(low_spans[low_spans.size() - 1]["y"])
+			else:
+				var ly_fb := (8.75 if _enforced_lock_outer else 15.25) if (_enforced_lock_active and _enforced_lock_side == "low") else 15.25
+				low_y_in = ly_fb
+				low_y_out = ly_fb
 			if not high_spans.is_empty():
 				high_y_in = float(high_spans[0]["y"])
 				high_y_out = float(high_spans[high_spans.size() - 1]["y"])
+			else:
+				var hy_fb := (39.25 if _enforced_lock_outer else 32.75) if (_enforced_lock_active and _enforced_lock_side == "high") else 32.75
+				high_y_in = hy_fb
+				high_y_out = hy_fb
 		var is_compact_round_ccw := cfg != null and cfg.chassis_shape == "round" and robot_w < 9.5
 		var sensed_lead_ccw := 0.14 if (is_compact_round_ccw and controller_mode == "sensed_recovery") else 0.0
-		var low_pts := profile_straight(44.0, x_east, low_y_in, low_spans, low_y_out, straight_blend, 2.0, true, is_compact_round_ccw, sensed_lead_ccw)
-		var high_pts := profile_straight(x_east, 44.0, high_y_in, high_spans, high_y_out, straight_blend, 2.0, true, is_compact_round_ccw, sensed_lead_ccw)
-		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_west)
+		var low_pts := profile_straight(x_west_ccw, x_east, low_y_in, low_spans, low_y_out, straight_blend, 2.0, true, is_compact_round_ccw, sensed_lead_ccw)
+		var high_pts := profile_straight(x_east, x_west_ccw, high_y_in, high_spans, high_y_out, straight_blend, 2.0, true, is_compact_round_ccw, sensed_lead_ccw)
+		var low_y0 := low_pts[0].y if not low_pts.is_empty() else (24.0 - r_west_ccw)
 		var low_y1 := low_pts[low_pts.size() - 1].y if not low_pts.is_empty() else (24.0 - r_east_eff)
 		var high_y0 := high_pts[0].y if not high_pts.is_empty() else (24.0 + r_east_eff)
-		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_west)
+		var high_y1 := high_pts[high_pts.size() - 1].y if not high_pts.is_empty() else (24.0 + r_west_ccw)
 		var min_ry_base_ccw := 5.38 if is_compact_round_ccw else 5.75
-		var min_ry_west := 6.75 if r_west < 6.5 else min_ry_base_ccw
+		var min_ry_west := 6.75 if r_west_ccw < 6.5 else min_ry_base_ccw
 		var min_ry_east := 6.75 if r_east_eff < 6.5 else min_ry_base_ccw
-		loop_pts.append_array(quarter_ellipse_pts(Vector2(44.0, 24.0), PI, 1.5 * PI, r_west, maxf(min_ry_west, 24.0 - low_y0)))
+		loop_pts.append_array(quarter_ellipse_pts(Vector2(x_west_ccw, 24.0), PI, 1.5 * PI, r_west_ccw, maxf(min_ry_west, 24.0 - low_y0)))
 		loop_pts.append_array(low_pts)
 		loop_pts.append_array(quarter_ellipse_pts(Vector2(x_east, 24.0), -0.5 * PI, 0.0, r_east_eff, maxf(min_ry_east, 24.0 - low_y1)))
 		loop_pts.append_array(quarter_ellipse_pts(Vector2(x_east, 24.0), 0.0, 0.5 * PI, r_east_eff, maxf(min_ry_east, high_y0 - 24.0)))
 		loop_pts.append_array(high_pts)
-		loop_pts.append_array(quarter_ellipse_pts(Vector2(44.0, 24.0), 0.5 * PI, PI, r_west, maxf(min_ry_west, high_y1 - 24.0)))
+		loop_pts.append_array(quarter_ellipse_pts(Vector2(x_west_ccw, 24.0), 0.5 * PI, PI, r_west_ccw, maxf(min_ry_west, high_y1 - 24.0)))
 
 	var lap_r: Variant = _make_route(loop_pts)
 	routes["LAP"] = lap_r
@@ -602,7 +636,8 @@ func rebuild_to_pit_route(phase_name: String, pose_in: Vector3, live_obs: Array,
 				max_obs_x = maxf(max_obs_x, ox1)
 		if is_finite(max_obs_x):
 			var shift_x := clampf(max_obs_x + 5.6 + cov_inf, PIT_LANE_X, 20.8)
-			if shift_x > PIT_LANE_X + 0.4:
+			if shift_x > PIT_LANE_X + 0.4 or stall_spot_count >= 2:
+				to_pit_detour_active = true
 				var pit_pts := polyline([
 					Vector2(pose_in.x, pose_in.y),
 					Vector2(shift_x, pose_in.y),
@@ -614,6 +649,35 @@ func rebuild_to_pit_route(phase_name: String, pose_in: Vector3, live_obs: Array,
 				routes[phase_name] = pit_r
 				if route_name == phase_name:
 					route_index = pit_r.nearest(pose_in.x, pose_in.y, 0, pit_r.pts.size())
+					route_done = false
+		if phase_name == "TO_PIT" and stall_spot_count >= 2:
+			var box_st := world.get_pit_box(resolved_box) if world != null else {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0}
+			var by0 := float(box_st.get("y0", 3.0))
+			var by1 := float(box_st.get("y1", 15.0))
+			var box_obs_y := NAN
+			for obs_b in live_obs:
+				if not (obs_b is Dictionary):
+					continue
+				var bd := obs_b as Dictionary
+				var bx := float(bd.get("cx_in", 99.0))
+				var by := float(bd.get("cy_in", 99.0))
+				if bx < 16.5 and by >= by0 - 2.0 and by <= by1 + 2.0:
+					box_obs_y = by
+					break
+			if is_finite(box_obs_y):
+				var box_mid := 0.5 * (by0 + by1)
+				var alt_y := clampf(by1 - 3.6 if box_obs_y <= box_mid else by0 + 3.6, by0 + 3.0, by1 - 3.0)
+				to_pit_detour_active = true
+				var alt_pts := polyline([
+					Vector2(pose_in.x, pose_in.y),
+					Vector2(maxf(PIT_LANE_X, pose_in.x), pose_in.y),
+					Vector2(maxf(PIT_LANE_X, pose_in.x), alt_y),
+					Vector2(11.5, alt_y),
+				])
+				var alt_r: Variant = _make_route(alt_pts)
+				routes[phase_name] = alt_r
+				if route_name == phase_name:
+					route_index = alt_r.nearest(pose_in.x, pose_in.y, 0, alt_r.pts.size())
 					route_done = false
 		return
 	if contact_aware_lanes and world != null and world.direction == "cw":
@@ -784,11 +848,16 @@ func needs_tight_east_exit(obs_list: Array, robot_w: float, cov_inflate_in: floa
 
 
 func build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: float, cov_inflate_in: float = 0.0) -> Array:
+	var enforced_lanes := contact_aware_lanes and world != null and world.lane_rule == "enforced"
+	var band := world.corridor_y(side) if world != null else (Vector2(1.0, 23.5) if side == "low" else Vector2(24.5, 47.0))
 	if obs_list.is_empty():
+		if enforced_lanes and _enforced_lock_active and _enforced_lock_side == side:
+			var lock_y_empty := (8.75 if _enforced_lock_outer else 15.25) if side == "low" else (39.25 if _enforced_lock_outer else 32.75)
+			lock_y_empty = clampf(lock_y_empty, band.x + 0.5 * robot_w + 0.25, band.y - 0.5 * robot_w - 0.25)
+			return [{"x_near": x0, "x_far": x1, "y": lock_y_empty}]
 		return []
 	var cov_inf := maxf(0.0, cov_inflate_in) if is_finite(cov_inflate_in) else 0.0
 	var eff_margin := CORRIDOR_MARGIN_IN + cov_inf
-	var band := world.corridor_y(side) if world != null else (Vector2(1.0, 23.5) if side == "low" else Vector2(24.5, 47.0))
 	var default_y := LOW_LANE if side == "low" else HIGH_LANE
 	var half := 0.5 * robot_w + eff_margin
 	var eastbound := x1 > x0
@@ -810,9 +879,12 @@ func build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: f
 			if ox_max >= sx_lo and ox_min <= sx_hi:
 				active_obs.append(obs)
 		if active_obs.is_empty():
+			if enforced_lanes and _enforced_lock_active and _enforced_lock_side == side:
+				var lock_y_act := (8.75 if _enforced_lock_outer else 15.25) if side == "low" else (39.25 if _enforced_lock_outer else 32.75)
+				lock_y_act = clampf(lock_y_act, band.x + 0.5 * robot_w + 0.25, band.y - 0.5 * robot_w - 0.25)
+				return [{"x_near": x0, "x_far": x1, "y": lock_y_act}]
 			return []
 
-	var enforced_lanes := contact_aware_lanes and world != null and world.lane_rule == "enforced"
 	var is_round_chassis := cfg != null and cfg.chassis_shape == "round"
 	if controller_mode == "sensed_recovery" and not contact_aware_lanes:
 		var wide_y := widest_open_band(band, active_obs, robot_w, eff_margin)
@@ -822,14 +894,19 @@ func build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: f
 			return [{"x_near": x0, "x_far": x1, "y": wide_y}]
 	elif enforced_lanes:
 		# Strictly enforce GM2 straightaway white-stripe exclusion (y=11.98 on low, y=36.02 on high):
-		# keep robot centerline inside one constant sub-band across [x0, x1] and NEVER fall through
-		# to line-crossing per-obstacle S-curves.
+		# keep robot centerline inside one constant sub-band across [x0, x1] with explicit standoff from the stripe,
+		# and NEVER fall through to line-crossing per-obstacle S-curves.
 		var sub_bands: Array[Vector2] = []
-		var inner_sb := Vector2(13.25, band.y) if side == "low" else Vector2(band.x, 34.75)
-		var outer_sb := Vector2(band.x, 10.70) if side == "low" else Vector2(37.30, band.y)
+		var inner_pref := Vector2(14.35, minf(band.y, 17.0)) if side == "low" else Vector2(maxf(band.x, 31.0), 33.65)
+		var outer_pref := Vector2(maxf(band.x, 8.25), 9.65) if side == "low" else Vector2(38.35, minf(band.y, 39.75))
+		var inner_sb := Vector2(13.95, minf(band.y, 17.35)) if side == "low" else Vector2(maxf(band.x, 30.65), 34.05)
+		var outer_sb := Vector2(maxf(band.x, 7.65), 10.05) if side == "low" else Vector2(37.95, minf(band.y, 40.35))
 		if _enforced_lock_active and _enforced_lock_side == side:
+			sub_bands.append(outer_pref if _enforced_lock_outer else inner_pref)
 			sub_bands.append(outer_sb if _enforced_lock_outer else inner_sb)
 		else:
+			sub_bands.append(inner_pref)
+			sub_bands.append(outer_pref)
 			sub_bands.append(inner_sb)
 			sub_bands.append(outer_sb)
 		var best_enf_y := NAN
@@ -842,10 +919,13 @@ func build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: f
 				iv = widest_open_band_interval_in_lane(band, sb, active_obs, robot_w, 0.05)
 			if iv.x <= iv.y:
 				var span_w := iv.y - iv.x
-				if span_w > best_enf_span:
+				# Do not let wall_pad + cov_inf push enforced centerline flush against the white stripe (10.70/13.25/34.75/37.30)
+				var wall_cap := minf(cov_inf, 0.35 * span_w)
+				var cand_y := wall_safe_interval_center(band, iv, robot_w, is_round_chassis, wall_cap)
+				cand_y = clampf(cand_y, sb.x, sb.y)
+				if span_w > best_enf_span + 0.15:
 					best_enf_span = span_w
-					var cand_y := wall_safe_interval_center(band, iv, robot_w, is_round_chassis, cov_inf)
-					best_enf_y = clampf(cand_y, sb.x, sb.y)
+					best_enf_y = cand_y
 		if not is_finite(best_enf_y):
 			# Fallback when obstacles pinch both lanes: pick the single constant straightaway y
 			# inside a legal sub-band that maximizes clearance to obstacles without crossing the stripe.
@@ -1467,6 +1547,7 @@ func set_route_for_phase(p: String) -> void:
 				exit_pit_cleared_rails = false
 			elif p in ["TO_PIT", "PARK"]:
 				to_pit_replanned = false
+				to_pit_detour_active = false
 	else:
 		pit_stage = ""
 
@@ -1492,9 +1573,12 @@ func advance_route_for_pose(pose_in: Vector3) -> void:
 	if r.pts.is_empty():
 		return
 	route_index = r.nearest(pose_in.x, pose_in.y, route_index)
+	if to_pit_detour_active and route_index >= maxi(0, r.pts.size() - 8):
+		to_pit_detour_active = false
 	var end_pt: Vector2 = r.pts[r.pts.size() - 1]
 	if route_index >= r.pts.size() - 2 and Vector2(pose_in.x, pose_in.y).distance_to(end_pt) < 1.25:
 		route_done = true
+		to_pit_detour_active = false
 
 
 func maybe_replan_sensed(pose_in: Vector3, vmap: SensorSuite.VehicleMap, t_s: float, ekf_cov_xy_trace: float = -1.0) -> void:
@@ -1539,7 +1623,7 @@ func maybe_replan_sensed(pose_in: Vector3, vmap: SensorSuite.VehicleMap, t_s: fl
 		var old_r: Variant = routes["LAP"]
 		if not old_r.s.is_empty():
 			old_s = float(old_r.s[clampi(route_index, 0, old_r.s.size() - 1)])
-	if world != null and world.lane_rule == "enforced" and pose_in.x >= 40.0 and pose_in.x <= 84.0:
+	if world != null and world.lane_rule == "enforced" and pose_in.x >= 38.0 and pose_in.x <= 86.0:
 		_enforced_lock_active = true
 		_enforced_lock_side = side
 		_enforced_lock_outer = (pose_in.y < 11.98) if side == "low" else (pose_in.y > 36.02)
@@ -1612,11 +1696,11 @@ func replan_lap_after_stall(
 	ekf_cov_xy_trace: float = -1.0
 ) -> void:
 	var trace := last_ekf_cov_xy_trace if ekf_cov_xy_trace < 0.0 else ekf_cov_xy_trace
-	var enforced_mid_straight := world != null and world.lane_rule == "enforced" and pose_in.x >= 40.0 and pose_in.x <= 84.0
+	var enforced_mid_straight := world != null and world.lane_rule == "enforced" and pose_in.x >= 38.0 and pose_in.x <= 86.0
 	if not nearest_obs.is_empty() and not enforced_mid_straight:
 		var obs_id := str(nearest_obs.get("id", ""))
 		var obs_cx := float(nearest_obs.get("cx_in", 0.0))
-		if not obs_id.is_empty() and obs_cx >= 40.0 and obs_cx <= 84.0:
+		if not obs_id.is_empty() and obs_cx >= 38.0 and obs_cx <= 88.0:
 			lane_flip_ids[obs_id] = not bool(lane_flip_ids.get(obs_id, false))
 	var old_s := 0.0
 	var old_len := 1.0
@@ -1677,12 +1761,17 @@ func replan_lap_after_stall(
 			var max_skip := 10 * mini(stall_spot_count - 1, 2)
 			var lim := mini(route_index + max_skip, new_r.pts.size() - 12)
 			var cur_side := signf(pose_in.y - 24.0)
+			var is_enf_skip := world != null and world.lane_rule == "enforced"
 			var adv := route_index
 			while adv < lim:
 				var nxt: Vector2 = new_r.pts[adv + 1]
+				if is_enf_skip and (nxt.x < 44.0 or nxt.x > 80.0):
+					break
 				if on_divider_x and (nxt.y - 24.0) * cur_side < 0.0:
 					break
 				var la_pt: Vector2 = new_r.at(float(new_r.s[adv + 1]) + 4.0)
+				if is_enf_skip and (la_pt.x < 44.0 or la_pt.x > 80.0):
+					break
 				if (la_pt.y - 24.0) * cur_side < 0.0 and (on_divider_x or (la_pt.x >= 41.0 and la_pt.x <= 84.5)):
 					break
 				adv += 1

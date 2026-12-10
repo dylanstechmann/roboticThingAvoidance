@@ -759,10 +759,10 @@ func _test_wave1_zero_leak_persistent_workers_ekf_parity_and_physics_only(t: Tes
 
 
 func _test_wave0_ekf_contact_heading_spike_repro(t: TestHarness) -> void:
-	# Reproduces the harsh_floor seed 103 contact-heading spike and range_rejected lockout regime:
-	# 1. Inflating contact covariance over ~1.5s raises P_xx toward 9..16 in^2 and P_tt toward 0.22 rad^2.
-	# 2. Feeding an oblique grazing / plush-contaminated ToF hit + scuff crossing stays finite & SPD,
-	#    while an unmitigated 25 deg heading offset with collapsed P_tt locks out valid wall updates (range_rejected streak).
+	# Reproduces and guards the harsh_floor seed 103 contact-heading spike and range_rejected lockout regime:
+	# 1. Inflating contact covariance grows P_xx toward ~9..10 in^2 while keeping P_tt bounded (<= 0.035 rad^2).
+	# 2. Feeding an oblique grazing / plush-contaminated ToF hit with contact suppression leaves heading protected.
+	# 3. A 25 deg heading offset with collapsed P_tt reproduces a range_rejected streak, which recover_yaw_from_tof_rays clears within < 3 deg.
 	var fx := _make_fixture()
 	var world: RulesetWorld = fx["world"]
 	var ekf := EkfEstimator.new()
@@ -770,10 +770,10 @@ func _test_wave0_ekf_contact_heading_spike_repro(t: TestHarness) -> void:
 	ekf.init_pose(true_pose)
 	for _i in range(180):
 		ekf.inflate_contact_uncertainty(1.0 / 120.0)
-	t.assert_gt(float(ekf._P[0][0]), 8.0, "Wave 0 contact inflation grows P_xx into contact uncertainty regime")
-	t.assert_gt(float(ekf._P[2][2]), 0.15, "Wave 0 contact inflation grows P_tt heading uncertainty")
+	t.assert_gt(float(ekf._P[0][0]), 8.0, "Wave 1 contact inflation grows P_xx into contact uncertainty regime")
+	t.assert_lt(float(ekf._P[2][2]), 0.035, "Wave 1 contact inflation caps P_tt heading variance (<= 0.035 rad^2)")
 
-	# Simulate oblique ray hitting a nearby unclustered obstacle 3.5 in closer than the wall
+	# Simulate oblique ray hitting a nearby unclustered obstacle 3.5 in closer than the wall under contact suppression
 	var fwd_orig := Vector2(4.0, 0.0)
 	var wall_pred := SensorSuite.ray_cast_polygons(
 		SensorSuite.to_world(true_pose, fwd_orig),
@@ -782,10 +782,12 @@ func _test_wave0_ekf_contact_heading_spike_repro(t: TestHarness) -> void:
 		SensorSuite.MAX_RANGE_IN
 	)
 	if wall_pred > 5.0:
-		ekf.update_range_wall(fwd_orig, deg_to_rad(30.0), wall_pred - 3.5, world.barriers_in, 0.5, 3.0)
+		ekf.update_range_wall(fwd_orig, deg_to_rad(30.0), wall_pred - 3.5, world.barriers_in, 1.35, 3.0, SensorSuite.MAX_RANGE_IN, 0.0, 1, 16.0, true)
+	var spike_deg := rad_to_deg(absf(SensorSuite.wrap_angle(ekf.get_pose_in().z - true_pose.z)))
+	t.assert_lt(spike_deg, 3.0, "Wave 1 contact-suppressed outlier ray causes < 3 deg heading perturbation (got %.2f deg)" % spike_deg)
 	for r in range(4):
-		t.assert_true(is_finite(float(ekf._x[r])), "Wave 0 EKF state x[%d] stays finite under contact-inflated outlier" % r)
-		t.assert_gt(float(ekf._P[r][r]), 0.0, "Wave 0 EKF covariance P[%d][%d] remains positive" % [r, r])
+		t.assert_true(is_finite(float(ekf._x[r])), "Wave 1 EKF state x[%d] stays finite under contact-inflated outlier" % r)
+		t.assert_gt(float(ekf._P[r][r]), 0.0, "Wave 1 EKF covariance P[%d][%d] remains positive" % [r, r])
 
 	# Now reproduce the range_rejected streak lockout observed at t=24s when heading drifted ~25 deg with tight P_tt
 	var ekf_lock := EkfEstimator.new(0.4, 0.015, 0.005)
@@ -794,12 +796,19 @@ func _test_wave0_ekf_contact_heading_spike_repro(t: TestHarness) -> void:
 	ekf_lock.init_pose(locked_pose, 0.4, 0.015, 0.005)
 	var true_hits := SensorSuite.scan_tof(truth_lock, world, [], "tof_5ray_plus_cam", null)
 	var rej_before := ekf_lock.range_rejected
+	var rec_samples: Array[Dictionary] = []
+	for h in true_hits:
+		var r := float(h.get("range_in", -1.0))
+		if r >= 0.0:
+			rec_samples.append({"origin_local_in": h["origin_local_in"], "angle_local_rad": float(h["angle_local_rad"]), "range_in": r})
 	for _step in range(3):
-		for h in true_hits:
-			var r := float(h.get("range_in", -1.0))
-			if r >= 0.0:
-				ekf_lock.update_range_wall(h["origin_local_in"], float(h["angle_local_rad"]), r, world.barriers_in, 0.3, 3.0)
-	t.assert_gt(ekf_lock.range_rejected - rej_before, 5, "Wave 0 reproduces range_rejected streak lockout when unrecovered heading offset >= 25 deg")
+		for rs in rec_samples:
+			ekf_lock.update_range_wall(rs["origin_local_in"], float(rs["angle_local_rad"]), float(rs["range_in"]), world.barriers_in, 0.3, 3.0)
+	t.assert_gt(ekf_lock.range_rejected - rej_before, 5, "Wave 1 reproduces range_rejected streak lockout when heading offset == 25 deg")
+	var rec_out := ekf_lock.recover_yaw_from_tof_rays(rec_samples, world.barriers_in)
+	t.assert_true(bool(rec_out.get("applied", false)), "Wave 1 ToF yaw recovery resolves range_rejected streak")
+	var rec_herr_deg := rad_to_deg(absf(SensorSuite.wrap_angle(ekf_lock.get_pose_in().z - truth_lock.z)))
+	t.assert_lt(rec_herr_deg, 3.0, "Wave 1 ToF yaw recovery restores heading within 3 deg (got %.2f deg)" % rec_herr_deg)
 
 
 func run(t: TestHarness) -> void:

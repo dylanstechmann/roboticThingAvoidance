@@ -122,7 +122,8 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 	if not recovery_phase.is_empty():
 		recovery_t += dt
 		if recovery_phase == "reverse":
-			if recovery_t >= RECOVERY_REVERSE_S:
+			var eff_rev_s := RECOVERY_REVERSE_S + (0.35 * float(mini(stall_spot_count - 1, 2)) if stall_spot_count >= 2 else 0.0)
+			if recovery_t >= eff_rev_s:
 				if has_live_obs and pos.distance_to(stall_anchor_pos) < 0.35:
 					last_rev_stuck = true
 					rev_stuck_streak += 1
@@ -152,7 +153,8 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 				recovery_t = 0.0
 		elif recovery_phase == "reaim":
 			var alpha := SensorSuite.wrap_angle(atan2(target_pt.y - pose_in.y, target_pt.x - pose_in.x) - pose_in.z)
-			if absf(alpha) < 0.25 or recovery_t >= RECOVERY_REAIM_MAX_S:
+			var eff_reaim_s := RECOVERY_REAIM_MAX_S + (0.25 if stall_spot_count >= 2 else 0.0)
+			if absf(alpha) < 0.25 or recovery_t >= eff_reaim_s:
 				recovery_phase = ""
 				recovery_t = 0.0
 				stall_anchor_pos = pos
@@ -250,10 +252,6 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 				"encoder_delta": last_encoder_delta,
 			}
 
-		var new_pit_stage := ""
-		if pit_align_entry and (phase in ["TO_PIT", "PARK"]) and has_pit_corner:
-			new_pit_stage = "to_corner" if pos.distance_to(pit_corner_pt) < 10.0 else "approach"
-
 		var nearest_obs: Dictionary = {}
 		var nearest_dist := 14.0
 		for obs_v in active_obs:
@@ -265,6 +263,13 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 			if od <= nearest_dist:
 				nearest_dist = od
 				nearest_obs = obs_d
+
+		var new_pit_stage := ""
+		if pit_align_entry and (phase in ["TO_PIT", "PARK"]) and has_pit_corner:
+			if stall_spot_count >= 2 and phase == "TO_PIT" and not nearest_obs.is_empty() and pos.x < 26.0:
+				new_pit_stage = "approach"
+			else:
+				new_pit_stage = "to_corner" if pos.distance_to(pit_corner_pt) < 10.0 else "approach"
 
 		var hv := Vector2(cos(pose_in.z), sin(pose_in.z))
 		if last_rev_stuck:
