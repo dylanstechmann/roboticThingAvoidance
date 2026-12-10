@@ -25,7 +25,9 @@ const E04_CELLS: Array[Dictionary] = [
 	{"cell": "nominal", "lat_mm": 0.0, "lon_mm": 0.0, "yaw_deg": 0.0, "repeats": [6, 7, 8, 9, 10]},
 ]
 
+var _sweep_viewport: SubViewport = null
 var _sweep_root: Node3D = null
+var _sweep_ready: bool = false
 var _catalog: ArenaCatalog = null
 var _asset_library: AssetLibrary = null
 var _world: RulesetWorld = null
@@ -220,10 +222,47 @@ func _initialize() -> void:
 
 	_asset_library = AssetLibrary.new()
 	_asset_library.set_visual_tier("tier0")
-	_mission = MissionController.new()
+	_sweep_ready = true
+
+
+func _recreate_sweep_nodes() -> void:
+	if _robot_rig != null and is_instance_valid(_robot_rig):
+		if _robot_rig.get_parent() != null:
+			_robot_rig.get_parent().remove_child(_robot_rig)
+		_robot_rig.free()
+	_robot_rig = null
+
+	if _arena_builder != null and is_instance_valid(_arena_builder):
+		if _arena_builder.get_parent() != null:
+			_arena_builder.get_parent().remove_child(_arena_builder)
+		_arena_builder.free()
+	_arena_builder = null
+
+	if _sweep_root != null and is_instance_valid(_sweep_root):
+		if _sweep_root.get_parent() != null:
+			_sweep_root.get_parent().remove_child(_sweep_root)
+		_sweep_root.free()
+	_sweep_root = null
+
+	if _sweep_viewport != null and is_instance_valid(_sweep_viewport):
+		if _sweep_viewport.get_parent() != null:
+			_sweep_viewport.get_parent().remove_child(_sweep_viewport)
+		_sweep_viewport.free()
+	_sweep_viewport = null
+
+	# Give each seed an isolated SubViewport + own_world_3d so Jolt's Space/BodyID
+	# sequence counters and BroadPhaseQuadTree start completely fresh per seed.
+	_sweep_viewport = SubViewport.new()
+	_sweep_viewport.name = "SweepViewport"
+	_sweep_viewport.own_world_3d = true
+	_sweep_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	root.add_child(_sweep_viewport)
 
 	_sweep_root = Node3D.new()
 	_sweep_root.name = "SweepRoot"
+	_sweep_viewport.add_child(_sweep_root)
+
+	_mission = MissionController.new()
 
 	_arena_builder = ArenaBuilder.new()
 	_arena_builder.name = "ArenaBuilder"
@@ -238,8 +277,6 @@ func _initialize() -> void:
 	_robot_rig.physics_only = _physics_only
 	_robot_rig.set_asset_library(_asset_library)
 	_sweep_root.add_child(_robot_rig)
-
-	root.add_child(_sweep_root)
 
 
 func _build_e04_trials() -> void:
@@ -297,6 +334,10 @@ func _apply_sweep_config(seed_val: int, world_opts: Dictionary = {}) -> bool:
 		if not bool(pres.get("ok", false)):
 			printerr("ERROR: apply_patch(%s) failed: %s" % [str(patch), str(pres.get("error", ""))])
 			return false
+
+	_recreate_sweep_nodes()
+	_last_mission_out = {}
+	_hardware_noise_realized = {}
 
 	var eff_ctrl := _controller_mode if not _controller_mode.is_empty() else "classical"
 	if not _policy_json.is_empty():
@@ -671,7 +712,7 @@ func _step_e04_physics(delta: float) -> bool:
 
 
 func _physics_process(delta: float) -> bool:
-	if _sweep_root == null:
+	if not _sweep_ready:
 		return false
 	if _e04_doe:
 		_frames += 1
@@ -683,7 +724,6 @@ func _physics_process(delta: float) -> bool:
 		if not _apply_sweep_config(_seed):
 			_cleanup_and_quit(1)
 			return false
-		return false
 
 	_frames += 1
 	_sim_ticks += 1
@@ -859,10 +899,19 @@ func _physics_process(delta: float) -> bool:
 
 
 func _cleanup_and_quit(code: int) -> void:
+	_sweep_ready = false
+	_mission = null
+	_robot_rig = null
+	_arena_builder = null
 	if _sweep_root != null and is_instance_valid(_sweep_root):
 		if _sweep_root.get_parent() != null:
 			_sweep_root.get_parent().remove_child(_sweep_root)
 		_sweep_root.free()
 		_sweep_root = null
+	if _sweep_viewport != null and is_instance_valid(_sweep_viewport):
+		if _sweep_viewport.get_parent() != null:
+			_sweep_viewport.get_parent().remove_child(_sweep_viewport)
+		_sweep_viewport.free()
+		_sweep_viewport = null
 	ArenaBuilder.clear_procedural_textures()
 	quit(code)
