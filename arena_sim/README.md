@@ -128,39 +128,48 @@ python3 -I tools/analyze_e04_v10.py /tmp/e04_sim_doe.csv
 
 ### Agent-Run Synthetic `120 Hz` Jolt Evaluation Notes
 
-All benchmark rows below are **agent-run synthetic `120 Hz` Jolt simulations** on reserved evaluation seeds (`100..119`), not physical hardware measurements; compact `round_8_5in` studies are **`QA01`-contingent** (`QA01_COMPACT_STUDY`, not settled rulebook legality):
+All benchmark rows below are **agent-run synthetic `120 Hz` Jolt simulations** on reserved evaluation seeds (`100..119`, unless noted), not physical hardware measurements. Compact `round_8_5in` (`8.5 in`) and `round_10in` studies remain strictly **`QA01`-contingent** pending organizer rules rulings, while the `10 × 10 in` baseline passes the `10 × 10 × 3 in` minimum lower base check (`PASS`).
 
-| World, Obstacle Preset & Controller | Seeds | `DONE` | Physical Pit Exchange | Mean Score | Notes |
+#### `190 mm` Default Track Width (`square_10in` / `round_8_5in` Catalog Baselines)
+
+| World, Obstacle Preset, Mechanism & Controller (`190 mm`) | Seeds | `DONE` | Physical Exch | Mean Score | Notes |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `ccw-line-sq-adv-align` · `single_plush` · `round_8_5in` + `roller_scoop` (`classical`, `202 mm`) | `100–119` (20) | `20/20` | `20/20` | `390.0/390` | **`QA01`-contingent** compact `8.5 in` study (`QA01_COMPACT_STUDY`, `19.8 mm` gap): `20/20` `wc=0`, `75.4 s` avg |
-| `ccw-line-sq-adv-align` · `single_plush` · `round_8_5in` + `roller_scoop` (`rl_compact_8_5_policy`, `202 mm`) | `100–119` (20) | `20/20` | `20/20` | `390.0/390` | **`QA01`-contingent** compact study; bidirectional CEM trained on disjoint seeds `0..5`: `63.0 s` avg, `wc=0` |
-| `ccw-line-sq-adv-align` · `single_plush` · `round_8_5in` + `roller_scoop` (`sensed_recovery`, `202 mm`, zero oracle) | `100–119` (20) | `20/20` | `20/20` | `390.0/390` | **`QA01`-contingent** compact study; online ToF `VehicleMap` + 4-state EKF: `75.9 s` avg, `wc=0` |
-| `compact_audit` (`CW` · `adv-yaw` · `enf-align` · `guide_4pack`) · `round_8_5in` | `100–109` (70) | `70/70` | `70/70` | `322.5–390.0` | **`QA01`-contingent** compact study; CW cls/RL/sensed `30/30` `390.0/390`; `adv-yaw` cls `375.0` & RL `377.5` (`wc=0`); `guide_4pack` `322.5` |
-| `noise_audit` (`nominal` / `bench_conservative` / `harsh_floor`) · `round_8_5in` | `100–109` (40) | `40/40` | `40/40` | `390.0` / `385.0` | **`QA01`-contingent** compact study; classical `30/30` `390.0`; `bench_conservative` `sensed_recovery` `385.0/390` |
-| `ccw-line-sq-adv-align` · `single_plush` · `classical` (`square_10in`) | `100–119` (20) | `20/20` | `20/20` | `321.8/390` | `10×10` baseline (`R01` `PASS`), `0` recoveries, `4/20` `390/390` |
-| `ccw-line-sq-adv-align` · `single_plush` · `rl_single_plush_policy` (`square_10in`) | `100–119` (20) | `20/20` | `20/20` | `320.8/390` | Trained on disjoint seeds `0..5`; `0` recoveries, `6/20` `wc=0` |
-| `ccw-line-sq-adv-align` · `single_plush` · `sensed_recovery` (`square_10in`) | `100–119` (20) | `20/20` | `20/20` | `314.5/390` | Online ToF `VehicleMap` + EKF; CW `100–109` also `10/10` DONE (`314.5/390`) |
-| `ccw-line-sq-adv-align` · `single_plush` · `round_10in` + `roller_scoop` (`classical` / `rl_single_plush`) | `100–109` (10 ea) | `10/10` | `10/10` | `343.5` / `361.0` | `QA01_ROUND_10IN` (`QA01` unsettled); `9/10` `wc=0`, `4/10` `390/390` (`61.8 s` RL) |
-| `ccw-line-sq-adv-align` · `guide_4pack` (`8.55×8.2 in`) · `classical` (`square_10in`) | `100–119` (20) | `20/20` | `20/20` | `284.8/390` | Stress case (oversized 4-pack boxes); CW `5/5` DONE (`280.0/390`) |
-| `0 mm` Bare Floor (`--pit-fixture=false`, `202 mm`) · `beveled_wedge_roller_scoop` (`square_10in`) | `100–104` (5) | `5/5` | `5/5` | `301.0/390` | Full-match `0 mm` bare-floor Jolt exchange: `5/5` parked (`75%`), `LV=0` |
-| `0 mm` Bare Floor (`--pit-fixture=false`, `202 mm`) · `bore_mandrel_fork` (`square_10in`) | `100–104` (5) | `5/5` | `5/5` | `295.0/390` | Full-match `0 mm` bare-floor Jolt exchange: `5/5` parked (`75%`), `LV=0` |
-| `enf-align` (`enforced` lanes, `202 mm`) · `classical` / zero-oracle `sensed_recovery` (`square_10in`) | `100–104` (5 ea) | `5/5` / `5/5` | `5/5` / `5/5` | `279.0` / `285.0` | Enforced rules untouched; classical `LV=0` (`5/5`), zero-oracle `LV=1` across 5 seeds |
-| `adv-yaw` (`202 mm`) · zero-oracle `sensed_recovery` (`square_10in`) | `100–102` (3) | `3/3` | `3/3` | `280.0/390` | Zero-oracle (`oracle_reads=0`), `3/3` `Rec=0`, `LV=0` |
-| `G02 ±1.0 in` (`202 mm`) · zero-oracle `sensed_recovery` (`square_10in`) | `100–104` (5) | `5/5` | `1/5` | `291.0/390` | Honest stress result: `5/5` DONE & `LV=0`, but `4/5` pit exchanges fail under `±1.0 in` unmapped barrier shifts |
-| `harsh_floor + I2C + Scuff + QA08 flag_lower` (`202 mm`) · zero-oracle `sensed_recovery` (`square_10in`) | `100–104` (5) | `3/5` | `2/5` | `163.8/390` | Honest negative/stress result: median `202.0`, `LV=0`, `2/5` harsh seeds fail to complete |
-| `guide_4pack` (`202 mm`) · zero-oracle `sensed_recovery` (`square_10in`) | `100–102` (3) | `1/3` | `1/3` | `129.7/390` | Honest negative result: oversized `8.55×8.2 in` 4-pack boxes remain binding for zero-oracle `10 in` chassis |
+| `ccw-line-sq-adv-align` · `single_plush` · `fork_54mm` (`classical`) | `100–119` (20) | `20/20` | `20/20` | `320.8/390` | `10×10` baseline (`R01` `PASS`), `20/20` `Rec=0`, `6/20` `wc=0`, `3/20` `390/390`, `79.2 s` avg |
+| `ccw-line-sq-adv-align` · `single_plush` · `fork_54mm` (`sensed_recovery`, zero oracle) | `100–119` (20) | `20/20` | `20/20` | `298.5/390` | Online ToF `VehicleMap` + 4-state EKF, `16/20` `Rec=0`, `LV=0`, `86.5 s` avg (`122.43 s` wall / 4 workers) |
+| `enf-align` (`enforced` lanes) · `fork_54mm` (`sensed_recovery`, zero oracle) | `100–119` (20) | `20/20` | `20/20` | `297.8/390` | Enforced rules untouched; `20/20` `Parked`, total `LV=1` across 20 seeds |
+| `ccw-line-sq-adv-align` · `single_plush` · `rl_single_plush_policy` (oracle / `--sensed-rl`) | `100–119` (20 ea) | `20/20` / `20/20` | `20/20` / `20/20` | `324.5` / `302.5` | CEM trained on disjoint seeds `0..5` (`catalog_sha256` `df898542...`): `62.1 s` / `63.3 s` avg |
+| `ccw-line-sq-adv-align` · `single_plush` · `round_8_5in` (`rl_compact_8_5_policy` oracle / `--sensed-rl`) | `100–119` (20 ea) | `20/20` / `20/20` | `20/20` / `20/20` | `390.0` / `372.5` | **`QA01`-contingent** compact study; oracle `20/20` `390/390` (`62.5 s`), `--sensed-rl` `11/20` `390/390` (`64.1 s`) |
+| `0 mm` Bare Floor (`--pit-fixture=false`) · `beveled_wedge` / `bore_mandrel` (`G02 ±1.0 in`, zero oracle) | `100–104` (5 ea) | `5/5` / `5/5` | `5/5` / `5/5` | `292.0` / `288.0` | `190 mm` bare-floor sanity check: `5/5` `Parked (78%)`, `LV=0` under unmapped `±1.0 in` shifts |
+| Sealed legacy 2D catalog policies `rl_v2_policy` / `rl_v3_primary_policy` (oracle) | `100–104` (5 ea) | `0/5` / `0/5` | `0/5` / `0/5` | `10.0` / `10.0` | Honest legacy negative result: stall at pre-flag `WAIT_START` (`auto_stop` `178.2 s`) due to reverse-spin/transfer delta |
 
-**Agent-Run `200`-Trial `120 Hz` Jolt Virtual E04 DOE (`tools/analyze_e04_v10.py`):**
-- `beveled_wedge` (`0 mm` bare floor): `50/50` acquire, `50/50` retain, `49/50` release (`1` `L9-7` corner-edge miss; `Cell >= 4/5 = YES`, strict `20/20` release gate = `FAIL`), `50/50` bail.
-- `bore_mandrel` (`0 mm` bare floor): `50/50` acquire, `50/50` retain, `47/50` release (`Cell >= 4/5 = YES`, strict `20/20` release gate = `FAIL`), `50/50` bail.
-- `fork_14mm_rails` (`14 mm` pit rails): `25/50` acquire (misaligned lateral/yaw corners reject cleanly).
-- `fork_0mm_bare` (`0 mm` bare-floor negative control): `13/50` acquire, `2/13` release (confirms bare forks without pit rails push/lose the hollow tire).
+#### `202 mm` Track Width (`>= 190.4 mm` Pololu `#4754` Motor-Gap Compliance & Stress Matrix)
+
+| World, Obstacle Preset, Mechanism & Controller (`202 mm`) | Seeds | `DONE` | Physical Exch | Mean Score | Notes |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `ccw-line-sq-adv-align` · `single_plush` · `round_8_5in` + `roller_scoop` (`classical` / `rl_compact_8_5`) | `100–119` (20 ea) | `20/20` / `20/20` | `20/20` / `20/20` | `390.0` / `390.0` | **`QA01`-contingent** compact study; `20/20` `wc=0`, `75.9 s` classical / `63.0 s` RL (`--sensed-rl` `100–104`: `5/5`, `360.0/390`) |
+| `ccw-line-sq-adv-align` · `single_plush` · `round_8_5in` + `roller_scoop` (`sensed_recovery`, zero oracle) | `100–119` (20) | `20/20` | `20/20` | `373.5/390` | **`QA01`-contingent** compact study; `20/20` `Rec=0`, `18/20` `wc=0`, `11/20` `390/390`, `79.2 s` avg |
+| `ccw-line-sq-adv-align` · `single_plush` · `fork_54mm` (`classical` / `sensed_recovery`) | `100–119` (20 ea) | `20/20` / `20/20` | `20/20` / `19/20` | `323.0` / `308.0` | `10×10` baseline with `>= 8 mm` motor gap; classical `7/20` `wc=0` (`79.1 s`), zero-oracle `19/20` `Rec=0` (`83.7 s`) |
+| `enf-align` (`enforced` lanes) · `fork_54mm` (`sensed_recovery`, zero oracle) | `100–119` (20) | `20/20` | `18/20` | `296.2/390` | Enforced rules untouched; zero-oracle `6/20` `wc=0`, total `LV=2` across 20 seeds |
+| `0 mm` Bare Floor (`--pit-fixture=false`, `G02 ±1.0 in`) · `beveled_wedge_roller_scoop` (`sensed_recovery`) | `100–119` (20) | `20/20` | `20/20` | `297.4/390` | `20/20` bare-floor completion & capture under unmapped `±1.0 in` shifts (`LV=0`, `89.0 s` avg) |
+| `0 mm` Bare Floor (`--pit-fixture=false`, `G02 ±1.0 in`) · `bore_mandrel_fork` (`sensed_recovery`) | `100–119` (20) | `19/20` | `18/20` | `287.4/390` | `5/5` on `100–104`; `19/20 DONE, 18/20 Exch` across all 20 `±1.0 in` stress seeds (`LV=0`, `91.3 s` avg) |
+| `14 mm` Fixed Rails (`G02 ±1.0 in`) · `beveled_wedge` vs `fork_54mm` (`sensed_recovery`) | `100–104` (5 ea) | `5/5` / `5/5` | `5/5` / `1/5` | `300.0` / `241.4` | **Choice A honest result:** `beveled_wedge` clears shifted rails `5/5`, while fixed `14 mm` rails break `fork_54mm` `4/5` under `±1.0 in` unmapped shift |
+| `bench_conservative + I2C + Scuff` (`fork_54mm`, `sensed_recovery`, `14 mm` rails) | `100–119` (20) | `18/20` | `18/20` | — | `18/20` `Parked`, `LV=0` (`5/5` on `100–104`); `harsh_only` `17/20 DONE`, `18/20 Exch`, `4/20 Parked`, `LV=0` |
+| `harsh_floor` (`classical` vs zero-oracle `+ I2C + Scuff + QA08 flag_lower`) | `100–119` (20 ea) | `20/20` / `16/20` | `20/20` / `18/20` | `326.2` / — | Classical `20/20 DONE & Parked`; zero-oracle stress `16/20 DONE`, `9/20 Parked` (`5/5` on `100–104`), `LV=0` |
+| `guide_4pack` (`8.55×8.2 in`) · `fork_54mm` (`sensed_recovery`, zero oracle) | `100–119` (20) | `13/20` | `14/20` | — | Honest stress limit: `5/5 DONE & Parked` on `100–104` and `0` false `0%` parks; oversized 4-pack boxes remain binding on `7/20` seeds |
+
+**Agent-Run `200`-Trial `120 Hz` Jolt Virtual E04 DOE (`tools/analyze_e04_v10.py`) & CRN / Timing Notes:**
+- `beveled_wedge_roller_scoop` (`0 mm` bare floor): **`50/50`** acquire, **`50/50`** retain, **`50/50`** release (`50/50` bailout clean, `Cell >= 4/5 = YES`, strict `20/20` release gate = **`PASS`**, `e04_pass=True`).
+- `bore_mandrel_fork` (`0 mm` bare floor): **`50/50`** acquire, **`50/50`** retain, **`50/50`** release (`50/50` bailout clean, `Cell >= 4/5 = YES`, strict `20/20` release gate = **`PASS`**, `e04_pass=True`).
+- `fork_and_54mm_gate` (`14 mm` pit rails negative control): `25/50` acquire, `25/25` retain, `20/25` release (`Cell >= 4/5 = NO`, `e04_pass=False` — lateral/yaw corner offsets bind on rails).
+- `fork_and_54mm_gate` (`0 mm` bare-floor negative control): `13/50` acquire, `12/13` retain, `2/13` release (`Cell >= 4/5 = NO`, `e04_pass=False` — bare forks without pit rails push/lose the hollow tire).
+- **`fast_eval_mode` CRN Parity & Measured Jolt Sweep Timing:** Across 20 noisy seeds (`100..119`, `bench_conservative + I2C + Scuff + G02 ±0.5 in`, `beveled_wedge` bare `0 mm` `sensed_recovery`), `--fast-eval=true` and `--fast-eval=false` produce **20/20 bitwise-identical** mission outcomes, contact counts, and `_sensor_rng` trajectories (`201–229 s` vs `227–253 s` per 5-seed chunk across 8 concurrent workers; `122.43 s` wall clock = `~6.1 s/seed` effective across 4 pinned cores on a 20-seed `190 mm` `sensed_recovery` sweep).
 
 ## Dual WebAssembly & Desktop Builds + Local Verification
 
 `arena_sim/tools/export_all.sh` uses SHA-256-pinned **Godot 4.7.2-stable** and **`@mujoco/mujoco@4.1.0`** (`arena_sim/project/tools.lock.json`) to export:
-- **Web (`arena_sim/dist/web/`):** Dual `Web_ST` (`dist/web/st/`) + `Web_MT` (`dist/web/mt/` via `coi-serviceworker.js`) sharing one deduplicated `./shared/index.pck` (`-1.82 MB`), lazy self-hosted `@mujoco/mujoco@4.1.0` WASM, and manifest-hash-keyed offline Service Worker cache.
+- **Web (`arena_sim/dist/web/`):** Dual `Web_ST` (`dist/web/st/`) + `Web_MT` (`dist/web/mt/` via `coi-serviceworker.js`) sharing one deduplicated `./shared/index.pck` (`-1.82 MB`), lazy self-hosted `@mujoco/mujoco@4.1.0` WASM, and dual-runtime manifest-hash-keyed offline Service Worker cache.
 - **Desktop Native:** `dist/linux/arena-sim.x86_64`, `dist/windows/arena-sim.exe`, `dist/macos/arena-sim.zip`.
+- **Host Verification Boundary:** Verified natively on Linux `x86_64` headless/desktop (`dist/linux/arena-sim.x86_64`) and real headless Chromium across WebAssembly (`MT`, `ST` offline fallback, and blocked-storage) passes; native Windows `.exe`, native macOS `.zip`, physical iOS Safari, and physical robot/Pico 2 hardware were not executed in this Linux CI/container environment.
 
 Run the complete local verification stack from the repository root:
 

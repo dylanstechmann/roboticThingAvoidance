@@ -237,6 +237,30 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 			_:
 				ignored.append("profile")
 
+	if params.has("chassis"):
+		var req_ch := str(params.get("chassis", "")).strip_edges().to_lower()
+		if req_ch in RobotConfig.list_chassis_presets():
+			main.apply_robot_patch({"chassis_id": req_ch})
+			applied.append("chassis=%s" % req_ch)
+		else:
+			ignored.append("chassis")
+
+	if params.has("motor"):
+		var req_mot := str(params.get("motor", "")).strip_edges().to_lower()
+		if req_mot in RobotConfig.list_motor_presets():
+			main.apply_robot_patch({"motor_id": req_mot})
+			applied.append("motor=%s" % req_mot)
+		else:
+			ignored.append("motor")
+
+	if params.has("wheel"):
+		var req_wh := str(params.get("wheel", "")).strip_edges().to_lower()
+		if req_wh in RobotConfig.list_wheel_presets():
+			main.apply_robot_patch({"wheel_id": req_wh})
+			applied.append("wheel=%s" % req_wh)
+		else:
+			ignored.append("wheel")
+
 	if params.has("mech"):
 		var req_mech := str(params.get("mech", "")).strip_edges().to_lower()
 		if req_mech in RobotConfig.list_mechanism_presets():
@@ -244,6 +268,59 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 			applied.append("mech=%s" % req_mech)
 		else:
 			ignored.append("mech")
+
+	var custom_robot_patch := {}
+	if params.has("chassis_shape"):
+		var req_cs := str(params.get("chassis_shape", "")).strip_edges().to_lower()
+		if req_cs in ["square", "round"]:
+			custom_robot_patch["chassis_shape"] = req_cs
+			applied.append("chassis_shape=%s" % req_cs)
+		else:
+			ignored.append("chassis_shape")
+	if params.has("chassis_w"):
+		var raw_cw := str(params.get("chassis_w", "")).strip_edges()
+		if raw_cw.is_valid_float() and float(raw_cw) >= 4.0 and float(raw_cw) <= 16.0:
+			custom_robot_patch["chassis_width_in"] = float(raw_cw)
+			applied.append("chassis_w=%s" % raw_cw)
+		else:
+			ignored.append("chassis_w")
+	if params.has("chassis_l"):
+		var raw_cl := str(params.get("chassis_l", "")).strip_edges()
+		if raw_cl.is_valid_float() and float(raw_cl) >= 4.0 and float(raw_cl) <= 16.0:
+			custom_robot_patch["chassis_length_in"] = float(raw_cl)
+			applied.append("chassis_l=%s" % raw_cl)
+		else:
+			ignored.append("chassis_l")
+	if params.has("chassis_mass"):
+		var raw_cm := str(params.get("chassis_mass", "")).strip_edges()
+		if raw_cm.is_valid_float() and float(raw_cm) >= 0.1 and float(raw_cm) <= 3.0:
+			custom_robot_patch["chassis_mass_kg"] = float(raw_cm)
+			applied.append("chassis_mass=%s" % raw_cm)
+		else:
+			ignored.append("chassis_mass")
+	if params.has("wheel_d"):
+		var raw_wd := str(params.get("wheel_d", "")).strip_edges()
+		if raw_wd.is_valid_float() and float(raw_wd) >= 30.0 and float(raw_wd) <= 140.0:
+			custom_robot_patch["wheel_diameter_mm"] = float(raw_wd)
+			applied.append("wheel_d=%s" % raw_wd)
+		else:
+			ignored.append("wheel_d")
+	if params.has("mu"):
+		var raw_u := str(params.get("mu", "")).strip_edges()
+		if raw_u.is_valid_float() and float(raw_u) >= 0.10 and float(raw_u) <= 1.20:
+			custom_robot_patch["surface_mu"] = float(raw_u)
+			applied.append("mu=%s" % raw_u)
+		else:
+			ignored.append("mu")
+	if params.has("track_mm"):
+		var raw_trk := str(params.get("track_mm", "")).strip_edges()
+		if raw_trk.is_valid_float() and float(raw_trk) >= 120.0 and float(raw_trk) <= 260.0:
+			custom_robot_patch["track_mm"] = float(raw_trk)
+			applied.append("track_mm=%s" % raw_trk)
+		else:
+			ignored.append("track_mm")
+	if not custom_robot_patch.is_empty():
+		main.apply_robot_patch(custom_robot_patch)
 
 	# 4. Controller mode
 	var ctrl_key := "ctrl" if params.has("ctrl") else ("controller" if params.has("controller") else "")
@@ -497,21 +574,56 @@ func build_share_query(main: Node) -> String:
 		parts.append("start_trigger=%s" % st_m.uri_encode())
 	if cfg != null:
 		parts.append("sensors=%s" % str(cfg.sensor_suite_id).uri_encode())
+		var ch_def: Dictionary = RobotConfig.CHASSIS_PRESETS.get(cfg.chassis_id, {}) as Dictionary
+		var wh_def: Dictionary = RobotConfig.WHEEL_PRESETS.get(cfg.wheel_id, {}) as Dictionary
+		var ch_mass_nom := float(ch_def.get("chassis_mass_kg", cfg.chassis_mass_kg))
+		var ch_w_nom := float(ch_def.get("chassis_width_in", cfg.chassis_width_in))
+		var ch_l_nom := float(ch_def.get("chassis_length_in", cfg.chassis_length_in))
+		var wh_d_nom := float(wh_def.get("wheel_diameter_mm", cfg.wheel_diameter_mm))
+		var wh_mu_nom := float(wh_def.get("surface_mu", cfg.surface_mu))
+		var stock_drivetrain: bool = (
+			cfg.motor_id == "pololu_4754_70to1"
+			and cfg.wheel_id == "80mm_rubber"
+			and absf(cfg.chassis_mass_kg - ch_mass_nom) <= 0.005
+			and absf(cfg.chassis_width_in - ch_w_nom) <= 0.01
+			and absf(cfg.chassis_length_in - ch_l_nom) <= 0.01
+			and absf(cfg.wheel_diameter_mm - wh_d_nom) <= 0.1
+			and absf(cfg.surface_mu - wh_mu_nom) <= 0.005
+		)
 		var matched_prof := false
-		if cfg.chassis_id == "round_8_5in" and cfg.mechanism_id == "compliant_roller_scoop" and absf(cfg.track_mm - 202.0) < 0.2:
-			parts.append("profile=compact_round_8_5")
-			matched_prof = true
-		elif cfg.chassis_id == "round_10in" and cfg.mechanism_id == "compliant_roller_scoop" and absf(cfg.track_mm - 202.0) < 0.2:
-			parts.append("profile=round_scoop_202")
-			matched_prof = true
-		elif cfg.chassis_id == "square_10in" and cfg.mechanism_id == "beveled_wedge_roller_scoop" and absf(cfg.track_mm - 202.0) < 0.2:
-			parts.append("profile=bare_wedge_202")
-			matched_prof = true
-		elif cfg.chassis_id == "square_10in" and cfg.mechanism_id == "fork_and_54mm_gate" and absf(cfg.track_mm - 202.0) < 0.2:
-			parts.append("profile=mule_202")
-			matched_prof = true
-		if not matched_prof and cfg.mechanism_id != "fork_and_54mm_gate":
-			parts.append("mech=%s" % str(cfg.mechanism_id).uri_encode())
+		if stock_drivetrain:
+			if cfg.chassis_id == "round_8_5in" and cfg.mechanism_id == "compliant_roller_scoop" and absf(cfg.track_mm - 202.0) < 0.2:
+				parts.append("profile=compact_round_8_5")
+				matched_prof = true
+			elif cfg.chassis_id == "round_10in" and cfg.mechanism_id == "compliant_roller_scoop" and absf(cfg.track_mm - 202.0) < 0.2:
+				parts.append("profile=round_scoop_202")
+				matched_prof = true
+			elif cfg.chassis_id == "square_10in" and cfg.mechanism_id == "beveled_wedge_roller_scoop" and absf(cfg.track_mm - 202.0) < 0.2:
+				parts.append("profile=bare_wedge_202")
+				matched_prof = true
+			elif cfg.chassis_id == "square_10in" and cfg.mechanism_id == "fork_and_54mm_gate" and absf(cfg.track_mm - 202.0) < 0.2:
+				parts.append("profile=mule_202")
+				matched_prof = true
+		if not matched_prof:
+			if cfg.chassis_id != "square_10in":
+				parts.append("chassis=%s" % str(cfg.chassis_id).uri_encode())
+			if cfg.chassis_id == "custom" or absf(cfg.chassis_width_in - ch_w_nom) > 0.01 or absf(cfg.chassis_length_in - ch_l_nom) > 0.01 or absf(cfg.chassis_mass_kg - ch_mass_nom) > 0.005:
+				if cfg.chassis_id == "custom":
+					parts.append("chassis_shape=%s" % str(cfg.chassis_shape).uri_encode())
+				parts.append("chassis_w=%.2f" % float(cfg.chassis_width_in))
+				parts.append("chassis_l=%.2f" % float(cfg.chassis_length_in))
+				parts.append("chassis_mass=%.3f" % float(cfg.chassis_mass_kg))
+			if cfg.motor_id != "pololu_4754_70to1":
+				parts.append("motor=%s" % str(cfg.motor_id).uri_encode())
+			if cfg.wheel_id != "80mm_rubber":
+				parts.append("wheel=%s" % str(cfg.wheel_id).uri_encode())
+			if cfg.wheel_id == "custom" or absf(cfg.wheel_diameter_mm - wh_d_nom) > 0.1 or absf(cfg.surface_mu - wh_mu_nom) > 0.005:
+				parts.append("wheel_d=%.1f" % float(cfg.wheel_diameter_mm))
+				parts.append("mu=%.2f" % float(cfg.surface_mu))
+			if absf(cfg.track_mm - 190.0) > 0.1:
+				parts.append("track_mm=%.1f" % float(cfg.track_mm))
+			if cfg.mechanism_id != "fork_and_54mm_gate":
+				parts.append("mech=%s" % str(cfg.mechanism_id).uri_encode())
 	var sim_sp := float(main._sim_speed)
 	if not is_equal_approx(sim_sp, 1.0):
 		var sp_txt := ("%.1f" % sim_sp) if sim_sp < 1.0 else ("%d" % int(roundf(sim_sp)))

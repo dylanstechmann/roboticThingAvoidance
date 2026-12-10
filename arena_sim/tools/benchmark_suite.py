@@ -225,7 +225,7 @@ class E04TrialResult:
     tire_id: str = "hollow_annulus_68x40x28mm"
     tire_mass_g: float = 78.0
     operator_id: str = "virtual_jolt_120hz"
-    recorded_at: str = "2026-12-08"
+    recorded_at: str = "2026-12-10"
     notes: str = "synthetic_120hz_jolt_not_hardware"
 
 
@@ -1333,7 +1333,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--mode", default="classical", help="Controller mode (ignored if --policy is set)")
     p.add_argument("--policy", default="", help="Optional custom rl-policy/1 JSON path")
     p.add_argument("--seeds", default="100-104", help="Seed range/list, e.g. '100-119' or '100,102,108'")
-    p.add_argument("--chassis", default="", help="Optional chassis_id override (square_10in, round_10in)")
+    p.add_argument("--chassis", default="", help="Optional chassis_id override (square_10in, round_10in, round_8_5in, square_8_5in)")
     p.add_argument("--mechanism", default="", help="Optional mechanism_id override")
     p.add_argument("--motor", default="", help="Optional motor_id override")
     p.add_argument("--wheel", default="", help="Optional wheel_id override")

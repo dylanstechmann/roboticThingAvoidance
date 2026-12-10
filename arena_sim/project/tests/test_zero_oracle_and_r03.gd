@@ -962,11 +962,71 @@ func _test_wave3_enforced_lanes_qa08_and_share_url_parity(t: TestHarness) -> voi
 
 	# 4. Share URL lossless round-trip on MainExportFacade (never emits mode=st|mt)
 	var facade := MainExportFacade.new()
-	var parsed_q := facade.parse_query_string("?mode=st&world=world-ccw-line-sq-enf-align&seed=104&mech=bore_mandrel_fork&g02_tol=0.75&tire_mass_g=95&tire_mu=0.48&sensed_rl=1&pico2_loop=1&scuff=1&i2c_tof=1&start_trigger=flag_lower&quadrant=true_quadrant&tag_mount=outer_wall")
+	var parsed_q := facade.parse_query_string("?mode=st&world=world-ccw-line-sq-enf-align&seed=104&mech=bore_mandrel_fork&g02_tol=0.75&tire_mass_g=95&tire_mu=0.48&sensed_rl=1&pico2_loop=1&scuff=1&i2c_tof=1&start_trigger=flag_lower&quadrant=sixteen_from_wall&tag_mount=east_divider")
 	t.assert_eq(str(parsed_q.get("mech", "")), "bore_mandrel_fork", "parse_query_string parses mech")
 	t.assert_eq(str(parsed_q.get("g02_tol", "")), "0.75", "parse_query_string parses g02_tol")
 	t.assert_eq(str(parsed_q.get("start_trigger", "")), "flag_lower", "parse_query_string parses start_trigger")
-	t.assert_eq(str(parsed_q.get("tag_mount", "")), "outer_wall", "parse_query_string parses tag_mount")
+	t.assert_eq(str(parsed_q.get("quadrant", "")), "sixteen_from_wall", "parse_query_string parses valid quadrant enum")
+	t.assert_eq(str(parsed_q.get("tag_mount", "")), "east_divider", "parse_query_string parses valid tag_mount enum")
+
+	# 5. Wave 5 v11: bench reset nominal + custom share URL round-trip on live Main scene
+	var packed_w5 := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	if packed_w5 != null:
+		var main_w5 := packed_w5.instantiate()
+		t.tree.root.add_child(main_w5)
+		await t.tree.physics_frame
+		main_w5.apply_robot_patch({
+			"chassis_id": "custom",
+			"chassis_width_in": 9.25,
+			"chassis_length_in": 9.5,
+			"chassis_mass_kg": 0.61,
+			"motor_id": "high_speed_50to1",
+			"wheel_id": "60mm_high_grip",
+			"track_mm": 212.0,
+			"k_rpm_per_duty_l": 12.0,
+			"k_rpm_per_duty_r": 14.0,
+		})
+		var custom_sha_before: String = main_w5.get_robot_config_sha256()
+		var share_custom: String = main_w5.build_share_query()
+		t.assert_contains(share_custom, "chassis=custom", "Wave 5 v11: build_share_query encodes custom chassis")
+		t.assert_contains(share_custom, "motor=high_speed_50to1", "Wave 5 v11: build_share_query encodes non-default motor")
+		t.assert_contains(share_custom, "wheel=60mm_high_grip", "Wave 5 v11: build_share_query encodes non-default wheel")
+		t.assert_contains(share_custom, "track_mm=212.0", "Wave 5 v11: build_share_query encodes non-default track_mm")
+
+		var parts_tab := HudPartsTab.new()
+		var reset_refs := {"last_diag": main_w5.get_diagnostics(), "bench_cal_dirty": true}
+		parts_tab.on_reset_bench_nominal(reset_refs, Callable(main_w5, "callv"))
+		var cfg_after_rst: RobotConfig = main_w5._robot_cfg
+		t.assert_eq(cfg_after_rst.chassis_id, "square_10in", "Wave 5 v11: on_reset_bench_nominal guards custom chassis -> square_10in")
+		t.assert_eq(cfg_after_rst.motor_id, "high_speed_50to1", "Wave 5 v11: on_reset_bench_nominal keeps valid motor preset")
+		t.assert_eq(cfg_after_rst.wheel_id, "60mm_high_grip", "Wave 5 v11: on_reset_bench_nominal keeps valid wheel preset")
+		t.assert_near(cfg_after_rst.track_mm, 190.0, 1e-4, "Wave 5 v11: on_reset_bench_nominal restores track_mm = 190.0")
+		t.assert_near(cfg_after_rst.chassis_mass_kg, 0.32, 1e-4, "Wave 5 v11: on_reset_bench_nominal restores square_10in chassis_mass_kg = 0.32")
+		t.assert_near(cfg_after_rst.surface_mu, 0.55, 1e-4, "Wave 5 v11: on_reset_bench_nominal restores catalog surface_mu (0.55 for 60mm_high_grip)")
+		t.assert_near(cfg_after_rst.k_rpm_per_duty_l, 0.0, 1e-6, "Wave 5 v11: on_reset_bench_nominal clears asymmetric k_rpm_per_duty_l")
+		t.assert_near(cfg_after_rst.k_rpm_per_duty_r, 0.0, 1e-6, "Wave 5 v11: on_reset_bench_nominal clears asymmetric k_rpm_per_duty_r")
+
+		# Also verify custom wheel/fallback when rc has unknown/custom wheel_id
+		parts_tab.on_reset_bench_nominal({"last_diag": {"robot_config": {"chassis_id": "custom", "motor_id": "custom", "wheel_id": "custom"}}}, Callable(main_w5, "callv"))
+		t.assert_eq(main_w5._robot_cfg.wheel_id, "80mm_rubber", "Wave 5 v11: on_reset_bench_nominal guards custom wheel -> 80mm_rubber")
+		t.assert_near(main_w5._robot_cfg.surface_mu, 0.35, 1e-4, "Wave 5 v11: 80mm_rubber catalog friction = 0.35")
+
+		# Now apply share_custom back via apply_url_params and verify custom robot config restores
+		var parsed_custom: Dictionary = facade.parse_query_string(share_custom)
+		parsed_custom["quadrant"] = "sixteen_from_wall"
+		parsed_custom["tag_mount"] = "east_divider"
+		facade.apply_url_params(main_w5, parsed_custom)
+		t.assert_eq(main_w5._robot_cfg.chassis_id, "custom", "Wave 5 v11: share URL round-trips chassis=custom")
+		t.assert_eq(main_w5._robot_cfg.motor_id, "high_speed_50to1", "Wave 5 v11: share URL round-trips motor_id")
+		t.assert_eq(main_w5._robot_cfg.wheel_id, "60mm_high_grip", "Wave 5 v11: share URL round-trips wheel_id")
+		t.assert_near(main_w5._robot_cfg.track_mm, 212.0, 1e-4, "Wave 5 v11: share URL round-trips track_mm")
+		t.assert_near(main_w5._robot_cfg.chassis_mass_kg, 0.61, 1e-3, "Wave 5 v11: share URL round-trips chassis_mass")
+		t.assert_eq(main_w5._quadrant_reading_mode, "sixteen_from_wall", "Wave 5 v11: apply_url_params applies quadrant=sixteen_from_wall")
+		t.assert_eq(main_w5._apriltag_mount_variant, "east_divider", "Wave 5 v11: apply_url_params applies tag_mount=east_divider")
+		t.assert_ne(custom_sha_before, "", "Wave 5 v11: custom config hash non-empty")
+
+		t.tree.root.remove_child(main_w5)
+		main_w5.free()
 
 
 func _test_wave1_zero_oracle_park_tof_wall_confirmation(t: TestHarness) -> void:
