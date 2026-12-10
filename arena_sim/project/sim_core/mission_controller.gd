@@ -438,6 +438,10 @@ var _last_tof_hits: Array[Dictionary] = []
 var _contact_ekf_cooldown_s: float = 0.0
 var _ekf_range_reject_streak: int = 0
 var _park_tof_confirmed: bool = false
+var _park_tof_ema_front: float = -1.0
+var _park_tof_ema_y: float = -1.0
+var _park_tof_ema_count: int = 0
+var _park_tof_confirm_streak: int = 0
 
 var _pico2_shaper_speed_m_s: float = 0.0
 var _pico2_shaper_yaw_rad_s: float = 0.0
@@ -575,6 +579,10 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_contact_ekf_cooldown_s = 0.0
 	_ekf_range_reject_streak = 0
 	_park_tof_confirmed = false
+	_park_tof_ema_front = -1.0
+	_park_tof_ema_y = -1.0
+	_park_tof_ema_count = 0
+	_park_tof_confirm_streak = 0
 	_pico2_shaper_speed_m_s = 0.0
 	_pico2_shaper_yaw_rad_s = 0.0
 	_cached_plush_sig.clear()
@@ -2046,34 +2054,84 @@ func _update_supervisor_and_exchange(
 		var tof_park_ok := true
 		var park_aligned_in_box := true
 		var front_tof := -1.0
+		var park_check := {}
+		var eff_y_ok := true
+		var eff_front_deep := true
+		var eff_sensed_ov_ok := true
 		if zero_oracle and pit_align_entry:
-			var cg_pchk := _pit_corner_and_goal()
-			var g_pchk: Vector2 = cg_pchk[1]
-			park_aligned_in_box = (_route_done or _pit_stage == "enter") and absf(nav_pose.y - g_pchk.y) <= 2.5 and nav_pose.x <= 13.5 and cos(nav_pose.z) <= -0.75
-			if park_aligned_in_box:
-				front_tof = _park_front_tof_min_in()
-				if front_tof >= 0.1 and front_tof <= 3.6:
-					_park_tof_confirmed = true
+			_park_tof_confirmed = false
+			var box_cy_pchk := 0.5 * (float(box.get("y0", 18.0)) + float(box.get("y1", 30.0)))
+			var hw_active_p := (not _hw_noise.is_empty()) and (not bool(_hw_noise.get("is_nominal", true)))
+			var tof_noisy := _sensor_noise_enabled or hw_active_p
+			var i2c_on_p := bool(HardwareNoiseProfile.get_i2c_tof_options(_hw_noise).get("enabled", false))
+			var fresh_sample := (not i2c_on_p) or _i2c_tof_fresh
+			park_check = _zero_oracle_park_tof_check(nav_pose)
+			var raw_has_xy := bool(park_check.get("has_x", false)) and bool(park_check.get("has_y", false))
+			if fresh_sample:
+				if raw_has_xy and not bool(park_check.get("wrong_box", false)):
+					var ema_alpha := 0.25 if i2c_on_p else 0.15
+					if _park_tof_ema_count <= 0:
+						_park_tof_ema_front = float(park_check["front_tof"])
+						_park_tof_ema_y = float(park_check["y_sensed"])
+						_park_tof_ema_count = 1
+					else:
+						_park_tof_ema_front = lerpf(_park_tof_ema_front, float(park_check["front_tof"]), ema_alpha)
+						_park_tof_ema_y = lerpf(_park_tof_ema_y, float(park_check["y_sensed"]), ema_alpha)
+						_park_tof_ema_count += 1
+				elif not bool(park_check.get("has_x", false)) or bool(park_check.get("wrong_box", false)):
+					_park_tof_ema_count = 0
+					_park_tof_confirm_streak = 0
+			var use_ema := tof_noisy and _park_tof_ema_count > 0
+			front_tof = _park_tof_ema_front if use_ema else float(park_check.get("front_tof", -1.0))
+			var eff_y := _park_tof_ema_y if use_ema else float(park_check.get("y_sensed", -1.0))
+			var eff_x := (1.0 + (5.0 + front_tof) * absf(cos(nav_pose.z))) if (use_ema and cos(nav_pose.z) <= -0.965) else float(park_check.get("x_sensed", -1.0))
+			if bool(park_check.get("can_reloc", false)) and ((not tof_noisy) or _park_tof_ema_count >= 3 or bool(park_check.get("wrong_box", false))):
+				var reloc_x := float(park_check["x_sensed"]) if bool(park_check.get("wrong_box", false)) else eff_x
+				var reloc_y := float(park_check["y_sensed"]) if bool(park_check.get("wrong_box", false)) else eff_y
+				var reloc_thr := 2.2 if tof_noisy else 1.8
+				if absf(reloc_x - nav_pose.x) > reloc_thr or absf(reloc_y - nav_pose.y) > reloc_thr:
+					_ekf.init_pose(Vector3(reloc_x, reloc_y, nav_pose.z), 0.25, 0.25, 0.03)
+					nav_pose = _ekf.get_pose_in()
+					nav_overlap = SensorSuite.overlap_fraction(_get_robot_footprint(nav_pose), box)
+			var eff_sensed_ov := SensorSuite.overlap_fraction(_get_robot_footprint(Vector3(eff_x, eff_y, nav_pose.z)), box) if (raw_has_xy and cos(nav_pose.z) <= -0.965) else 0.0
+			park_aligned_in_box = (_route_done or _pit_stage == "enter") and absf(nav_pose.y - box_cy_pchk) <= 2.65 and nav_pose.x <= 13.5 and cos(nav_pose.z) <= -0.965
+			eff_y_ok = bool(park_check.get("has_y", false)) and absf(eff_y - box_cy_pchk) <= 2.65
+			eff_front_deep = cos(nav_pose.z) <= -0.965 and front_tof >= 0.1 and front_tof <= 2.65
+			eff_sensed_ov_ok = raw_has_xy and eff_sensed_ov >= 0.83
+			var sample_confirmed := park_aligned_in_box and eff_front_deep and eff_y_ok and eff_sensed_ov_ok
+			var req_confirm := (4 if i2c_on_p else 8) if tof_noisy else 1
+			if fresh_sample:
+				if sample_confirmed:
+					_park_tof_confirm_streak += 1
+				else:
+					_park_tof_confirm_streak = maxi(0, _park_tof_confirm_streak - 1)
+			if sample_confirmed and _park_tof_confirm_streak >= req_confirm:
+				_park_tof_confirmed = true
 			tof_park_ok = _park_tof_confirmed
 		if pit_align_entry:
 			var cg_park := _pit_corner_and_goal()
 			var g_park: Vector2 = cg_park[1]
 			var park_dist := Vector2(nav_pose.x, nav_pose.y).distance_to(g_park)
-			var req_park_ov := 0.78 if zero_oracle else 0.75
-			var tof_wall_seated := zero_oracle and park_aligned_in_box and _park_tof_confirmed and front_tof >= 0.1 and front_tof <= 2.2
-			if tof_park_ok and ((nav_overlap >= req_park_ov and park_dist < 3.0) or (nav_overlap >= 0.82 and park_dist < 4.8) or tof_wall_seated):
+			var req_park_ov := 0.82 if zero_oracle else 0.75
+			var y_park_ok := (not zero_oracle) or eff_y_ok
+			var tof_wall_seated := zero_oracle and park_aligned_in_box and _park_tof_confirmed and y_park_ok and nav_overlap >= 0.80 and eff_front_deep and eff_sensed_ov_ok
+			if tof_park_ok and y_park_ok and ((nav_overlap >= req_park_ov and park_dist < 3.0) or (nav_overlap >= 0.84 and park_dist < 4.8) or tof_wall_seated):
 				_parked = (true_overlap >= 0.75) or (not zero_oracle)
 				_events["parked"] = _t
 				_phase = "DONE"
 		if _phase == "PARK":
 			if (_route_done and tof_park_ok) or (not zero_oracle and bool(state.get("in_assigned_box", false))):
-				var req_done_ov := 0.78 if (zero_oracle and pit_align_entry) else 0.75
-				var tof_wall_done := zero_oracle and pit_align_entry and park_aligned_in_box and _park_tof_confirmed and front_tof >= 0.1 and front_tof <= 2.2
-				var nav_ok := (nav_overlap >= req_done_ov) or tof_wall_done or (not zero_oracle and bool(state.get("in_assigned_box", false)))
+				var req_done_ov := 0.82 if (zero_oracle and pit_align_entry) else 0.75
+				var y_done_ok := (not zero_oracle) or (not pit_align_entry) or eff_y_ok
+				var tof_wall_done := zero_oracle and pit_align_entry and park_aligned_in_box and _park_tof_confirmed and y_done_ok and nav_overlap >= 0.80 and eff_front_deep and eff_sensed_ov_ok
+				var nav_ok := ((nav_overlap >= req_done_ov) or tof_wall_done or (not zero_oracle and bool(state.get("in_assigned_box", false)))) and y_done_ok
 				if nav_ok:
 					_parked = (true_overlap >= 0.75) or (not zero_oracle and bool(state.get("in_assigned_box", false)))
 					_events["parked"] = _t
 					_phase = "DONE"
+	else:
+		_park_tof_ema_count = 0
+		_park_tof_confirm_streak = 0
 
 	if _phase != prev_phase or _route_name.is_empty():
 		_set_route_for_phase(_phase)
@@ -2175,12 +2233,14 @@ func _compute_command(
 		return _watchdog.get_recovery_command(pose_in, tp_rec, lift_target_m, gate_target_open)
 
 	if pit_align_entry and (_phase in ["TO_PIT", "PARK"]) and not _route_done and not _pit_stage.is_empty():
-		if _phase == "PARK" and _is_zero_oracle_active() and _pit_stage == "enter" and cos(pose_in.z) <= -0.75 and pose_in.x <= 13.5:
-			var g_cmd_early: Vector2 = _pit_corner_and_goal()[1]
-			if absf(pose_in.y - g_cmd_early.y) <= 2.5:
-				var f_tof_early := _park_front_tof_min_in()
+		if _phase == "PARK" and _is_zero_oracle_active() and _pit_stage == "enter" and cos(pose_in.z) <= -0.965 and pose_in.x <= 13.5:
+			var chk_early := _zero_oracle_park_tof_check(pose_in)
+			var box_early := _world.get_pit_box(_resolved_box) if _world != null else {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0}
+			var box_cy_early := 0.5 * (float(box_early.get("y0", 18.0)) + float(box_early.get("y1", 30.0)))
+			var nav_ov_early := SensorSuite.overlap_fraction(_get_robot_footprint(pose_in), box_early)
+			if absf(pose_in.y - box_cy_early) <= 2.65 and bool(chk_early.get("y_ok", false)) and bool(chk_early.get("front_deep", false)) and bool(chk_early.get("sensed_ov_ok", false)) and nav_ov_early >= 0.82:
+				var f_tof_early := _park_tof_ema_front if (_park_tof_ema_count > 0) else float(chk_early.get("front_tof", -1.0))
 				if f_tof_early >= 0.1 and f_tof_early <= 1.85:
-					_park_tof_confirmed = true
 					return {
 						"v_cmd": 0.0,
 						"w_cmd": 0.0,
@@ -2194,13 +2254,38 @@ func _compute_command(
 
 	if pit_align_entry and _phase == "PARK" and _is_zero_oracle_active() and (_route_done or _pit_stage == "enter"):
 		var g_cmd_creep: Vector2 = _pit_corner_and_goal()[1]
-		if absf(pose_in.y - g_cmd_creep.y) <= 2.5 and pose_in.x <= 13.5 and cos(pose_in.z) <= -0.75:
-			var f_tof_park := _park_front_tof_min_in()
-			if (not _park_tof_confirmed and f_tof_park > 3.2 and f_tof_park <= 18.0) or (_route_done and f_tof_park > 2.2 and f_tof_park <= 18.0):
-				var pi_err := SensorSuite.wrap_angle(PI - pose_in.z)
+		var chk_creep := _zero_oracle_park_tof_check(pose_in)
+		var f_tof_park := float(chk_creep.get("front_tof", -1.0))
+		var eff_f_creep := _park_tof_ema_front if (_park_tof_ema_count > 0) else f_tof_park
+		if pose_in.x <= 15.5:
+			if pose_in.x <= 13.0 and bool(chk_creep.get("wrong_box", false)):
+				if pose_in.x >= 12.6 and f_tof_park >= 7.5:
+					_route_done = false
+					_pit_stage = "approach"
+				else:
+					var lat_rev_err := clampf(g_cmd_creep.y - pose_in.y, -2.0, 2.0)
+					var pi_err_rev := SensorSuite.wrap_angle(PI + clampf(lat_rev_err * 0.18, -0.25, 0.25) - pose_in.z)
+					return {
+						"v_cmd": -0.32,
+						"w_cmd": clampf(1.2 * pi_err_rev, -0.35, 0.35),
+						"lift_target_m": lift_target_m,
+						"gate_target_open": gate_target_open,
+					}
+			elif pose_in.x <= 13.0 and cos(pose_in.z) > -0.965:
+				var yaw_err := SensorSuite.wrap_angle(PI - pose_in.z)
 				return {
-					"v_cmd": 0.22,
-					"w_cmd": clampf(1.2 * pi_err, -0.35, 0.35),
+					"v_cmd": 0.0,
+					"w_cmd": clampf(1.6 * yaw_err, -0.55, 0.55),
+					"lift_target_m": lift_target_m,
+					"gate_target_open": gate_target_open,
+				}
+			elif (not _park_tof_confirmed) and eff_f_creep > 1.55 and eff_f_creep <= 18.0:
+				var lat_err := clampf(g_cmd_creep.y - pose_in.y, -2.0, 2.0)
+				var target_yaw := SensorSuite.wrap_angle(PI - clampf(lat_err * 0.22, -0.30, 0.30))
+				var pi_err := SensorSuite.wrap_angle(target_yaw - pose_in.z)
+				return {
+					"v_cmd": 0.24,
+					"w_cmd": clampf(1.35 * pi_err, -0.45, 0.45),
 					"lift_target_m": lift_target_m,
 					"gate_target_open": gate_target_open,
 				}
@@ -3237,16 +3322,104 @@ func _compute_encoder_delta(v_in_s: float, w_rad_s: float, dt: float) -> Vector2
 
 
 func _park_front_tof_min_in() -> float:
-	var best_r := INF
+	var best_center := INF
+	var best_wide := INF
 	for h in _last_tof_hits:
-		if bool(h.get("dropped", false)):
+		if bool(h.get("dropped", false)) or bool(h.get("is_vehicle", false)):
 			continue
 		var r := float(h.get("range_in", -1.0))
 		if r < 0.0:
 			continue
-		if absf(float(h.get("angle_local_rad", 0.0))) <= 0.38:
-			best_r = minf(best_r, r)
-	return -1.0 if is_inf(best_r) else best_r
+		var ang := absf(float(h.get("angle_local_rad", 0.0)))
+		if ang <= 0.12:
+			best_center = minf(best_center, r)
+		if ang <= 0.38:
+			best_wide = minf(best_wide, r)
+	var chosen := best_center if not is_inf(best_center) else best_wide
+	return -1.0 if is_inf(chosen) else chosen
+
+
+func _zero_oracle_park_tof_check(pose_in: Vector3) -> Dictionary:
+	var front_tof := _park_front_tof_min_in()
+	var cos_west := cos(pose_in.z)
+	var west_facing := cos_west <= -0.965
+	var front_origin_x := 5.0
+	var half_w := 5.0
+	var has_x := west_facing and front_tof >= 0.1 and front_tof <= 16.0
+	var x_sensed := (1.0 + (front_origin_x + front_tof) * absf(cos_west)) if has_x else -1.0
+
+	var d_fwd_l30 := -1.0
+	var d_fwd_r30 := -1.0
+	var d_south := -1.0
+	var d_north := -1.0
+	if _mlog_last_wall_tof.size() >= 4:
+		for fi in range(2):
+			var fv: Variant = _mlog_last_wall_tof[fi]
+			if fv != null and (fv is float or fv is int):
+				var fd := float(fv)
+				if is_finite(fd) and fd >= 0.1 and fd < SensorSuite.MAX_RANGE_IN - 0.5:
+					if fi == 0:
+						d_fwd_l30 = fd
+					else:
+						d_fwd_r30 = fd
+		var ds_v: Variant = _mlog_last_wall_tof[2]
+		if ds_v != null and (ds_v is float or ds_v is int):
+			var ds := float(ds_v)
+			if is_finite(ds) and ds >= 0.1 and ds < SensorSuite.MAX_RANGE_IN - 0.5:
+				d_south = ds
+		var dn_v: Variant = _mlog_last_wall_tof[3]
+		if dn_v != null and (dn_v is float or dn_v is int):
+			var dn := float(dn_v)
+			if is_finite(dn) and dn >= 0.1 and dn < SensorSuite.MAX_RANGE_IN - 0.5:
+				d_north = dn
+
+	var box := _world.get_pit_box(_resolved_box) if _world != null else {"x0": 1.0, "y0": 18.0, "x1": 13.0, "y1": 30.0}
+	var box_cy := 0.5 * (float(box.get("y0", 18.0)) + float(box.get("y1", 30.0)))
+	var has_y := false
+	var y_pair_ok := false
+	var y_sensed := -1.0
+	if west_facing:
+		var y_from_south := (1.0 + (half_w + d_south) * absf(cos_west)) if d_south >= 0.1 else -1.0
+		var y_from_north := (47.0 - (half_w + d_north) * absf(cos_west)) if d_north >= 0.1 else -1.0
+		if y_from_south > 0.0 and y_from_north > 0.0 and absf(y_from_south - y_from_north) <= 3.0:
+			y_sensed = 0.5 * (y_from_south + y_from_north)
+			has_y = true
+			y_pair_ok = true
+		elif d_fwd_l30 >= 0.1 and d_fwd_l30 <= 4.8 and d_fwd_r30 >= 0.1 and d_fwd_r30 <= 4.8:
+			# One side wall ray may be occluded by an arena obstacle (e.g. world_default); accept single unobstructed outer wall when it agrees with box & EKF
+			var s_ok := y_from_south > 0.0 and absf(y_from_south - box_cy) <= 2.65 and absf(y_from_south - pose_in.y) <= 2.50
+			var n_ok := y_from_north > 0.0 and absf(y_from_north - box_cy) <= 2.65 and absf(y_from_north - pose_in.y) <= 2.50
+			if s_ok and n_ok:
+				y_sensed = 0.5 * (y_from_south + y_from_north)
+				has_y = true
+			elif s_ok:
+				y_sensed = y_from_south
+				has_y = true
+			elif n_ok:
+				y_sensed = y_from_north
+				has_y = true
+
+	var sensed_overlap := 0.0
+	if has_x and has_y:
+		sensed_overlap = SensorSuite.overlap_fraction(_get_robot_footprint(Vector3(x_sensed, y_sensed, pose_in.z)), box)
+	var y_ok := has_y and absf(y_sensed - box_cy) <= 2.65
+	var wrong_box := y_pair_ok and absf(y_sensed - box_cy) > 4.5
+	var front_deep := west_facing and front_tof >= 0.1 and front_tof <= 2.65
+	var sensed_ov_ok := has_x and has_y and sensed_overlap >= 0.83
+	var can_reloc := west_facing and has_x and y_pair_ok and pose_in.x <= 20.5 and absf(x_sensed - pose_in.x) <= 22.0 and absf(y_sensed - pose_in.y) <= 22.0
+	return {
+		"front_tof": front_tof,
+		"front_deep": front_deep,
+		"has_x": has_x,
+		"x_sensed": x_sensed,
+		"has_y": has_y,
+		"y_sensed": y_sensed,
+		"y_ok": y_ok,
+		"sensed_overlap": sensed_overlap,
+		"sensed_ov_ok": sensed_ov_ok,
+		"wrong_box": wrong_box,
+		"can_reloc": can_reloc,
+	}
 
 
 func _update_ekf_lines(pose_in: Vector3, dt: float = 1.0 / 120.0, active_contact: bool = false, contact_cooldown: bool = false) -> void:
@@ -3482,6 +3655,8 @@ func _update_ekf_ranges(
 				_ekf_range_reject_streak = 0
 				if zero_oracle and _vmap != null:
 					_vmap.prune_ray_cleared(tof_hits, 2)
+			else:
+				_ekf_range_reject_streak = 0
 
 
 func _get_cached_plush_polys_pair(obstacles: Array) -> Dictionary:

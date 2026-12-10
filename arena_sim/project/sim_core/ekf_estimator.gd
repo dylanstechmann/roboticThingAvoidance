@@ -743,6 +743,19 @@ func recover_yaw_from_tof_rays(
 				pure_best_inliers = inl
 				pure_best_score = sc
 				pure_best_pose = cand
+		if pure_best_inliers < ray_samples.size():
+			for deg_w in range(-36, 37):
+				if absf(float(deg_w * 5)) <= 75.0:
+					continue
+				var dyaw_w := deg_to_rad(float(deg_w * 5))
+				var cand_w := Vector3(cur_pose.x, cur_pose.y, SensorSuite.wrap_angle(cur_pose.z + dyaw_w))
+				var ev_w := _score_tof_candidate(cand_w, ray_samples, barriers_in, max_range_in)
+				var inl_w := int(ev_w["inliers"])
+				var sc_w := float(ev_w["cost"]) + 0.015 * absf(dyaw_w)
+				if (inl_w > pure_best_inliers) or (inl_w == pure_best_inliers and sc_w < pure_best_score):
+					pure_best_inliers = inl_w
+					pure_best_score = sc_w
+					pure_best_pose = cand_w
 
 	# Fine 1-deg yaw polish at current (x, y)
 	if pure_best_inliers >= 3:
@@ -784,6 +797,29 @@ func recover_yaw_from_tof_rays(
 					best_inliers = inl
 					best_score = sc
 					best_pose = cand
+		if best_inliers < 3:
+			var coarse_shifts: Array[Vector2] = [
+				Vector2(-5.0, 0.0), Vector2(5.0, 0.0), Vector2(0.0, -5.0), Vector2(0.0, 5.0),
+				Vector2(-10.0, 0.0), Vector2(10.0, 0.0), Vector2(-20.0, 0.0), Vector2(20.0, 0.0),
+			]
+			for shc in coarse_shifts:
+				var cxc := cur_pose.x + shc.x
+				var cyc := cur_pose.y + shc.y
+				if cxc < 3.0 or cxc > 93.0 or cyc < 3.0 or cyc > 45.0:
+					continue
+				if _point_inside_any_barrier_pad(cxc, cyc, 1.0):
+					continue
+				var xy_penc := 0.08 * shc.length()
+				for deg_ci in range(-12, 13):
+					var dyawc := deg_to_rad(float(deg_ci * 15))
+					var candc := Vector3(cxc, cyc, SensorSuite.wrap_angle(cur_pose.z + dyawc))
+					var evc := _score_tof_candidate(candc, ray_samples, barriers_in, max_range_in)
+					var inlc := int(evc["inliers"])
+					var scc := float(evc["cost"]) + 0.015 * absf(dyawc) + xy_penc
+					if (inlc > best_inliers) or (inlc == best_inliers and scc < best_score):
+						best_inliers = inlc
+						best_score = scc
+						best_pose = candc
 		if best_inliers >= 3:
 			var center_best := best_pose
 			for dx_i in range(-1, 2):

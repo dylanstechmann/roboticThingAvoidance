@@ -100,7 +100,8 @@ func pit_corner_and_goal(phase_name: String) -> Array:
 			var drop_x := float(box["x0"]) + 10.8
 			var compact_round := cfg != null and cfg.chassis_shape == "round" and cfg.chassis_width_in < 9.5
 			var is_bare_mech := cfg != null and (cfg.mechanism_id == "bore_mandrel_fork" or cfg.mechanism_id == "beveled_wedge_roller_scoop")
-			var drop_y := (box_cy + 1.5) if (resolved_box != 3 or compact_round or is_bare_mech) else minf(box_cy + 0.25, 39.25)
+			var is_mandrel := cfg != null and cfg.mechanism_id == "bore_mandrel_fork"
+			var drop_y := (box_cy + 2.75) if is_mandrel else ((box_cy + 1.5) if (resolved_box != 3 or compact_round or is_bare_mech) else minf(box_cy + 0.25, 39.25))
 			return [Vector2(PIT_LANE_X, drop_y), Vector2(drop_x, drop_y)]
 		if phase_name == "PARK":
 			var wide_scoop := cfg != null and cfg.mechanism_id == "compliant_roller_scoop" and resolved_box != 3

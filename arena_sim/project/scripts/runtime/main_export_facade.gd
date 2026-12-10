@@ -220,19 +220,19 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 		var req_prof := str(params.get("profile", "")).strip_edges().to_lower()
 		match req_prof:
 			"baseline_190":
-				main.apply_robot_patch({"chassis_id": "square_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "fork_and_54mm_gate", "track_mm": 190.0})
+				main.apply_robot_patch({"chassis_id": "square_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "fork_and_54mm_gate", "track_mm": 190.0, "source_voltage_v": 12.0})
 				applied.append("profile=baseline_190")
 			"mule_202":
-				main.apply_robot_patch({"chassis_id": "square_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "fork_and_54mm_gate", "track_mm": 202.0})
+				main.apply_robot_patch({"chassis_id": "square_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "fork_and_54mm_gate", "track_mm": 202.0, "source_voltage_v": 12.0})
 				applied.append("profile=mule_202")
 			"round_scoop_202":
-				main.apply_robot_patch({"chassis_id": "round_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0})
+				main.apply_robot_patch({"chassis_id": "round_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0, "source_voltage_v": 12.0})
 				applied.append("profile=round_scoop_202")
 			"compact_round_8_5":
-				main.apply_robot_patch({"chassis_id": "round_8_5in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0})
+				main.apply_robot_patch({"chassis_id": "round_8_5in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "compliant_roller_scoop", "track_mm": 202.0, "source_voltage_v": 12.0})
 				applied.append("profile=compact_round_8_5")
 			"bare_wedge_202":
-				main.apply_robot_patch({"chassis_id": "square_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "beveled_wedge_roller_scoop", "track_mm": 202.0})
+				main.apply_robot_patch({"chassis_id": "square_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "beveled_wedge_roller_scoop", "track_mm": 202.0, "source_voltage_v": 12.0})
 				applied.append("profile=bare_wedge_202")
 			_:
 				ignored.append("profile")
@@ -319,6 +319,62 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 			applied.append("track_mm=%s" % raw_trk)
 		else:
 			ignored.append("track_mm")
+	if params.has("motor_rpm"):
+		var raw_mrpm := str(params.get("motor_rpm", "")).strip_edges()
+		if raw_mrpm.is_valid_float() and float(raw_mrpm) >= 10.0 and float(raw_mrpm) <= 5000.0:
+			custom_robot_patch["motor_no_load_rpm"] = float(raw_mrpm)
+			applied.append("motor_rpm=%s" % raw_mrpm)
+		else:
+			ignored.append("motor_rpm")
+	if params.has("bus_v"):
+		var raw_bv := str(params.get("bus_v", "")).strip_edges()
+		if raw_bv.is_valid_float() and float(raw_bv) >= 3.0 and float(raw_bv) <= 48.0:
+			custom_robot_patch["source_voltage_v"] = float(raw_bv)
+			applied.append("bus_v=%s" % raw_bv)
+		else:
+			ignored.append("bus_v")
+	if params.has("k_rpm_l"):
+		var raw_kl := str(params.get("k_rpm_l", "")).strip_edges()
+		if raw_kl.is_valid_float() and float(raw_kl) >= 0.0 and float(raw_kl) <= 5000.0:
+			custom_robot_patch["k_rpm_per_duty_l"] = float(raw_kl)
+			applied.append("k_rpm_l=%s" % raw_kl)
+		else:
+			ignored.append("k_rpm_l")
+	if params.has("k_rpm_r"):
+		var raw_kr := str(params.get("k_rpm_r", "")).strip_edges()
+		if raw_kr.is_valid_float() and float(raw_kr) >= 0.0 and float(raw_kr) <= 5000.0:
+			custom_robot_patch["k_rpm_per_duty_r"] = float(raw_kr)
+			applied.append("k_rpm_r=%s" % raw_kr)
+		else:
+			ignored.append("k_rpm_r")
+	if params.has("db_l"):
+		var raw_dbl := str(params.get("db_l", "")).strip_edges()
+		if raw_dbl.is_valid_float() and float(raw_dbl) >= 0.0 and float(raw_dbl) <= 0.5:
+			custom_robot_patch["deadband_duty_l"] = float(raw_dbl)
+			applied.append("db_l=%s" % raw_dbl)
+		else:
+			ignored.append("db_l")
+	if params.has("db_r"):
+		var raw_dbr := str(params.get("db_r", "")).strip_edges()
+		if raw_dbr.is_valid_float() and float(raw_dbr) >= 0.0 and float(raw_dbr) <= 0.5:
+			custom_robot_patch["deadband_duty_r"] = float(raw_dbr)
+			applied.append("db_r=%s" % raw_dbr)
+		else:
+			ignored.append("db_r")
+	if params.has("tau_l"):
+		var raw_tl := str(params.get("tau_l", "")).strip_edges()
+		if raw_tl.is_valid_float() and float(raw_tl) >= 0.0 and float(raw_tl) <= 2.0:
+			custom_robot_patch["tau_s_l"] = float(raw_tl)
+			applied.append("tau_l=%s" % raw_tl)
+		else:
+			ignored.append("tau_l")
+	if params.has("tau_r"):
+		var raw_tr := str(params.get("tau_r", "")).strip_edges()
+		if raw_tr.is_valid_float() and float(raw_tr) >= 0.0 and float(raw_tr) <= 2.0:
+			custom_robot_patch["tau_s_r"] = float(raw_tr)
+			applied.append("tau_r=%s" % raw_tr)
+		else:
+			ignored.append("tau_r")
 	if not custom_robot_patch.is_empty():
 		main.apply_robot_patch(custom_robot_patch)
 
@@ -576,11 +632,14 @@ func build_share_query(main: Node) -> String:
 		parts.append("sensors=%s" % str(cfg.sensor_suite_id).uri_encode())
 		var ch_def: Dictionary = RobotConfig.CHASSIS_PRESETS.get(cfg.chassis_id, {}) as Dictionary
 		var wh_def: Dictionary = RobotConfig.WHEEL_PRESETS.get(cfg.wheel_id, {}) as Dictionary
+		var mot_def: Dictionary = RobotConfig.MOTOR_PRESETS.get(cfg.motor_id, {}) as Dictionary
 		var ch_mass_nom := float(ch_def.get("chassis_mass_kg", cfg.chassis_mass_kg))
 		var ch_w_nom := float(ch_def.get("chassis_width_in", cfg.chassis_width_in))
 		var ch_l_nom := float(ch_def.get("chassis_length_in", cfg.chassis_length_in))
 		var wh_d_nom := float(wh_def.get("wheel_diameter_mm", cfg.wheel_diameter_mm))
 		var wh_mu_nom := float(wh_def.get("surface_mu", cfg.surface_mu))
+		var mot_rpm_nom := float(mot_def.get("motor_no_load_rpm", cfg.motor_no_load_rpm))
+		var mot_v_nom := float(mot_def.get("motor_voltage_v", cfg.source_voltage_v))
 		var stock_drivetrain: bool = (
 			cfg.motor_id == "pololu_4754_70to1"
 			and cfg.wheel_id == "80mm_rubber"
@@ -589,6 +648,9 @@ func build_share_query(main: Node) -> String:
 			and absf(cfg.chassis_length_in - ch_l_nom) <= 0.01
 			and absf(cfg.wheel_diameter_mm - wh_d_nom) <= 0.1
 			and absf(cfg.surface_mu - wh_mu_nom) <= 0.005
+			and absf(cfg.motor_no_load_rpm - mot_rpm_nom) <= 0.1
+			and absf(cfg.source_voltage_v - mot_v_nom) <= 0.05
+			and not cfg.has_asymmetric_motor_calibration()
 		)
 		var matched_prof := false
 		if stock_drivetrain:
@@ -615,6 +677,22 @@ func build_share_query(main: Node) -> String:
 				parts.append("chassis_mass=%.3f" % float(cfg.chassis_mass_kg))
 			if cfg.motor_id != "pololu_4754_70to1":
 				parts.append("motor=%s" % str(cfg.motor_id).uri_encode())
+			if cfg.motor_id == "custom" or absf(cfg.motor_no_load_rpm - mot_rpm_nom) > 0.1:
+				parts.append("motor_rpm=%.1f" % float(cfg.motor_no_load_rpm))
+			if absf(cfg.source_voltage_v - mot_v_nom) > 0.05:
+				parts.append("bus_v=%.2f" % float(cfg.source_voltage_v))
+			if absf(cfg.k_rpm_per_duty_l) > 1e-4:
+				parts.append("k_rpm_l=%.3f" % float(cfg.k_rpm_per_duty_l))
+			if absf(cfg.k_rpm_per_duty_r) > 1e-4:
+				parts.append("k_rpm_r=%.3f" % float(cfg.k_rpm_per_duty_r))
+			if absf(cfg.deadband_duty_l) > 1e-5:
+				parts.append("db_l=%.4f" % float(cfg.deadband_duty_l))
+			if absf(cfg.deadband_duty_r) > 1e-5:
+				parts.append("db_r=%.4f" % float(cfg.deadband_duty_r))
+			if absf(cfg.tau_s_l) > 1e-5:
+				parts.append("tau_l=%.4f" % float(cfg.tau_s_l))
+			if absf(cfg.tau_s_r) > 1e-5:
+				parts.append("tau_r=%.4f" % float(cfg.tau_s_r))
 			if cfg.wheel_id != "80mm_rubber":
 				parts.append("wheel=%s" % str(cfg.wheel_id).uri_encode())
 			if cfg.wheel_id == "custom" or absf(cfg.wheel_diameter_mm - wh_d_nom) > 0.1 or absf(cfg.surface_mu - wh_mu_nom) > 0.005:

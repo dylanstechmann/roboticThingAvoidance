@@ -1024,6 +1024,39 @@ func _test_wave3_enforced_lanes_qa08_and_share_url_parity(t: TestHarness) -> voi
 		t.assert_eq(main_w5._quadrant_reading_mode, "sixteen_from_wall", "Wave 5 v11: apply_url_params applies quadrant=sixteen_from_wall")
 		t.assert_eq(main_w5._apriltag_mount_variant, "east_divider", "Wave 5 v11: apply_url_params applies tag_mount=east_divider")
 		t.assert_ne(custom_sha_before, "", "Wave 5 v11: custom config hash non-empty")
+		t.assert_near(main_w5._robot_cfg.k_rpm_per_duty_l, 12.0, 1e-4, "Wave 5 v11: share URL round-trips k_rpm_per_duty_l")
+		t.assert_near(main_w5._robot_cfg.k_rpm_per_duty_r, 14.0, 1e-4, "Wave 5 v11: share URL round-trips k_rpm_per_duty_r")
+		t.assert_eq(main_w5.get_robot_config_sha256(), custom_sha_before, "Wave 5 v11: share URL round-trip preserves exact robot_config_sha256")
+
+		# Also verify stock drivetrain + custom motor bench overrides do NOT collapse to nominal
+		main_w5.apply_robot_patch({
+			"chassis_id": "square_10in",
+			"motor_id": "pololu_4754_70to1",
+			"wheel_id": "80mm_rubber",
+			"mechanism_id": "fork_and_54mm_gate",
+			"track_mm": 202.0,
+			"motor_no_load_rpm": 135.0,
+			"source_voltage_v": 11.1,
+			"k_rpm_per_duty_l": 10.5,
+			"k_rpm_per_duty_r": 0.0,
+			"deadband_duty_l": 0.06,
+			"tau_s_r": 0.08,
+		})
+		var bench_sha_before: String = main_w5.get_robot_config_sha256()
+		var share_bench: String = main_w5.build_share_query()
+		t.assert_false("profile=mule_202" in share_bench, "Wave 5 v11: custom motor_rpm/bus_v/k_rpm prevents collapsing to profile=mule_202")
+		t.assert_contains(share_bench, "motor_rpm=135.0", "Wave 5 v11: share URL encodes motor_rpm")
+		t.assert_contains(share_bench, "bus_v=11.10", "Wave 5 v11: share URL encodes bus_v")
+		t.assert_contains(share_bench, "k_rpm_l=10.500", "Wave 5 v11: share URL encodes k_rpm_l")
+		t.assert_contains(share_bench, "db_l=0.0600", "Wave 5 v11: share URL encodes db_l")
+		t.assert_contains(share_bench, "tau_r=0.0800", "Wave 5 v11: share URL encodes tau_r")
+		parts_tab.on_reset_bench_nominal({"last_diag": main_w5.get_diagnostics()}, Callable(main_w5, "callv"))
+		facade.apply_url_params(main_w5, facade.parse_query_string(share_bench))
+		t.assert_eq(main_w5.get_robot_config_sha256(), bench_sha_before, "Wave 5 v11: bench-calibrated stock drivetrain Share URL preserves robot_config_sha256")
+		# Applying a stock build profile after a bench-fitted bus voltage cleanly resets source_voltage_v back to 12.0 V
+		facade.apply_url_params(main_w5, {"profile": "round_scoop_202"})
+		t.assert_near(main_w5._robot_cfg.source_voltage_v, 12.0, 1e-4, "Wave 5 v11: profile=round_scoop_202 resets stale bench bus_v to 12.0 V")
+		t.assert_contains(main_w5.build_share_query(), "profile=round_scoop_202", "Wave 5 v11: stock profile encodes compact profile=round_scoop_202 cleanly")
 
 		t.tree.root.remove_child(main_w5)
 		main_w5.free()
@@ -1031,10 +1064,13 @@ func _test_wave3_enforced_lanes_qa08_and_share_url_parity(t: TestHarness) -> voi
 
 func _test_wave1_zero_oracle_park_tof_wall_confirmation(t: TestHarness) -> void:
 	var catalog := ArenaCatalog.load_default()
+	t.assert_not_null(catalog, "catalog loads for Wave 1 PARK ToF confirmation test")
 	if catalog == null:
 		return
-	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "none")
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush")
 	var cfg := RobotConfig.default_config(catalog)
+	t.assert_not_null(world, "world builds for Wave 1 PARK ToF confirmation test")
+	t.assert_not_null(cfg, "cfg builds for Wave 1 PARK ToF confirmation test")
 	if world == null or cfg == null:
 		return
 	var lay := ArenaLayoutModel.from_world(world)
@@ -1044,9 +1080,9 @@ func _test_wave1_zero_oracle_park_tof_wall_confirmation(t: TestHarness) -> void:
 		"physical_exchange": true,
 		"contact_aware_lanes": true,
 		"pit_align_entry": true,
+		"sensor_noise": false,
 		"catalog": catalog,
 	})
-	mc.set_sensor_noise_enabled(false)
 	mc._phase = "PARK"
 	mc._laps = 3
 	mc._resolved_box = 2
@@ -1080,17 +1116,111 @@ func _test_wave1_zero_oracle_park_tof_wall_confirmation(t: TestHarness) -> void:
 		"flag_up": true,
 		"sim_time_s": 82.0,
 	}, 1.0 / 120.0)
-	t.assert_true(mc._park_tof_confirmed, "forward ToF <= 3.6 in confirms genuine West pit-wall proximity")
+	t.assert_true(mc._park_tof_confirmed, "forward ToF <= 2.75 in + sensed_overlap >= 0.82 confirms genuine West pit-wall proximity")
 	t.assert_eq(mc._phase, "DONE", "zero-oracle PARK completes cleanly to DONE after ToF wall confirmation")
 	t.assert_true(mc._parked, "true pit-box overlap >= 75% recorded as parked=true")
+
+	# Positive fork-stop edge case: fork_and_54mm_gate seated against West wall at x=8.25, y=22.0, yaw=3.005 (front_tof=2.32 in, overlap=87.1%) must complete cleanly
+	mc.reset(world, cfg, lay, {
+		"controller_mode": "sensed_recovery",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"sensor_noise": false,
+		"catalog": catalog,
+	})
+	mc._phase = "PARK"
+	mc._laps = 3
+	mc._resolved_box = 2
+	mc._box_source = "tag"
+	mc._pit_stage = "enter"
+	mc._route_done = false
+	mc._ekf.init_pose(Vector3(8.26, 21.98, 3.009), 0.1, 0.01, 0.01)
+	mc.step({
+		"pose_in": Vector3(8.25, 21.97, 3.005),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"flag_up": true,
+		"sim_time_s": 74.0,
+	}, 1.0 / 120.0)
+	t.assert_true(mc._park_tof_confirmed, "fork-tine physical stop pose (x=8.25, f=2.32 in, ov=87%) confirms West pit-wall parking")
+	t.assert_eq(mc._phase, "DONE", "fork-tine stop pose completes cleanly to DONE instead of stalling")
+	t.assert_true(mc._parked, "fork-tine stop pose records parked=true")
+
+	# Adversarial check A: Wrong pit box (Box 1 y=9.0 while EKF drifted to Box 2 y=24.0) must NOT complete even if front ToF <= 2.2 in
+	mc.reset(world, cfg, lay, {
+		"controller_mode": "sensed_recovery",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc._phase = "PARK"
+	mc._laps = 3
+	mc._resolved_box = 2
+	mc._box_source = "tag"
+	mc._pit_stage = "enter"
+	mc._route_done = true
+	mc._ekf.init_pose(Vector3(7.5, 24.0, PI), 0.2, 0.01, 0.01)
+	mc.step({
+		"pose_in": Vector3(8.2, 9.0, PI),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"flag_up": true,
+		"sim_time_s": 83.0,
+	}, 1.0 / 120.0)
+	t.assert_eq(mc._phase, "PARK", "wrong-box lateral outer-wall ToF blocks false 0%-overlap DONE even when front_tof=2.2 in")
+	t.assert_false(mc._parked, "wrong-box run must never record parked=true")
+
+	# Adversarial check B: Premature doorway front_tof=3.5 in with edge y=21.0 must NOT trigger DONE
+	mc._ekf.init_pose(Vector3(7.5, 24.0, PI), 0.2, 0.01, 0.01)
+	mc.step({
+		"pose_in": Vector3(9.5, 21.0, PI),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"flag_up": true,
+		"sim_time_s": 84.0,
+	}, 1.0 / 120.0)
+	t.assert_eq(mc._phase, "PARK", "premature front_tof=3.5 in off-center y=21.0 blocks false DONE")
+	t.assert_false(mc._parked, "premature off-center pose must not record parked=true")
+
+
+	# Adversarial check C: Noisy ToF single-frame spike must NOT trigger DONE in 1 tick (requires multi-frame EMA confirmation)
+	mc.reset(world, cfg, lay, {
+		"controller_mode": "sensed_recovery",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+		"hardware_noise": HardwareNoiseProfile.sample_realization("harsh_floor", 100),
+	})
+	mc._phase = "PARK"
+	mc._laps = 3
+	mc._resolved_box = 2
+	mc._box_source = "tag"
+	mc._pit_stage = "enter"
+	mc._route_done = true
+	mc._ekf.init_pose(Vector3(8.2, 24.0, PI), 0.2, 0.01, 0.01)
+	mc.step({
+		"pose_in": Vector3(8.2, 24.0, PI),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"flag_up": true,
+		"sim_time_s": 85.0,
+	}, 1.0 / 120.0)
+	t.assert_eq(mc._phase, "PARK", "noisy harsh_floor PARK requires multi-frame EMA confirmation instead of single-frame DONE")
+	t.assert_false(mc._park_tof_confirmed, "single noisy frame does not confirm PARK")
 
 
 func _test_wave3_hotpath_poly_cache_and_crn_parity(t: TestHarness) -> void:
 	var catalog := ArenaCatalog.load_default()
+	t.assert_not_null(catalog, "catalog loads for Wave 3 poly cache & CRN parity test")
 	if catalog == null:
 		return
 	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 102, "guide_4pack", {"g02_tolerance_in": 1.0})
 	var cfg := RobotConfig.default_config(catalog)
+	t.assert_not_null(world, "world builds for Wave 3 poly cache & CRN parity test")
+	t.assert_not_null(cfg, "cfg builds for Wave 3 poly cache & CRN parity test")
 	if world == null or cfg == null:
 		return
 	var lay := ArenaLayoutModel.from_world(world)
