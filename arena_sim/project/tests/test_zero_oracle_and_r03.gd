@@ -11,6 +11,7 @@ func run(t: TestHarness) -> void:
 	_test_wave3_i2c_cone_scuff_debounce_and_sensed_rl_watchdog(t)
 	_test_wave3_enforced_lanes_qa08_and_share_url_parity(t)
 	_test_wave1_zero_oracle_park_tof_wall_confirmation(t)
+	_test_wave3_hotpath_poly_cache_and_crn_parity(t)
 
 
 func _test_zero_oracle_exchange_sm(t: TestHarness) -> void:
@@ -1022,3 +1023,97 @@ func _test_wave1_zero_oracle_park_tof_wall_confirmation(t: TestHarness) -> void:
 	t.assert_true(mc._park_tof_confirmed, "forward ToF <= 3.6 in confirms genuine West pit-wall proximity")
 	t.assert_eq(mc._phase, "DONE", "zero-oracle PARK completes cleanly to DONE after ToF wall confirmation")
 	t.assert_true(mc._parked, "true pit-box overlap >= 75% recorded as parked=true")
+
+
+func _test_wave3_hotpath_poly_cache_and_crn_parity(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 102, "guide_4pack", {"g02_tolerance_in": 1.0})
+	var cfg := RobotConfig.default_config(catalog)
+	if world == null or cfg == null:
+		return
+	var lay := ArenaLayoutModel.from_world(world)
+	var obs_arr: Array = lay.get_plush_obstacles()
+
+	# 1. Per-tick / stationary plush polygon cache reuses array on unchanged state & invalidates on move
+	var mc_fast := MissionController.new()
+	var hw := HardwareNoiseProfile.sample_realization("bench_conservative", 102, {"realistic_i2c_tof": true, "reflectance_scuff_dropout": true})
+	var base_opts := {
+		"controller_mode": "sensed_recovery",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"sensor_noise": true,
+		"hardware_noise": hw,
+		"sensor_seed": 102,
+		"catalog": catalog,
+		"fast_eval_mode": true,
+	}
+	mc_fast.reset(world, cfg, lay, base_opts)
+	var p1: Dictionary = mc_fast._get_cached_plush_polys_pair(obs_arr)
+	var p2: Dictionary = mc_fast._get_cached_plush_polys_pair(obs_arr)
+	var expected_polys := SensorSuite.obstacles_to_polygons(obs_arr)
+	t.assert_true(is_same(p1["valid"], p2["valid"]), "plush poly cache reuses array when stationary")
+	t.assert_eq((p1["valid"] as Array).size(), expected_polys.size(), "cached plush poly count matches obstacles_to_polygons")
+	for pi in range(expected_polys.size()):
+		t.assert_eq((p1["valid"] as Array)[pi], expected_polys[pi], "cached plush poly matches vertex-for-vertex")
+
+	var moved_obs: Array = obs_arr.duplicate(true)
+	if not moved_obs.is_empty():
+		(moved_obs[0] as Dictionary)["cx_in"] = float((moved_obs[0] as Dictionary).get("cx_in", 40.0)) + 1.5
+		var p3: Dictionary = mc_fast._get_cached_plush_polys_pair(moved_obs)
+		t.assert_false(is_same(p1["valid"], p3["valid"]), "plush poly cache invalidates when obstacle moves")
+		t.assert_eq((p3["valid"] as Array)[0], SensorSuite.obstacle_to_polygon(moved_obs[0] as Dictionary), "recomputed moved plush poly matches")
+
+	# 2. _ray_cast_phys_env with G02 barriers matches uncached all_polys distance & incidence
+	var all_polys: Array[PackedVector2Array] = []
+	all_polys.append_array(world.get_physical_barrier_polygons())
+	all_polys.append_array(expected_polys)
+	var test_orig := Vector2(46.0, 22.0)
+	for deg_i in [15, 73, 145, 220, 310]:
+		var ang := deg_to_rad(float(deg_i))
+		var ref_hit := MissionController._ray_cast_polys_with_incidence(test_orig, ang, all_polys, SensorSuite.MAX_RANGE_IN)
+		var fast_hit := mc_fast._ray_cast_phys_env(test_orig, ang, expected_polys, SensorSuite.MAX_RANGE_IN, true)
+		t.assert_near(float(fast_hit["dist"]), float(ref_hit["dist"]), 1e-4, "cached G02 _ray_cast_phys_env dist matches (%d deg)" % deg_i)
+		if float(ref_hit["dist"]) >= 0.0:
+			t.assert_near(float(fast_hit["incidence_deg"]), float(ref_hit["incidence_deg"]), 1e-3, "cached G02 incidence_deg matches (%d deg)" % deg_i)
+
+	# 3. Bitwise CRN parity between fast_eval_mode=true and fast_eval_mode=false on external-pose 120 Hz steps
+	var opts_slow := base_opts.duplicate(true)
+	opts_slow["fast_eval_mode"] = false
+	var mc_slow := MissionController.new()
+	mc_slow.reset(world, cfg, lay, opts_slow)
+	var mc_f2 := MissionController.new()
+	mc_f2.reset(world, cfg, lay, base_opts)
+
+	var p_cur := Vector3(19.479, 39.0, 0.0)
+	for step_i in range(240):
+		var t_s := float(step_i + 1) / 120.0
+		var st_ext := {
+			"pose_in": p_cur,
+			"v_in_s": 0.0 if t_s < 0.7 else 8.0,
+			"w_rad_s": 0.25 if t_s >= 1.2 else 0.0,
+			"tilt_deg": 0.0,
+			"lift_height_m": 0.0,
+			"gate_open": 0.0,
+			"wall_contact": false,
+			"pit_wall_contact": false,
+			"vehicle_contact": false,
+			"human_contact": false,
+			"plush_obstacles_live": obs_arr,
+			"sim_time_s": t_s,
+			"flag_up": t_s >= 0.6,
+		}
+		var out_f := mc_f2.step(st_ext, 1.0 / 120.0)
+		var out_s := mc_slow.step(st_ext, 1.0 / 120.0)
+		if step_i == 239:
+			t.assert_eq(float(out_f["v_cmd"]), float(out_s["v_cmd"]), "fast_eval CRN v_cmd bitwise match")
+			t.assert_eq(float(out_f["w_cmd"]), float(out_s["w_cmd"]), "fast_eval CRN w_cmd bitwise match")
+			t.assert_eq(mc_f2._sensor_rng.state, mc_slow._sensor_rng.state, "fast_eval does not alter _sensor_rng.state")
+			t.assert_eq(out_f["ekf_pose_in"], out_s["ekf_pose_in"], "fast_eval CRN ekf_pose_in bitwise match")
+			t.assert_eq(mc_f2.compute_score(), mc_slow.compute_score(), "fast_eval CRN score_breakdown match")
+		if t_s >= 0.7:
+			p_cur.x += float(out_f["v_cmd"]) * (1.0 / 120.0) * cos(p_cur.z) * 0.5
+			p_cur.y += float(out_f["v_cmd"]) * (1.0 / 120.0) * sin(p_cur.z) * 0.5
+			p_cur.z = SensorSuite.wrap_angle(p_cur.z + float(out_f["w_cmd"]) * (1.0 / 120.0))

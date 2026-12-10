@@ -110,6 +110,7 @@ var _cur_still_s: float = 0.0
 var _longest_still_s: float = 0.0
 var _prev_wall_contact: bool = false
 var _prev_vehicle_contact: bool = false
+var _fast_eval_mode: bool = true
 
 
 func _initialize() -> void:
@@ -132,6 +133,9 @@ func _initialize() -> void:
 			_divider_variant = arg.substr(10).strip_edges()
 		elif arg.begins_with("--wall-in="):
 			_wall_thickness_in = float(arg.substr(10))
+		elif arg.begins_with("--fast-eval="):
+			var fe := arg.substr(12).strip_edges().to_lower()
+			_fast_eval_mode = not (fe in ["0", "false", "no", "off"])
 		elif arg.begins_with("--mode="):
 			_controller_mode = arg.substr(7).strip_edges()
 		elif arg.begins_with("--chassis="):
@@ -416,6 +420,7 @@ func _apply_sweep_config(seed_val: int, world_opts: Dictionary = {}) -> bool:
 		"sensed_rl_enabled": _sensed_rl_enabled,
 		"start_trigger_mode": _start_trigger_mode,
 		"pico2_firmware_loop_enabled": _pico2_firmware_loop_enabled,
+		"fast_eval_mode": _fast_eval_mode,
 	})
 	_last_mission_out = _mission.step({
 		"sim_time_s": 0.0,

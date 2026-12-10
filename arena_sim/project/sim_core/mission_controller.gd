@@ -216,6 +216,10 @@ var _fast_eval_mode: bool = false
 static var _bundled_policy_cache: Dictionary = {}
 
 var _ekf: EkfEstimator = EkfEstimator.new()
+var _phys_ray_ekf: EkfEstimator = EkfEstimator.new()
+var _cached_plush_sig: PackedFloat64Array = PackedFloat64Array()
+var _cached_plush_polys_raw: Array[PackedVector2Array] = []
+var _cached_plush_polys_valid: Array[PackedVector2Array] = []
 var _vmap: SensorSuite.VehicleMap = SensorSuite.VehicleMap.new(3, 6.0)
 var _sensor_rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _band_rings: Dictionary = {}
@@ -573,6 +577,10 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_park_tof_confirmed = false
 	_pico2_shaper_speed_m_s = 0.0
 	_pico2_shaper_yaw_rad_s = 0.0
+	_cached_plush_sig.clear()
+	_cached_plush_polys_raw.clear()
+	_cached_plush_polys_valid.clear()
+	_phys_ray_ekf.init_pose(Vector3.ZERO)
 	_pico2_pi_int_l = 0.0
 	_pico2_pi_int_r = 0.0
 	_pico2_pi_out_l = 0.0
@@ -1318,9 +1326,11 @@ func _sample_camera(
 		eff_plush = _layout.get_plush_obstacles()
 	var eff_plush_cam: Array = []
 	var eff_plush_polys: Array[PackedVector2Array] = []
-	for po in eff_plush:
+	var cached_raw: Array[PackedVector2Array] = _get_cached_plush_polys_pair(eff_plush)["raw"]
+	for idx_p in range(eff_plush.size()):
+		var po: Variant = eff_plush[idx_p]
 		if po is Dictionary:
-			var p_poly := SensorSuite.obstacle_to_polygon(po as Dictionary)
+			var p_poly: PackedVector2Array = cached_raw[idx_p] if idx_p < cached_raw.size() else SensorSuite.obstacle_to_polygon(po as Dictionary)
 			if p_poly.size() >= 3 and SensorSuite.circle_polygon_distance(flag_pose.x, flag_pose.y, 0.1, p_poly) < 0.0:
 				continue
 			eff_plush_cam.append(po)
@@ -1397,6 +1407,7 @@ func _sample_tof(pose_in: Vector3, plush_obstacles: Array) -> Array[Dictionary]:
 		var cone_rng := _sensor_rng if (hw_active or _sensor_noise_enabled) else null
 		_i2c_tof_cached_hits = _scan_tof_cone(pose_in, plush_obstacles, suite_id, cone_rng, eff_noise, eff_drop, fov_deg, sub_cnt)
 		return _i2c_tof_cached_hits.duplicate(true)
+	var obs_polys_tof: Array[PackedVector2Array] = _get_cached_plush_polys_pair(plush_obstacles)["valid"]
 	if hw_active:
 		var hw_noise := float(_hw_noise.get("tof_noise_in", SensorSuite.TOF_NOISE_IN))
 		var hw_gate := maxf(SensorSuite.VEHICLE_GATE_IN, 2.85 * hw_noise)
@@ -1409,10 +1420,12 @@ func _sample_tof(pose_in: Vector3, plush_obstacles: Array) -> Array[Dictionary]:
 			hw_noise,
 			float(_hw_noise.get("tof_dropout", SensorSuite.TOF_DROPOUT)),
 			SensorSuite.MAX_RANGE_IN,
-			hw_gate
+			hw_gate,
+			obs_polys_tof,
+			true
 		)
 	var scan_rng := _sensor_rng if _sensor_noise_enabled else null
-	return SensorSuite.scan_tof(pose_in, _world, plush_obstacles, suite_id, scan_rng)
+	return SensorSuite.scan_tof(pose_in, _world, plush_obstacles, suite_id, scan_rng, -1.0, -1.0, SensorSuite.MAX_RANGE_IN, SensorSuite.VEHICLE_GATE_IN, obs_polys_tof, true)
 
 
 func _scan_tof_cone(
@@ -1429,10 +1442,9 @@ func _scan_tof_cone(
 	var results: Array[Dictionary] = []
 	if rays.is_empty():
 		return results
-	var nominal_barrier_polys: Array[PackedVector2Array] = _world.get_nominal_barrier_polygons() if _world != null else ([] as Array[PackedVector2Array])
-	var phys_barrier_polys: Array[PackedVector2Array] = _world.get_physical_barrier_polygons() if _world != null else nominal_barrier_polys
 	var g02_differs := (_world != null and _world.g02_tolerance_in > 0.0)
-	var obs_polys := SensorSuite.obstacles_to_polygons(plush_obstacles)
+	var phys_barriers_ro: Array = _world.get_physical_barriers_readonly() if (_world != null and g02_differs) else []
+	var obs_polys: Array[PackedVector2Array] = _get_cached_plush_polys_pair(plush_obstacles)["valid"]
 	var has_obs := not obs_polys.is_empty()
 	var half_cone := deg_to_rad(0.5 * fov_cone_deg)
 	var pose_c := cos(pose_in.z)
@@ -1465,10 +1477,10 @@ func _scan_tof_cone(
 		for si in range(subray_count):
 			var frac := 0.0 if subray_count == 1 else (-1.0 + 2.0 * float(si) / float(subray_count - 1))
 			var sub_ang := angle_world + frac * half_cone
-			var se := SensorSuite.ray_cast_polygons(origin, sub_ang, nominal_barrier_polys, SensorSuite.MAX_RANGE_IN + eff_gate + 0.5)
+			var se := float(_ekf._ray_cast_barriers_cached(origin, sub_ang, _world.barriers_in, SensorSuite.MAX_RANGE_IN + eff_gate + 0.5).get("hit_dist", -1.0)) if _world != null else -1.0
 			if se >= 0.0 and se < min_exp:
 				min_exp = se
-			var d_wall := SensorSuite.ray_cast_polygons(origin, sub_ang, phys_barrier_polys, SensorSuite.MAX_RANGE_IN) if g02_differs else (se if se <= SensorSuite.MAX_RANGE_IN else -1.0)
+			var d_wall := float(_phys_ray_ekf._ray_cast_barriers_cached(origin, sub_ang, phys_barriers_ro, SensorSuite.MAX_RANGE_IN).get("hit_dist", -1.0)) if (_world != null and g02_differs) else (se if se <= SensorSuite.MAX_RANGE_IN else -1.0)
 			var sd := d_wall
 			if has_obs:
 				var obs_lim := d_wall if d_wall >= 0.0 else SensorSuite.MAX_RANGE_IN
@@ -1585,8 +1597,11 @@ func _apply_post_motion(
 		_contact_cooldown_s = maxf(0.0, _contact_cooldown_s - dt)
 
 	if not (_phase in ["DONE", "STOPPED", "WAIT_START", "SWITCH_HOLD"]):
+		var need_contacts := (not state.has("wall_contact")) or (not state.has("vehicle_contact"))
 		var is_round_body := _cfg != null and _cfg.chassis_shape == "round"
-		var robot_poly := PackedVector2Array() if is_round_body else _get_robot_footprint(cur_pose)
+		var robot_poly := PackedVector2Array()
+		if (need_contacts or not _fast_eval_mode) and not is_round_body:
+			robot_poly = _get_robot_footprint(cur_pose)
 		_record_wall_and_vehicle_contacts(state, robot_poly, plush_obstacles, cur_pose)
 		if not _fast_eval_mode:
 			_update_clearance_margins(robot_poly, plush_obstacles, cur_pose)
@@ -3110,13 +3125,15 @@ func _record_wall_and_vehicle_contacts(
 
 	var veh_hit := bool(state.get("vehicle_contact", _sim_vehicle_contact_tick))
 	if not state.has("vehicle_contact") and not veh_hit:
-		for obs in plush_obstacles:
+		var obs_polys_raw: Array[PackedVector2Array] = _get_cached_plush_polys_pair(plush_obstacles)["raw"]
+		for oi in range(plush_obstacles.size()):
+			var obs: Dictionary = plush_obstacles[oi]
 			var ocx := float(obs.get("cx_in", 0.0))
 			var ocy := float(obs.get("cy_in", 0.0))
 			var orad := 0.5 * hypot(float(obs.get("length_in", 8.55)), float(obs.get("width_in", 8.2)))
 			if r_max_x < ocx - orad or r_min_x > ocx + orad or r_max_y < ocy - orad or r_min_y > ocy + orad:
 				continue
-			var obs_poly := SensorSuite.obstacle_to_polygon(obs)
+			var obs_poly: PackedVector2Array = obs_polys_raw[oi] if oi < obs_polys_raw.size() else SensorSuite.obstacle_to_polygon(obs)
 			var hit_v := (SensorSuite.circle_polygon_distance(cur_pose.x, cur_pose.y, r_rad, obs_poly) < 0.0) if is_round else (SensorSuite.polygon_separation(robot_poly, obs_poly) < 0.0)
 			if hit_v:
 				veh_hit = true
@@ -3358,12 +3375,8 @@ func _update_ekf_ranges(
 			suppress_head
 		):
 			accepted += 1
-	var phys_barriers_polys := _world.get_physical_barrier_polygons()
 	var eff_obs: Array = plush_obstacles if not plush_obstacles.is_empty() else (_layout.get_plush_obstacles() if _layout != null else [])
-	var obs_polys := SensorSuite.obstacles_to_polygons(eff_obs)
-	var all_polys: Array[PackedVector2Array] = []
-	all_polys.append_array(phys_barriers_polys)
-	all_polys.append_array(obs_polys)
+	var obs_polys: Array[PackedVector2Array] = _get_cached_plush_polys_pair(eff_obs)["valid"]
 	var wall_tof_sample: Array = []
 	var wall_noise_in := float(_hw_noise.get("tof_noise_in", 0.0)) if hw_active else 0.0
 	var half_cone := deg_to_rad(0.5 * float(i2c_opts.get("fov_cone_deg", 20.0)))
@@ -3381,7 +3394,7 @@ func _update_ekf_ranges(
 			var min_inc := 0.0
 			for si in range(sub_cnt):
 				var frac := 0.0 if sub_cnt == 1 else (-1.0 + 2.0 * float(si) / float(sub_cnt - 1))
-				var hit_info := _ray_cast_polys_with_incidence(world_orig, world_ang + frac * half_cone, all_polys, SensorSuite.MAX_RANGE_IN)
+				var hit_info := _ray_cast_phys_env(world_orig, world_ang + frac * half_cone, obs_polys, SensorSuite.MAX_RANGE_IN, true)
 				var sd := float(hit_info["dist"])
 				if sd >= 0.0 and sd < min_d:
 					min_d = sd
@@ -3389,11 +3402,12 @@ func _update_ekf_ranges(
 			d = -1.0 if is_inf(min_d) else min_d
 			inc_deg = min_inc
 		elif hw_active:
-			var hit_hw := _ray_cast_polys_with_incidence(world_orig, world_ang, all_polys, SensorSuite.MAX_RANGE_IN)
+			var hit_hw := _ray_cast_phys_env(world_orig, world_ang, obs_polys, SensorSuite.MAX_RANGE_IN, true)
 			d = float(hit_hw["dist"])
 			inc_deg = float(hit_hw["incidence_deg"])
 		else:
-			d = SensorSuite.ray_cast_polygons(world_orig, world_ang, all_polys, SensorSuite.MAX_RANGE_IN)
+			var hit_nom := _ray_cast_phys_env(world_orig, world_ang, obs_polys, SensorSuite.MAX_RANGE_IN, false)
+			d = float(hit_nom["dist"])
 
 		var eff_d := d
 		if hw_active:
@@ -3453,6 +3467,99 @@ func _update_ekf_ranges(
 				_ekf_range_reject_streak = 0
 				if zero_oracle and _vmap != null:
 					_vmap.prune_ray_cleared(tof_hits, 2)
+
+
+func _get_cached_plush_polys_pair(obstacles: Array) -> Dictionary:
+	var n := obstacles.size()
+	if n == 0:
+		return {"raw": ([] as Array[PackedVector2Array]), "valid": ([] as Array[PackedVector2Array])}
+	var all_obb := true
+	var sig_match := (_cached_plush_sig.size() == n * 5) and (_cached_plush_polys_raw.size() == n)
+	for i in range(n):
+		var obs: Variant = obstacles[i]
+		if not (obs is Dictionary):
+			all_obb = false
+			sig_match = false
+			break
+		var d := obs as Dictionary
+		if d.has("x0") or str(d.get("kind", "")) == "human_disc" or (d.has("radius_in") and float(d.get("radius_in", 0.0)) > 0.0):
+			all_obb = false
+			sig_match = false
+			break
+		if sig_match:
+			var base := i * 5
+			if (
+				float(d.get("cx_in", d.get("cx", 0.0))) != _cached_plush_sig[base]
+				or float(d.get("cy_in", d.get("cy", 0.0))) != _cached_plush_sig[base + 1]
+				or float(d.get("yaw_rad", d.get("yaw", 0.0))) != _cached_plush_sig[base + 2]
+				or float(d.get("length_in", 8.55)) != _cached_plush_sig[base + 3]
+				or float(d.get("width_in", 8.2)) != _cached_plush_sig[base + 4]
+			):
+				sig_match = false
+	if sig_match:
+		return {"raw": _cached_plush_polys_raw, "valid": _cached_plush_polys_valid}
+
+	var raw_polys: Array[PackedVector2Array] = []
+	var valid_polys: Array[PackedVector2Array] = []
+	var new_sig := PackedFloat64Array()
+	if all_obb:
+		new_sig.resize(n * 5)
+	for i in range(n):
+		var obs: Variant = obstacles[i]
+		if all_obb:
+			var d := obs as Dictionary
+			var base := i * 5
+			new_sig[base] = float(d.get("cx_in", d.get("cx", 0.0)))
+			new_sig[base + 1] = float(d.get("cy_in", d.get("cy", 0.0)))
+			new_sig[base + 2] = float(d.get("yaw_rad", d.get("yaw", 0.0)))
+			new_sig[base + 3] = float(d.get("length_in", 8.55))
+			new_sig[base + 4] = float(d.get("width_in", 8.2))
+		var poly := SensorSuite.obstacle_to_polygon(obs)
+		raw_polys.append(poly)
+		if poly.size() >= 3:
+			valid_polys.append(poly)
+	if all_obb:
+		_cached_plush_sig = new_sig
+		_cached_plush_polys_raw = raw_polys
+		_cached_plush_polys_valid = valid_polys
+	else:
+		_cached_plush_sig.clear()
+		_cached_plush_polys_raw.clear()
+		_cached_plush_polys_valid.clear()
+	return {"raw": raw_polys, "valid": valid_polys}
+
+
+func _ray_cast_phys_env(
+	origin: Vector2,
+	angle_rad: float,
+	obs_polys: Array[PackedVector2Array],
+	max_range_in: float,
+	need_incidence: bool
+) -> Dictionary:
+	var use_g02 := (_world != null and _world.g02_tolerance_in > 0.0)
+	var raycaster: EkfEstimator = _phys_ray_ekf if use_g02 else _ekf
+	var phys_barriers := _world.get_physical_barriers_readonly() if use_g02 else _world.barriers_in
+	var b_hit := raycaster._ray_cast_barriers_cached(origin, angle_rad, phys_barriers, max_range_in)
+	var best_d := float(b_hit.get("hit_dist", -1.0))
+	var best_inc := 0.0
+	if need_incidence and best_d >= 0.0:
+		var bn: Vector2 = b_hit.get("normal", Vector2.ZERO)
+		var u := Vector2(cos(angle_rad), sin(angle_rad))
+		var cos_i := clampf(absf(u.dot(bn)), 0.0, 1.0)
+		best_inc = rad_to_deg(acos(cos_i))
+	if not obs_polys.is_empty():
+		var obs_lim := best_d if best_d >= 0.0 else max_range_in
+		if need_incidence:
+			var obs_hit := _ray_cast_polys_with_incidence(origin, angle_rad, obs_polys, obs_lim)
+			var d_o := float(obs_hit["dist"])
+			if d_o >= 0.0 and (best_d < 0.0 or d_o < best_d):
+				best_d = d_o
+				best_inc = float(obs_hit["incidence_deg"])
+		else:
+			var d_o := SensorSuite.ray_cast_polygons(origin, angle_rad, obs_polys, obs_lim)
+			if d_o >= 0.0 and (best_d < 0.0 or d_o < best_d):
+				best_d = d_o
+	return {"dist": best_d, "incidence_deg": best_inc}
 
 
 static func _ray_cast_polys_with_incidence(
