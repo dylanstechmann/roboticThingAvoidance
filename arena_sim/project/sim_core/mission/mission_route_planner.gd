@@ -20,6 +20,7 @@ var pit_align_entry: bool = false
 var physical_exchange: bool = true
 var attempt_exchange: bool = true
 var resolved_box: int = 1
+var pico2_loop: bool = false
 
 var routes: Dictionary = {}
 var lap_length_in: float = 160.0
@@ -77,6 +78,7 @@ func configure(
 	physical_exchange = bool(opts.get("physical_exchange", physical_exchange))
 	attempt_exchange = bool(opts.get("attempt_exchange", attempt_exchange))
 	resolved_box = int(opts.get("resolved_box", resolved_box))
+	pico2_loop = bool(opts.get("pico2_loop", pico2_loop))
 	sensed_precision_mode = bool(opts.get("sensed_precision_mode", false))
 	oracle_free = bool(opts.get("oracle_free", controller_mode == "sensed_recovery"))
 
@@ -601,7 +603,16 @@ func rebuild_exit_pit_route(pose_in: Vector3, live_obs: Array, ekf_cov_xy_trace:
 		Vector2(exit_gate.x, 29.0),
 		exit_gate,
 	]
-	if merge_blocked:
+	if pico2_loop and not merge_blocked:
+		# Wider north-east arc clear of pit divider top corner (28.0, 31.98) under 200 Hz DriveShaper yaw ramp
+		merge_pts = [
+			Vector2(31.5, 39.6),
+			Vector2(35.2, 37.0),
+			Vector2(36.8, 32.8),
+			Vector2(exit_gate.x, 28.5),
+			exit_gate,
+		]
+	elif merge_blocked:
 		merge_pts = [
 			Vector2(30.5, 39.25),
 			Vector2(33.3, 36.5),
@@ -622,6 +633,11 @@ func rebuild_exit_pit_route(pose_in: Vector3, live_obs: Array, ekf_cov_xy_trace:
 		waypoints.append(Vector2(34.0, 11.0))
 		waypoints.append(Vector2(exit_gate.x, 16.0))
 		waypoints.append(exit_gate)
+	elif pico2_loop:
+		waypoints.append(Vector2(PIT_LANE_X, 36.5))
+		waypoints.append(Vector2(19.2, 39.6))
+		waypoints.append(Vector2(25.5, 39.8))
+		waypoints.append_array(merge_pts)
 	else:
 		waypoints.append(Vector2(PIT_LANE_X, 39.25))
 		waypoints.append(Vector2(24.0, 39.25))

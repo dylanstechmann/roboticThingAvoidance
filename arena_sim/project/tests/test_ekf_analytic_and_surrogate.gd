@@ -874,6 +874,58 @@ func _test_v12_wave2_ekf_antiflip_and_cone_scoring(t: TestHarness) -> void:
 	t.assert_true(float(ekf_cone._P[2][2]) >= 0.08, "Wave 2: conservative post-snap P_th >= 0.08")
 
 
+func _test_v12_wave4_pico2_200hz_accumulator_slipped_enc_and_shaping(t: TestHarness) -> void:
+	var fx := _make_fixture()
+	var catalog: ArenaCatalog = fx["catalog"]
+	var world: RulesetWorld = fx["world"]
+	var cfg: RobotConfig = fx["cfg"]
+	var layout: ArenaLayoutModel = fx["layout"]
+
+	# 1. Exact 200 Hz (5.0 ms) accumulator across 120 Hz (8.333 ms) ticks: 3 frames -> 5 ticks (1-2-2), 120 frames -> 200 ticks
+	var mc := MissionController.new()
+	mc.reset(world, cfg, layout, {"catalog": catalog, "controller_mode": "sensed_recovery", "pico2_firmware_loop_enabled": true})
+	var dt_120 := 1.0 / 120.0
+	mc._step_pico2_firmware_loop(0.8, 0.0, 0.0, 0.0, dt_120, Vector2.ZERO)
+	t.assert_eq(mc._pico2_tick_count, 1, "Wave 4: 1st 120 Hz tick runs exactly 1 x 5.0 ms Pico 2 step")
+	mc._step_pico2_firmware_loop(0.8, 0.0, 0.0, 0.0, dt_120, Vector2.ZERO)
+	t.assert_eq(mc._pico2_tick_count, 3, "Wave 4: 2nd 120 Hz tick runs exactly 2 x 5.0 ms Pico 2 steps (cum=3)")
+	mc._step_pico2_firmware_loop(0.8, 0.0, 0.0, 0.0, dt_120, Vector2.ZERO)
+	t.assert_eq(mc._pico2_tick_count, 5, "Wave 4: 3rd 120 Hz tick runs exactly 2 x 5.0 ms Pico 2 steps (cum=5)")
+	for _k in range(117):
+		mc._step_pico2_firmware_loop(0.8, 0.0, 0.0, 0.0, dt_120, Vector2.ZERO)
+	t.assert_eq(mc._pico2_tick_count, 200, "Wave 4: 120 ticks at 120 Hz (1.000 s) run exactly 200 x 5.0 ms Pico 2 ticks")
+
+	# 2. Slipped encoder_delta genuinely drives the 200 Hz WheelSpeedController PI error
+	var mc_slip := MissionController.new()
+	mc_slip.reset(world, cfg, layout, {"catalog": catalog, "controller_mode": "sensed_recovery", "pico2_firmware_loop_enabled": true})
+	var mc_fast := MissionController.new()
+	mc_fast.reset(world, cfg, layout, {"catalog": catalog, "controller_mode": "sensed_recovery", "pico2_firmware_loop_enabled": true})
+	# Identical fallback cur_v_m_s=0.4, but mc_slip receives 0 encoder ticks (stalled wheel) while mc_fast receives high encoder ticks
+	for _s in range(12):
+		mc_slip._step_pico2_firmware_loop(0.6, 0.0, 0.4, 0.0, dt_120, Vector2.ZERO)
+		mc_fast._step_pico2_firmware_loop(0.6, 0.0, 0.4, 0.0, dt_120, Vector2(28.0, 28.0))
+	t.assert_gt(mc_slip._pico2_pi_int_l, mc_fast._pico2_pi_int_l + 0.01, "Wave 4: slipped encoder_delta=0 winds PI integrator higher than fast encoder ticks")
+	t.assert_gt(mc_slip._pico2_last_duty_l, mc_fast._pico2_last_duty_l + 0.05, "Wave 4: slipped encoder_delta genuinely shifts 200 Hz PWM duty output")
+
+	# 3. _reset_pico2_loop_state cleanly zeroes DriveShaper + PI state on stall/phase transitions
+	mc_slip._reset_pico2_loop_state()
+	t.assert_near(mc_slip._pico2_shaper_speed_m_s, 0.0, 1e-9, "Wave 4: reset clears DriveShaper speed")
+	t.assert_near(mc_slip._pico2_shaper_yaw_rad_s, 0.0, 1e-9, "Wave 4: reset clears DriveShaper yaw_rate")
+	t.assert_near(mc_slip._pico2_pi_int_l, 0.0, 1e-9, "Wave 4: reset clears left PI integrator")
+	t.assert_near(mc_slip._pico2_pi_int_r, 0.0, 1e-9, "Wave 4: reset clears right PI integrator")
+
+	# 4. Wider EXIT_PIT divider arc when pico2_loop is enabled
+	var mc_p2 := MissionController.new()
+	mc_p2.reset(world, cfg, layout, {"catalog": catalog, "controller_mode": "sensed_recovery", "contact_aware_lanes": true, "pit_align_entry": true, "pico2_firmware_loop_enabled": true})
+	mc_p2._route_planner.rebuild_exit_pit_route(Vector3(10.0, 24.0, PI), [], 0.0)
+	var ex_r: MissionController.RoutePath = mc_p2._routes["EXIT_PIT"]
+	var max_y_top := 0.0
+	for p in ex_r.pts:
+		if p.x >= 23.0 and p.x <= 32.0:
+			max_y_top = maxf(max_y_top, p.y)
+	t.assert_true(max_y_top >= 39.5, "Wave 4: pico2_loop EXIT_PIT widens north divider arc (max_y=%.2f >= 39.5)" % max_y_top)
+
+
 func run(t: TestHarness) -> void:
 	_test_ekf_analytic_jacobians_and_cov_trace(t)
 	_test_sensed_recovery_ekf_fix_and_80hz_surrogate(t)
@@ -882,4 +934,5 @@ func run(t: TestHarness) -> void:
 	_test_item16_pico2_loop_and_item20_mlp_jacobian(t)
 	_test_wave1_zero_leak_persistent_workers_ekf_parity_and_physics_only(t)
 	_test_v12_wave2_ekf_antiflip_and_cone_scoring(t)
+	_test_v12_wave4_pico2_200hz_accumulator_slipped_enc_and_shaping(t)
 	_test_wave0_ekf_contact_heading_spike_repro(t)

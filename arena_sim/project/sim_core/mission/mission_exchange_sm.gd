@@ -20,6 +20,7 @@ var attempt_exchange: bool = true
 var max_exchange_attempts: int = 2
 var exchange_success_sim: bool = true
 var resolved_box: int = 1
+var pico2_loop: bool = false
 
 var cruise_in_s: float = 12.0
 var v_max_in_s: float = 15.0
@@ -61,6 +62,7 @@ func configure(p_world: RulesetWorld, p_cfg: RobotConfig, opts: Dictionary) -> v
 	v_max_in_s = float(opts.get("v_max_in_s", v_max_in_s))
 	w_max_rad_s = float(opts.get("w_max_rad_s", w_max_rad_s))
 	a_max_in_s2 = float(opts.get("a_max_in_s2", a_max_in_s2))
+	pico2_loop = bool(opts.get("pico2_loop", pico2_loop))
 
 
 func reset_state(start_c: Vector2) -> void:
@@ -136,14 +138,18 @@ func drive_to_pit_corner(pose_in: Vector3, c_pt: Vector2, lift: float, gate: flo
 			"gate_target_open": gate,
 		}
 	var alpha := SensorSuite.wrap_angle(atan2(c_pt.y - pose_in.y, c_pt.x - pose_in.x) - pose_in.z)
-	if absf(alpha) > deg_to_rad(60.0):
+	var spin_thresh := deg_to_rad(45.0) if pico2_loop else deg_to_rad(60.0)
+	if absf(alpha) > spin_thresh:
+		var w_spin := clampf(1.4 * alpha, -0.65, 0.65) if pico2_loop else (1.0 if alpha >= 0.0 else -1.0)
 		return {
 			"v_cmd": 0.0,
-			"w_cmd": 1.0 if alpha >= 0.0 else -1.0,
+			"w_cmd": w_spin,
 			"lift_target_m": lift,
 			"gate_target_open": gate,
 		}
-	var v_in := minf(0.4 * cruise_in_s, sqrt(2.0 * a_max_in_s2 * 0.5 * d) + 0.5)
+	var eff_a := minf(a_max_in_s2, 38.0) if pico2_loop else a_max_in_s2
+	var v_cap := (0.38 if pico2_loop else 0.40) * cruise_in_s
+	var v_in := minf(v_cap, sqrt(2.0 * eff_a * 0.5 * d) + 0.5)
 	var v_cmd := maxf(MIN_DRIVE_CMD, clampf(v_in / maxf(1e-6, v_max_in_s), -1.0, 1.0))
 	var w_cmd := clampf((2.0 * v_in * sin(alpha) / maxf(d, 1.5)) / maxf(1e-6, w_max_rad_s), -1.0, 1.0)
 	return {
@@ -364,7 +370,8 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 			and pose_in.x <= PIT_STAGE_BACKOFF_X_IN + 2.0
 			and heading_err <= 0.10
 		)
-		if staged or subphase_t >= 3.6:
+		var stage_timeout_s := 4.4 if pico2_loop else 3.6
+		if staged or subphase_t >= stage_timeout_s:
 			exchange_subphase = "align_blue"
 			align_tine_touch_s = 0.0
 			subphase_t = 0.0
@@ -389,11 +396,12 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 				var mandrel_pocket_breakbeam := is_mandrel and tine_touch and (not gate_touch) and absf(sim_v_in_s) < 2.0 and subphase_t >= 0.45
 				var wedge_pocket_breakbeam := (mech_id == "beveled_wedge_roller_scoop") and tine_touch and (not gate_touch) and (subphase_t >= 0.35 or (absf(local_blue_s.x - pocket_off_s) <= 0.45 and absf(local_blue_s.y) <= 1.35))
 				var sustained_tine_capture := (align_tine_touch_s >= 0.25) and tine_touch and (not gate_touch) and ((not is_mandrel) or absf(sim_v_in_s) < 2.0)
+				var align_timeout_s := 3.4 if pico2_loop else 2.5
 				if (tine_touch and (not gate_touch) and (pocket_seated_s or settled_s or wedge_pocket_breakbeam)) or mandrel_aligned_s or mandrel_pocket_breakbeam or sustained_tine_capture:
 					exchange_subphase = "insert_mandrel" if is_mandrel else "close_gate"
 					align_tine_touch_s = 0.0
 					subphase_t = 0.0
-				elif subphase_t >= 2.5:
+				elif subphase_t >= align_timeout_s:
 					align_tine_touch_s = 0.0
 					if align_retries < 2:
 						align_retries += 1
@@ -576,10 +584,12 @@ func exchange_subphase_command(ctx: Dictionary) -> Dictionary:
 		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.048, "gate_target_open": 1.0}
 	if exchange_subphase == "back_off_red":
 		var err_back_r := SensorSuite.wrap_angle(PI - pose_in.z)
-		return {"v_cmd": -0.36, "w_cmd": clampf(1.4 * err_back_r, -0.35, 0.35), "lift_target_m": 0.048 if is_mandrel else 0.0, "gate_target_open": 1.0}
+		var v_br := -0.32 if pico2_loop else -0.36
+		return {"v_cmd": v_br, "w_cmd": clampf(1.4 * err_back_r, -0.35, 0.35), "lift_target_m": 0.048 if is_mandrel else 0.0, "gate_target_open": 1.0}
 	if exchange_subphase == "back_off_blue" or exchange_subphase == "back_off_blue_bail":
 		var err_back_b := SensorSuite.wrap_angle(PI - pose_in.z)
-		return {"v_cmd": -0.34, "w_cmd": clampf(1.4 * err_back_b, -0.35, 0.35), "lift_target_m": 0.048 if is_mandrel else 0.0, "gate_target_open": 1.0}
+		var v_bb := -0.30 if pico2_loop else -0.34
+		return {"v_cmd": v_bb, "w_cmd": clampf(1.4 * err_back_b, -0.35, 0.35), "lift_target_m": 0.048 if is_mandrel else 0.0, "gate_target_open": 1.0}
 	if exchange_subphase == "stage_blue":
 		var wall_y0_sc := world.walls_inner_in.position.y if world != null else 1.0
 		var half_w_sc := 0.5 * (cfg.chassis_width_in if cfg != null else 10.0)
@@ -654,8 +664,8 @@ func exchange_subphase_command(ctx: Dictionary) -> Dictionary:
 				return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": approach_lift, "gate_target_open": approach_gate}
 			var aim_x := pose_in.x - maxf(3.2, pose_in.x - (blue_target.x - 0.5))
 			var ang_live := SensorSuite.wrap_angle(atan2(blue_target.y - pose_in.y, aim_x - pose_in.x) - pose_in.z)
-			var v_live := 0.0 if absf(ang_live) > 0.38 else ((0.30 if (pose_in.x - goal_x) > 2.5 else 0.24) if is_wedge else 0.28)
-			var w_cap := 0.30 if (pose_in.x - goal_x) <= 2.5 else 0.55
+			var v_live := 0.0 if absf(ang_live) > 0.38 else ((0.30 if (pose_in.x - goal_x) > 2.5 else 0.24) if is_wedge else (0.26 if (pico2_loop and (pose_in.x - goal_x) > 2.5) else (0.22 if pico2_loop else 0.28)))
+			var w_cap := (0.26 if (pose_in.x - goal_x) <= 2.5 else 0.45) if pico2_loop else (0.30 if (pose_in.x - goal_x) <= 2.5 else 0.55)
 			var w_live := clampf(ang_live * 1.6, -w_cap, w_cap)
 			return {"v_cmd": v_live, "w_cmd": w_live, "lift_target_m": approach_lift, "gate_target_open": approach_gate}
 		var ang := SensorSuite.wrap_angle(atan2(blue_target.y - pose_in.y, blue_target.x - pose_in.x) - pose_in.z)

@@ -500,6 +500,12 @@ var _pico2_last_target_rpm_l: float = 0.0
 var _pico2_last_target_rpm_r: float = 0.0
 var _pico2_enc_accum: Vector2 = Vector2.ZERO
 var _pico2_enc_counts: Vector2i = Vector2i.ZERO
+var _pico2_accum_s: float = 0.0
+var _pico2_carry_enc: Vector2 = Vector2.ZERO
+var _pico2_tick_count: int = 0
+var _pico2_prev_phase: String = ""
+var _pico2_prev_rec_phase: String = ""
+var _pico2_prev_exch_sub: String = ""
 
 
 static func create_route_path(pts: PackedVector2Array) -> RoutePath:
@@ -685,6 +691,12 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_pico2_last_target_rpm_r = 0.0
 	_pico2_enc_accum = Vector2.ZERO
 	_pico2_enc_counts = Vector2i.ZERO
+	_pico2_accum_s = 0.0
+	_pico2_carry_enc = Vector2.ZERO
+	_pico2_tick_count = 0
+	_pico2_prev_phase = ""
+	_pico2_prev_rec_phase = ""
+	_pico2_prev_exch_sub = ""
 
 	if _ekf == null:
 		_ekf = EkfEstimator.new()
@@ -761,6 +773,7 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 		"physical_exchange": _physical_exchange_val,
 		"attempt_exchange": _attempt_exchange,
 		"resolved_box": _resolved_box_val,
+		"pico2_loop": pico2_firmware_loop_enabled,
 		"sensed_precision_mode": prec_mode,
 	})
 	_route_planner.reset_state()
@@ -773,6 +786,7 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 		"max_exchange_attempts": _max_exchange_attempts,
 		"exchange_success": exch_sim,
 		"resolved_box": _resolved_box_val,
+		"pico2_loop": pico2_firmware_loop_enabled,
 		"cruise_in_s": _cruise_in_s,
 		"v_max_in_s": _v_max_in_s,
 		"w_max_rad_s": _w_max_rad_s,
@@ -823,6 +837,24 @@ func set_inspector_preview_enabled(enabled: bool) -> void:
 
 func set_pico2_firmware_loop_enabled(enabled: bool) -> void:
 	pico2_firmware_loop_enabled = enabled
+	if _route_planner != null:
+		_route_planner.pico2_loop = enabled
+	if _exchange_sm != null:
+		_exchange_sm.pico2_loop = enabled
+
+
+func _reset_pico2_loop_state() -> void:
+	_pico2_shaper_speed_m_s = 0.0
+	_pico2_shaper_yaw_rad_s = 0.0
+	_pico2_pi_int_l = 0.0
+	_pico2_pi_int_r = 0.0
+	_pico2_pi_out_l = 0.0
+	_pico2_pi_out_r = 0.0
+	_pico2_last_duty_l = 0.0
+	_pico2_last_duty_r = 0.0
+	_pico2_last_target_rpm_l = 0.0
+	_pico2_last_target_rpm_r = 0.0
+	_pico2_carry_enc = Vector2.ZERO
 
 
 func set_start_trigger_mode(mode: String) -> bool:
@@ -1273,7 +1305,16 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		else:
 			_watchdog.reset_anchors(ctrl_pose, _t)
 		if pico2_firmware_loop_enabled and step_dt > 0.0 and not (_phase in ["DONE", "STOPPED", "WAIT_START", "SWITCH_HOLD"]):
-			var shaped := _step_pico2_firmware_loop(float(cmd["v_cmd"]), float(cmd["w_cmd"]), cur_v_in_s * RobotConfig.IN_TO_M, cur_w_rad_s, step_dt)
+			var phase_switched := (_phase != _pico2_prev_phase) and not (_pico2_prev_phase == "ENTER" and _phase == "LAP")
+			var rec_switched := (_recovery_phase != _pico2_prev_rec_phase)
+			var exch_switched := (_phase == "EXCHANGE" and _exchange_subphase != _pico2_prev_exch_sub)
+			if phase_switched or rec_switched or exch_switched:
+				_reset_pico2_loop_state()
+			_pico2_prev_phase = _phase
+			_pico2_prev_rec_phase = _recovery_phase
+			_pico2_prev_exch_sub = _exchange_subphase if _phase == "EXCHANGE" else ""
+			var enc_for_pico2: Variant = state.get("encoder_delta", _last_encoder_delta_step) if (state.has("encoder_delta") and (state["encoder_delta"] is Vector2)) else null
+			var shaped := _step_pico2_firmware_loop(float(cmd["v_cmd"]), float(cmd["w_cmd"]), cur_v_in_s * RobotConfig.IN_TO_M, cur_w_rad_s, step_dt, enc_for_pico2)
 			cmd["v_cmd"] = float(shaped.x)
 			cmd["w_cmd"] = float(shaped.y)
 	else:
@@ -2817,7 +2858,8 @@ func _compute_command(
 			"gate_target_open": gate_target_open,
 		}
 
-	var target_info := _target_for_pose(pose_in, 4.0)
+	var lookahead_in := (5.0 if (_phase == "LAP") else 4.2) if pico2_firmware_loop_enabled else 4.0
+	var target_info := _target_for_pose(pose_in, lookahead_in)
 	var tp: Vector2 = target_info["point"]
 	var remaining := maxf(
 		float(target_info["remaining"]),
@@ -2825,28 +2867,49 @@ func _compute_command(
 	)
 	var alpha := SensorSuite.wrap_angle(atan2(tp.y - pose_in.y, tp.x - pose_in.x) - pose_in.z)
 	var v := _cruise_in_s * _speed_scale
-	v = minf(v, sqrt(2.0 * _a_max_in_s2 * 0.5 * maxf(0.0, remaining)) + 0.5)
+	if pico2_firmware_loop_enabled:
+		# DriveShaper already caps wheel speed at 0.8 * no-load (~19.8 in/s) and ramps accel/decel smoothly,
+		# so open straights can request full straight speed while corners brake cleanly within 1.0 m/s^2.
+		v = maxf(v, _v_max_in_s * _speed_scale)
+	var decel_eff := minf(_a_max_in_s2, 42.0) if pico2_firmware_loop_enabled else _a_max_in_s2
+	v = minf(v, sqrt(2.0 * decel_eff * 0.5 * maxf(0.0, remaining)) + 0.5)
 
 	var s0 := r.s[clampi(_route_index, 0, r.s.size() - 1)]
 	var a0 := r.at(s0)
 	var a1 := r.at(s0 + 2.5)
 	var a2 := r.at(s0 + 5.0)
 	var turn := absf(SensorSuite.wrap_angle(atan2(a2.y - a1.y, a2.x - a1.x) - atan2(a1.y - a0.y, a1.x - a0.x)))
-	if turn > 0.45 or absf(alpha) > deg_to_rad(30.0):
-		v = minf(v, 0.4 * _cruise_in_s)
-	elif contact_aware_lanes and _phase == "LAP" and (turn > 0.20 or absf(alpha) > deg_to_rad(15.0)):
-		v = minf(v, 0.65 * _cruise_in_s)
+	if pico2_firmware_loop_enabled:
+		# Shaper-aware lookahead corner braking (6.5-9.0 in) matching DriveShaper's 1.0 m/s^2 brake & 4.5 rad/s^2 yaw limits
+		var a3 := r.at(s0 + 6.5)
+		var a4 := r.at(s0 + 9.0)
+		var turn_mid := absf(SensorSuite.wrap_angle(atan2(a3.y - a2.y, a3.x - a2.x) - atan2(a2.y - a1.y, a2.x - a1.x)))
+		var turn_far := absf(SensorSuite.wrap_angle(atan2(a4.y - a3.y, a4.x - a3.x) - atan2(a3.y - a2.y, a3.x - a2.x)))
+		var turn_span := absf(SensorSuite.wrap_angle(atan2(a4.y - a3.y, a4.x - a3.x) - atan2(a1.y - a0.y, a1.x - a0.x)))
+		var max_turn := maxf(turn, maxf(turn_mid, turn_far))
+		if _phase in ["EXIT_PIT", "TO_PIT", "PARK"] and pose_in.x >= 20.0 and pose_in.x < 37.5 and pose_in.y >= 24.0:
+			v = minf(v, 0.65 * _cruise_in_s)
+		if max_turn > 0.36 or turn_span > 0.85 or absf(alpha) > deg_to_rad(28.0):
+			v = minf(v, 0.56 * _cruise_in_s)
+		elif max_turn > 0.20 or turn_span > 0.45 or absf(alpha) > deg_to_rad(16.0):
+			v = minf(v, 0.78 * _cruise_in_s)
+	else:
+		if turn > 0.45 or absf(alpha) > deg_to_rad(30.0):
+			v = minf(v, 0.4 * _cruise_in_s)
+		elif contact_aware_lanes and _phase == "LAP" and (turn > 0.20 or absf(alpha) > deg_to_rad(15.0)):
+			v = minf(v, 0.65 * _cruise_in_s)
 	var eff_cmd_cd := _sensed_contact_cooldown_s if _is_zero_oracle_active() else _contact_cooldown_s
 	if eff_cmd_cd > 0.0:
 		v *= 0.5
 	if absf(alpha) > deg_to_rad(60.0):
+		var w_hard := clampf(1.3 * alpha, -0.75, 0.75) if pico2_firmware_loop_enabled else (1.0 if alpha >= 0.0 else -1.0)
 		return {
 			"v_cmd": 0.0,
-			"w_cmd": 1.0 if alpha >= 0.0 else -1.0,
+			"w_cmd": w_hard,
 			"lift_target_m": lift_target_m,
 			"gate_target_open": gate_target_open,
 		}
-	var w := 2.0 * v * sin(alpha) / 4.0
+	var w := 2.0 * v * sin(alpha) / lookahead_in
 	return {
 		"v_cmd": maxf(MIN_DRIVE_CMD, clampf(v / maxf(1e-6, _v_max_in_s), -1.0, 1.0)),
 		"w_cmd": clampf(w / maxf(1e-6, _w_max_rad_s), -1.0, 1.0),
@@ -2995,7 +3058,8 @@ func _step_pico2_firmware_loop(
 	w_cmd: float,
 	cur_v_m_s: float,
 	cur_w_rad_s: float,
-	dt: float
+	dt: float,
+	ext_enc_delta: Variant = null
 ) -> Vector2:
 	if dt <= 0.0:
 		return Vector2(v_cmd, w_cmd)
@@ -3014,7 +3078,7 @@ func _step_pico2_firmware_loop(
 	var req_v_m_s := clampf(v_cmd, -1.0, 1.0) * _v_max_in_s * RobotConfig.IN_TO_M
 	var req_w_rad_s := clampf(w_cmd, -1.0, 1.0) * _w_max_rad_s
 
-	# WheelSpeedController params matching firmware/pico2/motor.py (prefer runtime noise override, else persisted RobotConfig L/R cal)
+	# WheelSpeedController params matching firmware/pico2/motor.py (strictly parity-exact: kff=1/150, kp=0.004, ki=0.03)
 	var k_rpm_l := float(_hw_noise.get("k_rpm_per_duty_l", 0.0)) if not _hw_noise.is_empty() else 0.0
 	var k_rpm_r := float(_hw_noise.get("k_rpm_per_duty_r", 0.0)) if not _hw_noise.is_empty() else 0.0
 	if k_rpm_l <= 0.0 and eff_cfg.k_rpm_per_duty_l > 0.0:
@@ -3037,9 +3101,24 @@ func _step_pico2_firmware_loop(
 	var ki := 0.03
 	var max_slew := 4.0
 
-	var substeps := maxi(1, int(roundf(dt / PICO2_DT_S)))
-	var sub_dt := dt / float(substeps)
-	for _si in range(substeps):
+	# True 200 Hz (5.0 ms) accumulator across 120 Hz (8.333 ms) ticks with count-conserving slipped encoder feedback
+	var has_ext_enc := ext_enc_delta is Vector2
+	var ext_enc_rate := (ext_enc_delta as Vector2) / dt if has_ext_enc else Vector2.ZERO
+	var prev_accum := _pico2_accum_s
+	_pico2_accum_s += dt
+	var n_ticks := int(floor((_pico2_accum_s + 1e-9) / PICO2_DT_S))
+	if n_ticks <= 0:
+		if has_ext_enc:
+			_pico2_carry_enc += ext_enc_delta as Vector2
+		return Vector2(
+			clampf(0.5 * (_pico2_last_duty_l + _pico2_last_duty_r), -1.0, 1.0),
+			clampf(0.5 * (_pico2_last_duty_r - _pico2_last_duty_l), -1.0, 1.0)
+		)
+
+	var sub_dt := PICO2_DT_S
+	for ti in range(n_ticks):
+		_pico2_accum_s = maxf(0.0, _pico2_accum_s - PICO2_DT_S)
+		_pico2_tick_count += 1
 		# 1. DriveShaper._fit & coupled accel/yaw budget
 		var tgt_v := req_v_m_s
 		var tgt_w := req_w_rad_s
@@ -3072,11 +3151,21 @@ func _step_pico2_firmware_loop(
 		_pico2_last_target_rpm_l = target_rpm_l
 		_pico2_last_target_rpm_r = target_rpm_r
 
-		# 2. Quantized encoder rpm measurement
-		var omega_l := (cur_v_m_s - half_track_m * cur_w_rad_s) / wheel_r_m
-		var omega_r := (cur_v_m_s + half_track_m * cur_w_rad_s) / wheel_r_m
-		_pico2_enc_accum.x += (omega_l * sub_dt / TAU) * cpr_x1
-		_pico2_enc_accum.y += (omega_r * sub_dt / TAU) * cpr_x1
+		# 2. Quantized encoder rpm measurement (prefer real slipped encoder_delta, fallback to body kinematics)
+		if has_ext_enc:
+			var tick_enc := Vector2.ZERO
+			if ti == 0:
+				var take_dt := maxf(0.0, PICO2_DT_S - prev_accum)
+				tick_enc = _pico2_carry_enc + ext_enc_rate * take_dt
+				_pico2_carry_enc = Vector2.ZERO
+			else:
+				tick_enc = ext_enc_rate * PICO2_DT_S
+			_pico2_enc_accum += tick_enc
+		else:
+			var omega_l := (cur_v_m_s - half_track_m * cur_w_rad_s) / wheel_r_m
+			var omega_r := (cur_v_m_s + half_track_m * cur_w_rad_s) / wheel_r_m
+			_pico2_enc_accum.x += (omega_l * sub_dt / TAU) * cpr_x1
+			_pico2_enc_accum.y += (omega_r * sub_dt / TAU) * cpr_x1
 		var cl := int(floor(_pico2_enc_accum.x))
 		var cr := int(floor(_pico2_enc_accum.y))
 		var dc_l := float(cl - _pico2_enc_counts.x)
@@ -3120,6 +3209,9 @@ func _step_pico2_firmware_loop(
 		# 16-bit PWM quantization
 		_pico2_last_duty_l = roundf(_pico2_pi_out_l * 65535.0) / 65535.0
 		_pico2_last_duty_r = roundf(_pico2_pi_out_r * 65535.0) / 65535.0
+
+	if has_ext_enc:
+		_pico2_carry_enc = ext_enc_rate * _pico2_accum_s
 
 	var out_v := clampf(0.5 * (_pico2_last_duty_l + _pico2_last_duty_r), -1.0, 1.0)
 	var out_w := clampf(0.5 * (_pico2_last_duty_r - _pico2_last_duty_l), -1.0, 1.0)
