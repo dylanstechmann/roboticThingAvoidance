@@ -377,7 +377,8 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 			t.assert_gt(float(csum.get("latest_best_fitness", 0.0)), 100.0, "Wave 74: chart tracks positive best_fitness")
 			t.assert_gt(float(csum.get("latest_elite_mean", 0.0)), 50.0, "Wave 74: chart tracks positive elite mean fitness")
 			t.assert_near(float(csum.get("ref_score_line", 0.0)), 390.0, 1e-4, "Wave 74: chart displays 390/390 score reference line")
-			t.assert_contains(str(csum.get("caption", "")), "20 Hz", "Wave 74: chart caption carries honest synthetic 20 Hz label")
+			t.assert_contains(str(csum.get("caption", "")), "80 Hz 2.5D", "Wave 74/v12: chart caption carries honest synthetic 80 Hz 2.5D label")
+			t.assert_contains(str(csum.get("caption", "")), "20 Hz", "Wave 74/v12: chart caption preserves 20 Hz policy cadence label")
 
 	var overlap_duel: Dictionary = main.invoke_bridge_method("duelBrowserCemVsClassical", [[0, 100], "nominal"]) as Dictionary
 	t.assert_false(bool(overlap_duel.get("ok", true)), "Wave 74: duelBrowserCemVsClassical rejects eval seed overlapping train seed [0]")

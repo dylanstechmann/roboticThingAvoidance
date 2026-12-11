@@ -12,8 +12,8 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	rl_insp_card.add_child(rl_inspector_panel)
 	refs["rl_inspector_panel"] = rl_inspector_panel
 
-	# Wave 70 + 79: Live In-Browser CEM RL Policy Trainer (Synthetic 20 Hz Surrogate, Presets & Snapshots)
-	var cem_card := HudThemeHelpers.make_section_card(page, "In-Browser RL Trainer (Synthetic 20 Hz CEM · Disjoint Seeds 0-3)")
+	# Wave 70 + 79: Live In-Browser CEM RL Policy Trainer (Synthetic 80 Hz 4x Substepped 2.5D Surrogate, Presets & Snapshots)
+	var cem_card := HudThemeHelpers.make_section_card(page, "In-Browser RL Trainer (Synthetic 80 Hz 2.5D CEM · Disjoint Seeds 0-3)")
 	var preset_row := HBoxContainer.new()
 	preset_row.add_theme_constant_override("separation", 6)
 	cem_card.add_child(preset_row)
@@ -44,7 +44,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	cem_card.add_child(cem_btn_row)
 
 	var cem_train_btn := HudThemeHelpers.make_chip_button("Train Custom RL", "BrowserCemTrainBtn", HudThemeHelpers.COL_EMERALD, false)
-	cem_train_btn.tooltip_text = "Evolve a 38-weight ego-symmetric rl-policy/1 live in-browser using the selected synthetic 20 Hz preset (strictly disjoint train seeds 0-3; eval 100-119 held out)"
+	cem_train_btn.tooltip_text = "Evolve a 38-weight ego-symmetric rl-policy/1 live in-browser using the selected synthetic 80 Hz (4x substepped 2.5D) preset (strictly disjoint train seeds 0-3; eval 100-119 held out)"
 	cem_train_btn.pressed.connect(func() -> void:
 		var p_idx := cem_preset_opt.selected if cem_preset_opt != null else 0
 		var sel_pid := cem_preset_ids[clampi(p_idx, 0, maxi(0, cem_preset_ids.size() - 1))] if not cem_preset_ids.is_empty() else "quick_demo"
@@ -53,7 +53,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 		call_main.call("start_browser_cem_preset", [sel_pid, m_seed])
 		var toast_cb: Variant = refs.get("show_toast")
 		if toast_cb is Callable:
-			(toast_cb as Callable).call("Started synthetic 20 Hz CEM preset '%s' (master seed %d)." % [sel_pid, m_seed], false)
+			(toast_cb as Callable).call("Started synthetic 80 Hz (4x substepped 2.5D) CEM preset '%s' (master seed %d)." % [sel_pid, m_seed], false)
 	)
 	cem_btn_row.add_child(cem_train_btn)
 	refs["cem_train_btn"] = cem_train_btn
@@ -75,7 +75,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 
 	var cem_duel_btn := HudThemeHelpers.make_chip_button("Duel vs Classical (100-104)", "BrowserCemDuelBtn", HudThemeHelpers.COL_AMBER, false)
 	cem_duel_btn.disabled = true
-	cem_duel_btn.tooltip_text = "Load the evolved browser CEM policy and run a held-out paired-CRN A/B duel vs Classical on unseen eval seeds 100-104 (20 Hz synthetic)"
+	cem_duel_btn.tooltip_text = "Load the evolved browser CEM policy and run a held-out paired-CRN A/B duel vs Classical on unseen eval seeds 100-104 (80 Hz 4x substepped 2.5D synthetic)"
 	cem_duel_btn.pressed.connect(func() -> void:
 		var m_node := refs.get("main") as Node
 		if m_node != null and m_node.has_method("duel_browser_cem_vs_classical"):
@@ -90,7 +90,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 
 	var cem_export_btn := HudThemeHelpers.make_chip_button("Export Trained JSON", "BrowserCemExportBtn", HudThemeHelpers.COL_BORDER, false)
 	cem_export_btn.disabled = true
-	cem_export_btn.tooltip_text = "Download the evolved rl-policy/1 or rl-policy/2 JSON (synthetic 20 Hz browser CEM)"
+	cem_export_btn.tooltip_text = "Download the evolved rl-policy/1 or rl-policy/2 JSON (synthetic 80 Hz 4x substepped 2.5D browser CEM)"
 	cem_export_btn.pressed.connect(func() -> void: _invoke_cb(refs, "on_export_browser_cem"))
 	cem_btn_row.add_child(cem_export_btn)
 	refs["cem_export_btn"] = cem_export_btn
@@ -196,7 +196,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	snap_btn_row.add_child(cem_snap_duel_btn)
 	refs["cem_snap_duel_btn"] = cem_snap_duel_btn
 
-	var cem_snapshots_lbl := HudThemeHelpers.make_label("Session snapshots (synthetic 20 Hz): train 1+ presets to switch or duel policies in-browser.", HudThemeHelpers.COL_MUTED, 10)
+	var cem_snapshots_lbl := HudThemeHelpers.make_label("Session snapshots (synthetic 80 Hz 2.5D): train 1+ presets to switch or duel policies in-browser.", HudThemeHelpers.COL_MUTED, 10)
 	cem_snapshots_lbl.name = "BrowserCemSnapshotsLabel"
 	cem_snapshots_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	cem_snapshots_lbl.custom_minimum_size = Vector2(40.0, 0.0)
@@ -492,7 +492,7 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 			)
 			if is_cem_duel and bd_act:
 				var vs_tag := "Snap A vs Snap B" if not bd_src_pid_a.is_empty() else "Classical vs Browser CEM"
-				cem_duel_lbl.text = "Held-Out Duel (%s, 20 Hz): %d/%d unseen pairs complete..." % [
+				cem_duel_lbl.text = "Held-Out Duel (%s, 80 Hz 2.5D / 20 Hz ctrl): %d/%d unseen pairs complete..." % [
 					vs_tag,
 					int(bd.get("completed_pairs", 0)),
 					int(bd.get("total_pairs", 5)),
@@ -508,7 +508,7 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 				var per_seed_str := (" | Seeds(A/B): " + " · ".join(pair_tokens)) if not pair_tokens.is_empty() else ""
 				var lbl_a := "SnapA" if not bd_src_pid_a.is_empty() else "Cls"
 				var lbl_b := "SnapB" if not bd_src_pid_a.is_empty() else "CEM"
-				cem_duel_lbl.text = "Held-Out Eval (%d seeds) [20 Hz]: %s %.1f vs %s %.1f (Δ %+.1f · W/T/L %d/%d/%d)%s" % [
+				cem_duel_lbl.text = "Held-Out Eval (%d seeds) [80 Hz 2.5D / 20 Hz ctrl]: %s %.1f vs %s %.1f (Δ %+.1f · W/T/L %d/%d/%d)%s" % [
 					int(bd.get("completed_pairs", 0)),
 					lbl_a,
 					float(bd.get("mean_a", 0.0)),
@@ -588,7 +588,7 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 			var cem_snapshots_lbl := refs.get("cem_snapshots_lbl") as Label
 			if cem_snapshots_lbl != null:
 				if snaps.is_empty():
-					cem_snapshots_lbl.text = "Session snapshots (synthetic 20 Hz): train 1+ presets to switch or duel policies in-browser."
+					cem_snapshots_lbl.text = "Session snapshots (synthetic 80 Hz 2.5D): train 1+ presets to switch or duel policies in-browser."
 				else:
 					var lines_sn: PackedStringArray = PackedStringArray()
 					for sn_v in snaps:
@@ -609,7 +609,7 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 								ev_txt,
 								mis_s,
 							])
-					cem_snapshots_lbl.text = "Snapshots (%d, 20 Hz synthetic): %s" % [snaps.size(), " ; ".join(lines_sn)]
+					cem_snapshots_lbl.text = "Snapshots (%d, 80 Hz 2.5D synthetic): %s" % [snaps.size(), " ; ".join(lines_sn)]
 
 	var lbl_vault_status := refs.get("lbl_vault_status") as Label
 	if lbl_vault_status != null:

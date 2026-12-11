@@ -15,6 +15,7 @@ func run(t: TestHarness) -> void:
 	_test_v12_wave0_zero_oracle_integrity_and_wrong_box_referee(t)
 	_test_v12_wave2_pit_route_rebuild_qa02_park_and_mandrel(t)
 	_test_v12_wave3_exchange_pit_replan_and_enforced_watchdog(t)
+	_test_v12_wave5_share_url_aliases_and_bare_mandrel_profile(t)
 
 
 func _test_zero_oracle_exchange_sm(t: TestHarness) -> void:
@@ -1676,3 +1677,34 @@ func _test_v12_wave3_exchange_pit_replan_and_enforced_watchdog(t: TestHarness) -
 	wd.recovery_w = 0.60  # CCW steers tail south away from y=11.98 -> allowed
 	var rcmd_ok := wd.get_recovery_command(Vector3(60.0, 9.2, 0.0), Vector2(70.0, 9.2), 0.0, 0.0)
 	t.assert_near(float(rcmd_ok.get("w_cmd", 0.0)), 0.60, 1e-6, "Wave 3: enforced-lane reverse preserves stripe-avoiding w_cmd")
+
+
+func _test_v12_wave5_share_url_aliases_and_bare_mandrel_profile(t: TestHarness) -> void:
+	if t.tree == null or t.tree.root == null:
+		t.assert_true(false, "Wave 5: SceneTree root required for Share-URL alias test")
+		return
+	var facade := MainExportFacade.new()
+	var main_scn := load("res://scenes/main.tscn") as PackedScene
+	t.assert_not_null(main_scn, "Wave 5: main.tscn loads for Share-URL alias test")
+	if main_scn == null:
+		return
+	var m := main_scn.instantiate()
+	t.tree.root.add_child(m)
+	# Apply backward-compatible Share-URL aliases (qa08, i2c, pico2, tire_mass) + profile=bare_mandrel_202
+	var parsed := facade.parse_query_string("profile=bare_mandrel_202&qa08=flag_lower&i2c=1&pico2=1&tire_mass=110.0")
+	var res := facade.apply_url_params(m, parsed)
+	t.assert_true(bool(res.get("ok", false)), "Wave 5: apply_url_params accepts alias query cleanly")
+	t.assert_eq(m._robot_cfg.mechanism_id, "bore_mandrel_fork", "Wave 5: profile=bare_mandrel_202 sets mechanism_id=bore_mandrel_fork")
+	t.assert_near(m._robot_cfg.track_mm, 202.0, 1e-3, "Wave 5: profile=bare_mandrel_202 sets track_mm=202.0")
+	t.assert_eq(m._start_trigger_mode, "flag_lower", "Wave 5: qa08=flag_lower alias sets start_trigger_mode")
+	t.assert_true(bool(m._realistic_i2c_tof), "Wave 5: i2c=1 alias enables realistic_i2c_tof")
+	t.assert_true(bool(m._pico2_firmware_loop_enabled), "Wave 5: pico2=1 alias enables pico2_firmware_loop_enabled")
+	t.assert_near(float(m._tire_mass_g), 110.0, 1e-3, "Wave 5: tire_mass=110.0 alias sets tire_mass_g")
+	var built_q := facade.build_share_query(m)
+	t.assert_contains(built_q, "profile=bare_mandrel_202", "Wave 5: build_share_query emits compact profile=bare_mandrel_202")
+	t.assert_contains(built_q, "start_trigger=flag_lower", "Wave 5: build_share_query emits canonical start_trigger")
+	t.assert_contains(built_q, "i2c_tof=1", "Wave 5: build_share_query emits canonical i2c_tof=1")
+	t.assert_contains(built_q, "pico2_loop=1", "Wave 5: build_share_query emits canonical pico2_loop=1")
+	t.assert_contains(built_q, "tire_mass_g=110.0", "Wave 5: build_share_query emits canonical tire_mass_g")
+	t.tree.root.remove_child(m)
+	m.free()

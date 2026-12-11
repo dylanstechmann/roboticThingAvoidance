@@ -234,6 +234,9 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 			"bare_wedge_202":
 				main.apply_robot_patch({"chassis_id": "square_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "beveled_wedge_roller_scoop", "track_mm": 202.0, "source_voltage_v": 12.0})
 				applied.append("profile=bare_wedge_202")
+			"bare_mandrel_202":
+				main.apply_robot_patch({"chassis_id": "square_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "bore_mandrel_fork", "track_mm": 202.0, "source_voltage_v": 12.0})
+				applied.append("profile=bare_mandrel_202")
 			_:
 				ignored.append("profile")
 
@@ -504,8 +507,8 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 		else:
 			ignored.append("sensed_rl")
 
-	if params.has("tire_mass_g"):
-		var raw_tm := str(params.get("tire_mass_g", "")).strip_edges()
+	if params.has("tire_mass_g") or params.has("tire_mass"):
+		var raw_tm := str(params.get("tire_mass_g", params.get("tire_mass", ""))).strip_edges()
 		if raw_tm.is_valid_float():
 			var tmv := float(raw_tm)
 			if tmv >= 60.0 and tmv <= 160.0:
@@ -528,16 +531,16 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 		else:
 			ignored.append("tire_mu")
 
-	if params.has("start_trigger"):
-		var raw_st := str(params.get("start_trigger", "")).strip_edges().to_lower()
+	if params.has("start_trigger") or params.has("qa08"):
+		var raw_st := str(params.get("start_trigger", params.get("qa08", ""))).strip_edges().to_lower()
 		if raw_st in MissionController.VALID_START_TRIGGER_MODES:
 			main.set_start_trigger_mode(raw_st)
 			applied.append("start_trigger=%s" % raw_st)
 		else:
 			ignored.append("start_trigger")
 
-	if params.has("pico2_loop"):
-		var raw_pl := str(params.get("pico2_loop", "")).strip_edges().to_lower()
+	if params.has("pico2_loop") or params.has("pico2"):
+		var raw_pl := str(params.get("pico2_loop", params.get("pico2", ""))).strip_edges().to_lower()
 		if raw_pl in ["1", "true", "yes"]:
 			main.set_pico2_firmware_loop_enabled(true)
 			applied.append("pico2_loop=1")
@@ -558,8 +561,8 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 			applied.append("scuff=0")
 		else:
 			ignored.append("scuff")
-	if params.has("i2c_tof"):
-		var raw_i2c := str(params.get("i2c_tof", "")).strip_edges().to_lower()
+	if params.has("i2c_tof") or params.has("i2c"):
+		var raw_i2c := str(params.get("i2c_tof", params.get("i2c", ""))).strip_edges().to_lower()
 		if raw_i2c in ["1", "true", "yes"]:
 			sensor_toggle_patch["realistic_i2c_tof"] = true
 			applied.append("i2c_tof=1")
@@ -662,6 +665,9 @@ func build_share_query(main: Node) -> String:
 				matched_prof = true
 			elif cfg.chassis_id == "square_10in" and cfg.mechanism_id == "beveled_wedge_roller_scoop" and absf(cfg.track_mm - 202.0) < 0.2:
 				parts.append("profile=bare_wedge_202")
+				matched_prof = true
+			elif cfg.chassis_id == "square_10in" and cfg.mechanism_id == "bore_mandrel_fork" and absf(cfg.track_mm - 202.0) < 0.2:
+				parts.append("profile=bare_mandrel_202")
 				matched_prof = true
 			elif cfg.chassis_id == "square_10in" and cfg.mechanism_id == "fork_and_54mm_gate" and absf(cfg.track_mm - 202.0) < 0.2:
 				parts.append("profile=mule_202")

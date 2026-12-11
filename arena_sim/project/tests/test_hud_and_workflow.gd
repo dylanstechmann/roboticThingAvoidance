@@ -2156,6 +2156,40 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 			t.assert_eq(sd_scroll.scroll_vertical, 0, "Wave 81: switching SideDrawer tab resets scroll_vertical to 0")
 		mob_hud.set_active_drawer("")
 
+	# v12 Wave 5: QA02/QA03 unswapped labels, Bare-Floor Mandrel 202mm quick profile, 80 Hz surrogate copy & 20 Hz replay preserved
+	var mandrel_btn := mob_hud.find_child("QuickProfileBtn_bare_mandrel_202", true, false) as Button
+	t.assert_not_null(mandrel_btn, "v12 Wave 5: QuickProfileBtn_bare_mandrel_202 exists in Swap Parts")
+	if mandrel_btn != null:
+		t.assert_eq(mandrel_btn.text, "Bare-Floor Mandrel 202mm", "v12 Wave 5: QuickProfileBtn_bare_mandrel_202 has expected label")
+	var q_opt := mob_hud.find_child("QuadrantReadingOption", true, false)
+	var t_opt := mob_hud.find_child("ApriltagMountOption", true, false)
+	t.assert_not_null(q_opt, "v12 Wave 5: QuadrantReadingOption exists")
+	t.assert_not_null(t_opt, "v12 Wave 5: ApriltagMountOption exists")
+	if q_opt != null and q_opt.get_parent() != null:
+		var q_lbl := q_opt.get_parent().get_child(0) as Label
+		t.assert_not_null(q_lbl, "v12 Wave 5: QuadrantReadingOption row has label")
+		if q_lbl != null:
+			t.assert_eq(q_lbl.text, "QA03 Quadrants:", "v12 Wave 5: QuadrantReadingOption labeled QA03 Quadrants")
+	if t_opt != null and t_opt.get_parent() != null:
+		var t_lbl := t_opt.get_parent().get_child(0) as Label
+		t.assert_not_null(t_lbl, "v12 Wave 5: ApriltagMountOption row has label")
+		if t_lbl != null:
+			t.assert_eq(t_lbl.text, "QA02 Tag Mount:", "v12 Wave 5: ApriltagMountOption labeled QA02 Tag Mount")
+	var rep_btn_w5 := mob_hud.find_child("ReplayToggleBtn", true, false) as Button
+	t.assert_not_null(rep_btn_w5, "v12 Wave 5: ReplayToggleBtn exists")
+	if rep_btn_w5 != null:
+		t.assert_contains(rep_btn_w5.tooltip_text, "20 Hz Match Replay", "v12 Wave 5: 20 Hz Match Replay tooltip preserved")
+	var bs_lbl_w5 := mob_hud.find_child("BatchSweepSummaryLabel", true, false) as RichTextLabel
+	t.assert_not_null(bs_lbl_w5, "v12 Wave 5: BatchSweepSummaryLabel exists")
+	if bs_lbl_w5 != null:
+		t.assert_contains(bs_lbl_w5.text, "80 Hz (4x substepped 2.5D)", "v12 Wave 5: BatchSweepSummaryLabel accurately reports 80 Hz (4x substepped 2.5D) surrogate")
+	var bw_lbl_w5 := mob_hud.find_child("BuildWarningsLabel", true, false) as RichTextLabel
+	t.assert_not_null(bw_lbl_w5, "v12 Wave 5: BuildWarningsLabel exists")
+	if bw_lbl_w5 != null:
+		mob_hud.refresh_from_diagnostics({"pit_fixture_enabled": true, "g02_tolerance_in": 0.0, "quadrant_reading_mode": "offsets"})
+		t.assert_contains(bw_lbl_w5.text, "QA03: offsets", "v12 Wave 5: BuildWarningsLabel reports QA03 quadrant reading mode")
+		t.assert_false(bw_lbl_w5.text.contains("QA02: offsets"), "v12 Wave 5: BuildWarningsLabel no longer swaps QA02 for quadrant reading mode")
+
 	t.tree.root.remove_child(sv)
 	sv.free()
 

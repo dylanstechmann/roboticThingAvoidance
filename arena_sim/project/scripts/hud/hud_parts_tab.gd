@@ -127,6 +127,19 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 				"sensor_suite_id": "tof_5ray_plus_cam",
 			},
 		},
+		{
+			"id": "bare_mandrel_202",
+			"label": "Bare-Floor Mandrel 202mm",
+			"patch": {
+				"chassis_id": "square_10in",
+				"motor_id": "pololu_4754_70to1",
+				"wheel_id": "80mm_rubber",
+				"track_mm": 202.0,
+				"source_voltage_v": 12.0,
+				"mechanism_id": "bore_mandrel_fork",
+				"sensor_suite_id": "tof_5ray_plus_cam",
+			},
+		},
 	]
 	var quick_profile_buttons: Dictionary = {}
 	for pdef in quick_profiles:
@@ -555,6 +568,8 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 			active_prof = "compact_round_8_5"
 		elif cur_ch == "square_10in" and cur_mech == "beveled_wedge_roller_scoop" and absf(cur_trk - 202.0) < 0.2:
 			active_prof = "bare_wedge_202"
+		elif cur_ch == "square_10in" and cur_mech == "bore_mandrel_fork" and absf(cur_trk - 202.0) < 0.2:
+			active_prof = "bare_mandrel_202"
 	var quick_profile_buttons: Dictionary = refs.get("quick_profile_buttons", {}) as Dictionary
 	for pid in quick_profile_buttons.keys():
 		var pbtn := quick_profile_buttons[pid] as Button
