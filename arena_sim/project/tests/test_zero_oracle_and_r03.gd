@@ -16,6 +16,7 @@ func run(t: TestHarness) -> void:
 	_test_v12_wave2_pit_route_rebuild_qa02_park_and_mandrel(t)
 	_test_v12_wave3_exchange_pit_replan_and_enforced_watchdog(t)
 	_test_v12_wave5_share_url_aliases_and_bare_mandrel_profile(t)
+	await _test_v12_layout_preservation_url_aliases(t)
 
 
 func _test_zero_oracle_exchange_sm(t: TestHarness) -> void:
@@ -1950,5 +1951,85 @@ func _test_v12_wave5_share_url_aliases_and_bare_mandrel_profile(t: TestHarness) 
 	t.assert_true(parsed_tel is Dictionary, "Wave 5: exported run telemetry parses as JSON")
 	if parsed_tel is Dictionary:
 		t.assert_eq(str((parsed_tel as Dictionary).get("box_source", "")), str(rebuilt["box_source"]), "Wave 5: telemetry box_source matches the rebuilt payload")
+	t.tree.root.remove_child(m)
+	m.free()
+
+func _test_v12_layout_preservation_url_aliases(t: TestHarness) -> void:
+	if t.tree == null or t.tree.root == null:
+		t.assert_true(false, "SceneTree root required for URL alias layout preservation test")
+		return
+	var facade := MainExportFacade.new()
+	var main_scn := load("res://scenes/main.tscn") as PackedScene
+	t.assert_not_null(main_scn, "main.tscn loads for URL alias layout preservation test")
+	if main_scn == null:
+		return
+	var m := main_scn.instantiate()
+	t.tree.root.add_child(m)
+	await t.tree.physics_frame
+	await t.tree.physics_frame
+	t.assert_true(bool(m.get_diagnostics().get("ready", false)), "main boots for URL alias layout preservation test")
+	var arena := m.arena_builder as ArenaBuilder
+	t.assert_not_null(arena, "ArenaBuilder available for URL alias layout preservation test")
+
+	m.set_pit_fixture_enabled(true)
+	var initial_layout_count: int = int(m._layout.get_items().size())
+	m.build_mode.set_selected_kind("plush_guide")
+	var plush_res: Dictionary = m.build_mode.place_at_arena_in(Vector2(62.0, 12.25), 15.0)
+	t.assert_true(bool(plush_res.get("ok", false)), "URL alias test places a custom plush")
+	m.build_mode.set_selected_kind("human_disc")
+	var human_res: Dictionary = m.build_mode.place_at_arena_in(Vector2(38.0, 39.0), 0.0)
+	t.assert_true(bool(human_res.get("ok", false)), "URL alias test places a custom human disc")
+	m.build_mode.set_selected_kind("pit_rail")
+	var rail_res: Dictionary = m.build_mode.place_at_arena_in(Vector2(8.0, 20.0), 15.0)
+	t.assert_true(bool(rail_res.get("ok", false)), "URL alias test places a custom rail")
+	var items := m._layout.snapshot_items()["items"] as Array
+	var undo_count := int(m.get_diagnostics().get("build_undo_count", 0))
+
+	m.step_headless_ticks(14)
+	var off_res: Dictionary = facade.apply_url_params(m, {"pit_rails": "0"})
+	t.assert_true(bool(off_res.get("ok", false)), "pit_rails=0 alias applies cleanly")
+	t.assert_true((off_res.get("applied", []) as Array).has("pit_rails=0"), "pit_rails=0 alias is receipted")
+	t.assert_false(m._world.pit_fixture_enabled, "pit_rails=0 alias clears the world fixture flag")
+	t.assert_eq(int(m.get_diagnostics().get("sim_ticks", -1)), 0, "pit_rails=0 alias resets the match")
+	t.assert_eq(m._layout.snapshot_items()["items"] as Array, items, "pit_rails=0 alias preserves item ids/poses/yaws")
+	t.assert_eq(int(m.get_diagnostics().get("build_undo_count", 0)), undo_count, "pit_rails=0 alias preserves undo history")
+	t.assert_eq(arena.get_pit_rail_bodies().size(), 1, "pit_rails=0 keeps only the explicit custom rail")
+
+	m.step_headless_ticks(11)
+	var off_noop: Dictionary = facade.apply_url_params(m, {"pit_rails": "0"})
+	t.assert_true(bool(off_noop.get("ok", false)), "repeated pit_rails=0 alias applies cleanly")
+	t.assert_eq(int(m.get_diagnostics().get("sim_ticks", -1)), 11, "repeated pit_rails=0 alias leaves the match running")
+	t.assert_eq(m._layout.snapshot_items()["items"] as Array, items, "repeated pit_rails=0 alias preserves the layout")
+	t.assert_eq(int(m.get_diagnostics().get("build_undo_count", 0)), undo_count, "repeated pit_rails=0 alias preserves undo history")
+
+	var g02_res: Dictionary = facade.apply_url_params(m, {"g02_tol": "0.5"})
+	t.assert_true(bool(g02_res.get("ok", false)), "g02_tol=0.5 alias applies cleanly")
+	t.assert_true((g02_res.get("applied", []) as Array).has("g02_tol=0.5"), "g02_tol=0.5 alias is receipted")
+	t.assert_true(bool(m._world.physical_perturbations.get("enabled", false)), "g02_tol=0.5 alias enables physical perturbations")
+	t.assert_eq(int(m.get_diagnostics().get("sim_ticks", -1)), 0, "g02_tol=0.5 alias resets the match")
+	t.assert_eq(m._layout.snapshot_items()["items"] as Array, items, "g02_tol=0.5 alias preserves item ids/poses/yaws")
+	t.assert_eq(int(m.get_diagnostics().get("build_undo_count", 0)), undo_count, "g02_tol=0.5 alias preserves undo history")
+
+	var undo_res: Dictionary = m.undo_build_edit()
+	t.assert_true(bool(undo_res.get("ok", false)), "undo works after URL alias fixture and G02 rebuilds")
+	t.assert_eq(int(m.get_diagnostics().get("build_item_count", 0)), items.size() - 1, "undo removes the last custom item after URL alias rebuilds")
+
+	m.step_headless_ticks(8)
+	var g02_noop: Dictionary = facade.apply_url_params(m, {"g02_tol": "0.5"})
+	t.assert_true(bool(g02_noop.get("ok", false)), "repeated g02_tol=0.5 alias applies cleanly")
+	t.assert_eq(int(m.get_diagnostics().get("sim_ticks", -1)), 8, "repeated g02_tol=0.5 alias leaves the match running")
+
+	var items_after_undo := m._layout.snapshot_items()["items"] as Array
+	var canonical_res: Dictionary = facade.apply_url_params(m, {"pit_fixture": "1"})
+	t.assert_true(bool(canonical_res.get("ok", false)), "canonical pit_fixture=1 applies cleanly")
+	t.assert_true(m._world.pit_fixture_enabled, "canonical pit_fixture=1 re-enables the world fixture")
+	t.assert_eq(arena.get_pit_rail_bodies().size(), 3, "canonical pit_fixture=1 restores the three default rail pairs")
+	t.assert_eq(m._layout.snapshot_items()["items"] as Array, items_after_undo, "canonical pit_fixture=1 preserves remaining custom items")
+
+	var reset_res: Dictionary = m.set_world("world-ccw-line-sq-adv-align", 100)
+	t.assert_true(bool(reset_res.get("ok", false)), "explicit set_world still succeeds after aliases")
+	t.assert_eq(int(m.get_diagnostics().get("build_undo_count", -1)), 0, "explicit set_world still clears undo history")
+	t.assert_eq(int(m.get_diagnostics().get("build_item_count", 0)), initial_layout_count, "explicit set_world still regenerates the baseline layout")
+
 	t.tree.root.remove_child(m)
 	m.free()

@@ -4,6 +4,7 @@ extends RefCounted
 func run(t: TestHarness) -> void:
 	await _test_main_boot_presets_toggles_and_swaps(t)
 	await _test_save_roundtrip_telemetry_rl_and_mobile_touch(t)
+	await _test_browser_cem_rate_copy(t)
 	await _test_badges_bom_build_sync_paused_walk_and_js_bridge(t)
 	await _test_fix_round_1_regressions(t)
 
@@ -1673,6 +1674,171 @@ func _test_save_roundtrip_telemetry_rl_and_mobile_touch(t: TestHarness) -> void:
 	t.assert_eq(int(end_orphans), int(base_orphans), "save/telemetry/touch workflow leaks zero orphan nodes")
 
 
+func _test_browser_cem_rate_copy(t: TestHarness) -> void:
+	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	if packed == null:
+		return
+	var main := packed.instantiate()
+	t.tree.root.add_child(main)
+	await t.tree.physics_frame
+
+	var hud := main.get_node_or_null("HudLayer") as HudController
+	t.assert_not_null(hud, "Rate copy: HudLayer present for Save & RL rate copy checks")
+	if hud == null:
+		t.tree.root.remove_child(main)
+		main.free()
+		return
+	var train_btn := hud.find_child("BrowserCemTrainBtn", true, false) as Button
+	var status_lbl := hud.find_child("BrowserCemStatusLabel", true, false) as Label
+	var snapshots_lbl := hud.find_child("BrowserCemSnapshotsLabel", true, false) as Label
+	var toast_box := hud.find_child("StatusToast", true, false) as PanelContainer
+	var toast_lbl: Label = (toast_box.get_child(0) as Label) if toast_box != null and toast_box.get_child_count() > 0 else null
+	var chart := hud.get_cem_fitness_chart_panel()
+	t.assert_not_null(train_btn, "Rate copy: BrowserCemTrainBtn present")
+	t.assert_not_null(status_lbl, "Rate copy: BrowserCemStatusLabel present")
+	t.assert_not_null(snapshots_lbl, "Rate copy: BrowserCemSnapshotsLabel present")
+	t.assert_not_null(toast_lbl, "Rate copy: StatusToastLabel present")
+	t.assert_not_null(chart, "Rate copy: CemFitnessChartPanel present")
+
+	# boot / legacy-unavailable state: safe 80 Hz default before any trainer state exists
+	if status_lbl != null:
+		t.assert_contains(status_lbl.text, "80 Hz (4x substepped 2.5D, 20 Hz control)", "Rate copy: idle status defaults to the 80 Hz description")
+	if snapshots_lbl != null:
+		t.assert_contains(snapshots_lbl.text, "80 Hz 2.5D", "Rate copy: idle snapshot status defaults to the 80 Hz 2.5D label")
+	if chart != null:
+		t.assert_contains(str(chart.get_chart_summary().get("caption", "")), "Synthetic 80 Hz 2.5D / 20 Hz CEM", "Rate copy: empty chart state defaults to the 80 Hz 2.5D caption")
+
+	# Legacy partial and empty browser_cem payloads still format through the structured rate helpers.
+	var refs_hud: Dictionary = hud.get("_refs") as Dictionary
+	var save_rl_tab := hud.get("_save_rl_tab") as HudSaveRlTab
+	t.assert_not_null(save_rl_tab, "Rate copy: Save & RL presenter available for legacy payload checks")
+	if save_rl_tab != null:
+		save_rl_tab.refresh({"browser_cem": {"physics_hz": 200}, "browser_cem_snapshots": [], "selected_cem_snapshot_id": ""}, main, refs_hud)
+		if status_lbl != null:
+			t.assert_contains(status_lbl.text, "on synthetic 200 Hz (10x substepped pico2, 20 Hz control)", "Rate copy: partial legacy browser_cem {physics_hz:200} labels idle status at 200 Hz pico2")
+		if snapshots_lbl != null:
+			t.assert_contains(snapshots_lbl.text, "Session snapshots (synthetic 200 Hz pico2)", "Rate copy: partial legacy browser_cem {physics_hz:200} labels the empty snapshot status at 200 Hz pico2")
+		if chart != null:
+			t.assert_contains(str(chart.get_chart_summary().get("caption", "")), "Synthetic 200 Hz pico2 / 20 Hz CEM", "Rate copy: partial legacy browser_cem {physics_hz:200} labels the empty chart at 200 Hz pico2")
+		save_rl_tab.refresh({"browser_cem": {}, "browser_cem_snapshots": [], "selected_cem_snapshot_id": ""}, main, refs_hud)
+		if status_lbl != null:
+			t.assert_contains(status_lbl.text, "on synthetic 80 Hz (4x substepped 2.5D, 20 Hz control)", "Rate copy: empty legacy browser_cem {} falls back to the 80 Hz idle status")
+		if snapshots_lbl != null:
+			t.assert_contains(snapshots_lbl.text, "Session snapshots (synthetic 80 Hz 2.5D)", "Rate copy: empty legacy browser_cem {} falls back to the 80 Hz empty snapshot status")
+		if chart != null:
+			t.assert_contains(str(chart.get_chart_summary().get("caption", "")), "Synthetic 80 Hz 2.5D / 20 Hz CEM", "Rate copy: empty legacy browser_cem {} falls back to the 80 Hz empty chart caption")
+
+	# Idle copy follows the pending pico2 setting before any trainer exists, including toggles while idle.
+	main.set_pico2_firmware_loop_enabled(true)
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	if status_lbl != null:
+		t.assert_contains(status_lbl.text, "on synthetic 200 Hz (10x substepped pico2, 20 Hz control)", "Rate copy: idle status follows pending pico2 before the first start")
+	if snapshots_lbl != null:
+		t.assert_contains(snapshots_lbl.text, "200 Hz pico2", "Rate copy: idle snapshot status follows pending pico2 before the first start")
+	if chart != null:
+		t.assert_contains(str(chart.get_chart_summary().get("caption", "")), "Synthetic 200 Hz pico2 / 20 Hz CEM", "Rate copy: idle chart follows pending pico2 before the first start")
+	main.set_pico2_firmware_loop_enabled(false)
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	if status_lbl != null:
+		t.assert_contains(status_lbl.text, "on synthetic 80 Hz (4x substepped 2.5D, 20 Hz control)", "Rate copy: idle status returns to the pending 80 Hz setting")
+	main.set_pico2_firmware_loop_enabled(true)
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	if status_lbl != null:
+		t.assert_contains(status_lbl.text, "on synthetic 200 Hz (10x substepped pico2, 20 Hz control)", "Rate copy: idle status follows pico2 toggled back on while idle")
+
+	# pico2 loop: visible copy must follow the actual 200 Hz trainer state
+	main.set_pico2_firmware_loop_enabled(true)
+	if train_btn != null:
+		train_btn.pressed.emit()
+	await t.tree.process_frame
+	var st_200: Dictionary = main.get_browser_cem_state()
+	t.assert_eq(int(st_200.get("physics_hz", 0)), 200, "Rate copy: pico2 UI start exposes physics_hz == 200")
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	if status_lbl != null:
+		t.assert_contains(status_lbl.text, "200 Hz (10x substepped pico2, 20 Hz control)", "Rate copy: active status derives the pico2 200 Hz description")
+	if snapshots_lbl != null:
+		t.assert_contains(snapshots_lbl.text, "200 Hz pico2", "Rate copy: empty snapshot status derives the pico2 200 Hz label")
+	if chart != null:
+		t.assert_contains(str(chart.get_chart_summary().get("caption", "")), "Synthetic 200 Hz pico2 / 20 Hz CEM", "Rate copy: chart caption derives the pico2 200 Hz label")
+	if toast_lbl != null:
+		t.assert_contains(toast_lbl.text, "Started synthetic 200 Hz (10x substepped pico2, 20 Hz control)", "Rate copy: start toast derives the pico2 200 Hz description")
+	main.cancel_browser_cem_train()
+
+	# Cancelling before any completed evaluation leaves no actual run to describe: pending settings win.
+	main.set_pico2_firmware_loop_enabled(false)
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	t.assert_eq(int(main.get_browser_cem_state().get("completed_evals", -1)), 0, "Rate copy: idle cancel keeps zero completed evaluations")
+	if status_lbl != null:
+		t.assert_contains(status_lbl.text, "Paused/Stopped — synthetic 80 Hz (4x substepped 2.5D, 20 Hz control) · Best", "Rate copy: cancelled idle status follows pending 80 Hz after a 200 Hz start")
+	if snapshots_lbl != null:
+		t.assert_contains(snapshots_lbl.text, "Session snapshots (synthetic 80 Hz 2.5D)", "Rate copy: cancelled idle snapshot status follows pending 80 Hz")
+	if chart != null:
+		t.assert_contains(str(chart.get_chart_summary().get("caption", "")), "Synthetic 80 Hz 2.5D / 20 Hz CEM", "Rate copy: cancelled idle chart follows pending 80 Hz")
+
+	# default: 80 Hz description returns and remains the safe fallback
+	main.set_pico2_firmware_loop_enabled(false)
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	if train_btn != null:
+		train_btn.pressed.emit()
+	await t.tree.process_frame
+	var st_80: Dictionary = main.get_browser_cem_state()
+	t.assert_eq(int(st_80.get("physics_hz", 0)), 80, "Rate copy: default UI start exposes physics_hz == 80")
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	if status_lbl != null:
+		t.assert_contains(status_lbl.text, "80 Hz (4x substepped 2.5D, 20 Hz control)", "Rate copy: active status returns to the default 80 Hz description")
+	if snapshots_lbl != null:
+		t.assert_contains(snapshots_lbl.text, "80 Hz 2.5D", "Rate copy: empty snapshot status returns to the default 80 Hz 2.5D label")
+	if chart != null:
+		t.assert_contains(str(chart.get_chart_summary().get("caption", "")), "Synthetic 80 Hz 2.5D / 20 Hz CEM", "Rate copy: chart caption returns to the default 80 Hz 2.5D label")
+	if toast_lbl != null:
+		t.assert_contains(toast_lbl.text, "Started synthetic 80 Hz (4x substepped 2.5D, 20 Hz control)", "Rate copy: start toast returns to the default 80 Hz description")
+	main.cancel_browser_cem_train()
+
+	# Done and Paused/Stopped formatting must place the rate and score arguments correctly.
+	if save_rl_tab != null:
+		save_rl_tab.refresh({
+			"browser_cem": {
+				"active": false,
+				"finished": true,
+				"has_policy": true,
+				"physics_hz": 200,
+				"generations": 3,
+				"best_score": 250.5,
+				"best_fitness": 120.0,
+				"best_done_rate": 0.5,
+				"history": [{}],
+			},
+			"browser_cem_snapshots": [],
+			"selected_cem_snapshot_id": "",
+		}, main, refs_hud)
+		if status_lbl != null:
+			t.assert_contains(status_lbl.text, "Done — 3 gen · synthetic 200 Hz (10x substepped pico2, 20 Hz control) · Best", "Rate copy: Done status puts the frozen rate in the generation slot")
+			t.assert_contains(status_lbl.text, "Best 250.5/390 (fit 120.0, DONE 50%)", "Rate copy: Done status puts score, fitness, and DONE percent in order")
+		save_rl_tab.refresh({
+			"browser_cem": {
+				"active": false,
+				"finished": false,
+				"has_policy": true,
+				"physics_hz": 80,
+				"best_score": 123.5,
+				"best_fitness": 70.0,
+				"history": [{}],
+			},
+			"browser_cem_snapshots": [],
+			"selected_cem_snapshot_id": "",
+		}, main, refs_hud)
+		if status_lbl != null:
+			t.assert_contains(status_lbl.text, "Paused/Stopped — synthetic 80 Hz (4x substepped 2.5D, 20 Hz control) · Best", "Rate copy: Paused/Stopped status puts the frozen rate in the rate slot")
+			t.assert_contains(status_lbl.text, "Best 123.5/390 (fit 70.0) available to Load.", "Rate copy: Paused/Stopped status puts score and fitness in order")
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+
+	t.tree.root.remove_child(main)
+	main.free()
+	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	t.assert_eq(int(end_orphans), int(base_orphans), "Rate copy test leaks zero orphan nodes")
+
+
 func _test_badges_bom_build_sync_paused_walk_and_js_bridge(t: TestHarness) -> void:
 	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
 	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
@@ -1734,6 +1900,34 @@ func _test_badges_bom_build_sync_paused_walk_and_js_bridge(t: TestHarness) -> vo
 		var d_bs: Dictionary = main.get_diagnostics()
 		t.assert_near(float((d_bs.get("robot_config", {}) as Dictionary).get("track_mm", 0.0)), 190.0, 1e-4, "Baseline 190mm restores 190 mm track")
 		t.assert_false(bool((d_bs.get("gates", {}) as Dictionary).get("motor_gap_pass", true)), "Baseline 190mm restores motor_gap_pass=false")
+
+	# Bare-floor quick profiles keep custom Build Mode items and undo history across their fixture disable.
+	var bare_floor_btn := hud.find_child("QuickProfileBtn_bare_wedge_202", true, false) as Button
+	t.assert_not_null(bare_floor_btn, "v12 layout preservation: QuickProfileBtn_bare_wedge_202 present")
+	if bare_floor_btn != null:
+		main.set_pit_fixture_enabled(true)
+		main.build_mode.set_selected_kind("plush_guide")
+		var qp_plush: Dictionary = main.build_mode.place_at_arena_in(Vector2(62.0, 12.25), 15.0)
+		t.assert_true(bool(qp_plush.get("ok", false)), "quick-profile layout preservation: custom plush places")
+		main.build_mode.set_selected_kind("pit_rail")
+		var qp_rail: Dictionary = main.build_mode.place_at_arena_in(Vector2(8.0, 20.0), 15.0)
+		t.assert_true(bool(qp_rail.get("ok", false)), "quick-profile layout preservation: custom rail places")
+		var qp_items: Array = main._layout.snapshot_items().get("items", [])
+		var qp_undo := int(main.get_diagnostics().get("build_undo_count", 0))
+		main.step_headless_ticks(10)
+		bare_floor_btn.pressed.emit()
+		await t.tree.physics_frame
+		t.assert_false(bool(main.get_diagnostics().get("pit_fixture_enabled", true)), "bare-floor quick profile disables the fixture")
+		t.assert_eq(int(main.get_diagnostics().get("build_item_count", 0)), qp_items.size(), "quick-profile fixture change keeps custom items")
+		t.assert_eq(main._layout.snapshot_items().get("items", []) as Array, qp_items, "quick-profile fixture change keeps item ids/poses/yaws")
+		t.assert_eq(int(main.get_diagnostics().get("build_undo_count", 0)), qp_undo, "quick-profile fixture change keeps undo history")
+		bare_floor_btn.pressed.emit()
+		await t.tree.physics_frame
+		t.assert_eq(int(main.get_diagnostics().get("build_item_count", 0)), qp_items.size(), "repeated bare-floor quick profile keeps custom items")
+		t.assert_eq(int(main.get_diagnostics().get("build_undo_count", 0)), qp_undo, "repeated bare-floor quick profile keeps undo history")
+		var qp_undo_res: Dictionary = main.undo_build_edit()
+		t.assert_true(bool(qp_undo_res.get("ok", false)), "undo works after quick-profile fixture rebuild")
+		t.assert_eq(int(main.get_diagnostics().get("build_item_count", 0)), qp_items.size() - 1, "undo removes the custom rail after quick-profile rebuild")
 
 	# Wave 25: Markdown Build Sheet & Pre-Build Caliper Checklist export in Assembly & BOM
 	var exp_md_btn := hud.find_child("ExportBuildSheetBtn", true, false) as Button

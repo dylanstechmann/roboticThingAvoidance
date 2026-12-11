@@ -658,7 +658,7 @@ func get_diagnostics() -> Dictionary:
 		"tof_hits": tof_hits_arr,
 		"batch_sweep": get_batch_sweep_state(),
 		"batch_duel": get_batch_duel_state(),
-		"browser_cem": get_browser_cem_state(),
+		"browser_cem": _batch_cem.get_browser_cem_state(self),
 		"browser_cem_snapshots": list_browser_cem_snapshots(),
 		"selected_cem_snapshot_id": _batch_cem.selected_cem_snapshot_id,
 		"policy_inspection": _mission.get_policy_inspection() if _mission != null else {},
@@ -900,13 +900,27 @@ func _build_world_options() -> Dictionary:
 	}
 
 
+func _world_option_receipt() -> Dictionary:
+	return {
+		"ok": true,
+		"world_id": _world.world_id,
+		"seed": _world.seed,
+		"obstacle_preset": _world.obstacle_preset,
+		"experimental_placeholder": _world.experimental_placeholder,
+	}
+
+
 func set_pit_fixture_enabled(enabled: bool) -> Dictionary:
 	_pit_fixture_enabled = enabled
 	if _world == null:
 		return {"ok": true, "pit_fixture_enabled": _pit_fixture_enabled}
-	var res := set_world(_world.world_id, _world.seed, _world.divider_variant, _world.wall_thickness_in, _obstacle_preset)
-	res["pit_fixture_enabled"] = _pit_fixture_enabled
-	return res
+	var receipt := _world_option_receipt()
+	receipt["pit_fixture_enabled"] = _pit_fixture_enabled
+	if _world.pit_fixture_enabled == enabled:
+		return receipt
+	_world.set_pit_fixture_enabled(enabled)
+	_rebuild_simulation_state(true, true, true)
+	return receipt
 
 
 func set_tire_mass_g(mass_g: float) -> Dictionary:
@@ -940,12 +954,17 @@ func set_tire_ground_mu(mu: float) -> Dictionary:
 func set_g02_tolerance_in(tol_in: float) -> Dictionary:
 	if not is_finite(tol_in):
 		return {"ok": false, "error": "G02 tolerance must be finite"}
-	_g02_tolerance_in = clampf(tol_in, 0.0, 1.0)
+	var next_tol := clampf(tol_in, 0.0, 1.0)
+	_g02_tolerance_in = next_tol
 	if _world == null:
 		return {"ok": true, "g02_tolerance_in": _g02_tolerance_in}
-	var res := set_world(_world.world_id, _world.seed, _world.divider_variant, _world.wall_thickness_in, _obstacle_preset)
-	res["g02_tolerance_in"] = _g02_tolerance_in
-	return res
+	var receipt := _world_option_receipt()
+	receipt["g02_tolerance_in"] = _g02_tolerance_in
+	if _world.g02_tolerance_in == next_tol:
+		return receipt
+	_world.set_g02_tolerance_in(next_tol)
+	_rebuild_simulation_state(true, true, true)
+	return receipt
 
 
 func set_quadrant_reading_mode(mode: String) -> Dictionary:
@@ -2844,7 +2863,7 @@ func step_browser_cem_budget(max_ticks: int = CEM_TRAIN_TICKS_PER_FRAME) -> Dict
 
 
 func get_browser_cem_state() -> Dictionary:
-	return _batch_cem.get_browser_cem_state()
+	return _batch_cem.get_browser_cem_state(self)
 
 
 func export_browser_cem_policy_json() -> String:

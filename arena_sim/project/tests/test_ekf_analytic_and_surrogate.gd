@@ -607,6 +607,11 @@ func _test_wave1_zero_leak_persistent_workers_ekf_parity_and_physics_only(t: Tes
 		"train_seeds": [0, 1],
 	})
 	t.assert_true(bool(start_res.get("ok", false)), "Wave 1 BrowserCemTrainer starts cleanly")
+	var default_state := trainer.get_state()
+	t.assert_eq(int(default_state.get("physics_hz", 0)), 80, "Rate copy: default trainer state exposes structured physics_hz == 80")
+	t.assert_eq(int(default_state.get("control_hz", 0)), 20, "Rate copy: default trainer state keeps structured control_hz == 20")
+	t.assert_contains(str(default_state.get("physics_desc", "")), "4x substepped 2.5D", "Rate copy: default trainer state physics_desc labels 4x substepped 2.5D")
+	t.assert_eq(str(default_state.get("physics_label", "")), "80 Hz 2.5D", "Rate copy: default trainer state physics_label is 80 Hz 2.5D")
 	var first_worker_id := 0
 	var saw_reused_across_episodes := false
 	var prev_completed := 0
@@ -648,6 +653,19 @@ func _test_wave1_zero_leak_persistent_workers_ekf_parity_and_physics_only(t: Tes
 		"pico2_firmware_loop_enabled": true,
 	})
 	t.assert_true(bool(start_200.get("ok", false)), "Wave 1 BrowserCemTrainer starts with pico2 200 Hz firmware loop enabled")
+	var state_200: Dictionary = trainer_200.get_state()
+	t.assert_eq(int(state_200.get("physics_hz", 0)), 200, "Rate copy: pico2 trainer state exposes structured physics_hz == 200")
+	t.assert_eq(int(state_200.get("control_hz", 0)), 20, "Rate copy: pico2 trainer state keeps structured control_hz == 20")
+	t.assert_contains(str(state_200.get("physics_desc", "")), "10x substepped pico2", "Rate copy: pico2 trainer state physics_desc labels 10x substepped pico2")
+	t.assert_eq(str(state_200.get("physics_label", "")), "200 Hz pico2", "Rate copy: pico2 trainer state physics_label is 200 Hz pico2")
+	var chart_200 := CemFitnessChartPanel.new()
+	t.tree.root.add_child(chart_200)
+	chart_200.update_trainer_state(state_200)
+	var cap_200 := str(chart_200.get_chart_summary().get("caption", ""))
+	t.assert_contains(cap_200, "200 Hz pico2", "Rate copy: chart caption follows pico2 trainer state to 200 Hz pico2")
+	t.assert_contains(cap_200, "20 Hz CEM", "Rate copy: pico2 chart caption preserves 20 Hz CEM cadence")
+	t.tree.root.remove_child(chart_200)
+	chart_200.free()
 	trainer_200.step_budget(60)
 	t.assert_true(trainer_200._worker_mc != null and trainer_200._worker_mc.pico2_firmware_loop_enabled, "Wave 1 200 Hz trainer flag reaches the worker physics")
 	var prov_200: Dictionary = trainer_200.export_policy_dict().get("provenance", {}) as Dictionary
