@@ -497,7 +497,7 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 			]
 			cem_status_lbl.add_theme_color_override("font_color", HudThemeHelpers.COL_CYAN)
 		elif bc_fin and bc_has:
-			cem_status_lbl.text = "Done (%d gen, synthetic %s): Best %.1f/390 (fit %.1f, DONE %d%%) — ready to Load & Duel!" % [
+			cem_status_lbl.text = "Done — %d gen · synthetic %s · Best %.1f/390 (fit %.1f, DONE %d%%) — ready to Load & Duel!" % [
 				int(bc.get("generations", 4)),
 				bc_phys_desc,
 				float(bc.get("best_score", 0.0)),
@@ -506,7 +506,7 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 			]
 			cem_status_lbl.add_theme_color_override("font_color", HudThemeHelpers.COL_EMERALD)
 		elif bc_has:
-			cem_status_lbl.text = "Paused/Stopped (synthetic %s) — Best %.1f/390 (fit %.1f) available to Load." % [
+			cem_status_lbl.text = "Paused/Stopped — synthetic %s · Best %.1f/390 (fit %.1f) available to Load." % [
 				bc_phys_desc,
 				float(bc.get("best_score", 0.0)),
 				float(bc.get("best_fitness", 0.0)),
@@ -657,7 +657,7 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 								ev_txt,
 								mis_s,
 							])
-					cem_snapshots_lbl.text = "Snapshots (%d, synthetic %s): %s" % [snaps.size(), bc_phys_lbl, " ; ".join(lines_sn)]
+					cem_snapshots_lbl.text = "Snapshots (%d): %s" % [snaps.size(), " ; ".join(lines_sn)]
 
 	var lbl_vault_status := refs.get("lbl_vault_status") as Label
 	if lbl_vault_status != null:

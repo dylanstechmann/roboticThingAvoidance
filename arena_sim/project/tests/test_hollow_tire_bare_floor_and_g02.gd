@@ -690,8 +690,12 @@ func _test_main_option_rebuild_preserves_layout_and_undo(t: TestHarness) -> void
 	t.assert_not_null(_arena_item_body(arena, "HumanDisc", human_id), "custom human physical body survives the G02 rebuild")
 	var g02_undo_res: Dictionary = m.undo_build_edit()
 	t.assert_true(bool(g02_undo_res.get("ok", false)), "undo still works after the G02 rebuild")
+	t.assert_not_null(_arena_item_body(arena, "Plush", plush_id), "custom plush physical body survives the G02 undo")
+	t.assert_not_null(_arena_item_body(arena, "HumanDisc", human_id), "custom human physical body survives the G02 undo")
 	var g02_redo_res: Dictionary = m.redo_build_edit()
 	t.assert_true(bool(g02_redo_res.get("ok", false)), "redo still works after the G02 rebuild")
+	t.assert_not_null(_arena_item_body(arena, "Plush", plush_id), "custom plush physical body survives the G02 redo")
+	t.assert_not_null(_arena_item_body(arena, "HumanDisc", human_id), "custom human physical body survives the G02 redo")
 	t.assert_eq(arena.get_pit_rail_bodies().size(), 4, "G02 redo restores the rail physical bodies after rebuild")
 	var g02_redo_divider := arena.find_child("Barrier_center_divider", true, false) as StaticBody3D
 	t.assert_gt(g02_redo_divider.position.distance_to(nominal_divider_pos), 1e-4, "G02 redo keeps the rebuilt physical divider geometry")

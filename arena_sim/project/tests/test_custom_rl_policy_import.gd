@@ -540,26 +540,75 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 		var pico_snaps: Array = main.invoke_bridge_method("listBrowserCemSnapshots", []) as Array
 		var pico_idx := -1
 		var pico_pid := ""
+		var pico_seed := -1
 		for pico_i in range(pico_snaps.size()):
 			var pico_snap: Dictionary = pico_snaps[pico_i] as Dictionary
 			if int(pico_snap.get("physics_hz", 0)) == 200:
 				pico_idx = pico_i
 				pico_pid = str(pico_snap.get("policy_id", ""))
+				pico_seed = int(pico_snap.get("master_seed", -1))
 		t.assert_true(pico_idx >= 0, "Rate copy: pico2 snapshot publicly projects physics_hz == 200")
 		if pico_idx >= 0 and hud_node != null:
 			hud_node.refresh_from_diagnostics(main.get_diagnostics())
 			var pico_snap_opt := hud_node.find_child("BrowserCemSnapshotOption", true, false) as OptionButton
 			var pico_snapshots_lbl := hud_node.find_child("BrowserCemSnapshotsLabel", true, false) as Label
+			var pico_status_lbl := hud_node.find_child("BrowserCemStatusLabel", true, false) as Label
 			t.assert_not_null(pico_snap_opt, "Rate copy: BrowserCemSnapshotOption present for pico2 snapshot")
 			t.assert_not_null(pico_snapshots_lbl, "Rate copy: BrowserCemSnapshotsLabel present for pico2 snapshot")
+			t.assert_not_null(pico_status_lbl, "Rate copy: BrowserCemStatusLabel present for pico2 snapshot")
 			if pico_snap_opt != null and pico_idx < pico_snap_opt.item_count:
 				var pico_item := pico_snap_opt.get_item_text(pico_idx)
 				t.assert_contains(pico_item, "200 Hz pico2", "Rate copy: BrowserCemSnapshotOption labels a pico2 snapshot 200 Hz pico2, not default 80")
 				t.assert_false("80 Hz" in pico_item, "Rate copy: pico2 snapshot dropdown item omits the 80 Hz fallback")
 			if pico_snapshots_lbl != null:
-				t.assert_contains(pico_snapshots_lbl.text, "200 Hz pico2", "Rate copy: BrowserCemSnapshotsLabel renders the pico2 snapshot at 200 Hz pico2")
-			# Retraining the same policy_id at 80 Hz must refresh the same dropdown slot through the HUD signature.
+				var pico_line := ""
+				for pico_line_s in pico_snapshots_lbl.text.split(" ; "):
+					if pico_line_s.contains(" s%d [" % pico_seed) and pico_line_s.contains("[200 Hz pico2]"):
+						pico_line = pico_line_s
+				t.assert_false(pico_line.is_empty(), "Rate copy: BrowserCemSnapshotsLabel carries the 200 Hz bracket token on the exact pico2 seed line")
+			# A finished actual 200 Hz run must win over the pending pico2 setting.
 			main.set_pico2_firmware_loop_enabled(false)
+			var pico_done_st: Dictionary = main.get_browser_cem_state()
+			t.assert_eq(int(pico_done_st.get("physics_hz", 0)), 200, "Rate copy: finished 200 Hz trainer state wins over pending pico2 off")
+			hud_node.refresh_from_diagnostics(main.get_diagnostics())
+			if pico_status_lbl != null:
+				t.assert_contains(pico_status_lbl.text, "Done — ", "Rate copy: finished 200 Hz run still renders Done after pending pico2 off")
+				t.assert_contains(pico_status_lbl.text, "synthetic 200 Hz (10x substepped pico2, 20 Hz control) · Best", "Rate copy: finished 200 Hz run keeps the actual rate after pending pico2 off")
+			if pico_snap_opt != null and pico_idx < pico_snap_opt.item_count:
+				t.assert_contains(pico_snap_opt.get_item_text(pico_idx), "200 Hz pico2", "Rate copy: finished 200 Hz dropdown stays 200 Hz after pending pico2 off")
+			# Presenter signature: payloads identical except physics_hz must flip the same dropdown slot.
+			var sig_tab := hud_node.get("_save_rl_tab") as HudSaveRlTab
+			var sig_refs: Dictionary = hud_node.get("_refs") as Dictionary
+			t.assert_not_null(sig_tab, "Rate copy: Save & RL presenter available for signature refresh")
+			if sig_tab != null:
+				var sig_snap_base: Dictionary = (pico_snaps[pico_idx] as Dictionary).duplicate(true)
+				var sig_payload_base: Dictionary = {
+					"browser_cem": {
+						"active": false,
+						"finished": false,
+						"has_policy": true,
+						"policy_id": pico_pid,
+						"generations": 3,
+						"best_score": float(sig_snap_base.get("best_score", 0.0)),
+						"best_fitness": float(sig_snap_base.get("best_fitness", 0.0)),
+						"history": [{}],
+					},
+					"browser_cem_snapshots": [sig_snap_base],
+					"selected_cem_snapshot_id": pico_pid,
+				}
+				var sig_200: Dictionary = sig_payload_base.duplicate(true)
+				(sig_200["browser_cem"] as Dictionary)["physics_hz"] = 200
+				((sig_200["browser_cem_snapshots"] as Array)[0] as Dictionary)["physics_hz"] = 200
+				sig_tab.refresh(sig_200, main, sig_refs)
+				t.assert_contains(pico_snap_opt.get_item_text(0), "[200 Hz pico2]", "Rate copy: presenter pair renders 200 Hz before the rate-only change")
+				var sig_80: Dictionary = sig_payload_base.duplicate(true)
+				(sig_80["browser_cem"] as Dictionary)["physics_hz"] = 80
+				((sig_80["browser_cem_snapshots"] as Array)[0] as Dictionary)["physics_hz"] = 80
+				sig_tab.refresh(sig_80, main, sig_refs)
+				t.assert_contains(pico_snap_opt.get_item_text(0), "[80 Hz 2.5D]", "Rate copy: physics_hz alone in the HUD signature flips the same slot to 80 Hz")
+				t.assert_false("200 Hz" in pico_snap_opt.get_item_text(0), "Rate copy: rate-only refresh drops the stale 200 Hz token")
+				hud_node.refresh_from_diagnostics(main.get_diagnostics())
+			# Retraining the same policy_id at 80 Hz must refresh the same dropdown slot.
 			var pico_rerun: Dictionary = main.start_browser_cem_train(1, 3, [0], 88, "quick_demo")
 			t.assert_true(bool(pico_rerun.get("ok", false)), "Rate copy: same-policy 80 Hz retrain starts cleanly")
 			var rerun_st: Dictionary = main.get_browser_cem_state()
@@ -577,6 +626,68 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 			hud_node.refresh_from_diagnostics(main.get_diagnostics())
 			if pico_snap_opt != null and pico_idx < pico_snap_opt.item_count:
 				t.assert_contains(pico_snap_opt.get_item_text(pico_idx), "80 Hz 2.5D", "Rate copy: physics_hz in the HUD signature refreshes the same-policy dropdown slot to 80 Hz")
+			# A cancelled 80 Hz partial run must win over the pending pico2 setting too.
+			var live80_start: Dictionary = main.start_browser_cem_train(4, 6, [0], 89)
+			t.assert_true(bool(live80_start.get("ok", false)), "Rate copy: 80 Hz partial run starts cleanly")
+			var live80_st: Dictionary = main.get_browser_cem_state()
+			var live80_iters := 0
+			while bool(live80_st.get("active", false)) and int(live80_st.get("completed_evals", 0)) <= 0 and live80_iters < 120:
+				live80_st = main.step_browser_cem_budget(80)
+				live80_iters += 1
+			t.assert_gt(int(live80_st.get("completed_evals", 0)), 0, "Rate copy: 80 Hz partial run completes mirrored evals before cancelling")
+			t.assert_true(bool(live80_st.get("active", false)), "Rate copy: 80 Hz partial run is still active at cancel")
+			main.cancel_browser_cem_train()
+			main.set_pico2_firmware_loop_enabled(true)
+			var cancelled80_st: Dictionary = main.get_browser_cem_state()
+			t.assert_eq(int(cancelled80_st.get("physics_hz", 0)), 80, "Rate copy: cancelled 80 Hz trainer state wins over pending pico2 on")
+			t.assert_false(bool(cancelled80_st.get("finished", false)), "Rate copy: cancelled 80 Hz state stays Paused/Stopped")
+			hud_node.refresh_from_diagnostics(main.get_diagnostics())
+			if pico_status_lbl != null:
+				t.assert_contains(pico_status_lbl.text, "Paused/Stopped — ", "Rate copy: cancelled 80 Hz run remains Paused/Stopped after pending pico2 on")
+				t.assert_contains(pico_status_lbl.text, "synthetic 80 Hz (4x substepped 2.5D, 20 Hz control) · Best", "Rate copy: cancelled 80 Hz run keeps the actual rate after pending pico2 on")
+			if pico_snap_opt != null and pico_idx < pico_snap_opt.item_count:
+				t.assert_contains(pico_snap_opt.get_item_text(pico_idx), "80 Hz 2.5D", "Rate copy: cancelled 80 Hz dropdown stays 80 Hz after pending pico2 on")
+		# Legacy vault snapshots without a direct physics_hz project from provenance or the stored label.
+		var pre_vault_snaps: Array = main._batch_cem.export_cem_snapshots_for_vault()
+		var vault_policy_raw: Variant = JSON.parse_string(main.export_browser_cem_policy_json())
+		t.assert_true(vault_policy_raw is Dictionary, "Rate copy: trained policy JSON available for legacy vault projection")
+		if vault_policy_raw is Dictionary and hud_node != null:
+			var prov_policy: Dictionary = (vault_policy_raw as Dictionary).duplicate(true)
+			var prov_d: Dictionary = prov_policy.get("provenance", {}) as Dictionary
+			prov_d["physics_hz"] = 200
+			prov_policy["provenance"] = prov_d
+			var label_policy: Dictionary = (vault_policy_raw as Dictionary).duplicate(true)
+			label_policy.erase("provenance")
+			label_policy["label"] = "Legacy pico2 policy trained at 200 Hz (10x substepped, 20 Hz control)"
+			var unknown_policy: Dictionary = (vault_policy_raw as Dictionary).duplicate(true)
+			unknown_policy.erase("provenance")
+			unknown_policy["label"] = "Legacy policy without a rate"
+			var legacy_snaps: Array = [
+				{"policy_id": "legacy_prov_200", "preset_id": "legacy_prov", "master_seed": 301, "best_score": 90.0, "best_fitness": 50.0, "train_seeds": [0], "policy_json": JSON.stringify(prov_policy)},
+				{"policy_id": "legacy_label_200", "preset_id": "legacy_label", "master_seed": 302, "best_score": 80.0, "best_fitness": 45.0, "train_seeds": [0], "policy_json": JSON.stringify(label_policy)},
+				{"policy_id": "legacy_unknown", "preset_id": "legacy_unknown", "master_seed": 303, "best_score": 70.0, "best_fitness": 40.0, "train_seeds": [0], "policy_json": JSON.stringify(unknown_policy)},
+			]
+			var restored_n := int(main._batch_cem.restore_cem_snapshots_from_vault(main, legacy_snaps, "legacy_prov_200"))
+			t.assert_eq(restored_n, 3, "Rate copy: legacy vault snapshots restore")
+			var legacy_list: Array = main.invoke_bridge_method("listBrowserCemSnapshots", []) as Array
+			t.assert_eq(legacy_list.size(), 3, "Rate copy: legacy vault snapshots list back")
+			t.assert_eq(int((legacy_list[0] as Dictionary).get("physics_hz", 0)), 200, "Rate copy: provenance-only legacy snapshot projects 200 Hz")
+			t.assert_eq(int((legacy_list[1] as Dictionary).get("physics_hz", 0)), 200, "Rate copy: label-only legacy snapshot projects 200 Hz")
+			t.assert_eq(int((legacy_list[2] as Dictionary).get("physics_hz", 0)), 0, "Rate copy: rate-less legacy snapshot keeps the unknown fallback")
+			hud_node.refresh_from_diagnostics(main.get_diagnostics())
+			var legacy_opt := hud_node.find_child("BrowserCemSnapshotOption", true, false) as OptionButton
+			var legacy_lbl := hud_node.find_child("BrowserCemSnapshotsLabel", true, false) as Label
+			t.assert_not_null(legacy_opt, "Rate copy: legacy vault dropdown present")
+			t.assert_not_null(legacy_lbl, "Rate copy: legacy vault snapshot label present")
+			if legacy_opt != null and legacy_opt.item_count >= 3:
+				t.assert_contains(legacy_opt.get_item_text(0), "[200 Hz pico2]", "Rate copy: provenance-only legacy dropdown row projects 200 Hz")
+				t.assert_contains(legacy_opt.get_item_text(1), "[200 Hz pico2]", "Rate copy: label-only legacy dropdown row projects 200 Hz")
+				t.assert_contains(legacy_opt.get_item_text(2), "[80 Hz 2.5D]", "Rate copy: rate-less legacy dropdown row keeps the 80 Hz fallback")
+			if legacy_lbl != null:
+				t.assert_contains(legacy_lbl.text, "Snapshots (3): ", "Rate copy: populated snapshot heading stays rate-neutral")
+				t.assert_contains(legacy_lbl.text, "[200 Hz pico2]", "Rate copy: legacy provenance/label rows render the projected 200 Hz token")
+				t.assert_contains(legacy_lbl.text, "[80 Hz 2.5D]", "Rate copy: legacy unknown row renders the 80 Hz fallback token")
+			main._batch_cem.restore_cem_snapshots_from_vault(main, pre_vault_snaps, id_a)
 		# Switching chassis flags chassis_mismatch on snapshots trained on previous chassis
 		main.apply_robot_patch({"chassis_id": "round_8_5in", "track_mm": 202.0})
 		var snaps_mis: Array = main.invoke_bridge_method("listBrowserCemSnapshots", []) as Array

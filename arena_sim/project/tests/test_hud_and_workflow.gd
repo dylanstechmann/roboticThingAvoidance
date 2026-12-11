@@ -1770,7 +1770,7 @@ func _test_browser_cem_rate_copy(t: TestHarness) -> void:
 	hud.refresh_from_diagnostics(main.get_diagnostics())
 	t.assert_eq(int(main.get_browser_cem_state().get("completed_evals", -1)), 0, "Rate copy: idle cancel keeps zero completed evaluations")
 	if status_lbl != null:
-		t.assert_contains(status_lbl.text, "Paused/Stopped (synthetic 80 Hz (4x substepped 2.5D, 20 Hz control))", "Rate copy: cancelled idle status follows pending 80 Hz after a 200 Hz start")
+		t.assert_contains(status_lbl.text, "Paused/Stopped — synthetic 80 Hz (4x substepped 2.5D, 20 Hz control) · Best", "Rate copy: cancelled idle status follows pending 80 Hz after a 200 Hz start")
 	if snapshots_lbl != null:
 		t.assert_contains(snapshots_lbl.text, "Session snapshots (synthetic 80 Hz 2.5D)", "Rate copy: cancelled idle snapshot status follows pending 80 Hz")
 	if chart != null:
@@ -1813,7 +1813,7 @@ func _test_browser_cem_rate_copy(t: TestHarness) -> void:
 			"selected_cem_snapshot_id": "",
 		}, main, refs_hud)
 		if status_lbl != null:
-			t.assert_contains(status_lbl.text, "Done (3 gen, synthetic 200 Hz (10x substepped pico2, 20 Hz control))", "Rate copy: Done status puts the frozen rate in the generation slot")
+			t.assert_contains(status_lbl.text, "Done — 3 gen · synthetic 200 Hz (10x substepped pico2, 20 Hz control) · Best", "Rate copy: Done status puts the frozen rate in the generation slot")
 			t.assert_contains(status_lbl.text, "Best 250.5/390 (fit 120.0, DONE 50%)", "Rate copy: Done status puts score, fitness, and DONE percent in order")
 		save_rl_tab.refresh({
 			"browser_cem": {
@@ -1829,7 +1829,7 @@ func _test_browser_cem_rate_copy(t: TestHarness) -> void:
 			"selected_cem_snapshot_id": "",
 		}, main, refs_hud)
 		if status_lbl != null:
-			t.assert_contains(status_lbl.text, "Paused/Stopped (synthetic 80 Hz (4x substepped 2.5D, 20 Hz control))", "Rate copy: Paused/Stopped status puts the frozen rate in the rate slot")
+			t.assert_contains(status_lbl.text, "Paused/Stopped — synthetic 80 Hz (4x substepped 2.5D, 20 Hz control) · Best", "Rate copy: Paused/Stopped status puts the frozen rate in the rate slot")
 			t.assert_contains(status_lbl.text, "Best 123.5/390 (fit 70.0) available to Load.", "Rate copy: Paused/Stopped status puts score and fitness in order")
 	hud.refresh_from_diagnostics(main.get_diagnostics())
 
