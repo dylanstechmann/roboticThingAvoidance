@@ -804,10 +804,47 @@ func push_js_bridge_state(main: Node, provenance_notice: String) -> void:
 	sync_web_url_query(main)
 
 
+# Merge the active tab's ?mode value into a share query exactly once.
+# Keys are decoded/case-folded like the boot-time parser, so `?MODE=mt`
+# or `?%6Dode=mt` is matched too. A duplicate `mode` already in share_q
+# (in any key spelling) is replaced; share_q is returned unchanged when
+# the search (or its mode value) is absent or empty.
+static func merge_reserved_mode(share_q: String, location_search: String) -> String:
+	var mode_val := ""
+	for pair in location_search.strip_edges().trim_prefix("?").split("&", false):
+		var eq := pair.find("=")
+		if eq > 0 and pair.substr(0, eq).uri_decode().strip_edges().to_lower() == "mode":
+			mode_val = pair.substr(eq + 1)
+	mode_val = mode_val.replace("+", " ").strip_edges().uri_decode().strip_edges()
+	if mode_val.is_empty():
+		return share_q
+	var kept: Array[String] = []
+	for pair in share_q.split("&", false):
+		var sep := pair.find("=")
+		if not (sep > 0 and pair.substr(0, sep).uri_decode().strip_edges().to_lower() == "mode"):
+			kept.append(pair)
+	var base := "&".join(kept)
+	if base.is_empty():
+		return "mode=%s" % mode_val.uri_encode()
+	return "%s&mode=%s" % [base, mode_val.uri_encode()]
+
+
+# Pick the eval value from JavaScriptBridge: only a String (a URL search)
+# is trusted; any other eval result falls back to the last synced query.
+static func resolve_sync_search(raw: Variant, last_query: String) -> String:
+	return str(raw) if raw is String else last_query
+
+
+static func build_synced_search(share_q: String, raw_eval: Variant, last_query: String) -> String:
+	return merge_reserved_mode(share_q, resolve_sync_search(raw_eval, last_query))
+
+
 func sync_web_url_query(main: Node) -> void:
 	if not bool(main._url_sync_enabled) or not OS.has_feature("web") or not bool(main.is_ready):
 		return
 	var q: String = main.build_share_query()
+	var raw_cur: Variant = JavaScriptBridge.eval("window.location ? (window.location.search || '') : ''", true)
+	q = build_synced_search(q, raw_cur, str(main._last_synced_url_query))
 	if q == str(main._last_synced_url_query):
 		return
 	main._last_synced_url_query = q

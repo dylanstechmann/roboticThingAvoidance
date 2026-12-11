@@ -215,7 +215,7 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 	if lbl_build_warnings != null:
 		var pit_rail_s := "14 mm Pit Rails ON" if bool(diag.get("pit_fixture_enabled", true)) else "0 mm Bare Floor"
 		var g02_tol := float(diag.get("g02_tolerance_in", 0.0))
-		var header_s := "Fixture: %s | G02 Tol: +/-%.1f in | QA02: %s" % [pit_rail_s, g02_tol, str(diag.get("quadrant_reading_mode", "offsets"))]
+		var header_s := "Fixture: %s | G02 Tol: +/-%.1f in | QA03: %s" % [pit_rail_s, g02_tol, str(diag.get("quadrant_reading_mode", "offsets"))]
 		var warns: Array = bm.get_clearance_warnings() if bm != null else diag.get("clearance_warnings", [])
 		if warns.is_empty():
 			lbl_build_warnings.text = "%s\nCorridor Clearances: OK (no tight-corridor squeeze warnings)." % header_s

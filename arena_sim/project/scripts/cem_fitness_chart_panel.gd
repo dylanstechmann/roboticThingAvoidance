@@ -2,9 +2,9 @@ class_name CemFitnessChartPanel
 extends Control
 
 ## Pure Control._draw() 2D live generation-by-generation fitness curve widget for the
-## In-Browser 20 Hz CEM RL Policy Trainer inside the Save & RL drawer.
+## In-Browser 80 Hz 2.5D (20 Hz ctrl) CEM RL Policy Trainer inside the Save & RL drawer.
 ## Plots Best Fitness (emerald), Elite Mean (cyan), and the 390/390 max-score
-## reference line (amber dashed) with an honest synthetic 20 Hz caption.
+## reference line (amber dashed) with an honest synthetic 80 Hz 2.5D / 20 Hz caption.
 ## Zero child nodes, zero extra viewports, MOUSE_FILTER_IGNORE.
 
 const REF_SCORE_LINE := 390.0
@@ -79,7 +79,7 @@ func _build_caption(train_seeds: Array) -> String:
 	var seed_str := ",".join(parts) if not parts.is_empty() else "0,1"
 	var pid := str(_state.get("preset_id", ""))
 	var ptag := (" [%s]" % pid) if (not pid.is_empty() and pid != "custom") else ""
-	return "Synthetic 20 Hz browser CEM%s · train [%s] · eval 100-104 held out" % [ptag, seed_str]
+	return "Synthetic 80 Hz 2.5D / 20 Hz CEM%s · train [%s] · eval 100-104" % [ptag, seed_str]
 
 
 func _draw() -> void:
@@ -217,7 +217,7 @@ func _draw() -> void:
 			draw_rect(pill_rect, Color(COL_BORDER.r, COL_BORDER.g, COL_BORDER.b, 0.78), false, 0.8)
 			draw_string(font, Vector2(pill_rect.position.x + 2.0, pill_rect.position.y + 9.0), readout, HORIZONTAL_ALIGNMENT_CENTER, pill_w - 4.0, 8, COL_TEXT)
 
-	# Bottom honest synthetic 20 Hz caption
+	# Bottom honest synthetic 80 Hz 2.5D / 20 Hz caption
 	if font != null:
 		var train_seeds: Array = (_state.get("train_seeds", [0, 1]) as Array) if (_state.get("train_seeds", null) is Array) else [0, 1]
 		draw_string(font, Vector2(6.0, h - 4.0), _build_caption(train_seeds), HORIZONTAL_ALIGNMENT_LEFT, w - 12.0, 8, COL_MUTED)

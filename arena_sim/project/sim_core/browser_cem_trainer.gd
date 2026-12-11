@@ -421,6 +421,8 @@ func step_budget(max_ticks: int = 120) -> Dictionary:
 
 
 func get_state() -> Dictionary:
+	var phys_hz := 200 if _pico2_firmware_loop_enabled else 80
+	var phys_desc := "%d Hz (%dx substepped %s, 20 Hz control)" % [phys_hz, 10 if _pico2_firmware_loop_enabled else 4, "pico2" if _pico2_firmware_loop_enabled else "2.5D"]
 	var evals_per_cand := maxi(1, _eval_schedule.size())
 	var total_evals := _generations * _pop_size * evals_per_cand
 	var completed_evals := 0
@@ -469,13 +471,15 @@ func get_state() -> Dictionary:
 		"best_score": snappedf(_best_score, 0.1),
 		"best_done_rate": snappedf(_best_done_rate, 0.01),
 		"history": _history.duplicate(true),
-		"provenance": "SYNTHETIC 20 Hz BROWSER CEM — disjoint train seeds (0-99), not physical hardware or competition qualification.",
+		"provenance": "SYNTHETIC %s BROWSER CEM — disjoint train seeds (0-99), not physical hardware or competition qualification." % phys_desc,
 	}
 
 
 func export_policy_dict() -> Dictionary:
 	if not has_policy():
 		return {}
+	var phys_hz := 200 if _pico2_firmware_loop_enabled else 80
+	var phys_desc := "%d Hz (%dx substepped %s, 20 Hz control)" % [phys_hz, 10 if _pico2_firmware_loop_enabled else 4, "pico2" if _pico2_firmware_loop_enabled else "2.5D"]
 	var rounded_w: Array[float] = []
 	for w in _best_weights:
 		rounded_w.append(snappedf(float(w), 0.0001))
@@ -494,13 +498,14 @@ func export_policy_dict() -> Dictionary:
 		"schema": schema_str,
 		"policy_id": _policy_id,
 		"preset_id": _preset_id,
-		"label": "Browser CEM (%s, %s, %s, %d gen x %d pop%s, synthetic 20 Hz)" % [
+		"label": "Browser CEM (%s, %s, %s, %d gen x %d pop%s, synthetic %s)" % [
 			_cfg_snapshot.chassis_id if _cfg_snapshot != null else "robot",
 			_obstacle_preset,
 			_preset_id,
 			_generations,
 			_pop_size,
 			(", MLP-%d" % _hidden_dim) if _arch == "mlp" else "",
+			phys_desc,
 		],
 		"world_id": _world_id,
 		"training_world_id": _world_id,
@@ -528,10 +533,13 @@ func export_policy_dict() -> Dictionary:
 		"weights": rounded_w,
 		"provenance": {
 			"kind": "synthetic_browser_20hz_cem",
+			# Frozen schema id predating the 80/200 Hz solver; keep it stable for older exports.
 			"project_framing": "AI-assisted digital simulation for personal hobby/learning project — not physically measured or competition-qualified hardware.",
-			"sim_backend": "godot_browser_20hz_fast_kinematics_surrogate",
+			"sim_backend": "godot_browser_%dhz_substepped_fast_kinematics_surrogate" % phys_hz,
 			"training_method": method_desc,
-			"sim_to_real_disclaimer": "Trained in-browser on fast-kinematics/2.5D surrogate over disjoint train seeds (0-99); verify in 120 Hz 3D Jolt and physical bench trials before hardware use.",
+			"physics_hz": phys_hz,
+			"control_hz": 20,
+			"sim_to_real_disclaimer": "Trained in-browser on fast-kinematics/2.5D surrogate at %s over disjoint train seeds (0-99); verify in 120 Hz 3D Jolt and physical bench trials before hardware use." % phys_desc,
 		},
 	}
 	if _arch == "mlp":

@@ -12,6 +12,10 @@ func run(t: TestHarness) -> void:
 	_test_wave3_enforced_lanes_qa08_and_share_url_parity(t)
 	_test_wave1_zero_oracle_park_tof_wall_confirmation(t)
 	_test_wave3_hotpath_poly_cache_and_crn_parity(t)
+	_test_v12_wave0_zero_oracle_integrity_and_wrong_box_referee(t)
+	_test_v12_wave2_pit_route_rebuild_qa02_park_and_mandrel(t)
+	_test_v12_wave3_exchange_pit_replan_and_enforced_watchdog(t)
+	_test_v12_wave5_share_url_aliases_and_bare_mandrel_profile(t)
 
 
 func _test_zero_oracle_exchange_sm(t: TestHarness) -> void:
@@ -1307,3 +1311,644 @@ func _test_wave3_hotpath_poly_cache_and_crn_parity(t: TestHarness) -> void:
 			p_cur.x += float(out_f["v_cmd"]) * (1.0 / 120.0) * cos(p_cur.z) * 0.5
 			p_cur.y += float(out_f["v_cmd"]) * (1.0 / 120.0) * sin(p_cur.z) * 0.5
 			p_cur.z = SensorSuite.wrap_angle(p_cur.z + float(out_f["w_cmd"]) * (1.0 / 120.0))
+
+
+func _test_v12_wave0_zero_oracle_integrity_and_wrong_box_referee(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	t.assert_not_null(catalog, "catalog loads for v12 Wave 0 integrity tests")
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 101, "single_plush")
+	var cfg := RobotConfig.default_config(catalog)
+	t.assert_not_null(world, "world builds for v12 Wave 0 integrity tests")
+	t.assert_not_null(cfg, "cfg builds for v12 Wave 0 integrity tests")
+	if world == null or cfg == null:
+		return
+	world.assigned_box = 1
+	var lay := ArenaLayoutModel.from_world(world)
+
+	# 1. Zero-oracle reset initializes _resolved_box to neutral Box 2 even when world.assigned_box == 1
+	var mc_zo := MissionController.new()
+	mc_zo.reset(world, cfg, lay, {
+		"controller_mode": "sensed_recovery",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	t.assert_eq(mc_zo._resolved_box, 2, "Wave 0: zero-oracle reset hides secret assigned_box=1 behind neutral Box 2")
+	t.assert_eq(mc_zo._sim_blue_tire_source_box, 1, "Wave 0: physical surrogate blue tire stays in true assigned_box=1")
+
+	# 2. True-pose poisoning of world_xy / origin_world_in / expected_in / is_vehicle changes 0 VehicleMap outputs
+	var ekf_pose := Vector3(50.0, 15.0, 0.0)
+	var clean_hits: Array[Dictionary] = [
+		{"ray": 0, "origin_local_in": Vector2(5.0, 0.0), "angle_local_rad": 0.0, "range_in": 12.0, "origin_world_in": Vector2(55.0, 15.0), "world_xy": Vector2(67.0, 15.0), "expected_in": 40.0, "is_vehicle": true, "dropped": false},
+		{"ray": 1, "origin_local_in": Vector2(5.0, 2.0), "angle_local_rad": 0.05, "range_in": 12.1, "origin_world_in": Vector2(55.0, 17.0), "world_xy": Vector2(67.08, 17.6), "expected_in": 40.0, "is_vehicle": true, "dropped": false},
+		{"ray": 2, "origin_local_in": Vector2(5.0, -2.0), "angle_local_rad": -0.05, "range_in": 12.1, "origin_world_in": Vector2(55.0, 13.0), "world_xy": Vector2(67.08, 12.4), "expected_in": 40.0, "is_vehicle": true, "dropped": false},
+	]
+	var poisoned_hits: Array[Dictionary] = []
+	for ch in clean_hits:
+		var ph := ch.duplicate(true)
+		ph["origin_world_in"] = Vector2(90.0, 42.0)
+		ph["world_xy"] = Vector2(5.0, 44.0)
+		ph["expected_in"] = 1.0
+		ph["is_vehicle"] = false
+		poisoned_hits.append(ph)
+
+	mc_zo._ekf.init_pose(ekf_pose, 0.1, 0.01, 0.01)
+	var proj_clean := mc_zo._project_tof_hits_for_ekf(clean_hits, ekf_pose)
+	var proj_poison := mc_zo._project_tof_hits_for_ekf(poisoned_hits, ekf_pose)
+	t.assert_eq(proj_clean.size(), proj_poison.size(), "Wave 0: projected ToF hit count invariant to true-pose poisoning")
+	var vm_clean := SensorSuite.VehicleMap.new(2, 4.5, 5.0, 4.2, SensorSuite.CENTRE_Y_IN, true)
+	var vm_poison := SensorSuite.VehicleMap.new(2, 4.5, 5.0, 4.2, SensorSuite.CENTRE_Y_IN, true)
+	vm_clean.add(proj_clean, ekf_pose)
+	vm_poison.add(proj_poison, ekf_pose)
+	var vc_out := vm_clean.vehicles()
+	var vp_out := vm_poison.vehicles()
+	t.assert_eq(vc_out.size(), 1, "Wave 0: EKF-projected VehicleMap forms 1 vehicle cluster")
+	t.assert_eq(vp_out.size(), vc_out.size(), "Wave 0: VehicleMap cluster count invariant under true-pose poisoning")
+	if vc_out.size() == 1 and vp_out.size() == 1:
+		t.assert_near(float(vp_out[0]["cx_in"]), float(vc_out[0]["cx_in"]), 1e-6, "Wave 0: VehicleMap cx_in bitwise invariant to true-pose world_xy/is_vehicle poisoning")
+		t.assert_near(float(vp_out[0]["cy_in"]), float(vc_out[0]["cy_in"]), 1e-6, "Wave 0: VehicleMap cy_in bitwise invariant to true-pose world_xy/is_vehicle poisoning")
+
+	# Poisoning prune_ray_cleared world_xy/origin_world_in also has 0 effect when pose_in is supplied
+	var clear_clean: Array[Dictionary] = [{"origin_local_in": Vector2(5.0, 0.0), "angle_local_rad": 0.0, "range_in": 30.0, "origin_world_in": Vector2(55.0, 15.0), "world_xy": Vector2(85.0, 15.0), "dropped": false}]
+	var clear_poison: Array[Dictionary] = [{"origin_local_in": Vector2(5.0, 0.0), "angle_local_rad": 0.0, "range_in": 30.0, "origin_world_in": Vector2(10.0, 40.0), "world_xy": Vector2(20.0, 40.0), "dropped": false}]
+	t.assert_eq(vm_clean.prune_ray_cleared(clear_clean, 1, ekf_pose), 1, "Wave 0: EKF-projected prune_ray_cleared clears cluster")
+	t.assert_eq(vm_poison.prune_ray_cleared(clear_poison, 1, ekf_pose), 1, "Wave 0: poisoned world_xy does not defeat EKF-projected prune_ray_cleared")
+
+	# _park_front_tof_min_in ignores poisoned is_vehicle on _last_tof_hits in zero-oracle mode
+	mc_zo._ekf.init_pose(Vector3(8.0, 24.0, PI), 0.1, 0.01, 0.01)
+	mc_zo._last_tof_hits = [{"ray": 0, "origin_local_in": Vector2(5.0, 0.0), "angle_local_rad": 0.0, "range_in": 2.0, "is_vehicle": true, "dropped": false}]
+	mc_zo._last_sensed_tof_hits.clear()
+	t.assert_near(mc_zo._park_front_tof_min_in(), 2.0, 1e-4, "Wave 0: _park_front_tof_min_in reclassifies via EKF + nominal barriers, ignoring poisoned is_vehicle=true")
+
+	# 2b. Zero-oracle contact proxy positive paths: vehicle hit, wall hit, cooldown decay
+	var mc_proxy := MissionController.new()
+	mc_proxy.reset(world, cfg, lay, {"controller_mode": "sensed_recovery", "catalog": catalog})
+	mc_proxy._phase = "LAP"
+	mc_proxy._last_v_cmd = 0.5
+	mc_proxy._last_w_cmd = 0.0
+	mc_proxy._sensed_v_in_s = 0.4
+	mc_proxy._sensed_stall_contact_s = 0.1
+	mc_proxy._mlog_last_wall_tof.clear()
+	mc_proxy._vmap.clusters.clear()
+	var veh_hit: Array[Dictionary] = [{"range_in": 1.0, "is_vehicle": true, "dropped": false}]
+	var wall_hit: Array[Dictionary] = [{"range_in": 0.5, "is_vehicle": false, "dropped": false}]
+	var no_hits: Array[Dictionary] = []
+	t.assert_eq(mc_proxy._compute_zero_oracle_contact_proxy(veh_hit, 0.5, 0.05), Vector2i(0, 1), "Wave 0: proxy reports vehicle contact for <=1.25 in vehicle-classified hit")
+	t.assert_near(mc_proxy._sensed_contact_cooldown_s, 1.5, 1e-6, "Wave 0: vehicle contact proxy arms 1.5 s sensed contact cooldown")
+	var wall_res := mc_proxy._compute_zero_oracle_contact_proxy(wall_hit, 0.5, 0.05)
+	t.assert_eq(wall_res, Vector2i(1, 0), "Wave 0: proxy reports wall-only contact for near wall hit with empty VehicleMap")
+	t.assert_eq(wall_res.y, 0, "Wave 0: wall proxy does not arm vehicle contact")
+	mc_proxy._sensed_contact_cooldown_s = 0.6
+	mc_proxy._compute_zero_oracle_contact_proxy(no_hits, 0.5, 0.1)
+	t.assert_near(mc_proxy._sensed_contact_cooldown_s, 0.5, 1e-6, "Wave 0: sensed contact cooldown decays by dt without hits")
+
+	# 2c. Empty plush obstacle list clears both plush polygon cache signatures
+	var mc_cache := MissionController.new()
+	mc_cache.reset(world, cfg, lay, {"controller_mode": "sensed_recovery", "catalog": catalog})
+	var one_plush: Array = [{"cx_in": 55.0, "cy_in": 16.5, "yaw_rad": 0.0, "length_in": 4.0, "width_in": 4.0}]
+	var warm_pair: Dictionary = mc_cache._get_cached_plush_polys_pair(one_plush)
+	t.assert_false((warm_pair["valid"] as Array).is_empty(), "Wave 0: plush poly cache warms from one obstacle")
+	mc_cache._cached_cam_plush_sig = mc_cache._cached_plush_sig.duplicate()
+	t.assert_false(mc_cache._cached_cam_plush_sig.is_empty(), "Wave 0: camera plush signature seeded before clearing")
+	mc_cache._get_cached_plush_polys_pair([] as Array)
+	t.assert_true(mc_cache._cached_plush_sig.is_empty(), "Wave 0: empty obstacle list clears _cached_plush_sig")
+	t.assert_true(mc_cache._cached_cam_plush_sig.is_empty(), "Wave 0: empty obstacle list clears _cached_cam_plush_sig")
+
+	# 3. Ground-truth contact & velocity poisoning changes 0 zero-oracle EKF/controller/RL outputs when encoder_delta & gyro_rad_s match
+	var mc_c1 := MissionController.new()
+	var mc_c2 := MissionController.new()
+	var zo_opts := {
+		"controller_mode": "rl_single_plush_policy",
+		"sensed_rl_enabled": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	}
+	mc_c1.reset(world, cfg, lay, zo_opts)
+	mc_c2.reset(world, cfg, lay, zo_opts)
+	var base_st := {
+		"pose_in": Vector3(50.0, 16.5, 0.0),
+		"v_in_s": 8.0,
+		"w_rad_s": 0.1,
+		"encoder_delta": Vector2(45.0, 47.0),
+		"gyro_rad_s": 0.1,
+		"wall_contact": false,
+		"vehicle_contact": false,
+		"flag_up": true,
+		"phase_override": "LAP",
+		"sim_time_s": 5.0,
+	}
+	var pois_st := base_st.duplicate(true)
+	pois_st["v_in_s"] = 99.0
+	pois_st["w_rad_s"] = -12.0
+	pois_st["wall_contact"] = true
+	pois_st["vehicle_contact"] = true
+	var o1 := mc_c1.step(base_st, 0.05)
+	var o2 := mc_c2.step(pois_st, 0.05)
+	t.assert_near(float(o1["v_cmd"]), float(o2["v_cmd"]), 1e-6, "Wave 0: zero-oracle RL v_cmd invariant to poisoned ground-truth v/w/wall_contact/vehicle_contact")
+	t.assert_near(float(o1["w_cmd"]), float(o2["w_cmd"]), 1e-6, "Wave 0: zero-oracle RL w_cmd invariant to poisoned ground-truth v/w/wall_contact/vehicle_contact")
+	t.assert_near((o1["ekf_pose_in"] as Vector3).distance_to(o2["ekf_pose_in"] as Vector3), 0.0, 1e-6, "Wave 0: zero-oracle EKF pose invariant to poisoned ground-truth contacts/velocities")
+
+	# 3b. Non-fast counters equal the payload sizes they describe
+	t.assert_eq(int(o1["events_count"]), (o1["events"] as Dictionary).size(), "Wave 0: events_count equals events payload size")
+	t.assert_eq(int(o1["band_crossings_count"]), (o1["band_crossings"] as Array).size(), "Wave 0: band_crossings_count equals band_crossings payload size")
+	t.assert_eq(int(o1["events_live_count"]), (o1["events"] as Dictionary).size(), "Wave 0: non-fast events_live_count equals events payload size")
+	t.assert_eq(int(o1["band_crossings_live_count"]), (o1["band_crossings"] as Array).size(), "Wave 0: non-fast band_crossings_live_count equals band_crossings payload size")
+	t.assert_eq(int(o1["clearance_margins_count"]), (o1["clearance_margins"] as Dictionary).size(), "Wave 0: clearance_margins_count equals clearance_margins payload size")
+	t.assert_eq(int(o1["zero_oracle_audit_count"]), (o1["zero_oracle_audit"] as Dictionary).size(), "Wave 0: zero_oracle_audit_count equals zero_oracle_audit payload size")
+	t.assert_eq(int(o1["plush_obstacles_live_count"]), (o1["plush_obstacles_live"] as Array).size(), "Wave 0: plush_obstacles_live_count equals plush_obstacles_live payload size")
+
+	# 3c. fast_eval_mode suppresses diagnostic payloads and zeroes their counts while real-source counts stay exact
+	var mc_fdiag := MissionController.new()
+	mc_fdiag.reset(world, cfg, lay, {"fast_eval_mode": true, "catalog": catalog})
+	var out_fdiag := mc_fdiag.step(base_st, 0.05)
+	t.assert_true(bool(out_fdiag.get("diag_suppressed", false)), "Wave 0: fast_eval_mode marks diag_suppressed")
+	t.assert_true((out_fdiag.get("events", null) as Dictionary).is_empty(), "Wave 0: fast_eval_mode returns empty events payload")
+	t.assert_true((out_fdiag.get("band_crossings", null) as Array).is_empty(), "Wave 0: fast_eval_mode returns empty band_crossings payload")
+	t.assert_true((out_fdiag.get("clearance_margins", null) as Dictionary).is_empty(), "Wave 0: fast_eval_mode returns empty clearance_margins payload")
+	t.assert_true((out_fdiag.get("zero_oracle_audit", null) as Dictionary).is_empty(), "Wave 0: fast_eval_mode returns empty zero_oracle_audit payload")
+	t.assert_true((out_fdiag.get("plush_obstacles_live", null) as Array).is_empty(), "Wave 0: fast_eval_mode returns empty plush_obstacles_live payload")
+	t.assert_eq(int(out_fdiag.get("clearance_margins_count", -1)), 0, "Wave 0: fast_eval_mode zeroes clearance_margins_count")
+	t.assert_eq(int(out_fdiag.get("zero_oracle_audit_count", -1)), 0, "Wave 0: fast_eval_mode zeroes zero_oracle_audit_count")
+	t.assert_eq(int(out_fdiag.get("plush_obstacles_live_count", -1)), 0, "Wave 0: fast_eval_mode zeroes plush_obstacles_live_count")
+	# Suppressed counters follow their (empty) payload sizes and hit exactly 0 ...
+	t.assert_eq(int(out_fdiag.get("events_count", -1)), (out_fdiag.get("events", null) as Dictionary).size(), "Wave 0: fast_eval_mode events_count equals suppressed events payload size")
+	t.assert_eq(int(out_fdiag.get("band_crossings_count", -1)), (out_fdiag.get("band_crossings", null) as Array).size(), "Wave 0: fast_eval_mode band_crossings_count equals suppressed band_crossings payload size")
+	t.assert_eq(int(out_fdiag.get("events_count", -1)), 0, "Wave 0: fast_eval_mode zeroes events_count")
+	t.assert_eq(int(out_fdiag.get("band_crossings_count", -1)), 0, "Wave 0: fast_eval_mode zeroes band_crossings_count")
+	# ... while live counters still expose the real backing sources
+	t.assert_eq(int(out_fdiag.get("events_live_count", -1)), mc_fdiag._events.size(), "Wave 0: fast_eval_mode events_live_count equals live events source size")
+	t.assert_eq(int(out_fdiag.get("band_crossings_live_count", -1)), mc_fdiag._band_crossings.size(), "Wave 0: fast_eval_mode band_crossings_live_count equals live band_crossings source size")
+	t.assert_eq(int(out_fdiag.get("tof_hits_count", -1)), (out_fdiag.get("tof_hits", null) as Array).size(), "Wave 0: fast_eval_mode tof_hits_count equals tof_hits payload size")
+	t.assert_eq(int(out_fdiag.get("sensed_vehicles_count", -1)), (out_fdiag.get("sensed_vehicles", null) as Array).size(), "Wave 0: fast_eval_mode sensed_vehicles_count equals sensed_vehicles payload size")
+	t.assert_true(o1.has("box_source"), "Wave 0: invariant step result carries box_source")
+
+	# 4. Wrong-box referee scoring across all 3 sites (world.assigned_box = 1, robot guessed _resolved_box = 2)
+	var mc_ref := MissionController.new()
+	mc_ref.reset(world, cfg, lay, {
+		"controller_mode": "sensed_recovery",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	# 4a. Resolution provenance: zero-oracle falls back to neutral Box 2, non-zero-oracle trusts world.assigned_box
+	mc_ref._box_source = ""
+	mc_ref._resolve_box()
+	t.assert_eq(mc_ref._box_source, "zero_oracle_default", "Wave 0: empty _box_source resolves to zero_oracle_default under zero-oracle mode")
+	t.assert_eq(mc_ref._resolved_box, 2, "Wave 0: zero_oracle_default pins the neutral Box 2")
+	var mc_nonzo := MissionController.new()
+	mc_nonzo.reset(world, cfg, lay, {"controller_mode": "classical", "catalog": catalog})
+	mc_nonzo._box_source = ""
+	mc_nonzo._resolve_box()
+	t.assert_eq(mc_nonzo._box_source, "world", "Wave 0: non-zero-oracle empty _box_source resolves to world")
+	t.assert_eq(mc_nonzo._resolved_box, world.assigned_box, "Wave 0: world resolution adopts world.assigned_box")
+	var facade := MainExportFacade.new()
+	if t.tree == null or t.tree.root == null:
+		t.assert_true(false, "Wave 0: SceneTree root required for minimap provenance test")
+	else:
+		var main_scn := load("res://scenes/main.tscn") as PackedScene
+		t.assert_not_null(main_scn, "Wave 0: main.tscn loads for minimap provenance test")
+		if main_scn != null:
+			var m := main_scn.instantiate()
+			t.tree.root.add_child(m)
+			m._last_mission_out["box_source"] = mc_nonzo._box_source
+			m._last_mission_out["assigned_box"] = mc_nonzo._resolved_box
+			var mm := facade.build_minimap_data(m)
+			t.assert_true(mm.has("box_source"), "Wave 0: minimap data carries box_source provenance")
+			t.assert_eq(str(mm.get("box_source", "")), "world", "Wave 0: minimap box_source mirrors the world resolution source")
+			t.assert_eq(int(mm.get("assigned_box", 0)), world.assigned_box, "Wave 0: minimap assigned_box mirrors the resolved world box")
+			t.tree.root.remove_child(m)
+			m.free()
+	mc_ref._resolved_box = 2
+	mc_ref._box_source = "fallback"
+	mc_ref._laps = 2
+	var box2_center := Vector2(7.0, 24.0)
+	mc_ref._update_physical_tires({
+		"red_tire_carried": false,
+		"red_tire_pos_in": box2_center,
+		"blue_tire_carried": true,
+		"blue_tire_source_box": 2,
+	}, Vector3(7.0, 24.0, PI))
+	var sc_wrong_exch := mc_ref.compute_score()
+	t.assert_eq(mc_ref._exchange_sm.red_drop_location, "other_box", "Wave 0: wrong-box red drop scored as other_box against world.assigned_box=1")
+	t.assert_eq(int(sc_wrong_exch["red_drop_pts"]), 12, "Wave 0: wrong-box red drop awards +12 (not +25)")
+	t.assert_eq(mc_ref._exchange_sm.blue_source_location, "other_box", "Wave 0: wrong-box blue pickup scored as other_box against world.assigned_box=1")
+	t.assert_eq(int(sc_wrong_exch["blue_pickup_pts"]), 20, "Wave 0: wrong-box blue pickup awards +20 (not +40)")
+
+	# Wrong-box PARK: robot parks cleanly inside Box 2 while true world.assigned_box == 1 -> 0% overlap, +0 park_pts
+	mc_ref._phase = "PARK"
+	mc_ref._laps = 3
+	mc_ref._pit_stage = "enter"
+	mc_ref._route_done = true
+	mc_ref._ekf.init_pose(Vector3(7.0, 24.0, PI), 0.1, 0.01, 0.01)
+	mc_ref.step({
+		"pose_in": Vector3(7.0, 24.0, PI),
+		"v_in_s": 0.0,
+		"w_rad_s": 0.0,
+		"encoder_delta": Vector2.ZERO,
+		"gyro_rad_s": 0.0,
+		"flag_up": true,
+		"sim_time_s": 80.0,
+	}, 1.0 / 120.0)
+	var sc_wrong_park := mc_ref.compute_score()
+	t.assert_eq(mc_ref._phase, "DONE", "Wave 0: zero-oracle robot unaware of wrong box finishes PARK -> DONE inside guessed Box 2")
+	t.assert_false(mc_ref._parked, "Wave 0: wrong-box PARK sets _parked = false against world.assigned_box=1")
+	t.assert_near(float(sc_wrong_park["park_overlap_frac"]), 0.0, 1e-6, "Wave 0: wrong-box PARK records 0% overlap with assigned Box 1")
+	t.assert_eq(int(sc_wrong_park["final_parking_pts"]), 0, "Wave 0: wrong-box PARK awards +0 pts")
+
+	# Surrogate oracle-free wrong-box blue pickup also scores other_box (+20, not +40)
+	var sm_wrong := MissionExchangeSm.new()
+	sm_wrong.configure(world, cfg, {
+		"physical_exchange": true,
+		"pit_align_entry": true,
+		"attempt_exchange": true,
+		"resolved_box": 2,
+	})
+	sm_wrong.reset_state(Vector2(19.479, 39.0))
+	sm_wrong.exchange_started_s = 10.0
+	sm_wrong.exchange_attempt = 1
+	sm_wrong.exchange_subphase = "lift_blue"
+	sm_wrong.step_exchange_machine({
+		"state": {"blue_tire_source_box": 2},
+		"sensed_pose_in": Vector3(8.5, 22.0, PI),
+		"lift_m": 0.042,
+		"gate_open": 0.0,
+		"t_s": 12.0,
+		"phase": "EXCHANGE",
+		"oracle_free": true,
+		"live_physics": false,
+		"pit_fixture_enabled": true,
+		"surrogate_intake_ok": true,
+	}, 0.05)
+	t.assert_eq(sm_wrong.blue_source_location, "other_box", "Wave 0: surrogate wrong-box blue pickup scored as other_box against world.assigned_box=1")
+
+
+func _test_v12_wave2_pit_route_rebuild_qa02_park_and_mandrel(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	t.assert_not_null(catalog, "catalog loads for Wave 2 pit-route/QA02/park tests")
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 101, "single_plush", {"apriltag_mount_variant": "west_wall"})
+	var cfg := RobotConfig.default_config(catalog)
+	t.assert_not_null(world, "world builds for Wave 2 tests")
+	t.assert_not_null(cfg, "cfg builds for Wave 2 tests")
+	if world == null or cfg == null:
+		return
+	world.assigned_box = 3
+	var lay := ArenaLayoutModel.from_world(world)
+
+	# 1. QA02 west_wall: zero-oracle starts with neutral Box 2 routes, then accumulates votes during TO_PIT,
+	#    locks Box 3, rebuilds TO_PIT / EXIT_PIT / PARK routes, and resets _pit_stage to approach.
+	var mc := MissionController.new()
+	mc.reset(world, cfg, lay, {
+		"controller_mode": "sensed_recovery",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	t.assert_eq(mc._resolved_box, 2, "Wave 2: zero-oracle initializes to neutral Box 2")
+	var init_park_pts: PackedVector2Array = (mc._routes["PARK"] as MissionController.RoutePath).pts
+	t.assert_near(init_park_pts[init_park_pts.size() - 1].y, 24.0, 0.5, "Wave 2: initial neutral PARK route targets Box 2 (y=24)")
+
+	mc._phase = "TO_PIT"
+	mc._box_source = "fallback"
+	mc._set_route_for_phase("TO_PIT")
+	mc._pit_stage = "to_corner"
+	# Position in pit lane facing north (+90 deg) looking at west_wall tag (1.1, 39.0)
+	var look_pose := Vector3(16.6, 12.0, PI * 0.5)
+	mc._ekf.init_pose(look_pose, 0.1, 0.01, 0.01)
+	for ti in range(5):
+		mc.step({
+			"pose_in": look_pose,
+			"v_in_s": 0.0,
+			"w_rad_s": 0.0,
+			"encoder_delta": Vector2.ZERO,
+			"gyro_rad_s": 0.0,
+			"flag_up": true,
+			"sim_time_s": 40.0 + float(ti) * (1.0 / 120.0),
+		}, 1.0 / 120.0)
+	t.assert_eq(mc._box_source, "tag", "Wave 2: QA02 west_wall AprilTag locks during TO_PIT")
+	t.assert_eq(mc._resolved_box, 3, "Wave 2: QA02 west_wall resolves true assigned Box 3 during TO_PIT")
+	var new_park_pts: PackedVector2Array = (mc._routes["PARK"] as MissionController.RoutePath).pts
+	t.assert_near(new_park_pts[new_park_pts.size() - 1].y, 39.0, 0.5, "Wave 2: _resolve_box rebuilds PARK route for Box 3 (y=39)")
+	var new_topit_pts: PackedVector2Array = (mc._routes["TO_PIT"] as MissionController.RoutePath).pts
+	t.assert_near(new_topit_pts[new_topit_pts.size() - 1].y, 39.0, 0.5, "Wave 2: _resolve_box rebuilds TO_PIT route for Box 3 (y=39)")
+
+	# 2. PARK opens intake gate when not carrying blue/red (e.g. bailed out), closes when carrying blue
+	mc._phase = "PARK"
+	mc._blue_tire_carried = false
+	mc._red_tire_carried = false
+	var cmd_open := mc._compute_command({}, Vector3(16.6, 39.0, PI), 0.0, 0.0, 0.045, 0.0, 1.0 / 120.0)
+	t.assert_near(float(cmd_open["gate_target_open"]), 1.0, 1e-6, "Wave 2: PARK opens intake gate when not carrying blue/red tire")
+	mc._blue_tire_carried = true
+	var cmd_closed := mc._compute_command({}, Vector3(16.6, 39.0, PI), 0.0, 0.0, 0.045, 0.0, 1.0 / 120.0)
+	t.assert_near(float(cmd_closed["gate_target_open"]), 0.0, 1e-6, "Wave 2: PARK keeps intake gate closed while carrying blue tire")
+
+	# 3. _zero_oracle_park_tof_check derives wall_x0 from _world.walls_inner_in and handles 20-deg I2C west-wall clip in Box 3
+	var w_thick := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.5, 100, "single_plush")
+	t.assert_not_null(w_thick, "thick-wall world builds for Wave 2 park ToF check")
+	if w_thick != null:
+		w_thick.assigned_box = 3
+		var mc_t := MissionController.new()
+		var hw_i2c := HardwareNoiseProfile.sample_realization("nominal", 100, {"realistic_i2c_tof": true})
+		mc_t.reset(w_thick, cfg, ArenaLayoutModel.from_world(w_thick), {
+			"controller_mode": "sensed_recovery",
+			"physical_exchange": true,
+			"contact_aware_lanes": true,
+			"pit_align_entry": true,
+			"hardware_noise": hw_i2c,
+			"catalog": catalog,
+		})
+		mc_t._resolved_box = 3
+		mc_t._box_source = "tag"
+		var p_b3 := Vector3(6.7, 40.0, PI)
+		mc_t._ekf.init_pose(p_b3, 0.1, 0.01, 0.01)
+		# Front ToF = 6.7 - 1.5 - 5.0 = 0.2 in; near north wall = 46.5 - 40.0 - 5.0 = 1.5 in;
+		# far south ray clips west wall at d_west_clip = (6.7 - 1.5) / sin(10 deg) = 29.95 in (y_from_south = 36.45, > 3.0 in off from 40.0)
+		mc_t._last_tof_hits = [{"ray": 0, "origin_local_in": Vector2(5.0, 0.0), "angle_local_rad": 0.0, "range_in": 0.2, "is_vehicle": false, "dropped": false}]
+		mc_t._last_sensed_tof_hits.clear()
+		mc_t._mlog_last_wall_tof = [0.4, 0.4, 29.9, 1.5]
+		var pchk := mc_t._zero_oracle_park_tof_check(p_b3)
+		t.assert_near(float(pchk["wall_x0"]), 1.5, 1e-4, "Wave 2: _zero_oracle_park_tof_check reads wall_x0=1.5 from _world.walls_inner_in")
+		t.assert_near(float(pchk["x_sensed"]), 6.7, 0.05, "Wave 2: x_sensed matches wall_x0 + front_origin_x + front_tof")
+		t.assert_true(bool(pchk["has_y"]), "Wave 2: 20-deg I2C west-wall clip mitigation yields valid has_y in Box 3")
+		t.assert_near(float(pchk["y_sensed"]), 40.0, 0.1, "Wave 2: unclipped north-wall ray yields accurate y_sensed=40.0 in Box 3")
+
+	# 4. bore_mandrel_fork Box-3 drop_y safely capped clear of north wall
+	var cfg_m := cfg.clone()
+	cfg_m.apply_patch({"mechanism_id": "bore_mandrel_fork"})
+	var sm_m := MissionExchangeSm.new()
+	sm_m.configure(world, cfg_m, {"physical_exchange": true, "pit_align_entry": true, "attempt_exchange": true, "resolved_box": 3})
+	var cg_b3 := sm_m.pit_corner_and_goal("TO_PIT")
+	var drop_y_b3 := (cg_b3[1] as Vector2).y
+	t.assert_true(drop_y_b3 <= 41.26, "Wave 2: bore_mandrel_fork Box-3 drop_y capped <= wall_y1 - half_w - 0.75 (got %.2f)" % drop_y_b3)
+
+
+func _test_v12_wave3_exchange_pit_replan_and_enforced_watchdog(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	t.assert_not_null(catalog, "Wave 3: catalog loads")
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-enf-align", "cad_1x1", 1.0, 105, "single_plush")
+	var cfg := RobotConfig.default_config(catalog)
+	t.assert_not_null(world, "Wave 3: enforced world builds")
+	t.assert_not_null(cfg, "Wave 3: default cfg builds")
+	if world == null or cfg == null:
+		return
+
+	# 1. Exchange stage_blue backs straight out to x >= 16.5 before lateral turn; drive_to_pit_corner backs out of narrow box
+	var sm := MissionExchangeSm.new()
+	sm.configure(world, cfg, {"physical_exchange": true, "pit_align_entry": true, "attempt_exchange": true, "resolved_box": 2})
+	sm.reset_state(Vector2(19.479, 39.0))
+	sm.exchange_subphase = "stage_blue"
+	var cmd_st := sm.exchange_subphase_command({"sensed_pose_in": Vector3(15.4, 25.5, PI), "oracle_free": true, "live_physics": true, "resolved_box": 2})
+	t.assert_lt(float(cmd_st.get("v_cmd", 0.0)), -0.20, "Wave 3: stage_blue backs straight out before lateral turn when x < 16.35")
+	t.assert_lt(absf(float(cmd_st.get("w_cmd", 1.0))), 0.15, "Wave 3: stage_blue holds straight heading PI during pre-stage backoff")
+	var cmd_box := sm.drive_to_pit_corner(Vector3(9.5, 37.0, PI), Vector2(16.6, 37.0), 0.045, 1.0)
+	t.assert_lt(float(cmd_box.get("v_cmd", 0.0)), -0.20, "Wave 3: drive_to_pit_corner backs straight out instead of 180-deg spin inside 12-in pit box")
+
+	# 2. Sustained tine_touch (>= 0.25 s, !gate_touch) closes gate in align_blue even when sensed pose is >4 in from nominal CAD target; gate_touch resets timer
+	sm.exchange_started_s = 49.0
+	sm.exchange_subphase = "align_blue"
+	sm.subphase_t = 0.0
+	sm.align_tine_touch_s = 0.0
+	for _i in range(4):
+		sm.step_exchange_machine({
+			"state": {}, "sensed_pose_in": Vector3(11.5, 22.0, PI), "lift_m": 0.0, "gate_open": 1.0,
+			"t_s": 50.0, "sim_v_in_s": 0.5, "phase": "EXCHANGE", "tine_touch": true, "gate_touch": false,
+			"oracle_free": true, "live_physics": true,
+		}, 0.05)
+	t.assert_eq(sm.exchange_subphase, "align_blue", "Wave 3: align_blue does not close prematurely at 0.20s sustained tine_touch")
+	sm.step_exchange_machine({
+		"state": {}, "sensed_pose_in": Vector3(11.5, 22.0, PI), "lift_m": 0.0, "gate_open": 1.0,
+		"t_s": 50.25, "sim_v_in_s": 0.5, "phase": "EXCHANGE", "tine_touch": true, "gate_touch": true,
+		"oracle_free": true, "live_physics": true,
+	}, 0.05)
+	t.assert_near(sm.align_tine_touch_s, 0.0, 1e-6, "Wave 3: gate_touch resets sustained align_tine_touch_s timer")
+	for _j in range(6):
+		sm.step_exchange_machine({
+			"state": {}, "sensed_pose_in": Vector3(11.5, 22.0, PI), "lift_m": 0.0, "gate_open": 1.0,
+			"t_s": 50.5, "sim_v_in_s": 0.5, "phase": "EXCHANGE", "tine_touch": true, "gate_touch": false,
+			"oracle_free": true, "live_physics": true,
+		}, 0.05)
+	t.assert_eq(sm.exchange_subphase, "close_gate", "Wave 3: sustained tine_touch >= 0.25s without gate_touch transitions align_blue -> close_gate")
+
+	# 3. Dynamic pit replanning cooldown + version check, and lane_flip_ids 2-interval selection
+	var rp := MissionRoutePlanner.new()
+	var w_adv := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush")
+	t.assert_not_null(w_adv, "Wave 3: adv world builds for route planner test")
+	if w_adv != null:
+		rp.configure(w_adv, cfg, ArenaLayoutModel.from_world(w_adv), {"controller_mode": "sensed_recovery", "contact_aware_lanes": true, "pit_align_entry": true})
+		rp.reset_state()
+		t.assert_true(rp.should_dynamic_replan_pit("TO_PIT", Vector3(34.0, 20.0, -1.5), 1, 10.0), "Wave 3: initial TO_PIT triggers dynamic pit replan")
+		rp.to_pit_replanned = true
+		rp.last_pit_replan_t = 10.0
+		rp.last_pit_replan_vmap_ver = 1
+		t.assert_false(rp.should_dynamic_replan_pit("TO_PIT", Vector3(30.0, 14.0, -2.5), 2, 10.4), "Wave 3: dynamic pit replan obeys 0.80s cooldown")
+		t.assert_false(rp.should_dynamic_replan_pit("TO_PIT", Vector3(30.0, 14.0, -2.5), 1, 11.2), "Wave 3: dynamic pit replan skips unchanged VehicleMap version")
+		t.assert_true(rp.should_dynamic_replan_pit("TO_PIT", Vector3(30.0, 14.0, -2.5), 2, 11.0), "Wave 3: dynamic pit replan fires after >=0.80s when VehicleMap updates")
+		# Obstacle centered in middle of low corridor (cy=12.5, width=4.0) leaves two free intervals (below & above)
+		var mid_obs := [{"id": "flip_test", "kind": "plush_guide", "cx_in": 60.0, "cy_in": 12.6, "yaw_rad": 0.0, "length_in": 4.0, "width_in": 2.0}]
+		var sp_norm := rp.build_spans("low", mid_obs, 44.0, 80.0, 8.5, 0.0)
+		rp.lane_flip_ids["flip_test"] = true
+		var sp_flip := rp.build_spans("low", mid_obs, 44.0, 80.0, 8.5, 0.0)
+		t.assert_eq(sp_norm.size(), 1, "Wave 3: build_spans returns 1 span before flip")
+		t.assert_eq(sp_flip.size(), 1, "Wave 3: build_spans returns 1 span after flip")
+		t.assert_true(absf(float(sp_norm[0]["y"]) - float(sp_flip[0]["y"])) > 4.0, "Wave 3: lane_flip_ids switches to alternate free interval when free_ivs.size() >= 2")
+
+	# 4. Enforced-lane MissionWatchdog steers tail away from stripe and clamps stripe-approaching reverse w
+	var wd := MissionWatchdog.new()
+	wd.reset(Vector3(60.0, 9.2, 0.0), 0.0)
+	wd._enforced_lanes_active = true
+	wd.recovery_phase = "reverse"
+	wd.recovery_v = -0.45
+	wd.recovery_w = -0.60  # CW while heading +X south of y=11.98 would drive tail north across stripe
+	var rcmd := wd.get_recovery_command(Vector3(60.0, 9.2, 0.0), Vector2(70.0, 9.2), 0.0, 0.0)
+	t.assert_near(float(rcmd.get("w_cmd", -1.0)), 0.0, 1e-6, "Wave 3: enforced-lane reverse clamps stripe-approaching w_cmd to 0.0")
+	wd.recovery_w = 0.60  # CCW steers tail south away from y=11.98 -> allowed
+	var rcmd_ok := wd.get_recovery_command(Vector3(60.0, 9.2, 0.0), Vector2(70.0, 9.2), 0.0, 0.0)
+	t.assert_near(float(rcmd_ok.get("w_cmd", 0.0)), 0.60, 1e-6, "Wave 3: enforced-lane reverse preserves stripe-avoiding w_cmd")
+
+
+func _test_v12_wave5_share_url_aliases_and_bare_mandrel_profile(t: TestHarness) -> void:
+	if t.tree == null or t.tree.root == null:
+		t.assert_true(false, "Wave 5: SceneTree root required for Share-URL alias test")
+		return
+	var facade := MainExportFacade.new()
+	var main_scn := load("res://scenes/main.tscn") as PackedScene
+	t.assert_not_null(main_scn, "Wave 5: main.tscn loads for Share-URL alias test")
+	if main_scn == null:
+		return
+	var m := main_scn.instantiate()
+	t.tree.root.add_child(m)
+	# Apply backward-compatible Share-URL aliases (qa08, i2c, pico2, tire_mass, quadrant_mode, rl_obs, pit_rails, motor_cal) + profile=bare_mandrel_202
+	var parsed := facade.parse_query_string("profile=bare_mandrel_202&qa08=flag_lower&i2c=1&pico2=1&tire_mass=110.0&quadrant_mode=sixteen_from_wall&rl_obs=1&pit_rails=0&motor_cal=180.0")
+	m.set_pit_fixture_enabled(true)
+	var res := facade.apply_url_params(m, parsed)
+	t.assert_true(bool(res.get("ok", false)), "Wave 5: apply_url_params accepts alias query cleanly")
+	t.assert_eq(m._robot_cfg.mechanism_id, "bore_mandrel_fork", "Wave 5: profile=bare_mandrel_202 sets mechanism_id=bore_mandrel_fork")
+	t.assert_near(m._robot_cfg.track_mm, 202.0, 1e-3, "Wave 5: profile=bare_mandrel_202 sets track_mm=202.0")
+	t.assert_eq(m._start_trigger_mode, "flag_lower", "Wave 5: qa08=flag_lower alias sets start_trigger_mode")
+	t.assert_true(bool(m._realistic_i2c_tof), "Wave 5: i2c=1 alias enables realistic_i2c_tof")
+	t.assert_true(bool(m._pico2_firmware_loop_enabled), "Wave 5: pico2=1 alias enables pico2_firmware_loop_enabled")
+	t.assert_near(float(m._tire_mass_g), 110.0, 1e-3, "Wave 5: tire_mass=110.0 alias sets tire_mass_g")
+	t.assert_eq(m._quadrant_reading_mode, "sixteen_from_wall", "Wave 5: quadrant_mode=sixteen_from_wall alias sets quadrant reading mode")
+	t.assert_true(bool(m._sensed_rl_enabled), "Wave 5: rl_obs=1 alias enables sensed_rl_enabled")
+	t.assert_false(bool(m._pit_fixture_enabled), "Wave 5: pit_rails=0 alias clears a pre-enabled pit fixture")
+	t.assert_near(float(m._robot_cfg.motor_no_load_rpm), 180.0, 1e-3, "Wave 5: motor_cal=180.0 alias sets motor_no_load_rpm")
+	t.assert_true((res["applied"] as Array).has("motor_cal=180.0"), "Wave 5: alias query receipts supplied motor_cal key")
+	# Alias alone applies and receipts the alias key
+	m.set_pit_fixture_enabled(true)
+	var pf_res := facade.apply_url_params(m, {"pit_rails": "0"})
+	t.assert_false(bool(m._pit_fixture_enabled), "Wave 5: pit_rails=0 alone clears a pre-enabled pit fixture")
+	t.assert_true((pf_res["applied"] as Array).has("pit_rails=0"), "Wave 5: pit_rails=0 alone receipts the alias key")
+	var res2 := facade.apply_url_params(m, {"rl_obs": "2"})
+	t.assert_true((res2["ignored"] as Array).has("rl_obs"), "Wave 5: invalid rl_obs value ignores the alias key")
+	# Canonical keys outrank aliases when both are supplied
+	var prec_pf := facade.apply_url_params(m, {"pit_fixture": "1", "pit_rails": "0"})
+	t.assert_true(bool(m._pit_fixture_enabled), "Wave 5: canonical pit_fixture=1 outranks pit_rails=0")
+	t.assert_true((prec_pf["applied"] as Array).has("pit_fixture=1"), "Wave 5: canonical pit_fixture receipts supplied canonical key")
+	var prec_mr := facade.apply_url_params(m, {"motor_rpm": "200.0", "motor_cal": "180.0"})
+	t.assert_near(float(m._robot_cfg.motor_no_load_rpm), 200.0, 1e-3, "Wave 5: canonical motor_rpm=200.0 outranks motor_cal=180.0")
+	t.assert_true((prec_mr["applied"] as Array).has("motor_rpm=200.0"), "Wave 5: canonical motor_rpm receipts supplied canonical key")
+	# Blank canonical keys fall back to their alias and receipt the alias key
+	var fb_mrpm := facade.apply_url_params(m, {"motor_rpm": "", "motor_cal": "180"})
+	t.assert_near(float(m._robot_cfg.motor_no_load_rpm), 180.0, 1e-3, "Wave 5: blank motor_rpm falls back to motor_cal=180")
+	t.assert_true((fb_mrpm["applied"] as Array).has("motor_cal=180"), "Wave 5: blank motor_rpm receipts the motor_cal fallback as motor_cal=180")
+	m.set_start_trigger_mode("flag_raise")
+	var fb_qa08 := facade.apply_url_params(m, {"qa08": "flag_lower"})
+	t.assert_eq(m._start_trigger_mode, "flag_lower", "Wave 5: qa08=flag_lower alone sets start_trigger_mode")
+	t.assert_true((fb_qa08["applied"] as Array).has("qa08=flag_lower"), "Wave 5: qa08=flag_lower alone receipts the alias key")
+	facade.apply_url_params(m, {"i2c_tof": "0"})
+	t.assert_false(bool(m._realistic_i2c_tof), "Wave 5: canonical i2c_tof=0 disables realistic_i2c_tof before the fallback case")
+	var fb_i2c := facade.apply_url_params(m, {"i2c_tof": "", "i2c": "1"})
+	t.assert_true(bool(m._realistic_i2c_tof), "Wave 5: blank i2c_tof falls back to i2c=1")
+	t.assert_true((fb_i2c["applied"] as Array).has("i2c=1"), "Wave 5: blank i2c_tof receipts the i2c fallback as i2c=1")
+	var inv_both := facade.apply_url_params(m, {"start_trigger": "bogus", "qa08": "nope"})
+	t.assert_true((inv_both["ignored"] as Array).has("start_trigger"), "Wave 5: invalid start_trigger plus invalid qa08 ignores start_trigger")
+	t.assert_true((inv_both["ignored"] as Array).has("qa08"), "Wave 5: invalid start_trigger plus invalid qa08 ignores qa08")
+	facade.apply_url_params(m, {"motor_rpm": "150.0"})
+	t.assert_near(float(m._robot_cfg.motor_no_load_rpm), 150.0, 1e-3, "Wave 5: restoring stock motor_rpm keeps profile compaction deterministic")
+	var built_q := facade.build_share_query(m)
+	t.assert_contains(built_q, "profile=bare_mandrel_202", "Wave 5: build_share_query emits compact profile=bare_mandrel_202")
+	t.assert_contains(built_q, "start_trigger=flag_lower", "Wave 5: build_share_query emits canonical start_trigger")
+	t.assert_contains(built_q, "i2c_tof=1", "Wave 5: build_share_query emits canonical i2c_tof=1")
+	t.assert_contains(built_q, "pico2_loop=1", "Wave 5: build_share_query emits canonical pico2_loop=1")
+	t.assert_contains(built_q, "tire_mass_g=110.0", "Wave 5: build_share_query emits canonical tire_mass_g")
+	facade.apply_url_params(m, {"start_trigger": "flag_raise"})
+	t.assert_eq(m._start_trigger_mode, "flag_raise", "Wave 5: restoring start_trigger keeps later assertions deterministic")
+
+	# bare_wedge_202 profile clears the pit fixture and auto-receipts pit_fixture=0
+	m.set_pit_fixture_enabled(true)
+	var wedge_res := facade.apply_url_params(m, {"profile": "bare_wedge_202"})
+	t.assert_false(bool(m._pit_fixture_enabled), "Wave 5: profile=bare_wedge_202 clears a pre-enabled pit fixture")
+	t.assert_eq(m._robot_cfg.mechanism_id, "beveled_wedge_roller_scoop", "Wave 5: profile=bare_wedge_202 sets mechanism_id=beveled_wedge_roller_scoop")
+	t.assert_true((wedge_res["applied"] as Array).has("pit_fixture=0"), "Wave 5: profile=bare_wedge_202 auto-receipts pit_fixture=0")
+	# An explicitly supplied pit_fixture wins: fixture ends true and only the canonical key is receipted
+	m.set_pit_fixture_enabled(true)
+	var wedge_canon := facade.apply_url_params(m, {"profile": "bare_wedge_202", "pit_fixture": "1"})
+	t.assert_true(bool(m._pit_fixture_enabled), "Wave 5: pit_fixture=1 after profile=bare_wedge_202 leaves the fixture enabled")
+	t.assert_true((wedge_canon["applied"] as Array).has("profile=bare_wedge_202"), "Wave 5: profile=bare_wedge_202 receipts the profile key")
+	t.assert_true((wedge_canon["applied"] as Array).has("pit_fixture=1"), "Wave 5: explicit pit_fixture=1 wins and is receipted")
+	t.assert_false((wedge_canon["applied"] as Array).has("pit_fixture=0"), "Wave 5: explicit pit_fixture=1 suppresses the auto pit_fixture=0 receipt")
+
+	# Checkpoint symmetry: Pico 2 accumulator carry counters survive capture/restore round-trip
+	var cp: Dictionary = MainReplayGhost._capture_full_checkpoint(m)
+	var cp_mc: Dictionary = cp.get("mc", {}) as Dictionary
+	var mc_w5: MissionController = m._mission
+	t.assert_not_null(mc_w5, "Wave 5: mission exists for checkpoint symmetry test")
+	if mc_w5 != null and not cp_mc.is_empty():
+		mc_w5._pico2_accum_s = 0.05
+		mc_w5._pico2_carry_enc = Vector2(1, 2)
+		mc_w5._pico2_tick_count = 7
+		mc_w5._pico2_prev_phase = "LAP"
+		mc_w5._pico2_prev_rec_phase = "reverse"
+		mc_w5._pico2_prev_exch_sub = "stage_blue"
+		mc_w5._phase = "LAP"
+		mc_w5._recovery_phase = mc_w5._pico2_prev_rec_phase if not mc_w5._pico2_prev_rec_phase.is_empty() else "normal"
+		mc_w5._exchange_subphase = "stage_blue"
+		cp = MainReplayGhost._capture_full_checkpoint(m)
+		cp_mc = cp.get("mc", {}) as Dictionary
+		t.assert_near(float(cp_mc.get("pico2_accum_s", -1.0)), 0.05, 1e-6, "Wave 5: checkpoint captures pico2_accum_s")
+		t.assert_eq(cp_mc.get("pico2_carry_enc", Vector2.ZERO) as Vector2, Vector2(1, 2), "Wave 5: checkpoint captures pico2_carry_enc")
+		t.assert_eq(int(cp_mc.get("pico2_tick_count", -1)), 7, "Wave 5: checkpoint captures pico2_tick_count")
+		t.assert_eq(str(cp_mc.get("pico2_prev_phase", "")), "LAP", "Wave 5: checkpoint captures pico2_prev_phase")
+		t.assert_eq(str(cp_mc.get("pico2_prev_rec_phase", "")), "reverse", "Wave 5: checkpoint captures pico2_prev_rec_phase")
+		t.assert_eq(str(cp_mc.get("pico2_prev_exch_sub", "")), "stage_blue", "Wave 5: checkpoint captures pico2_prev_exch_sub")
+		t.assert_eq(str((cp["wd"] as Dictionary).get("recovery_phase", "")), "reverse", "Wave 5: checkpoint wd context captures recovery_phase")
+		t.assert_eq(str((cp["ex"] as Dictionary).get("exchange_subphase", "")), "stage_blue", "Wave 5: checkpoint ex context captures exchange_subphase")
+		mc_w5._pico2_accum_s = 0.0
+		mc_w5._pico2_carry_enc = Vector2.ZERO
+		mc_w5._pico2_tick_count = 0
+		mc_w5._pico2_prev_phase = ""
+		mc_w5._pico2_prev_rec_phase = ""
+		mc_w5._pico2_prev_exch_sub = ""
+		MainReplayGhost._restore_full_checkpoint(m, cp)
+		t.assert_near(mc_w5._pico2_accum_s, 0.05, 1e-6, "Wave 5: restore reapplies pico2_accum_s")
+		t.assert_eq(mc_w5._pico2_carry_enc, Vector2(1, 2), "Wave 5: restore reapplies pico2_carry_enc")
+		t.assert_eq(mc_w5._pico2_tick_count, 7, "Wave 5: restore reapplies pico2_tick_count")
+		t.assert_eq(mc_w5._pico2_prev_phase, "LAP", "Wave 5: restore reapplies pico2_prev_phase")
+		t.assert_eq(mc_w5._pico2_prev_rec_phase, "reverse", "Wave 5: restore reapplies pico2_prev_rec_phase")
+		t.assert_eq(mc_w5._pico2_prev_exch_sub, "stage_blue", "Wave 5: restore reapplies pico2_prev_exch_sub")
+		# Continuity: restoring then stepping in the same phase must not reset the accumulator
+		mc_w5.step({
+			"pose_in": Vector3(20.0, 24.0, 0.0),
+			"v_in_s": 2.0,
+			"w_rad_s": 0.0,
+			"encoder_delta": Vector2(20, 20),
+			"phase_override": "LAP",
+			"sim_time_s": 1.0,
+		}, 1.0 / 120.0)
+		t.assert_eq(mc_w5._pico2_prev_phase, "LAP", "Wave 5: same-phase step does not reset pico2 transition state")
+		t.assert_true(mc_w5._pico2_tick_count > 7, "Wave 5: same-phase step continues the pico2 accumulator past the restored tick count")
+		# Backward compat: legacy checkpoints without pico2_prev_* keys fall back to the captured phase
+		var cp_legacy: Dictionary = cp.duplicate(true)
+		var mc_legacy: Dictionary = cp_legacy["mc"] as Dictionary
+		mc_legacy.erase("pico2_prev_phase")
+		mc_legacy.erase("pico2_prev_rec_phase")
+		mc_legacy.erase("pico2_prev_exch_sub")
+		mc_w5._pico2_prev_phase = "STALE"
+		MainReplayGhost._restore_full_checkpoint(m, cp_legacy)
+		t.assert_eq(mc_w5._pico2_prev_phase, str((cp["mc"] as Dictionary).get("phase", "")), "Wave 5: legacy restore falls back to captured phase for pico2_prev_phase")
+		t.assert_eq(mc_w5._pico2_prev_phase, "LAP", "Wave 5: legacy backward-compat fallback resolves to the captured LAP phase")
+		t.assert_eq(mc_w5._pico2_prev_rec_phase, str((cp["wd"] as Dictionary).get("recovery_phase", "")), "Wave 5: legacy restore falls back to captured watchdog recovery_phase")
+		t.assert_eq(mc_w5._pico2_prev_rec_phase, "reverse", "Wave 5: legacy recovery_phase fallback resolves to the captured reverse")
+		t.assert_eq(mc_w5._pico2_prev_exch_sub, str((cp["ex"] as Dictionary).get("exchange_subphase", "")), "Wave 5: legacy restore falls back to captured exchange_subphase")
+		t.assert_eq(mc_w5._pico2_prev_exch_sub, "stage_blue", "Wave 5: legacy exchange_subphase fallback resolves to the captured stage_blue")
+		mc_w5.step({
+			"pose_in": Vector3(20.0, 24.0, 0.0),
+			"v_in_s": 2.0,
+			"w_rad_s": 0.0,
+			"encoder_delta": Vector2(20, 20),
+			"phase_override": "LAP",
+			"sim_time_s": 1.0,
+		}, 1.0 / 120.0)
+		t.assert_eq(mc_w5._pico2_prev_phase, "LAP", "Wave 5: legacy-fallback step does not reset pico2 transition state")
+		t.assert_true(mc_w5._pico2_tick_count > 7, "Wave 5: legacy-fallback step continues the pico2 accumulator past the restored tick count 7")
+	# Last-mission-out rebuild: live counters, plush payload, and diagnostics/telemetry box_source parity
+	m._mission._events = {"zone_enter": 2}
+	m._mission._band_crossings = [{"band": "low"}] as Array[Dictionary]
+	m._mission._sim_plush_live.clear()
+	m._mission._sim_plush_live.append({"id": "live_plush_0", "cx_in": 20.0, "cy_in": 24.0})
+	var rebuilt: Dictionary = MainReplayGhost._rebuild_last_mission_out(m, Vector3(20.0, 24.0, 0.0))
+	t.assert_false(bool(rebuilt.get("diag_suppressed", true)), "Wave 5: rebuild reports diag_suppressed false")
+	t.assert_eq(int(rebuilt.get("events_count", -1)), 1, "Wave 5: rebuild counts the one live event")
+	t.assert_eq(int(rebuilt.get("events_live_count", -1)), 1, "Wave 5: rebuild live event count matches events")
+	t.assert_eq(int(rebuilt.get("band_crossings_count", -1)), 1, "Wave 5: rebuild counts the one live band crossing")
+	t.assert_eq(int(rebuilt.get("band_crossings_live_count", -1)), 1, "Wave 5: rebuild live band crossing count matches crossings")
+	t.assert_eq(int(rebuilt.get("plush_obstacles_live_count", -1)), (rebuilt["plush_obstacles_live"] as Array).size(), "Wave 5: rebuild plush_obstacles_live_count matches payload size")
+	t.assert_gt(float(rebuilt.get("plush_obstacles_live_count", 0)), 0.0, "Wave 5: rebuild carries the live plush obstacle payload")
+	m._last_mission_out = rebuilt
+	t.assert_eq(str(m.get_diagnostics()["box_source"]), str(rebuilt["box_source"]), "Wave 5: diagnostics box_source follows the rebuilt last mission out")
+	var tel := facade.export_run_telemetry_json(m, "test")
+	var parsed_tel: Variant = JSON.parse_string(tel)
+	t.assert_true(parsed_tel is Dictionary, "Wave 5: exported run telemetry parses as JSON")
+	if parsed_tel is Dictionary:
+		t.assert_eq(str((parsed_tel as Dictionary).get("box_source", "")), str(rebuilt["box_source"]), "Wave 5: telemetry box_source matches the rebuilt payload")
+	t.tree.root.remove_child(m)
+	m.free()

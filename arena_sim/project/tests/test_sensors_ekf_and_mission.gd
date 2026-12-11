@@ -1015,6 +1015,7 @@ func _test_park_acceptance_near_goal(t: TestHarness) -> void:
 	var dt := 1.0 / 120.0
 
 	var mc := MissionController.new()
+	world.assigned_box = 3
 	mc.reset(world, cfg, layout, {
 		"controller_mode": "classical",
 		"contact_aware_lanes": true,

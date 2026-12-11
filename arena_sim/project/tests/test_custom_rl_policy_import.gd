@@ -351,6 +351,12 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 		var ts_arr: Array = cd.get("train_seeds", [])
 		t.assert_eq(ts_arr.size(), 1, "Wave 70: exported policy preserves 1 disjoint train seed")
 		t.assert_eq(int(ts_arr[0]), 0, "Wave 70: exported policy preserves disjoint train_seeds[0] == 0")
+		t.assert_contains(str(cd.get("label", "")), "80 Hz (4x substepped 2.5D, 20 Hz control)", "v12 Wave 5: exported policy label documents 80 Hz substepped / 20 Hz control")
+		var prov_w5: Dictionary = cd.get("provenance", {}) as Dictionary
+		t.assert_eq(str(prov_w5.get("kind", "")), "synthetic_browser_20hz_cem", "v12 Wave 5: policy provenance kind is synthetic_browser_20hz_cem")
+		t.assert_eq(int(prov_w5.get("physics_hz", 0)), 80, "v12 Wave 5: policy provenance physics_hz == 80")
+		t.assert_eq(int(prov_w5.get("control_hz", 0)), 20, "v12 Wave 5: policy provenance control_hz == 20")
+		t.assert_contains(str(prov_w5.get("sim_backend", "")), "80hz_substepped", "v12 Wave 5: policy provenance sim_backend marks 80hz_substepped")
 
 	var cem_load: Dictionary = main.load_browser_cem_policy()
 	t.assert_true(bool(cem_load.get("ok", false)), "Wave 70: load_browser_cem_policy loads evolved policy into live MissionController")
@@ -377,7 +383,8 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 			t.assert_gt(float(csum.get("latest_best_fitness", 0.0)), 100.0, "Wave 74: chart tracks positive best_fitness")
 			t.assert_gt(float(csum.get("latest_elite_mean", 0.0)), 50.0, "Wave 74: chart tracks positive elite mean fitness")
 			t.assert_near(float(csum.get("ref_score_line", 0.0)), 390.0, 1e-4, "Wave 74: chart displays 390/390 score reference line")
-			t.assert_contains(str(csum.get("caption", "")), "20 Hz", "Wave 74: chart caption carries honest synthetic 20 Hz label")
+			t.assert_contains(str(csum.get("caption", "")), "80 Hz 2.5D", "Wave 74/v12: chart caption carries honest synthetic 80 Hz 2.5D label")
+			t.assert_contains(str(csum.get("caption", "")), "20 Hz", "Wave 74/v12: chart caption preserves 20 Hz policy cadence label")
 
 	var overlap_duel: Dictionary = main.invoke_bridge_method("duelBrowserCemVsClassical", [[0, 100], "nominal"]) as Dictionary
 	t.assert_false(bool(overlap_duel.get("ok", true)), "Wave 74: duelBrowserCemVsClassical rejects eval seed overlapping train seed [0]")

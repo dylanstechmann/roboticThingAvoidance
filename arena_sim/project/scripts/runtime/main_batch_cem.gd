@@ -45,6 +45,7 @@ var _batch_duel_policy_json_a: String = ""
 var _batch_duel_policy_json_b: String = ""
 var _batch_side_b: bool = false
 var _batch_results_b: Array[Dictionary] = []
+var _batch_pico2_firmware_loop: bool = false
 
 # Item 4: Isolated 120 Hz 3D Jolt seed verification worker state
 var jolt_verify_active: bool = false
@@ -76,6 +77,40 @@ func step_active_budgets(main: Node) -> void:
 		step_batch_sweep_budget(main, BATCH_SWEEP_TICKS_PER_FRAME)
 	if cem_trainer != null and cem_trainer.is_active():
 		step_browser_cem_budget(main, CEM_TRAIN_TICKS_PER_FRAME)
+
+
+func _phys_desc(hz: int) -> String:
+	var phys_hz := hz if hz > 0 else 80
+	return "%d Hz (%s, 20 Hz control)" % [phys_hz, "10x substepped pico2" if phys_hz >= 200 else "4x substepped 2.5D"]
+
+
+func _batch_phys_desc() -> String:
+	return _phys_desc(200 if _batch_pico2_firmware_loop else 80)
+
+
+func _policy_json_phys_hz(pjson: String) -> int:
+	if pjson.strip_edges().is_empty():
+		return 0
+	var parsed: Variant = JSON.parse_string(pjson)
+	if not (parsed is Dictionary):
+		return 0
+	var pd := parsed as Dictionary
+	var prov_raw: Variant = pd.get("provenance", {})
+	if prov_raw is Dictionary and (prov_raw as Dictionary).has("physics_hz"):
+		return int((prov_raw as Dictionary).get("physics_hz", 0))
+	if pd.has("physics_hz"):
+		return int(pd.get("physics_hz", 0))
+	var lbl := str(pd.get("label", ""))
+	var m := RegEx.create_from_string("(\\d+) Hz").search(lbl)
+	if m != null:
+		return int(m.get_string(1))
+	return 0
+
+
+func _snapshot_phys_hz(snap: Dictionary) -> int:
+	if snap.has("physics_hz"):
+		return int(snap.get("physics_hz", 0))
+	return _policy_json_phys_hz(str(snap.get("policy_json", "")))
 
 
 func start_batch_sweep(
@@ -119,6 +154,7 @@ func start_batch_sweep(
 	_batch_duel_policy_json_b = ""
 	_batch_side_b = false
 	_batch_worker_mc = null
+	_batch_pico2_firmware_loop = bool(main.get("_pico2_firmware_loop_enabled"))
 	batch_active = true
 	prepare_next_batch_seed(main)
 	main._hud_dirty = true
@@ -185,6 +221,7 @@ func start_batch_duel(
 	_batch_results_b.clear()
 	_batch_contact_points.clear()
 	_batch_worker_mc = null
+	_batch_pico2_firmware_loop = bool(main.get("_pico2_firmware_loop_enabled"))
 	batch_active = true
 	prepare_next_batch_seed(main)
 	main._hud_dirty = true
@@ -302,6 +339,7 @@ func verify_batch_seeds_in_jolt(main: Node, seeds_raw: Variant = null, opts: Dic
 		_jolt_verify_obstacle_preset = live_world.obstacle_preset if live_world != null else "single_plush"
 		_jolt_verify_controller_mode = "classical" if str(main._controller_mode) == "manual_teleop" else str(main._controller_mode)
 		_jolt_verify_noise_profile = str(main._hardware_noise_profile)
+		_batch_pico2_firmware_loop = bool(main.get("_pico2_firmware_loop_enabled"))
 		_jolt_verify_cfg = main._robot_cfg.clone()
 
 	for sv in _jolt_verify_queue:
@@ -310,6 +348,7 @@ func verify_batch_seeds_in_jolt(main: Node, seeds_raw: Variant = null, opts: Dic
 		_jolt_verify_results[sv] = {
 			"seed": sv,
 			"status": "queued",
+			# `surrogate_20hz_score` is a frozen schema key (id predates the 80/200 Hz solver).
 			"surrogate_20hz_score": sur_score,
 			"surrogate_phase": str(sur.get("phase", "")) if not sur.is_empty() else "",
 			"surrogate_time_s": float(sur.get("sim_time_s", 0.0)) if not sur.is_empty() else null,
@@ -441,6 +480,7 @@ func _prepare_next_jolt_verify_seed(main: Node) -> void:
 		mc._custom_policy_hidden_dim = live_mission._custom_policy_hidden_dim
 		mc._custom_policy_meta = live_mission._custom_policy_meta.duplicate(true)
 	var jv_reset_overrides := {
+		"pico2_firmware_loop_enabled": _batch_pico2_firmware_loop,
 		"controller_mode": _jolt_verify_controller_mode,
 		"physical_exchange": phys_ex,
 		"sensor_noise": _jolt_verify_noise_profile != "nominal",
@@ -458,7 +498,7 @@ func _prepare_next_jolt_verify_seed(main: Node) -> void:
 		"sensor_seed": cur_seed,
 		"catalog": main._catalog,
 		"sensed_rl_enabled": bool(main.get("_sensed_rl_enabled")),
-		"pico2_firmware_loop_enabled": bool(main.get("_pico2_firmware_loop_enabled")),
+		"pico2_firmware_loop_enabled": _batch_pico2_firmware_loop,
 		"start_trigger_mode": jv_trig,
 		"fast_eval_mode": true,
 	}
@@ -499,7 +539,9 @@ func step_jolt_verify_budget(main: Node, max_ticks: int = 1) -> Dictionary:
 			"red_tire_pos_in": snap.get("red_tire_pos_in", Vector2.ZERO),
 			"blue_tire_pos_in": snap.get("blue_tire_pos_in", Vector2.ZERO),
 			"blue_tire_in_intake": bool(snap.get("blue_tire_in_intake", false)),
+			"gate_touch": bool(snap.get("gate_touch", false)),
 			"blue_tire_source_box": int(snap.get("blue_tire_source_box", 0)),
+			"encoder_delta": snap.get("encoder_delta", Vector2.ZERO),
 			"sim_time_s": _jolt_verify_t,
 			"flag_up": flag_up,
 		}
@@ -622,6 +664,7 @@ func prepare_next_batch_seed(main: Node) -> void:
 			mc._custom_policy_hidden_dim = live_mission._custom_policy_hidden_dim
 			mc._custom_policy_meta = live_mission._custom_policy_meta.duplicate(true)
 	var batch_reset_overrides := {
+		"pico2_firmware_loop_enabled": _batch_pico2_firmware_loop,
 		"controller_mode": active_ctrl,
 		"physical_exchange": bool(main._physical_exchange),
 		"sensor_noise": _batch_noise_profile != "nominal",
@@ -639,7 +682,7 @@ func prepare_next_batch_seed(main: Node) -> void:
 		"sensor_seed": cur_seed,
 		"catalog": main._catalog,
 		"sensed_rl_enabled": bool(main.get("_sensed_rl_enabled")),
-		"pico2_firmware_loop_enabled": bool(main.get("_pico2_firmware_loop_enabled")),
+		"pico2_firmware_loop_enabled": _batch_pico2_firmware_loop,
 		"start_trigger_mode": str(main.get("_start_trigger_mode")) if main.get("_start_trigger_mode") != null else "flag_raise",
 		"fast_eval_mode": true,
 	}
@@ -793,7 +836,8 @@ func get_batch_sweep_state() -> Dictionary:
 		"jolt_verify_queued_seeds": _jolt_verify_queue.duplicate(),
 		"jolt_verify_results": _jolt_verify_results.duplicate(true),
 		"jolt_verify_comparison": _build_jolt_comparison_rows(),
-		"provenance": "Browser 20 Hz fast-kinematics synthetic sweep — not physically measured hardware; use Verify in 120 Hz Jolt or arena_sim/tools/benchmark_suite.py for 120 Hz 3D Jolt.",
+		"surrogate_physics_hz": 200 if _batch_pico2_firmware_loop else 80,
+		"provenance": "Browser %s fast-kinematics synthetic sweep — not physically measured hardware; use Verify in 120 Hz Jolt or arena_sim/tools/benchmark_suite.py for 120 Hz 3D Jolt." % _batch_phys_desc(),
 	}
 
 
@@ -802,10 +846,11 @@ func export_batch_sweep_csv() -> String:
 	var lines: Array[String] = [
 		"seed,world_id,obstacle_preset,controller_mode,chassis_id,track_mm,noise_profile,phase,laps,total_pts,sim_time_s,wc_laps,vc_laps,line_violations,exchange_result,parked,provenance"
 	]
+	var row_prov := "browser_%dhz_fast_kinematics_synthetic_not_hardware" % (200 if _batch_pico2_firmware_loop else 80)
 	for r in (st.get("results", []) as Array):
 		var rd: Dictionary = r as Dictionary
 		lines.append(
-			"%d,%s,%s,%s,%s,%.1f,%s,%s,%d,%d,%.1f,%d,%d,%d,%s,%s,browser_20hz_fast_kinematics_synthetic_not_hardware" % [
+			"%d,%s,%s,%s,%s,%.1f,%s,%s,%d,%d,%.1f,%d,%d,%d,%s,%s,%s" % [
 				int(rd.get("seed", 0)),
 				str(st.get("world_id", "")),
 				str(st.get("obstacle_preset", "")),
@@ -822,6 +867,7 @@ func export_batch_sweep_csv() -> String:
 				int(rd.get("line_violations", 0)),
 				str(rd.get("exchange_result", "")),
 				"true" if bool(rd.get("parked", false)) else "false",
+				row_prov,
 			]
 		)
 	return "\n".join(lines) + "\n"
@@ -832,7 +878,7 @@ func export_batch_sweep_markdown() -> String:
 	var sm: Dictionary = st.get("summary", {})
 	var n := int(st.get("completed", 0))
 	var lines: Array[String] = [
-		"### Browser 20 Hz Fast-Kinematics Multi-Seed Sweep (Synthetic — Not Physical Hardware)",
+		"### Browser %s Fast-Kinematics Multi-Seed Sweep (Synthetic — Not Physical Hardware)" % _batch_phys_desc(),
 		"",
 		"- **Config:** `%s` · `%s` · `%s` · `%s` (`%.1f mm`) · noise=`%s`" % [
 			str(st.get("world_id", "")),
@@ -877,9 +923,9 @@ func export_batch_sweep_markdown() -> String:
 		)
 	if not _jolt_verify_results.is_empty():
 		lines.append("")
-		lines.append("#### 120 Hz 3D Jolt Verification vs 20 Hz Surrogate")
+		lines.append("#### 120 Hz 3D Jolt Verification vs %d Hz Surrogate" % (200 if _batch_pico2_firmware_loop else 80))
 		lines.append("")
-		lines.append("| Seed | 20 Hz Surrogate | 120 Hz Jolt | Delta | Jolt DONE | Jolt W-Laps | Jolt Time |")
+		lines.append("| Seed | %d Hz Surrogate | 120 Hz Jolt | Delta | Jolt DONE | Jolt W-Laps | Jolt Time |" % (200 if _batch_pico2_firmware_loop else 80))
 		lines.append("| ---: | ---: | ---: | ---: | --- | ---: | ---: |")
 		for row in _build_jolt_comparison_rows():
 			var sur_s := str(row.get("surrogate_20hz_score")) if row.get("surrogate_20hz_score", null) != null else "--"
@@ -897,7 +943,7 @@ func export_batch_sweep_markdown() -> String:
 				]
 			)
 	lines.append("")
-	lines.append("> _Note: Fast browser 20 Hz kinematics surrogate (not physically measured hardware); run `arena_sim/tools/benchmark_suite.py` for full 120 Hz 3D Jolt benchmarks._")
+	lines.append("> _Note: Fast browser %s kinematics surrogate (not physically measured hardware); run `arena_sim/tools/benchmark_suite.py` for full 120 Hz 3D Jolt benchmarks._" % _batch_phys_desc())
 	return "\n".join(lines) + "\n"
 
 
@@ -994,7 +1040,8 @@ func get_batch_duel_state() -> Dictionary:
 		"avg_time_a": snappedf(time_a / float(done_a), 0.1) if done_a > 0 else 0.0,
 		"avg_time_b": snappedf(time_b / float(done_b), 0.1) if done_b > 0 else 0.0,
 		"pairs": pairs,
-		"provenance": "Browser 20 Hz paired-CRN fast-kinematics duel (synthetic surrogate — not physically measured hardware; use arena_sim/tools/benchmark_suite.py for 120 Hz 3D Jolt).",
+		"surrogate_physics_hz": 200 if _batch_pico2_firmware_loop else 80,
+		"provenance": "Browser %s paired-CRN fast-kinematics duel (synthetic surrogate — not physically measured hardware; use arena_sim/tools/benchmark_suite.py for 120 Hz 3D Jolt)." % _batch_phys_desc(),
 	}
 
 
@@ -1004,7 +1051,7 @@ func export_batch_duel_markdown() -> String:
 	var ca := str(d.get("controller_a", "A"))
 	var cb := str(d.get("controller_b", "B"))
 	var lines: Array[String] = [
-		"### Browser 20 Hz Paired-CRN Controller Duel (Synthetic — Not Physical Hardware)",
+		"### Browser %s Paired-CRN Controller Duel (Synthetic — Not Physical Hardware)" % _batch_phys_desc(),
 		"",
 		"- **Arena & Robot:** `%s` · `%s` · `%s` (`%.1f mm`) · noise=`%s`" % [
 			str(d.get("world_id", "")),
@@ -1047,7 +1094,7 @@ func export_batch_duel_markdown() -> String:
 			]
 		)
 	lines.append("")
-	lines.append("> _Note: Fast browser 20 Hz kinematics surrogate (not physically measured hardware); run `arena_sim/tools/benchmark_suite.py --compare` for full 120 Hz 3D Jolt CRN comparisons._")
+	lines.append("> _Note: Fast browser %s kinematics surrogate (not physically measured hardware); run `arena_sim/tools/benchmark_suite.py --compare` for full 120 Hz 3D Jolt CRN comparisons._" % _batch_phys_desc())
 	return "\n".join(lines) + "\n"
 
 
@@ -1141,6 +1188,7 @@ func store_current_cem_snapshot() -> Dictionary:
 		"best_score": float(st.get("best_score", 0.0)),
 		"best_fitness": float(st.get("best_fitness", 0.0)),
 		"best_done_rate": float(st.get("best_done_rate", 0.0)),
+		"physics_hz": _policy_json_phys_hz(pjson),
 		"policy_json": pjson,
 		"eval_summary": {},
 	}
@@ -1233,7 +1281,10 @@ func select_browser_cem_snapshot(main: Node, policy_id: String, load_live: bool 
 			var mis_note := ""
 			if c_mis or w_mis:
 				mis_note = " [note: trained on %s / %s]" % [snap_c, snap_w]
-			main.hud.show_toast("Switched live RL policy to snapshot %s (synthetic 20 Hz CEM).%s" % [selected_cem_snapshot_id, mis_note], false)
+			var snap_hz := _snapshot_phys_hz(snap)
+			var snap_desc := _phys_desc(snap_hz)
+			var rate_note := (" " + snap_desc) if not snap_desc.is_empty() else ""
+			main.hud.show_toast("Switched live RL policy to snapshot %s (synthetic%s CEM).%s" % [selected_cem_snapshot_id, rate_note, mis_note], false)
 	else:
 		main._hud_dirty = true
 		if main.hud != null:
@@ -1340,7 +1391,7 @@ func duel_browser_cem_snapshots(
 		duel_res["chassis_mismatch"] = c_mis
 		duel_res["state"] = get_batch_duel_state()
 		if main.hud != null and not bool(main._headless_stepping):
-			main.hud.show_toast("Started paired-CRN snapshot duel: %s vs %s on unseen seeds %s (20 Hz synthetic)." % [pid_a, pid_b, str(eval_seeds)], false)
+			main.hud.show_toast("Started paired-CRN snapshot duel: %s vs %s on unseen seeds %s (%s synthetic)." % [pid_a, pid_b, str(eval_seeds), _batch_phys_desc()], false)
 	return duel_res
 
 

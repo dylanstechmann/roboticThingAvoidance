@@ -50,9 +50,15 @@ var tire_ground_mu: float = TIRE_GROUND_MU_DEFAULT
 var g02_tolerance_in: float = 0.0
 var physical_perturbations: Dictionary = {}
 var _nominal_tag_pose_in: Vector2 = Vector2(28.0, 39.0)
+static var _next_barriers_version: int = 1
+var barriers_version: int = 0
 var _cached_nominal_barrier_polys: Array[PackedVector2Array] = []
 var _cached_physical_barrier_polys: Array[PackedVector2Array] = []
 var _cached_physical_barriers_ro: Array[Dictionary] = []
+var _cached_nominal_aabb_slab: PackedFloat64Array = PackedFloat64Array()
+var _cached_nominal_seg_slab: PackedFloat64Array = PackedFloat64Array()
+var _cached_physical_aabb_slab: PackedFloat64Array = PackedFloat64Array()
+var _cached_physical_seg_slab: PackedFloat64Array = PackedFloat64Array()
 
 var divider_variant: String = "cad_1x1"
 var divider_width_in: float = 1.0
@@ -201,7 +207,6 @@ static func build(
 		var tv := str(p_options["apriltag_mount_variant"]).strip_edges().to_lower()
 		if tv in VALID_APRILTAG_MOUNT_VARIANTS:
 			world.apriltag_mount_variant = tv
-			world._apply_apriltag_mount_variant_pose()
 
 	world.divider_variant = p_divider_variant
 	world.divider_width_in = float(chosen_variant.get("width_in", 1.0))
@@ -236,6 +241,7 @@ static func build(
 		world._wall_x1 - world._wall_x0,
 		world._wall_y1 - world._wall_y0
 	)
+	world._apply_apriltag_mount_variant_pose()
 
 	# Center divider
 	var cd_rect: Array = cd_cfg.get("rect", [44.0, 23.5, 80.0, 24.5])
@@ -641,13 +647,41 @@ func _recompute_physical_perturbations() -> void:
 
 
 func _rebuild_barrier_geometry_cache(phys_barriers: Array[Dictionary], g02_active: bool) -> void:
+	barriers_version = _next_barriers_version
+	_next_barriers_version += 1
 	_cached_nominal_barrier_polys = SensorSuite.barriers_to_polygons(barriers_in)
+	var nom_slabs := SensorSuite.build_barrier_slabs(barriers_in)
+	_cached_nominal_aabb_slab = nom_slabs["aabbs"]
+	_cached_nominal_seg_slab = nom_slabs["segs"]
 	if g02_active and not phys_barriers.is_empty():
 		_cached_physical_barriers_ro = phys_barriers
 		_cached_physical_barrier_polys = SensorSuite.barriers_to_polygons(phys_barriers)
+		var phys_slabs := SensorSuite.build_barrier_slabs(phys_barriers)
+		_cached_physical_aabb_slab = phys_slabs["aabbs"]
+		_cached_physical_seg_slab = phys_slabs["segs"]
 	else:
 		_cached_physical_barriers_ro = barriers_in
 		_cached_physical_barrier_polys = _cached_nominal_barrier_polys
+		_cached_physical_aabb_slab = _cached_nominal_aabb_slab
+		_cached_physical_seg_slab = _cached_nominal_seg_slab
+
+
+func get_nominal_barrier_slabs() -> Dictionary:
+	if _cached_nominal_aabb_slab.is_empty() and _cached_nominal_seg_slab.is_empty() and not barriers_in.is_empty():
+		var sl := SensorSuite.build_barrier_slabs(barriers_in)
+		_cached_nominal_aabb_slab = sl["aabbs"]
+		_cached_nominal_seg_slab = sl["segs"]
+	return {"aabbs": _cached_nominal_aabb_slab, "segs": _cached_nominal_seg_slab}
+
+
+func get_physical_barrier_slabs() -> Dictionary:
+	if g02_tolerance_in > 0.0 and physical_perturbations.has("physical_barriers_in"):
+		if _cached_physical_aabb_slab.is_empty() and _cached_physical_seg_slab.is_empty():
+			var sl := SensorSuite.build_barrier_slabs(get_physical_barriers_readonly())
+			_cached_physical_aabb_slab = sl["aabbs"]
+			_cached_physical_seg_slab = sl["segs"]
+		return {"aabbs": _cached_physical_aabb_slab, "segs": _cached_physical_seg_slab}
+	return get_nominal_barrier_slabs()
 
 
 func get_nominal_barrier_polygons() -> Array[PackedVector2Array]:

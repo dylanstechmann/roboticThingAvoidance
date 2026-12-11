@@ -274,23 +274,23 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	tire_row.add_child(tire_mu_spin)
 	refs["tire_mu_spin"] = tire_mu_spin
 
-	var qa02_opt := HudThemeHelpers.add_labeled_option(w_card, "QA02 Quadrants", "QuadrantReadingOption")
+	var qa03_opt := HudThemeHelpers.add_labeled_option(w_card, "QA03 Quadrants", "QuadrantReadingOption")
 	for qm in Main.VALID_QUADRANT_MODES:
-		qa02_opt.add_item(qm)
-	qa02_opt.item_selected.connect(func(idx: int) -> void:
+		qa03_opt.add_item(qm)
+	qa03_opt.item_selected.connect(func(idx: int) -> void:
 		if not bool(refs.get("syncing_ui", false)) and idx >= 0 and idx < Main.VALID_QUADRANT_MODES.size():
 			call_main.call("set_quadrant_reading_mode", [Main.VALID_QUADRANT_MODES[idx]])
 	)
-	refs["qa02_opt"] = qa02_opt
+	refs["qa03_opt"] = qa03_opt
 
-	var qa03_opt := HudThemeHelpers.add_labeled_option(w_card, "QA03 Tag Mount", "ApriltagMountOption")
+	var qa02_opt := HudThemeHelpers.add_labeled_option(w_card, "QA02 Tag Mount", "ApriltagMountOption")
 	for am in Main.VALID_APRILTAG_MOUNTS:
-		qa03_opt.add_item(am)
-	qa03_opt.item_selected.connect(func(idx: int) -> void:
+		qa02_opt.add_item(am)
+	qa02_opt.item_selected.connect(func(idx: int) -> void:
 		if not bool(refs.get("syncing_ui", false)) and idx >= 0 and idx < Main.VALID_APRILTAG_MOUNTS.size():
 			call_main.call("set_apriltag_mount_variant", [Main.VALID_APRILTAG_MOUNTS[idx]])
 	)
-	refs["qa03_opt"] = qa03_opt
+	refs["qa02_opt"] = qa02_opt
 
 	var qa08_opt := HudThemeHelpers.add_labeled_option(w_card, "QA08 Start", "StartTriggerOption")
 	for st in Main.VALID_START_TRIGGERS:
@@ -701,8 +701,8 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	clr_hist_btn.pressed.connect(func() -> void: call_main.call("clear_run_history", []))
 	hist_row.add_child(clr_hist_btn)
 
-	# Wave 48: Non-Blocking Browser Batch Sweep Lab (20 Hz Fast-Kinematics Surrogate)
-	var batch_card := HudThemeHelpers.make_section_card(page, "Browser Batch Sweep Lab (20 Hz)")
+	# Wave 48: Non-Blocking Browser Batch Sweep Lab (80–200 Hz 2.5D Fast-Kinematics Surrogate)
+	var batch_card := HudThemeHelpers.make_section_card(page, "Browser Batch Sweep Lab (80–200 Hz 2.5D)")
 	var batch_presets := HFlowContainer.new()
 	batch_presets.add_theme_constant_override("h_separation", 6)
 	batch_presets.add_theme_constant_override("v_separation", 4)
@@ -768,7 +768,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	refs["batch_status_lbl"] = batch_status_lbl
 
 	var batch_summary_lbl := HudThemeHelpers.make_rich_label("BatchSweepSummaryLabel", 68.0)
-	batch_summary_lbl.text = "No sweep results yet. Fast 20 Hz browser surrogate (use benchmark_suite.py for 120 Hz 3D Jolt)."
+	batch_summary_lbl.text = "No sweep results yet. Fast browser surrogate: 80 Hz default (4x substepped 2.5D), 200 Hz with pico2 loop enabled (use benchmark_suite.py for 120 Hz 3D Jolt)."
 	batch_card.add_child(batch_summary_lbl)
 	refs["batch_summary_lbl"] = batch_summary_lbl
 
@@ -800,7 +800,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	batch_exp_row.add_child(duel_md_btn)
 
 	var verify_jolt_btn := HudThemeHelpers.make_chip_button("Verify Selected Seeds in 120 Hz 3D Jolt", "VerifyBatchJoltBtn", HudThemeHelpers.COL_AMBER, false)
-	verify_jolt_btn.tooltip_text = "Queue current batch sweep seeds (or active seed) into an isolated 120 Hz 3D Jolt worker & compare against 20 Hz surrogate"
+	verify_jolt_btn.tooltip_text = "Queue current batch sweep seeds (or active seed) into an isolated 120 Hz 3D Jolt worker & compare against 80 Hz default (4x substepped 2.5D) surrogate, 200 Hz with pico2 loop enabled"
 	verify_jolt_btn.pressed.connect(func() -> void:
 		call_main.call("verify_batch_seeds_in_jolt", [null, {}])
 		var toast_cb: Variant = refs.get("show_toast")
@@ -976,16 +976,16 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 		HudThemeHelpers.set_spin_if_diff(tire_mu_spin, float(diag.get("tire_ground_mu", 0.65)))
 	var qa02_opt := refs.get("qa02_opt") as OptionButton
 	if qa02_opt != null:
-		var qm_cur := str(diag.get("quadrant_reading_mode", "offsets"))
-		var qm_idx := Main.VALID_QUADRANT_MODES.find(qm_cur)
-		if qm_idx >= 0:
-			qa02_opt.select(qm_idx)
-	var qa03_opt := refs.get("qa03_opt") as OptionButton
-	if qa03_opt != null:
 		var am_cur := str(diag.get("apriltag_mount_variant", "pit_post"))
 		var am_idx := Main.VALID_APRILTAG_MOUNTS.find(am_cur)
 		if am_idx >= 0:
-			qa03_opt.select(am_idx)
+			qa02_opt.select(am_idx)
+	var qa03_opt := refs.get("qa03_opt") as OptionButton
+	if qa03_opt != null:
+		var qm_cur := str(diag.get("quadrant_reading_mode", "offsets"))
+		var qm_idx := Main.VALID_QUADRANT_MODES.find(qm_cur)
+		if qm_idx >= 0:
+			qa03_opt.select(qm_idx)
 	var qa08_opt := refs.get("qa08_opt") as OptionButton
 	if qa08_opt != null:
 		var st_cur := str(diag.get("start_trigger_mode", "flag_raise"))
@@ -1386,6 +1386,8 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 		var b_active := bool(bs.get("active", false))
 		var b_comp := int(bs.get("completed", 0))
 		var b_tot := int(bs.get("total", 0))
+		var rate_hz := int(bd.get("surrogate_physics_hz", 80)) if is_duel else int(bs.get("surrogate_physics_hz", 80))
+		var backend := "pico2" if rate_hz >= 200 else "2.5D"
 		batch_progress.value = (float(bd.get("progress_frac", 0.0)) if is_duel else float(bs.get("progress_frac", 0.0))) * 100.0
 		if batch_cancel_btn != null:
 			batch_cancel_btn.visible = b_active
@@ -1410,7 +1412,7 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 				batch_status_lbl.add_theme_color_override("font_color", HudThemeHelpers.COL_EMERALD)
 			var p_arr: Array = bd.get("pairs", [])
 			if p_arr.is_empty():
-				batch_summary_lbl.text = "Running paired CRN duel (20 Hz synthetic surrogate)..."
+				batch_summary_lbl.text = "Running paired CRN duel: %d Hz (%s) synthetic surrogate..." % [rate_hz, backend]
 			else:
 				var dchips: Array[String] = []
 				for item in p_arr:
@@ -1418,9 +1420,10 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 						var pd := item as Dictionary
 						dchips.append("#%d:%d/%d(%+d)" % [int(pd.get("seed", 0)), int(pd.get("pts_a", 0)), int(pd.get("pts_b", 0)), int(pd.get("delta_pts", 0))])
 				batch_summary_lbl.text = (
-					"A=%s (%.1fs, 390:%d) vs B=%s (%.1fs, 390:%d) [20 Hz CRN]\n%s" % [
+					"A=%s (%.1fs, 390:%d) vs B=%s (%.1fs, 390:%d) [%d Hz (%s) CRN]\n%s" % [
 						ca, float(bd.get("avg_time_a", 0.0)), int(bd.get("perfect_a", 0)),
 						cb, float(bd.get("avg_time_b", 0.0)), int(bd.get("perfect_b", 0)),
+						rate_hz, backend,
 						"  ".join(dchips),
 					]
 				)
@@ -1454,7 +1457,7 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 		if not is_duel:
 			var b_res: Array = bs.get("results", [])
 			if b_res.is_empty():
-				batch_summary_lbl.text = "No sweep results yet. Fast 20 Hz browser surrogate (use benchmark_suite.py for 120 Hz 3D Jolt)."
+				batch_summary_lbl.text = "No sweep results yet. Fast browser surrogate: 80 Hz default (4x substepped 2.5D), 200 Hz with pico2 loop enabled (use benchmark_suite.py for 120 Hz 3D Jolt)."
 			else:
 				var chips: Array[String] = []
 				for item in b_res:
@@ -1463,13 +1466,14 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 						chips.append("#%d:%d" % [int(rd.get("seed", 0)), int(rd.get("total_pts", 0))])
 				var sm2: Dictionary = bs.get("summary", {})
 				batch_summary_lbl.text = (
-					"DONE %d/%d | Avg %.1fs | Min %d / Max %d | Contacts %d (20 Hz synthetic)\n%s" % [
+					"DONE %d/%d | Avg %.1fs | Min %d / Max %d | Contacts %d | %d Hz (%s) synthetic\n%s" % [
 						int(sm2.get("done", 0)),
 						b_comp,
 						float(sm2.get("avg_time_s", 0.0)),
 						int(sm2.get("min_pts", 0)),
 						int(sm2.get("max_pts", 0)),
 						int(bs.get("contact_count", 0)),
+						rate_hz, backend,
 						"  ".join(chips),
 					]
 				)
@@ -1478,6 +1482,9 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 		if batch_jolt_lbl != null:
 			var j_rows: Array = bs.get("jolt_verify_comparison", [])
 			var j_act := bool(bs.get("jolt_verify_active", false))
+			var j_hz := int(bs.get("surrogate_physics_hz", 0))
+			if j_hz <= 0:
+				j_hz = 80
 			if j_rows.is_empty():
 				batch_jolt_lbl.text = "120 Hz Jolt Verify: Idle (click Verify Selected Seeds in 120 Hz 3D Jolt)."
 			else:
@@ -1490,8 +1497,9 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 						var sur_txt := ("%d" % int(jr.get("surrogate_20hz_score", 0))) if jr.get("surrogate_20hz_score", null) != null else "--"
 						var j_txt := ("%d/390" % int(jr.get("jolt_120hz_score", 0))) if jr.get("jolt_120hz_score", null) != null else str(jr.get("status", "queued"))
 						var done_txt := "DONE" if bool(jr.get("jolt_done", false)) else str(jr.get("jolt_phase", ""))
-						jlines.append("#%d: 20Hz=%s | 120Hz=%s (%s, wc=%d, %.1fs)" % [
+						jlines.append("#%d: %dHz=%s | 120Hz=%s (%s, wc=%d, %.1fs)" % [
 							int(jr.get("seed", 0)),
+							j_hz,
 							sur_txt,
 							j_txt,
 							done_txt,

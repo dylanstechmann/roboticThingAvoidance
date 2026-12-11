@@ -991,6 +991,8 @@ static func _restore_vmap_checkpoint(vmap: SensorSuite.VehicleMap, d: Dictionary
 				"point_dirs": pds,
 			})
 	vmap.clusters = out_cls
+	vmap._version += 1
+	vmap._cached_veh_ver = -1
 
 
 static func _capture_full_checkpoint(main: Node) -> Dictionary:
@@ -1106,6 +1108,13 @@ static func _capture_full_checkpoint(main: Node) -> Dictionary:
 		"oracle_reads_count": mc._oracle_reads_count,
 		"last_cam_read": mc._last_cam_read.duplicate(true),
 		"last_encoder_delta_step": mc._last_encoder_delta_step,
+		"sensed_v_in_s": mc._sensed_v_in_s,
+		"sensed_w_rad_s": mc._sensed_w_rad_s,
+		"prev_sensed_v_in_s": mc._prev_sensed_v_in_s,
+		"sensed_contact_cooldown_s": mc._sensed_contact_cooldown_s,
+		"sensed_stall_contact_s": mc._sensed_stall_contact_s,
+		"sensed_wall_contact_tick": mc._sensed_wall_contact_tick,
+		"sensed_vehicle_contact_tick": mc._sensed_vehicle_contact_tick,
 		"i2c_tof_accum_s": mc._i2c_tof_accum_s,
 		"i2c_tof_fresh": mc._i2c_tof_fresh,
 		"i2c_wall_cached_sample": mc._i2c_wall_cached_sample.duplicate(),
@@ -1121,6 +1130,12 @@ static func _capture_full_checkpoint(main: Node) -> Dictionary:
 		"pico2_last_target_rpm_r": mc._pico2_last_target_rpm_r,
 		"pico2_enc_accum": mc._pico2_enc_accum,
 		"pico2_enc_counts": mc._pico2_enc_counts,
+		"pico2_accum_s": mc._pico2_accum_s,
+		"pico2_carry_enc": mc._pico2_carry_enc,
+		"pico2_tick_count": mc._pico2_tick_count,
+		"pico2_prev_phase": mc._pico2_prev_phase,
+		"pico2_prev_rec_phase": mc._pico2_prev_rec_phase,
+		"pico2_prev_exch_sub": mc._pico2_prev_exch_sub,
 		"rng_seed": str(mc._sensor_rng.seed) if mc._sensor_rng != null else "100",
 		"rng_state": str(mc._sensor_rng.state) if mc._sensor_rng != null else "0",
 	}
@@ -1366,6 +1381,13 @@ static func _restore_full_checkpoint(main: Node, cp: Dictionary) -> void:
 		mc._oracle_reads_count = int(md.get("oracle_reads_count", 0))
 		mc._last_cam_read = (md.get("last_cam_read", {}) as Dictionary).duplicate(true)
 		mc._last_encoder_delta_step = _to_v2(md.get("last_encoder_delta_step", Vector2.ZERO))
+		mc._sensed_v_in_s = float(md.get("sensed_v_in_s", 0.0))
+		mc._sensed_w_rad_s = float(md.get("sensed_w_rad_s", 0.0))
+		mc._prev_sensed_v_in_s = float(md.get("prev_sensed_v_in_s", 0.0))
+		mc._sensed_contact_cooldown_s = float(md.get("sensed_contact_cooldown_s", 0.0))
+		mc._sensed_stall_contact_s = float(md.get("sensed_stall_contact_s", 0.0))
+		mc._sensed_wall_contact_tick = bool(md.get("sensed_wall_contact_tick", false))
+		mc._sensed_vehicle_contact_tick = bool(md.get("sensed_vehicle_contact_tick", false))
 		mc._i2c_tof_accum_s = float(md.get("i2c_tof_accum_s", 1.0))
 		mc._i2c_tof_fresh = bool(md.get("i2c_tof_fresh", true))
 		mc._i2c_wall_cached_sample = (md.get("i2c_wall_cached_sample", [null, null, null, null]) as Array).duplicate()
@@ -1381,6 +1403,20 @@ static func _restore_full_checkpoint(main: Node, cp: Dictionary) -> void:
 		mc._pico2_last_target_rpm_r = float(md.get("pico2_last_target_rpm_r", 0.0))
 		mc._pico2_enc_accum = _to_v2(md.get("pico2_enc_accum", Vector2.ZERO))
 		mc._pico2_enc_counts = _to_v2i(md.get("pico2_enc_counts", Vector2i.ZERO))
+		mc._pico2_accum_s = float(md.get("pico2_accum_s", 0.0))
+		mc._pico2_carry_enc = _to_v2(md.get("pico2_carry_enc", Vector2.ZERO))
+		mc._pico2_tick_count = int(md.get("pico2_tick_count", 0))
+		var ctx_wd := {}
+		var cp_wd_v: Variant = cp.get("wd", null)
+		if cp_wd_v is Dictionary:
+			ctx_wd = cp_wd_v as Dictionary
+		var ctx_ex := {}
+		var cp_ex_v: Variant = cp.get("ex", null)
+		if cp_ex_v is Dictionary:
+			ctx_ex = cp_ex_v as Dictionary
+		mc._pico2_prev_phase = str(md.get("pico2_prev_phase", md.get("phase", "")))
+		mc._pico2_prev_rec_phase = str(md.get("pico2_prev_rec_phase", ctx_wd.get("recovery_phase", "")))
+		mc._pico2_prev_exch_sub = str(md.get("pico2_prev_exch_sub", md.get("exchange_subphase", ctx_ex.get("exchange_subphase", ""))))
 		if mc._sensor_rng == null:
 			mc._sensor_rng = RandomNumberGenerator.new()
 		if md.has("rng_seed"):
@@ -1505,7 +1541,12 @@ static func _rebuild_last_mission_out(main: Node, cur_pose: Vector3) -> Dictiona
 	if not mc._route_name.is_empty() and mc._routes.has(mc._route_name):
 		planned_pts = (mc._routes[mc._route_name] as MissionController.RoutePath).pts
 	var ekf_pose := mc._ekf.get_pose_in()
+	var sensed_vehicles := mc._vmap.vehicles()
+	var clearance_margins_payload := mc.get_clearance_margins()
+	var zero_oracle_audit_payload := mc.get_zero_oracle_audit()
+	var plush_live := mc._sim_plush_live.duplicate(true)
 	return {
+		"diag_suppressed": false,
 		"v_cmd": mc._last_v_cmd,
 		"w_cmd": mc._last_w_cmd,
 		"lift_target_m": mc._sim_lift_m,
@@ -1514,12 +1555,16 @@ static func _rebuild_last_mission_out(main: Node, cur_pose: Vector3) -> Dictiona
 		"exchange_subphase": mc._exchange_subphase,
 		"score_breakdown": mc.compute_score(),
 		"events": mc._events.duplicate(true),
+		"events_count": mc._events.size(),
+		"events_live_count": mc._events.size(),
 		"planned_path_in": planned_pts,
 		"ekf_pose_in": ekf_pose,
 		"ekf_cov_xy_trace": mc._ekf.get_covariance_xy_trace(),
 		"ekf_errors": mc._ekf.get_errors(cur_pose, false),
 		"tof_hits": [],
-		"sensed_vehicles": mc._vmap.vehicles(),
+		"tof_hits_count": 0,
+		"sensed_vehicles": sensed_vehicles,
+		"sensed_vehicles_count": (sensed_vehicles as Array).size(),
 		"camera_read": mc._last_cam_read.duplicate(true),
 		"human_abort": mc._human_abort,
 		"stop_reason": mc._stop_reason,
@@ -1528,11 +1573,18 @@ static func _rebuild_last_mission_out(main: Node, cur_pose: Vector3) -> Dictiona
 		"line_violations": mc._line_violations,
 		"laps": mc._laps,
 		"assigned_box": mc._resolved_box,
+		"box_source": mc._box_source,
 		"pose_in": cur_pose,
 		"odometry_m": mc._odometry_m,
 		"band_crossings": mc._band_crossings.duplicate(true),
-		"clearance_margins": mc.get_clearance_margins(),
-		"zero_oracle_audit": mc.get_zero_oracle_audit(),
+		"band_crossings_count": mc._band_crossings.size(),
+		"band_crossings_live_count": mc._band_crossings.size(),
+		"plush_obstacles_live": plush_live,
+		"plush_obstacles_live_count": plush_live.size(),
+		"clearance_margins": clearance_margins_payload,
+		"clearance_margins_count": clearance_margins_payload.size(),
+		"zero_oracle_audit": zero_oracle_audit_payload,
+		"zero_oracle_audit_count": zero_oracle_audit_payload.size(),
 	}
 
 

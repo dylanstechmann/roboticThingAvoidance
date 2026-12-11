@@ -78,6 +78,8 @@ const DEFAULT_INNER_RING: Array = [
 
 class VehicleMap extends RefCounted:
 	const MAX_TRACK_POINTS := 28
+	const MAX_CLUSTERS := 10
+	const HIGH_COV_CLUSTER_GATE := 8.0
 	const AGE_DECAY := 0.94
 	const OUTLIER_GATE_IN := 8.5
 	const OBB_MIN_HITS := 5
@@ -93,6 +95,11 @@ class VehicleMap extends RefCounted:
 	var estimate_center: bool = false
 	var clusters: Array[Dictionary] = []
 	var last_pose_in: Vector3 = Vector3.ZERO
+	var _version: int = 0
+	var _cached_veh_ver: int = -1
+	var _cached_veh_inflate: float = -1.0
+	var _cached_veh_list: Array[Dictionary] = []
+	var _last_add_t_s: float = -1.0
 
 	static func compute_cov_clearance_inflate_in(ekf_cov_xy_trace: float) -> float:
 		if not is_finite(ekf_cov_xy_trace):
@@ -186,12 +193,13 @@ class VehicleMap extends RefCounted:
 		var est_y := mid_y + (0.5 * rem_y * clampf(dir_y, -1.0, 1.0) if absf(dir_y) > 0.35 else 0.0)
 		return Vector2(est_x, est_y)
 
-	func _merge_overlapping_clusters() -> void:
+	func _merge_overlapping_clusters(wide_high_cov: bool = false) -> void:
 		if not estimate_center or clusters.size() < 2:
 			return
-		var merge_dist := maxf(3.6, 0.78 * minf(guide_length_in, guide_width_in))
-		var overlap_dx := maxf(4.6, 0.90 * guide_length_in)
-		var overlap_dy := maxf(3.8, 0.90 * guide_width_in)
+		var scale_m := 1.25 if wide_high_cov else 1.0
+		var merge_dist := maxf(3.6, 0.78 * minf(guide_length_in, guide_width_in)) * scale_m
+		var overlap_dx := maxf(4.6, 0.90 * guide_length_in) * scale_m
+		var overlap_dy := maxf(3.8, 0.90 * guide_width_in) * scale_m
 		var changed := true
 		while changed:
 			changed = false
@@ -309,34 +317,90 @@ class VehicleMap extends RefCounted:
 	func clear() -> void:
 		clusters.clear()
 		last_pose_in = Vector3.ZERO
+		_version += 1
+		_cached_veh_ver = -1
+		_cached_veh_list.clear()
+		_last_add_t_s = -1.0
 
-	func add(hits: Array, pose_in: Vector3) -> void:
+	func _prune_and_cap_clusters(t_s: float) -> bool:
+		var changed := false
+		if t_s >= 0.0:
+			var kept: Array[Dictionary] = []
+			for c in clusters:
+				var cnt := int(c.get("count", 0))
+				var last_t := float(c.get("last_seen_t", t_s))
+				if cnt < min_hits and (t_s - last_t) > 6.0:
+					changed = true
+					continue
+				kept.append(c)
+			if changed:
+				clusters = kept
+		while clusters.size() > MAX_CLUSTERS:
+			var drop_i := 0
+			var drop_score := INF
+			for i in range(clusters.size()):
+				var c: Dictionary = clusters[i]
+				var cnt := int(c.get("count", 0))
+				var last_t := float(c.get("last_seen_t", 0.0))
+				var sc := float(cnt) * 4.0 + last_t
+				if sc < drop_score:
+					drop_score = sc
+					drop_i = i
+			clusters.remove_at(drop_i)
+			changed = true
+		return changed
+
+	func add(hits: Array, pose_in: Vector3, t_s: float = -1.0, cov_xy_trace: float = 0.0) -> void:
 		last_pose_in = pose_in
+		_last_add_t_s = t_s
+		var high_cov_hygiene := is_finite(cov_xy_trace) and cov_xy_trace > HIGH_COV_CLUSTER_GATE
 		var decayed_clusters: Dictionary = {}
 		var assoc_gate := minf(cluster_in, OUTLIER_GATE_IN)
+		var added_any := false
 		for h in hits:
 			if not (h is Dictionary):
 				continue
 			var hit: Dictionary = h
 			if bool(hit.get("dropped", false)) or not bool(hit.get("is_vehicle", false)):
 				continue
-			var world_pt: Variant = hit.get("world_xy", null)
-			if not (world_pt is Vector2):
-				continue
-			var pt: Vector2 = world_pt
+			var has_local_ray := (
+				is_finite(pose_in.x) and is_finite(pose_in.y) and is_finite(pose_in.z)
+				and hit.has("origin_local_in") and (hit["origin_local_in"] is Vector2)
+				and hit.has("angle_local_rad") and hit.has("range_in")
+			)
+			var pt := Vector2.ZERO
+			var ray_dir := Vector2.ZERO
+			if has_local_ray:
+				var r_val := float(hit["range_in"])
+				if not is_finite(r_val) or r_val < 0.0:
+					continue
+				var orig_p := SensorSuite.to_world(pose_in, hit["origin_local_in"] as Vector2)
+				var ang_p := pose_in.z + float(hit["angle_local_rad"])
+				ray_dir = Vector2(cos(ang_p), sin(ang_p))
+				pt = orig_p + ray_dir * r_val
+			else:
+				var world_pt: Variant = hit.get("world_xy", null)
+				if not (world_pt is Vector2):
+					continue
+				pt = world_pt
+				var orig_v: Variant = hit.get("origin_world_in", null)
+				if orig_v is Vector2:
+					var rv: Vector2 = pt - (orig_v as Vector2)
+					if rv.length_squared() > 1e-6:
+						ray_dir = rv.normalized()
+				elif is_finite(pose_in.x) and is_finite(pose_in.y):
+					var rv2 := pt - Vector2(pose_in.x, pose_in.y)
+					if rv2.length_squared() > 1e-6:
+						ray_dir = rv2.normalized()
 			if not is_finite(pt.x) or not is_finite(pt.y):
 				continue
-
-			var ray_dir := Vector2.ZERO
-			var orig_v: Variant = hit.get("origin_world_in", null)
-			if orig_v is Vector2:
-				var rv: Vector2 = pt - (orig_v as Vector2)
-				if rv.length_squared() > 1e-6:
-					ray_dir = rv.normalized()
-			elif is_finite(pose_in.x) and is_finite(pose_in.y):
-				var rv2 := pt - Vector2(pose_in.x, pose_in.y)
-				if rv2.length_squared() > 1e-6:
-					ray_dir = rv2.normalized()
+			# Reject wall/divider boundary artifacts from noisy I2C/harsh ToF hits in live navigation
+			if estimate_center and (
+				pt.x < 1.65 or pt.x > 94.35 or pt.y < 1.65 or pt.y > 46.35
+				or (pt.x >= 43.4 and pt.x <= 80.6 and pt.y >= 22.9 and pt.y <= 25.1)
+				or (pt.x >= 25.8 and pt.x <= 28.65 and pt.y >= 15.35 and pt.y <= 32.65)
+			):
+				continue
 
 			var best_idx := -1
 			var best_dist := INF
@@ -356,6 +420,7 @@ class VehicleMap extends RefCounted:
 					joins_existing = false
 
 			if joins_existing:
+				added_any = true
 				var c: Dictionary = clusters[best_idx]
 				var pts: Array = c["points"]
 				var weights: Array = _ensure_weight_array(c, pts.size())
@@ -369,6 +434,8 @@ class VehicleMap extends RefCounted:
 				var sy := float(c["sy"]) + pt.y
 				c["count"] = count
 				c["clear_hits"] = 0
+				if t_s >= 0.0:
+					c["last_seen_t"] = t_s
 				c["sx"] = sx
 				c["sy"] = sy
 				c["dir_sx"] = float(c.get("dir_sx", 0.0)) + ray_dir.x
@@ -381,8 +448,7 @@ class VehicleMap extends RefCounted:
 				weights.append(1.0)
 				dirs.append(ray_dir)
 				_trim_track_window(c)
-				c.erase("_obb_cache")
-				c.erase("_obb_cached_cnt")
+				c["_obb_dirty"] = true
 				if estimate_center:
 					var ec := _cluster_estimated_center(c)
 					c["cx"] = ec.x
@@ -390,7 +456,8 @@ class VehicleMap extends RefCounted:
 				else:
 					c["cx"] = sx / float(count)
 					c["cy"] = sy / float(count)
-			else:
+			elif not high_cov_hygiene:
+				added_any = true
 				var nc := {
 					"cx": pt.x,
 					"cy": pt.y,
@@ -404,6 +471,7 @@ class VehicleMap extends RefCounted:
 					"max_y": pt.y,
 					"count": 1,
 					"clear_hits": 0,
+					"last_seen_t": maxf(0.0, t_s),
 					"points": [pt],
 					"point_weights": [1.0],
 					"point_dirs": [ray_dir],
@@ -415,12 +483,17 @@ class VehicleMap extends RefCounted:
 				decayed_clusters[clusters.size()] = true
 				clusters.append(nc)
 		if estimate_center and clusters.size() >= 2:
-			_merge_overlapping_clusters()
+			_merge_overlapping_clusters(high_cov_hygiene)
+		if estimate_center and _prune_and_cap_clusters(t_s):
+			added_any = true
+		if added_any:
+			_version += 1
 
-	func prune_ray_cleared(hits: Array, clear_threshold: int = 6) -> int:
+	func prune_ray_cleared(hits: Array, clear_threshold: int = 6, pose_in: Vector3 = Vector3(NAN, NAN, NAN)) -> int:
 		if clusters.is_empty() or hits.is_empty():
 			return 0
 		var removed := 0
+		var pose_valid := is_finite(pose_in.x) and is_finite(pose_in.y) and is_finite(pose_in.z)
 		for h in hits:
 			if not (h is Dictionary):
 				continue
@@ -430,16 +503,25 @@ class VehicleMap extends RefCounted:
 			var r_in := float(hit.get("range_in", -1.0))
 			if r_in <= 5.5:
 				continue
-			var orig_v: Variant = hit.get("origin_world_in", null)
-			var end_v: Variant = hit.get("world_xy", null)
-			if not (orig_v is Vector2) or not (end_v is Vector2):
-				continue
-			var orig: Vector2 = orig_v
-			var ray_vec: Vector2 = (end_v as Vector2) - orig
-			var ray_len := ray_vec.length()
-			if ray_len <= 5.5:
-				continue
-			var dir := ray_vec / ray_len
+			var orig := Vector2.ZERO
+			var dir := Vector2.ZERO
+			var ray_len := 0.0
+			if pose_valid and hit.has("origin_local_in") and (hit["origin_local_in"] is Vector2) and hit.has("angle_local_rad"):
+				orig = SensorSuite.to_world(pose_in, hit["origin_local_in"] as Vector2)
+				var ang_c := pose_in.z + float(hit["angle_local_rad"])
+				dir = Vector2(cos(ang_c), sin(ang_c))
+				ray_len = r_in
+			else:
+				var orig_v: Variant = hit.get("origin_world_in", null)
+				var end_v: Variant = hit.get("world_xy", null)
+				if not (orig_v is Vector2) or not (end_v is Vector2):
+					continue
+				orig = orig_v
+				var ray_vec: Vector2 = (end_v as Vector2) - orig
+				ray_len = ray_vec.length()
+				if ray_len <= 5.5:
+					continue
+				dir = ray_vec / ray_len
 			for c in clusters:
 				var rel := Vector2(float(c["cx"]), float(c["cy"])) - orig
 				var along := rel.dot(dir)
@@ -456,6 +538,7 @@ class VehicleMap extends RefCounted:
 				kept.append(c)
 		if removed > 0:
 			clusters = kept
+			_version += 1
 		return removed
 
 	func _fit_cluster_obb(c: Dictionary) -> Dictionary:
@@ -726,6 +809,8 @@ class VehicleMap extends RefCounted:
 
 	func vehicles(inflate_in: float = 0.0) -> Array[Dictionary]:
 		var eff_inflate := maxf(0.0, inflate_in) if is_finite(inflate_in) else 0.0
+		if _cached_veh_ver == _version and _cached_veh_inflate == eff_inflate:
+			return _cached_veh_list
 		var out: Array[Dictionary] = []
 		for idx in range(clusters.size()):
 			var c: Dictionary = clusters[idx]
@@ -734,12 +819,34 @@ class VehicleMap extends RefCounted:
 				continue
 			var pts: Array = c.get("points", [])
 			var obb: Dictionary
-			if c.has("_obb_cache") and int(c.get("_obb_cached_cnt", -1)) == cnt:
+			var has_cache := c.has("_obb_cache")
+			var dirty := bool(c.get("_obb_dirty", true))
+			var reuse_cache := has_cache and (not dirty)
+			if has_cache and dirty and _last_add_t_s >= 0.0 and c.has("_obb_fit_t_s"):
+				var dt_obb := _last_add_t_s - float(c["_obb_fit_t_s"])
+				if dt_obb >= 0.0 and dt_obb < 0.025 and pts.size() >= MAX_TRACK_POINTS and not (c["_obb_cache"] as Dictionary).is_empty():
+					var d_bbox := maxf(
+						maxf(absf(float(c.get("min_x", 0.0)) - float(c.get("_obb_fit_min_x", 0.0))), absf(float(c.get("max_x", 0.0)) - float(c.get("_obb_fit_max_x", 0.0)))),
+						maxf(absf(float(c.get("min_y", 0.0)) - float(c.get("_obb_fit_min_y", 0.0))), absf(float(c.get("max_y", 0.0)) - float(c.get("_obb_fit_max_y", 0.0))))
+					)
+					var d_c := hypot_v(Vector2(float(c.get("cx", 0.0)) - float(c.get("_obb_fit_cx", 0.0)), float(c.get("cy", 0.0)) - float(c.get("_obb_fit_cy", 0.0))))
+					if d_bbox <= 0.005 and d_c <= 0.025:
+						reuse_cache = true
+			if reuse_cache:
 				obb = c["_obb_cache"]
 			else:
 				obb = _fit_cluster_obb(c)
 				c["_obb_cache"] = obb
 				c["_obb_cached_cnt"] = cnt
+				c["_obb_dirty"] = false
+				if _last_add_t_s >= 0.0:
+					c["_obb_fit_t_s"] = _last_add_t_s
+				c["_obb_fit_min_x"] = float(c.get("min_x", 0.0))
+				c["_obb_fit_max_x"] = float(c.get("max_x", 0.0))
+				c["_obb_fit_min_y"] = float(c.get("min_y", 0.0))
+				c["_obb_fit_max_y"] = float(c.get("max_y", 0.0))
+				c["_obb_fit_cx"] = float(c.get("cx", 0.0))
+				c["_obb_fit_cy"] = float(c.get("cy", 0.0))
 			var obb_fitted := not obb.is_empty()
 			var cx := snappedf(float(obb["cx"]) if obb_fitted else float(c["cx"]), 0.01)
 			var cy := snappedf(float(obb["cy"]) if obb_fitted else float(c["cy"]), 0.01)
@@ -765,6 +872,9 @@ class VehicleMap extends RefCounted:
 				"inflate_in": eff_inflate,
 				"obb_fitted": obb_fitted,
 			})
+		_cached_veh_ver = _version
+		_cached_veh_inflate = eff_inflate
+		_cached_veh_list = out
 		return out
 
 	static func hypot_v(v: Vector2) -> float:
@@ -954,6 +1064,125 @@ static func ray_cast_polygons(
 	return best
 
 
+static func build_barrier_slabs(barriers_in: Array) -> Dictionary:
+	var aabbs := PackedFloat64Array()
+	var segs := PackedFloat64Array()
+	for b in barriers_in:
+		if b is Dictionary:
+			var bd := b as Dictionary
+			var x0 := float(bd.get("x0", 0.0))
+			var y0 := float(bd.get("y0", 0.0))
+			var x1 := float(bd.get("x1", 0.0))
+			var y1 := float(bd.get("y1", 0.0))
+			var dyaw := float(bd.get("dyaw_rad", 0.0))
+			var ax0 := minf(x0, x1)
+			var ax1 := maxf(x0, x1)
+			var ay0 := minf(y0, y1)
+			var ay1 := maxf(y0, y1)
+			if absf(dyaw) < 1e-12:
+				aabbs.append(ax0)
+				aabbs.append(ay0)
+				aabbs.append(ax1)
+				aabbs.append(ay1)
+			else:
+				var poly := barrier_to_polygon(bd)
+				var pn := poly.size()
+				for i in range(pn):
+					var p0 := poly[i]
+					var p1 := poly[(i + 1) % pn]
+					segs.append(p0.x); segs.append(p0.y); segs.append(p1.x); segs.append(p1.y)
+		elif b is PackedVector2Array:
+			var poly := b as PackedVector2Array
+			var pn := poly.size()
+			for i in range(pn):
+				var p0 := poly[i]
+				var p1 := poly[(i + 1) % pn]
+				segs.append(p0.x); segs.append(p0.y); segs.append(p1.x); segs.append(p1.y)
+	return {"aabbs": aabbs, "segs": segs}
+
+
+static func ray_cast_barrier_slabs(
+	ox: float,
+	oy: float,
+	ux: float,
+	uy: float,
+	aabbs: PackedFloat64Array,
+	segs: PackedFloat64Array,
+	max_range_in: float = MAX_RANGE_IN
+) -> float:
+	if not is_finite(ox) or not is_finite(oy) or not is_finite(ux) or not is_finite(uy):
+		return -1.0
+	var best := INF
+	var ux_small := absf(ux) < 1e-12
+	var uy_small := absf(uy) < 1e-12
+	var inv_x := 0.0 if ux_small else (1.0 / ux)
+	var inv_y := 0.0 if uy_small else (1.0 / uy)
+	var n_aabb := aabbs.size()
+	var i := 0
+	while i < n_aabb:
+		var ax0 := aabbs[i]
+		var ay0 := aabbs[i + 1]
+		var ax1 := aabbs[i + 2]
+		var ay1 := aabbs[i + 3]
+		i += 4
+		var tx_min := -INF
+		var tx_max := INF
+		if ux_small:
+			if ox < ax0 or ox > ax1:
+				continue
+		else:
+			var t1 := (ax0 - ox) * inv_x
+			var t2 := (ax1 - ox) * inv_x
+			if t1 <= t2:
+				tx_min = t1; tx_max = t2
+			else:
+				tx_min = t2; tx_max = t1
+		var ty_min := -INF
+		var ty_max := INF
+		if uy_small:
+			if oy < ay0 or oy > ay1:
+				continue
+		else:
+			var t1y := (ay0 - oy) * inv_y
+			var t2y := (ay1 - oy) * inv_y
+			if t1y <= t2y:
+				ty_min = t1y; ty_max = t2y
+			else:
+				ty_min = t2y; ty_max = t1y
+		var t_enter := tx_min if tx_min > ty_min else ty_min
+		var t_exit := tx_max if tx_max < ty_max else ty_max
+		if t_exit < 0.0 or t_enter > t_exit:
+			continue
+		var t_hit := t_enter if t_enter >= 0.0 else t_exit
+		if t_hit >= 0.0 and t_hit < best:
+			best = t_hit
+	var n_seg := segs.size()
+	var j := 0
+	while j < n_seg:
+		var ax := segs[j]
+		var ay := segs[j + 1]
+		var bx := segs[j + 2]
+		var by := segs[j + 3]
+		j += 4
+		var ex := bx - ax
+		var ey := by - ay
+		var den := ux * ey - uy * ex
+		if absf(den) < 1e-12:
+			continue
+		var inv_den := 1.0 / den
+		var dx0 := ax - ox
+		var dy0 := ay - oy
+		var t := (dx0 * ey - dy0 * ex) * inv_den
+		if t < 0.0 or t >= best:
+			continue
+		var u_seg := (dx0 * uy - dy0 * ux) * inv_den
+		if u_seg >= 0.0 and u_seg <= 1.0:
+			best = t
+	if is_inf(best) or best > max_range_in:
+		return -1.0
+	return best
+
+
 static func ray_cast_barriers(
 	origin: Vector2,
 	angle_rad: float,
@@ -1060,8 +1289,13 @@ static func reflectance_read(
 	inner_ring: PackedVector2Array
 ) -> Array[bool]:
 	var out: Array[bool] = []
+	var c := cos(pose_in.z)
+	var s := sin(pose_in.z)
+	var px := pose_in.x
+	var py := pose_in.y
 	for offset in REFLECTANCE_OFFSETS:
-		out.append(band_white(to_world(pose_in, offset), outer_ring, inner_ring))
+		var wp := Vector2(px + offset.x * c - offset.y * s, py + offset.x * s + offset.y * c)
+		out.append(band_white(wp, outer_ring, inner_ring))
 	return out
 
 
@@ -1250,8 +1484,13 @@ static func scan_tof(
 	if rays.is_empty():
 		return results
 
-	var nominal_barrier_polys: Array[PackedVector2Array] = world.get_nominal_barrier_polygons() if world != null else ([] as Array[PackedVector2Array])
-	var phys_barrier_polys: Array[PackedVector2Array] = world.get_physical_barrier_polygons() if world != null else nominal_barrier_polys
+	var nom_slabs: Dictionary = world.get_nominal_barrier_slabs() if world != null else {}
+	var phys_slabs: Dictionary = world.get_physical_barrier_slabs() if world != null else nom_slabs
+	var nom_aabbs: PackedFloat64Array = nom_slabs.get("aabbs", PackedFloat64Array())
+	var nom_segs: PackedFloat64Array = nom_slabs.get("segs", PackedFloat64Array())
+	var phys_aabbs: PackedFloat64Array = phys_slabs.get("aabbs", nom_aabbs)
+	var phys_segs: PackedFloat64Array = phys_slabs.get("segs", nom_segs)
+	var has_nom_slabs := not nom_aabbs.is_empty() or not nom_segs.is_empty()
 	var g02_differs := (world != null and world.g02_tolerance_in > 0.0)
 	var obs_polys := precomputed_obs_polys if use_precomputed_obs_polys else obstacles_to_polygons(obstacles)
 	var has_obs := not obs_polys.is_empty()
@@ -1285,8 +1524,10 @@ static func scan_tof(
 			})
 			continue
 
-		var expected := ray_cast_polygons(origin, angle_world, nominal_barrier_polys, max_range_in)
-		var d_wall := ray_cast_polygons(origin, angle_world, phys_barrier_polys, max_range_in) if g02_differs else expected
+		var ux := cos(angle_world)
+		var uy := sin(angle_world)
+		var expected := ray_cast_barrier_slabs(origin.x, origin.y, ux, uy, nom_aabbs, nom_segs, max_range_in) if has_nom_slabs else -1.0
+		var d_wall := (ray_cast_barrier_slabs(origin.x, origin.y, ux, uy, phys_aabbs, phys_segs, max_range_in) if has_nom_slabs else -1.0) if g02_differs else expected
 		var d := d_wall
 		if has_obs:
 			var obs_limit := d_wall if d_wall >= 0.0 else max_range_in
@@ -1510,7 +1751,8 @@ static func read_camera(
 
 	# Optional plush target sightline visibility
 	var plush_targets: Array[Dictionary] = []
-	if occlusion_enabled and not plush_list.is_empty():
+	var include_plush_targets := bool(opts.get("include_plush_targets", true))
+	if include_plush_targets and occlusion_enabled and not plush_list.is_empty():
 		for pi in range(plush_list.size()):
 			var pitem: Variant = plush_list[pi]
 			if not (pitem is Dictionary):

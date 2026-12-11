@@ -2105,11 +2105,11 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         batchExports.csv.includes('100,') &&
         batchExports.csv.includes('101,') &&
         typeof batchExports.md === 'string' &&
-        batchExports.md.includes('Browser 20 Hz Fast-Kinematics Multi-Seed Sweep') &&
+        batchExports.md.startsWith('### Browser 80 Hz (4x substepped 2.5D, 20 Hz control) Fast-Kinematics Multi-Seed Sweep') &&
         batchExports.md.includes('Not Physical Hardware'),
       `Pass 3: Wave 48 Batch Sweep CSV/MD export invalid: ${JSON.stringify({
         csvHead: String(batchExports.csv).slice(0, 120),
-        mdHead: String(batchExports.md).slice(0, 120),
+        mdHead: String(batchExports.md).slice(0, 180),
       })}`
     );
 

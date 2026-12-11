@@ -115,7 +115,7 @@ var _fast_eval_mode: bool = true
 
 func _initialize() -> void:
 	Engine.physics_ticks_per_second = 120
-	Engine.max_physics_steps_per_frame = 16
+	Engine.max_physics_steps_per_frame = 64
 	Engine.time_scale = 1.0
 
 	for arg in OS.get_cmdline_user_args():
@@ -754,7 +754,9 @@ func _physics_process(delta: float) -> bool:
 		"red_tire_pos_in": snap.get("red_tire_pos_in", Vector2.ZERO),
 		"blue_tire_pos_in": snap.get("blue_tire_pos_in", Vector2.ZERO),
 		"blue_tire_in_intake": bool(snap.get("blue_tire_in_intake", false)),
+		"gate_touch": bool(snap.get("gate_touch", false)),
 		"blue_tire_source_box": int(snap.get("blue_tire_source_box", 0)),
+		"encoder_delta": snap.get("encoder_delta", Vector2.ZERO),
 		"sim_time_s": _sim_time_s,
 		"flag_up": flag_up,
 		"plush_obstacles_live": _arena_builder.get_live_plush_obstacles(),

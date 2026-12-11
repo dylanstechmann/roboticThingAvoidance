@@ -121,7 +121,10 @@ func _test_tactical_minimap_geometry_and_camera_focus(t: TestHarness) -> void:
 	t.assert_eq(mm.mouse_filter, Control.MOUSE_FILTER_STOP, "Re-shown TacticalMinimapPanel restores MOUSE_FILTER_STOP")
 
 	# Canonical CAD fallback geometry (4 bug fixes)
+	mm.update_minimap({"box_source": "zero_oracle_default"})
 	var geom := mm.get_resolved_geometry()
+	t.assert_true(geom.has("box_source"), "Resolved geometry carries box_source provenance")
+	t.assert_eq(str(geom["box_source"]), "zero_oracle_default", "Resolved geometry mirrors the zero_oracle_default box_source")
 	var cb: Dictionary = geom["checker_band"]
 	t.assert_near(float(cb["x0"]), 25.0, 0.01, "Checker band x0 == 25.0 (not 34)")
 	t.assert_near(float(cb["x1"]), 29.0, 0.01, "Checker band x1 == 29.0")

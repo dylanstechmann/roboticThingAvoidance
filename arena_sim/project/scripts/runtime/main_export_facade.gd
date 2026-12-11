@@ -206,14 +206,22 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 		main.set_world(target_world, target_seed)
 
 	# 2. Obstacle scale preset
-	var obs_key := "obs" if params.has("obs") else ("obstacle" if params.has("obstacle") else "")
-	if not obs_key.is_empty():
+	if params.has("obs") or params.has("obstacle"):
+		var obs_key := "obs" if params.has("obs") else "obstacle"
 		var req_obs := str(params.get(obs_key, "")).strip_edges().to_lower()
+		if not (req_obs in ["single_plush", "guide_4pack", "world_default"]) and obs_key == "obs" and params.has("obstacle"):
+			obs_key = "obstacle"
+			req_obs = str(params.get("obstacle", "")).strip_edges().to_lower()
 		if req_obs in ["single_plush", "guide_4pack", "world_default"]:
 			main.set_obstacle_preset(req_obs)
-			applied.append("obs=%s" % req_obs)
+			applied.append("%s=%s" % [obs_key, req_obs])
 		else:
-			ignored.append(obs_key)
+			if params.has("obs"):
+				ignored.append("obs")
+			if params.has("obstacle"):
+				ignored.append("obstacle")
+
+	var fixture_param_supplied := params.has("pit_fixture") or params.has("pit_rails")
 
 	# 3. Quick build profile
 	if params.has("profile"):
@@ -233,7 +241,16 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 				applied.append("profile=compact_round_8_5")
 			"bare_wedge_202":
 				main.apply_robot_patch({"chassis_id": "square_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "beveled_wedge_roller_scoop", "track_mm": 202.0, "source_voltage_v": 12.0})
+				main.set_pit_fixture_enabled(false)
 				applied.append("profile=bare_wedge_202")
+				if not fixture_param_supplied:
+					applied.append("pit_fixture=0")
+			"bare_mandrel_202":
+				main.apply_robot_patch({"chassis_id": "square_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "bore_mandrel_fork", "track_mm": 202.0, "source_voltage_v": 12.0})
+				main.set_pit_fixture_enabled(false)
+				applied.append("profile=bare_mandrel_202")
+				if not fixture_param_supplied:
+					applied.append("pit_fixture=0")
 			_:
 				ignored.append("profile")
 
@@ -319,13 +336,20 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 			applied.append("track_mm=%s" % raw_trk)
 		else:
 			ignored.append("track_mm")
-	if params.has("motor_rpm"):
-		var raw_mrpm := str(params.get("motor_rpm", "")).strip_edges()
+	if params.has("motor_rpm") or params.has("motor_cal"):
+		var mrpm_key := "motor_rpm" if params.has("motor_rpm") else "motor_cal"
+		var raw_mrpm := str(params.get(mrpm_key, "")).strip_edges()
+		if not (raw_mrpm.is_valid_float() and float(raw_mrpm) >= 10.0 and float(raw_mrpm) <= 5000.0) and mrpm_key == "motor_rpm" and params.has("motor_cal"):
+			mrpm_key = "motor_cal"
+			raw_mrpm = str(params.get("motor_cal", "")).strip_edges()
 		if raw_mrpm.is_valid_float() and float(raw_mrpm) >= 10.0 and float(raw_mrpm) <= 5000.0:
 			custom_robot_patch["motor_no_load_rpm"] = float(raw_mrpm)
-			applied.append("motor_rpm=%s" % raw_mrpm)
+			applied.append("%s=%s" % [mrpm_key, raw_mrpm])
 		else:
-			ignored.append("motor_rpm")
+			if params.has("motor_rpm"):
+				ignored.append("motor_rpm")
+			if params.has("motor_cal"):
+				ignored.append("motor_cal")
 	if params.has("bus_v"):
 		var raw_bv := str(params.get("bus_v", "")).strip_edges()
 		if raw_bv.is_valid_float() and float(raw_bv) >= 3.0 and float(raw_bv) <= 48.0:
@@ -432,7 +456,7 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 		else:
 			ignored.append("paused")
 
-	# 9. Item 22 collision-safe Wave 2-4 share params (never touches ?mode=st|mt)
+	# 9. Item 22 collision-safe Wave 2-4 share params (apply-only: never touches ?mode=st|mt; URL sync re-appends the tab's mode)
 	if params.has("noise"):
 		var req_n := str(params.get("noise", "")).strip_edges().to_lower()
 		if HardwareNoiseProfile.is_valid_profile(req_n):
@@ -470,16 +494,23 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 		else:
 			ignored.append("sensors")
 
-	if params.has("pit_fixture"):
-		var raw_pf := str(params.get("pit_fixture", "")).strip_edges().to_lower()
+	if params.has("pit_fixture") or params.has("pit_rails"):
+		var pf_key := "pit_fixture" if params.has("pit_fixture") else "pit_rails"
+		var raw_pf := str(params.get(pf_key, "")).strip_edges().to_lower()
+		if not (raw_pf in ["1", "true", "yes", "0", "false", "no"]) and pf_key == "pit_fixture" and params.has("pit_rails"):
+			pf_key = "pit_rails"
+			raw_pf = str(params.get("pit_rails", "")).strip_edges().to_lower()
 		if raw_pf in ["1", "true", "yes"]:
 			main.set_pit_fixture_enabled(true)
-			applied.append("pit_fixture=1")
+			applied.append("%s=1" % pf_key)
 		elif raw_pf in ["0", "false", "no"]:
 			main.set_pit_fixture_enabled(false)
-			applied.append("pit_fixture=0")
+			applied.append("%s=0" % pf_key)
 		else:
-			ignored.append("pit_fixture")
+			if params.has("pit_fixture"):
+				ignored.append("pit_fixture")
+			if params.has("pit_rails"):
+				ignored.append("pit_rails")
 
 	if params.has("g02_tol"):
 		var raw_g02 := str(params.get("g02_tol", "")).strip_edges()
@@ -493,28 +524,38 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 		else:
 			ignored.append("g02_tol")
 
-	if params.has("sensed_rl"):
-		var raw_sr := str(params.get("sensed_rl", "")).strip_edges().to_lower()
+	if params.has("sensed_rl") or params.has("rl_obs"):
+		var sr_key := "sensed_rl" if params.has("sensed_rl") else "rl_obs"
+		var raw_sr := str(params.get(sr_key, "")).strip_edges().to_lower()
+		if not (raw_sr in ["1", "true", "yes", "0", "false", "no"]) and sr_key == "sensed_rl" and params.has("rl_obs"):
+			sr_key = "rl_obs"
+			raw_sr = str(params.get("rl_obs", "")).strip_edges().to_lower()
 		if raw_sr in ["1", "true", "yes"]:
 			main.set_sensed_rl_enabled(true)
-			applied.append("sensed_rl=1")
+			applied.append("%s=1" % sr_key)
 		elif raw_sr in ["0", "false", "no"]:
 			main.set_sensed_rl_enabled(false)
-			applied.append("sensed_rl=0")
+			applied.append("%s=0" % sr_key)
 		else:
-			ignored.append("sensed_rl")
+			if params.has("sensed_rl"):
+				ignored.append("sensed_rl")
+			if params.has("rl_obs"):
+				ignored.append("rl_obs")
 
-	if params.has("tire_mass_g"):
-		var raw_tm := str(params.get("tire_mass_g", "")).strip_edges()
-		if raw_tm.is_valid_float():
-			var tmv := float(raw_tm)
-			if tmv >= 60.0 and tmv <= 160.0:
-				main.set_tire_mass_g(tmv)
-				applied.append("tire_mass_g=%s" % raw_tm)
-			else:
-				ignored.append("tire_mass_g")
+	if params.has("tire_mass_g") or params.has("tire_mass"):
+		var tm_key := "tire_mass_g" if params.has("tire_mass_g") else "tire_mass"
+		var raw_tm := str(params.get(tm_key, "")).strip_edges()
+		if not (raw_tm.is_valid_float() and float(raw_tm) >= 60.0 and float(raw_tm) <= 160.0) and tm_key == "tire_mass_g" and params.has("tire_mass"):
+			tm_key = "tire_mass"
+			raw_tm = str(params.get("tire_mass", "")).strip_edges()
+		if raw_tm.is_valid_float() and float(raw_tm) >= 60.0 and float(raw_tm) <= 160.0:
+			main.set_tire_mass_g(float(raw_tm))
+			applied.append("%s=%s" % [tm_key, raw_tm])
 		else:
-			ignored.append("tire_mass_g")
+			if params.has("tire_mass_g"):
+				ignored.append("tire_mass_g")
+			if params.has("tire_mass"):
+				ignored.append("tire_mass")
 
 	if params.has("tire_mu"):
 		var raw_mu := str(params.get("tire_mu", "")).strip_edges()
@@ -528,24 +569,38 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 		else:
 			ignored.append("tire_mu")
 
-	if params.has("start_trigger"):
-		var raw_st := str(params.get("start_trigger", "")).strip_edges().to_lower()
+	if params.has("start_trigger") or params.has("qa08"):
+		var st_key := "start_trigger" if params.has("start_trigger") else "qa08"
+		var raw_st := str(params.get(st_key, "")).strip_edges().to_lower()
+		if not (raw_st in MissionController.VALID_START_TRIGGER_MODES) and st_key == "start_trigger" and params.has("qa08"):
+			st_key = "qa08"
+			raw_st = str(params.get("qa08", "")).strip_edges().to_lower()
 		if raw_st in MissionController.VALID_START_TRIGGER_MODES:
 			main.set_start_trigger_mode(raw_st)
-			applied.append("start_trigger=%s" % raw_st)
+			applied.append("%s=%s" % [st_key, raw_st])
 		else:
-			ignored.append("start_trigger")
+			if params.has("start_trigger"):
+				ignored.append("start_trigger")
+			if params.has("qa08"):
+				ignored.append("qa08")
 
-	if params.has("pico2_loop"):
-		var raw_pl := str(params.get("pico2_loop", "")).strip_edges().to_lower()
+	if params.has("pico2_loop") or params.has("pico2"):
+		var pl_key := "pico2_loop" if params.has("pico2_loop") else "pico2"
+		var raw_pl := str(params.get(pl_key, "")).strip_edges().to_lower()
+		if not (raw_pl in ["1", "true", "yes", "0", "false", "no"]) and pl_key == "pico2_loop" and params.has("pico2"):
+			pl_key = "pico2"
+			raw_pl = str(params.get("pico2", "")).strip_edges().to_lower()
 		if raw_pl in ["1", "true", "yes"]:
 			main.set_pico2_firmware_loop_enabled(true)
-			applied.append("pico2_loop=1")
+			applied.append("%s=1" % pl_key)
 		elif raw_pl in ["0", "false", "no"]:
 			main.set_pico2_firmware_loop_enabled(false)
-			applied.append("pico2_loop=0")
+			applied.append("%s=0" % pl_key)
 		else:
-			ignored.append("pico2_loop")
+			if params.has("pico2_loop"):
+				ignored.append("pico2_loop")
+			if params.has("pico2"):
+				ignored.append("pico2")
 
 	var sensor_toggle_patch := {}
 	if params.has("scuff"):
@@ -558,26 +613,40 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 			applied.append("scuff=0")
 		else:
 			ignored.append("scuff")
-	if params.has("i2c_tof"):
-		var raw_i2c := str(params.get("i2c_tof", "")).strip_edges().to_lower()
+	if params.has("i2c_tof") or params.has("i2c"):
+		var i2c_key := "i2c_tof" if params.has("i2c_tof") else "i2c"
+		var raw_i2c := str(params.get(i2c_key, "")).strip_edges().to_lower()
+		if not (raw_i2c in ["1", "true", "yes", "0", "false", "no"]) and i2c_key == "i2c_tof" and params.has("i2c"):
+			i2c_key = "i2c"
+			raw_i2c = str(params.get("i2c", "")).strip_edges().to_lower()
 		if raw_i2c in ["1", "true", "yes"]:
 			sensor_toggle_patch["realistic_i2c_tof"] = true
-			applied.append("i2c_tof=1")
+			applied.append("%s=1" % i2c_key)
 		elif raw_i2c in ["0", "false", "no"]:
 			sensor_toggle_patch["realistic_i2c_tof"] = false
-			applied.append("i2c_tof=0")
+			applied.append("%s=0" % i2c_key)
 		else:
-			ignored.append("i2c_tof")
+			if params.has("i2c_tof"):
+				ignored.append("i2c_tof")
+			if params.has("i2c"):
+				ignored.append("i2c")
 	if not sensor_toggle_patch.is_empty():
 		main.set_sensor_realism_options(sensor_toggle_patch)
 
-	if params.has("quadrant"):
-		var raw_q := str(params.get("quadrant", "")).strip_edges().to_lower()
+	if params.has("quadrant") or params.has("quadrant_mode"):
+		var q_key := "quadrant" if params.has("quadrant") else "quadrant_mode"
+		var raw_q := str(params.get(q_key, "")).strip_edges().to_lower()
+		if not (raw_q in RulesetWorld.list_quadrant_reading_modes()) and q_key == "quadrant" and params.has("quadrant_mode"):
+			q_key = "quadrant_mode"
+			raw_q = str(params.get("quadrant_mode", "")).strip_edges().to_lower()
 		if raw_q in RulesetWorld.list_quadrant_reading_modes():
 			main.set_quadrant_reading_mode(raw_q)
-			applied.append("quadrant=%s" % raw_q)
+			applied.append("%s=%s" % [q_key, raw_q])
 		else:
-			ignored.append("quadrant")
+			if params.has("quadrant"):
+				ignored.append("quadrant")
+			if params.has("quadrant_mode"):
+				ignored.append("quadrant_mode")
 
 	if params.has("tag_mount"):
 		var raw_tmnt := str(params.get("tag_mount", "")).strip_edges().to_lower()
@@ -662,6 +731,9 @@ func build_share_query(main: Node) -> String:
 				matched_prof = true
 			elif cfg.chassis_id == "square_10in" and cfg.mechanism_id == "beveled_wedge_roller_scoop" and absf(cfg.track_mm - 202.0) < 0.2:
 				parts.append("profile=bare_wedge_202")
+				matched_prof = true
+			elif cfg.chassis_id == "square_10in" and cfg.mechanism_id == "bore_mandrel_fork" and absf(cfg.track_mm - 202.0) < 0.2:
+				parts.append("profile=bare_mandrel_202")
 				matched_prof = true
 			elif cfg.chassis_id == "square_10in" and cfg.mechanism_id == "fork_and_54mm_gate" and absf(cfg.track_mm - 202.0) < 0.2:
 				parts.append("profile=mule_202")
@@ -874,6 +946,7 @@ func export_run_telemetry_json(main: Node, provenance_notice: String) -> String:
 		"seed": diag.get("seed", 100),
 		"seed_split": diag.get("seed_split", "eval"),
 		"assigned_box": diag.get("assigned_box", 1),
+		"box_source": str(diag.get("box_source", "")),
 		"catalog_sha256": diag.get("catalog_sha256", ""),
 		"controller_mode": diag.get("controller_mode", "classical"),
 		"hardware_noise_profile": diag.get("hardware_noise_profile", "nominal"),
@@ -1256,6 +1329,7 @@ func build_minimap_data(main: Node) -> Dictionary:
 		"chassis_w_in": snappedf(cfg.chassis_width_in, 0.05) if cfg != null else 10.0,
 		"chassis_l_in": snappedf(cfg.chassis_length_in, 0.05) if cfg != null else 10.0,
 		"assigned_box": int(last_out.get("assigned_box", last_out.get("resolved_box", world.assigned_box if world != null else 1))),
+		"box_source": str(last_out.get("box_source", "")),
 		"parked": parked_flag,
 		"direction": world.direction if world != null else "ccw",
 		"obstacles": obs_arr,

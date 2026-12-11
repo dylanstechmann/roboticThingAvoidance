@@ -84,6 +84,7 @@ var _tire_cache_blue_height_m: float = 0.0
 var _tire_cache_blue_pos_in: Vector2 = Vector2.ZERO
 var _tire_cache_blue_carried: bool = false
 var _tire_cache_blue_in_intake: bool = false
+var _tire_cache_gate_touch: bool = false
 var _tire_cache_blue_source_box: int = 0
 var _tire_cache_carried_mass_kg: float = 0.0
 
@@ -425,6 +426,7 @@ func _physics_process(delta: float) -> void:
 
 	_apply_wheel_dynamics_and_grip(delta)
 	_apply_bare_floor_mechanism_forces(delta)
+	_guard_tire_wall_pinch()
 	_sync_mechanism_transforms(false)
 	_prev_lift_m = _current_lift_m
 
@@ -449,11 +451,17 @@ func _resolve_lift_max_force_n() -> float:
 func _detect_carriage_jam_force_n(max_lift_n: float) -> float:
 	if not is_inside_tree() or _carriage == null or not is_instance_valid(_carriage) or not _carriage.is_inside_tree():
 		return 0.0
-	if _cmd_lift_target_m <= _current_lift_m + 1e-4:
+	var moving_up := _cmd_lift_target_m > _current_lift_m + 1e-4
+	var moving_down := _cmd_lift_target_m < _current_lift_m - 1e-4
+	if not moving_up and not moving_down:
+		return 0.0
+	var mech_id := _resolve_pickup_mechanism()
+	if moving_down and (mech_id == "bore_mandrel_fork" or mech_id == "beveled_wedge_roller_scoop"):
 		return 0.0
 	var cds := PhysicsServer3D.body_get_direct_state(_carriage.get_rid())
 	if cds == null:
 		return 0.0
+	var inv_xf := global_transform.affine_inverse()
 	for k in range(cds.get_contact_count()):
 		var col_obj := cds.get_contact_collider_object(k)
 		if col_obj == null or not is_instance_valid(col_obj):
@@ -467,9 +475,124 @@ func _detect_carriage_jam_force_n(max_lift_n: float) -> float:
 				var tcol := tds.get_contact_collider_object(tk)
 				if tcol is StaticBody3D:
 					var nrm := tds.get_contact_local_normal(tk)
-					if nrm.y < -0.5:
+					if moving_up and nrm.y < -0.5:
 						return max_lift_n + 5.0
+					if moving_down and nrm.y > 0.5:
+						var lp := inv_xf * rb.global_position
+						if lp.y < _current_lift_m + CARRIAGE_BASE_Y_M - 0.002:
+							return max_lift_n + 5.0
 	return 0.0
+
+
+func _detect_gate_pinch_force_n(max_lift_n: float) -> float:
+	if not is_inside_tree() or _gate == null or not is_instance_valid(_gate) or not _gate.is_inside_tree():
+		return 0.0
+	if _cmd_gate_target_open >= _current_gate_open - 1e-3:
+		return 0.0
+	var mech_id := _resolve_pickup_mechanism()
+	if mech_id == "bore_mandrel_fork" or mech_id == "beveled_wedge_roller_scoop":
+		return 0.0
+	var gds := PhysicsServer3D.body_get_direct_state(_gate.get_rid())
+	if gds == null or gds.get_contact_count() == 0:
+		return 0.0
+	var inv_xf := global_transform.affine_inverse()
+	var pocket_x := _pocket_x_m()
+	var gate_x := pocket_x + 0.042
+	for k in range(gds.get_contact_count()):
+		var col_obj := gds.get_contact_collider_object(k)
+		if col_obj == null or not is_instance_valid(col_obj) or not (col_obj is RigidBody3D):
+			continue
+		var rb := col_obj as RigidBody3D
+		var lp := inv_xf * rb.global_position
+		if lp.x <= pocket_x + 0.016 or lp.x >= gate_x + 0.038:
+			continue
+		var tds := PhysicsServer3D.body_get_direct_state(rb.get_rid())
+		if tds == null:
+			continue
+		for tk in range(tds.get_contact_count()):
+			var tcol := tds.get_contact_collider_object(tk)
+			if tcol is StaticBody3D:
+				var nrm := tds.get_contact_local_normal(tk)
+				if nrm.y > 0.5:
+					return max_lift_n + 5.0
+	return 0.0
+
+
+func _guard_tire_wall_pinch() -> void:
+	if not is_inside_tree() or _cfg == null or not _cfg.has_pickup:
+		return
+	var arena := _resolve_arena_ref()
+	if arena == null:
+		return
+	var r_pos := global_position
+	var pinched_internal := false
+	for tire_v in [arena.get_red_tire(), arena.get_blue_tire()]:
+		if not (tire_v is RigidBody3D):
+			continue
+		var tire: RigidBody3D = tire_v as RigidBody3D
+		if not is_instance_valid(tire) or not tire.is_inside_tree():
+			continue
+		if tire.global_position.distance_squared_to(r_pos) > 0.09:
+			continue
+		var tds := PhysicsServer3D.body_get_direct_state(tire.get_rid())
+		if tds == null or tds.get_contact_count() == 0:
+			continue
+		var touching_mech := false
+		var touching_chassis := false
+		var touching_wall_static := false
+		for tk in range(tds.get_contact_count()):
+			var cb := tds.get_contact_collider_object(tk)
+			if cb == null or not is_instance_valid(cb):
+				continue
+			if cb == _carriage or cb == _gate:
+				touching_mech = true
+			elif cb == self:
+				touching_chassis = true
+			elif cb is StaticBody3D:
+				var cnode := cb as Node
+				var akind := str(cnode.get_meta("arena_kind", ""))
+				var nrm := tds.get_contact_local_normal(tk)
+				if akind == "wall" or akind == "divider" or absf(nrm.y) < 0.45:
+					touching_wall_static = true
+		var rel_spd := (tire.linear_velocity - linear_velocity).length()
+		var chassis_jolt := (
+			linear_velocity.y > 0.22
+			or absf(angular_velocity.x) > 1.0
+			or absf(angular_velocity.z) > 1.0
+			or global_basis.y.dot(Vector3.UP) < 0.996 # > ~5.1 deg tilt
+		)
+		var internal_pinch := touching_mech and touching_chassis and (rel_spd > 1.2 or chassis_jolt)
+		if touching_mech and (touching_wall_static or internal_pinch):
+			_mechanism_snap_hold_frames = maxi(_mechanism_snap_hold_frames, 1)
+			var lv := tire.linear_velocity
+			var spd := lv.length()
+			if spd > 0.85:
+				lv = lv * (0.85 / spd)
+			if lv.y > 0.30:
+				lv.y = 0.30
+			tire.linear_velocity = lv
+			var av := tire.angular_velocity
+			var wspd := av.length()
+			if wspd > 8.0:
+				tire.angular_velocity = av * (8.0 / wspd)
+			if internal_pinch:
+				pinched_internal = true
+		elif touching_mech:
+			var lv2 := tire.linear_velocity
+			var spd2 := lv2.length()
+			if spd2 > 2.0:
+				lv2 = lv2 * (2.0 / spd2)
+			if lv2.y > 0.70:
+				lv2.y = 0.70
+			if spd2 > 2.0 or tire.linear_velocity.y > 0.70:
+				tire.linear_velocity = lv2
+	if pinched_internal:
+		# Restore Newton's 3rd law: internal AnimatableBody3D <-> chassis tire pinch cannot
+		# inject net upward launch or pitch/roll tipping impulse into the robot rigid body.
+		if linear_velocity.y > 0.12:
+			linear_velocity.y = 0.12
+		if absf(angular_velocity.x) > 0.8 or absf(angular_velocity.z) > 0.8:
+			angular_velocity = Vector3(angular_velocity.x * 0.25, angular_velocity.y, angular_velocity.z * 0.25)
 
 
 func _is_tire_engaged_by_mandrel(tire: RigidBody3D) -> bool:
@@ -483,23 +606,36 @@ func _is_tire_engaged_by_mandrel(tire: RigidBody3D) -> bool:
 	return radial_err <= 0.015 and tire_cy_car >= -0.002 and tire_cy_car <= 0.032
 
 
-func _is_tire_touching_robot(tire: RigidBody3D) -> bool:
+func _inspect_tire_robot_contacts(tire: RigidBody3D) -> Vector2i:
+	# Returns Vector2i(touching_robot, touching_gate) using physical separation cutoff for gate_touch.
 	if tire == null or not is_instance_valid(tire) or not tire.is_inside_tree():
-		return false
-	if _is_tire_engaged_by_mandrel(tire):
-		return true
+		return Vector2i.ZERO
+	var touching_robot := 1 if _is_tire_engaged_by_mandrel(tire) else 0
+	var touching_gate := 0
 	var ds := PhysicsServer3D.body_get_direct_state(tire.get_rid())
 	if ds != null:
 		var cc := ds.get_contact_count()
 		for k in range(cc):
 			var cb := ds.get_contact_collider_object(k)
 			if cb == self or cb == _carriage or cb == _gate:
-				return true
-		return false
+				touching_robot = 1
+			if cb == _gate and _gate != null and is_instance_valid(_gate):
+				var lp := ds.get_contact_local_position(k)
+				var cp := ds.get_contact_collider_position(k)
+				var nrm := ds.get_contact_local_normal(k)
+				if (lp - cp).dot(nrm) <= PHYSICAL_CONTACT_SEP_TOL_M:
+					touching_gate = 1
+		return Vector2i(touching_robot, touching_gate)
 	for cb in tire.get_colliding_bodies():
 		if cb == self or cb == _carriage or cb == _gate:
-			return true
-	return false
+			touching_robot = 1
+		if cb == _gate and _gate != null and is_instance_valid(_gate):
+			touching_gate = 1
+	return Vector2i(touching_robot, touching_gate)
+
+
+func _is_tire_touching_robot(tire: RigidBody3D) -> bool:
+	return _inspect_tire_robot_contacts(tire).x != 0
 
 
 func _ensure_tire_contact_cache(
@@ -571,6 +707,7 @@ func _ensure_tire_contact_cache(
 	var blue_height_m := 0.0
 	var blue_carried := false
 	var blue_in_intake := false
+	var gate_touch := false
 	var blue_source_box := 0
 	if blue_tire != null and is_instance_valid(blue_tire):
 		blue_source_box = int(blue_tire.get_meta("source_box", 0))
@@ -580,8 +717,11 @@ func _ensure_tire_contact_cache(
 		var bdx := blue_wpos.x - r_wpos.x
 		var bdz := blue_wpos.z - r_wpos.z
 		var b_dist_sq := (bdx * bdx + bdz * bdz) if is_inside_tree() else 9999.0
-		if not blue_contact and blue_tire.is_inside_tree() and b_dist_sq <= 0.09:
-			blue_contact = _is_tire_touching_robot(blue_tire)
+		if blue_tire.is_inside_tree() and b_dist_sq <= 0.09:
+			var b_contacts := _inspect_tire_robot_contacts(blue_tire)
+			if not blue_contact:
+				blue_contact = b_contacts.x != 0
+			gate_touch = b_contacts.y != 0
 		var b_near := b_dist_sq < 0.0625 # 0.25^2
 		blue_carried = blue_contact and blue_height_m >= 0.025 and b_near
 		if blue_contact and blue_height_m >= 0.018 and b_near:
@@ -619,6 +759,7 @@ func _ensure_tire_contact_cache(
 	_tire_cache_blue_pos_in = blue_pos_in
 	_tire_cache_blue_carried = blue_carried
 	_tire_cache_blue_in_intake = blue_in_intake
+	_tire_cache_gate_touch = gate_touch
 	_tire_cache_blue_source_box = blue_source_box
 	_tire_cache_carried_mass_kg = carried_mass
 
@@ -658,8 +799,10 @@ func _advance_mechanism_actuators(dt: float) -> void:
 	var jam_force_n := _detect_carriage_jam_force_n(max_lift_n)
 	_last_lift_load_n = _carried_tire_mass_kg * RobotConfig.G_MPS2 + maxf(0.0, _lift_external_load_n) + jam_force_n
 	var trying_lift_up := _cmd_lift_target_m > _current_lift_m + 1e-4
-	var lift_overloaded := (_last_lift_load_n > max_lift_n) and (trying_lift_up or _lift_external_load_n > max_lift_n)
-	var gate_load_n := maxf(0.0, _gate_external_load_n)
+	var trying_lift_down := _cmd_lift_target_m < _current_lift_m - 1e-4
+	var lift_overloaded := (_last_lift_load_n > max_lift_n) and (trying_lift_up or (trying_lift_down and jam_force_n > 0.0) or _lift_external_load_n > max_lift_n)
+	var gate_pinch_n := _detect_gate_pinch_force_n(max_lift_n)
+	var gate_load_n := maxf(0.0, _gate_external_load_n) + gate_pinch_n
 	var trying_gate_move := absf(_cmd_gate_target_open - _current_gate_open) > 1e-3
 	_gate_stalled = (gate_load_n > max_lift_n) and (trying_gate_move or _gate_external_load_n > max_lift_n)
 	_lift_stalled = lift_overloaded or _gate_stalled
@@ -771,14 +914,15 @@ func _apply_wheel_dynamics_and_grip(dt: float) -> void:
 
 	_wheel_angles_rad.x = wrapf(_wheel_angles_rad.x + omega_l * dt, -PI, PI)
 	_wheel_angles_rad.y = wrapf(_wheel_angles_rad.y + omega_r * dt, -PI, PI)
-	if _part_nodes.has("wheel_left") and is_instance_valid(_part_nodes["wheel_left"]):
-		(_part_nodes["wheel_left"] as Node3D).rotation = Vector3(0.0, 0.0, -_wheel_angles_rad.x)
-	if _part_nodes.has("wheel_right") and is_instance_valid(_part_nodes["wheel_right"]):
-		(_part_nodes["wheel_right"] as Node3D).rotation = Vector3(0.0, 0.0, -_wheel_angles_rad.y)
-	if _part_nodes.has("roller_scoop") and is_instance_valid(_part_nodes["roller_scoop"]):
-		var roller_omega := maxf(2.5, absf(current_v) * 18.0) if (_current_gate_open > 0.15 or absf(current_v) > 0.03) else 0.0
-		_roller_angle_rad = wrapf(_roller_angle_rad + roller_omega * dt, -PI, PI)
-		(_part_nodes["roller_scoop"] as Node3D).rotation = Vector3(0.0, 0.0, _roller_angle_rad)
+	if not physics_only:
+		if _part_nodes.has("wheel_left") and is_instance_valid(_part_nodes["wheel_left"]):
+			(_part_nodes["wheel_left"] as Node3D).rotation = Vector3(0.0, 0.0, -_wheel_angles_rad.x)
+		if _part_nodes.has("wheel_right") and is_instance_valid(_part_nodes["wheel_right"]):
+			(_part_nodes["wheel_right"] as Node3D).rotation = Vector3(0.0, 0.0, -_wheel_angles_rad.y)
+		if _part_nodes.has("roller_scoop") and is_instance_valid(_part_nodes["roller_scoop"]):
+			var roller_omega := maxf(2.5, absf(current_v) * 18.0) if (_current_gate_open > 0.15 or absf(current_v) > 0.03) else 0.0
+			_roller_angle_rad = wrapf(_roller_angle_rad + roller_omega * dt, -PI, PI)
+			(_part_nodes["roller_scoop"] as Node3D).rotation = Vector3(0.0, 0.0, _roller_angle_rad)
 
 
 func apply_replay_pose(
@@ -884,36 +1028,70 @@ func get_state_snapshot() -> Dictionary:
 	var blue_contact := false
 
 	if is_inside_tree():
-		for entry in get_physical_contacts(PHYSICAL_CONTACT_SEP_TOL_M):
-			var col_node := entry["node"] as Node
-			if col_node == null or not is_instance_valid(col_node):
-				continue
-			var kind := str(col_node.get_meta("arena_kind", ""))
-			if kind == "wall" or kind == "divider":
-				# GM2 V3.1 §3.2 & §3.6: +15/lap is awarded for not contacting the GRAY course walls
-				# (racecourse walls x > 28 in + gray dividers); black pit perimeter walls (x <= 28 in)
-				# are tracked separately in pit_wall_contact telemetry.
-				var wall_color := str(col_node.get_meta("wall_color", "gray"))
-				if wall_color == "black":
-					pit_wall_contact = true
-				elif wall_color == "split":
-					var cp_arena := ArenaBuilder.world_to_arena_in(entry["world_pos"] as Vector3, _arena_y)
-					if cp_arena.x > ArenaBuilder.PIT_RACE_SPLIT_X_IN:
-						wall_contact = true
-					else:
+		var ds := PhysicsServer3D.body_get_direct_state(get_rid())
+		if ds != null:
+			var cc := ds.get_contact_count()
+			for k in range(cc):
+				var col_obj := ds.get_contact_collider_object(k)
+				if not (col_obj is Node) or not is_instance_valid(col_obj):
+					continue
+				var lp := ds.get_contact_local_position(k)
+				var cp := ds.get_contact_collider_position(k)
+				var nrm := ds.get_contact_local_normal(k)
+				if (lp - cp).dot(nrm) > PHYSICAL_CONTACT_SEP_TOL_M:
+					continue
+				var col_node := col_obj as Node
+				var kind := str(col_node.get_meta("arena_kind", ""))
+				if kind == "wall" or kind == "divider":
+					var wall_color := str(col_node.get_meta("wall_color", "gray"))
+					if wall_color == "black":
 						pit_wall_contact = true
-				else:
-					wall_contact = true
-			elif kind == "plush" or col_node.is_in_group("plush_obstacle"):
-				vehicle_contact = true
-			elif kind == "human_disc" or col_node.is_in_group("human_obstacle"):
-				human_contact = true
-			elif kind == "tire":
-				var tc := str(col_node.get_meta("tire_color", ""))
-				if tc == "red":
-					red_contact = true
-				elif tc == "blue":
-					blue_contact = true
+					elif wall_color == "split":
+						var cp_arena := ArenaBuilder.world_to_arena_in(cp, _arena_y)
+						if cp_arena.x > ArenaBuilder.PIT_RACE_SPLIT_X_IN:
+							wall_contact = true
+						else:
+							pit_wall_contact = true
+					else:
+						wall_contact = true
+				elif kind == "plush" or col_node.is_in_group("plush_obstacle"):
+					vehicle_contact = true
+				elif kind == "human_disc" or col_node.is_in_group("human_obstacle"):
+					human_contact = true
+				elif kind == "tire":
+					var tc := str(col_node.get_meta("tire_color", ""))
+					if tc == "red":
+						red_contact = true
+					elif tc == "blue":
+						blue_contact = true
+		else:
+			for entry in get_physical_contacts(PHYSICAL_CONTACT_SEP_TOL_M):
+				var col_node := entry["node"] as Node
+				if col_node == null or not is_instance_valid(col_node):
+					continue
+				var kind := str(col_node.get_meta("arena_kind", ""))
+				if kind == "wall" or kind == "divider":
+					var wall_color := str(col_node.get_meta("wall_color", "gray"))
+					if wall_color == "black":
+						pit_wall_contact = true
+					elif wall_color == "split":
+						var cp_arena := ArenaBuilder.world_to_arena_in(entry["world_pos"] as Vector3, _arena_y)
+						if cp_arena.x > ArenaBuilder.PIT_RACE_SPLIT_X_IN:
+							wall_contact = true
+						else:
+							pit_wall_contact = true
+					else:
+						wall_contact = true
+				elif kind == "plush" or col_node.is_in_group("plush_obstacle"):
+					vehicle_contact = true
+				elif kind == "human_disc" or col_node.is_in_group("human_obstacle"):
+					human_contact = true
+				elif kind == "tire":
+					var tc := str(col_node.get_meta("tire_color", ""))
+					if tc == "red":
+						red_contact = true
+					elif tc == "blue":
+						blue_contact = true
 
 	_ensure_tire_contact_cache(pose_in, red_contact, blue_contact)
 	red_contact = _tire_cache_red_contact
@@ -950,6 +1128,7 @@ func get_state_snapshot() -> Dictionary:
 		"blue_tire_pos_in": blue_pos_in,
 		"blue_tire_carried": blue_carried,
 		"blue_tire_in_intake": blue_in_intake,
+		"gate_touch": _tire_cache_gate_touch,
 		"blue_tire_source_box": blue_source_box,
 		"wheel_angles_rad": _wheel_angles_rad,
 		"encoder_angles_rad": _encoder_angles_rad,
@@ -961,8 +1140,8 @@ func get_state_snapshot() -> Dictionary:
 		"gate_stalled": _gate_stalled,
 		"carried_tire_mass_kg": _carried_tire_mass_kg,
 		"com_local_m": _effective_com_local_m,
-		"wheel_slip_metrics": get_wheel_slip_metrics(),
-		"last_drive_forces": _last_drive_forces.duplicate(true),
+		"wheel_slip_metrics": {} if physics_only else get_wheel_slip_metrics(),
+		"last_drive_forces": {} if physics_only else _last_drive_forces.duplicate(true),
 	}
 
 

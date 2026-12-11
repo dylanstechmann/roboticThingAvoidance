@@ -20,6 +20,7 @@ var pit_align_entry: bool = false
 var physical_exchange: bool = true
 var attempt_exchange: bool = true
 var resolved_box: int = 1
+var pico2_loop: bool = false
 
 var routes: Dictionary = {}
 var lap_length_in: float = 160.0
@@ -32,6 +33,9 @@ var pit_stage: String = ""
 var exit_pit_replanned: bool = false
 var exit_pit_cleared_rails: bool = false
 var to_pit_replanned: bool = false
+var last_pit_replan_t: float = -10.0
+var last_pit_replan_vmap_ver: int = -1
+var to_pit_alt_entrance: bool = false
 
 var stall_spot_count: int = 0
 var lane_flip_ids: Dictionary = {}
@@ -74,6 +78,7 @@ func configure(
 	physical_exchange = bool(opts.get("physical_exchange", physical_exchange))
 	attempt_exchange = bool(opts.get("attempt_exchange", attempt_exchange))
 	resolved_box = int(opts.get("resolved_box", resolved_box))
+	pico2_loop = bool(opts.get("pico2_loop", pico2_loop))
 	sensed_precision_mode = bool(opts.get("sensed_precision_mode", false))
 	oracle_free = bool(opts.get("oracle_free", controller_mode == "sensed_recovery"))
 
@@ -95,6 +100,9 @@ func reset_state() -> void:
 	exit_pit_replanned = false
 	exit_pit_cleared_rails = false
 	to_pit_replanned = false
+	last_pit_replan_t = -10.0
+	last_pit_replan_vmap_ver = -1
+	to_pit_alt_entrance = false
 	to_pit_detour_active = false
 	cw_merge_y = 31.5
 	stall_spot_count = 0
@@ -180,6 +188,26 @@ func build_routes() -> void:
 	else:
 		enter_pts.append_array(polyline([start_c, Vector2(24.0, 39.25)] + high_exit))
 
+	routes["ENTER"] = _make_route(enter_pts)
+	rebuild_pit_routes_for_box()
+
+
+func rebuild_pit_routes_for_box() -> void:
+	var box := {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0, "center_in": Vector2(7.0, 9.0)}
+	if world != null:
+		var found := world.get_pit_box(resolved_box)
+		if not found.is_empty():
+			box = found
+	var box_cy := 0.5 * (float(box["y0"]) + float(box["y1"]))
+	var bc := Vector2(float(box["x0"]) + 7.6, box_cy)
+	var high_exit := [
+		Vector2(31.0, 39.25),
+		Vector2(34.0, 36.5),
+		Vector2(35.8, 33.0),
+		Vector2(36.5, 29.0),
+		GATE,
+	]
+	var is_cw_live := contact_aware_lanes and world != null and world.direction == "cw"
 	var lane_x := PIT_LANE_X
 	var to_box_pts := PackedVector2Array([GATE])
 	var from_box_pts := PackedVector2Array()
@@ -218,7 +246,6 @@ func build_routes() -> void:
 			[bc, Vector2(lane_x, bc.y), Vector2(lane_x, 39.25), Vector2(24.0, 39.25)] + high_exit
 		)
 
-	routes["ENTER"] = _make_route(enter_pts)
 	routes["TO_PIT"] = _make_route(to_box_pts)
 	routes["EXIT_PIT"] = _make_route(from_box_pts)
 	routes["PARK"] = _make_route(to_box_pts)
@@ -311,9 +338,11 @@ func rebuild_lap_route(obs_list: Array, ekf_cov_xy_trace: float = 0.0) -> void:
 		var x_east := 82.0 if is_enf_cw else 80.0
 		var r_east_eff := minf(r_east, 6.75) if is_enf_cw else r_east
 		if needs_tight_east_exit(obs_list, robot_w, cov_inf) or stall_spot_count >= 2:
-			x_east = 81.5
+			x_east = 81.0 if (is_enf_cw and stall_spot_count >= 2) else 81.5
 			if robot_w < 9.5:
 				r_east_eff = minf(r_east, 6.25)
+			elif is_enf_cw and stall_spot_count >= 2:
+				r_east_eff = clampf(r_east, 5.75, 6.75)
 			else:
 				r_east_eff = clampf(r_east, 7.25, maxf(7.25, 88.5 - x_east))
 		var max_safe_r_east := maxf(6.25, 95.0 - 0.5 * robot_w - 1.25 - x_east)
@@ -364,9 +393,11 @@ func rebuild_lap_route(obs_list: Array, ekf_cov_xy_trace: float = 0.0) -> void:
 		var x_east := 82.0 if is_enf_ccw else 80.0
 		var r_east_eff := minf(r_east, 6.75) if is_enf_ccw else r_east
 		if needs_tight_east_exit(obs_list, robot_w, cov_inf) or stall_spot_count >= 2:
-			x_east = 81.5
+			x_east = 81.0 if (is_enf_ccw and stall_spot_count >= 2) else 81.5
 			if robot_w < 9.5:
 				r_east_eff = minf(r_east, 6.25)
+			elif is_enf_ccw and stall_spot_count >= 2:
+				r_east_eff = clampf(r_east, 5.75, 6.75)
 			else:
 				r_east_eff = clampf(r_east, 7.25, maxf(7.25, 88.5 - x_east))
 		var max_safe_r_east := maxf(6.25, 95.0 - 0.5 * robot_w - 1.25 - x_east)
@@ -572,7 +603,16 @@ func rebuild_exit_pit_route(pose_in: Vector3, live_obs: Array, ekf_cov_xy_trace:
 		Vector2(exit_gate.x, 29.0),
 		exit_gate,
 	]
-	if merge_blocked:
+	if pico2_loop and not merge_blocked:
+		# Wider north-east arc clear of pit divider top corner (28.0, 31.98) under 200 Hz DriveShaper yaw ramp
+		merge_pts = [
+			Vector2(31.5, 39.6),
+			Vector2(35.2, 37.0),
+			Vector2(36.8, 32.8),
+			Vector2(exit_gate.x, 28.5),
+			exit_gate,
+		]
+	elif merge_blocked:
 		merge_pts = [
 			Vector2(30.5, 39.25),
 			Vector2(33.3, 36.5),
@@ -593,6 +633,11 @@ func rebuild_exit_pit_route(pose_in: Vector3, live_obs: Array, ekf_cov_xy_trace:
 		waypoints.append(Vector2(34.0, 11.0))
 		waypoints.append(Vector2(exit_gate.x, 16.0))
 		waypoints.append(exit_gate)
+	elif pico2_loop:
+		waypoints.append(Vector2(PIT_LANE_X, 36.5))
+		waypoints.append(Vector2(19.2, 39.6))
+		waypoints.append(Vector2(25.5, 39.8))
+		waypoints.append_array(merge_pts)
 	else:
 		waypoints.append(Vector2(PIT_LANE_X, 39.25))
 		waypoints.append(Vector2(24.0, 39.25))
@@ -604,6 +649,34 @@ func rebuild_exit_pit_route(pose_in: Vector3, live_obs: Array, ekf_cov_xy_trace:
 	if route_name == "EXIT_PIT" and new_r != null:
 		route_index = new_r.nearest(pose_in.x, pose_in.y, 0, new_r.pts.size())
 		route_done = false
+
+
+func should_dynamic_replan_pit(phase_name: String, pose_in: Vector3, vmap_ver: int, t_s: float) -> bool:
+	if phase_name == "EXIT_PIT":
+		if not exit_pit_replanned:
+			return true
+		if (
+			(t_s - last_pit_replan_t) >= 0.80
+			and vmap_ver != last_pit_replan_vmap_ver
+			and pose_in.x >= 16.0
+			and pose_in.x <= 34.5
+			and not route_done
+		):
+			return true
+		return false
+	if phase_name in ["TO_PIT", "PARK"]:
+		if not to_pit_replanned:
+			return true
+		if (
+			(t_s - last_pit_replan_t) >= 0.80
+			and vmap_ver != last_pit_replan_vmap_ver
+			and pose_in.x >= 15.5
+			and not route_done
+			and (pit_stage.is_empty() or pit_stage == "approach")
+		):
+			return true
+		return false
+	return false
 
 
 func rebuild_to_pit_route(phase_name: String, pose_in: Vector3, live_obs: Array, ekf_cov_xy_trace: float = 0.0) -> void:
@@ -679,8 +752,19 @@ func rebuild_to_pit_route(phase_name: String, pose_in: Vector3, live_obs: Array,
 				if route_name == phase_name:
 					route_index = alt_r.nearest(pose_in.x, pose_in.y, 0, alt_r.pts.size())
 					route_done = false
-		return
+				return
+		# If stalled while approaching south entrance (x in [19.5, 26), y <= 14.5) in CCW, allow switching to north entrance.
+		if not (
+			(world == null or world.direction != "cw")
+			and not to_pit_alt_entrance
+			and stall_spot_count >= 2
+			and pose_in.x >= 19.5
+			and pose_in.y <= 14.5
+		):
+			return
 	if contact_aware_lanes and world != null and world.direction == "cw":
+		if to_pit_alt_entrance and pose_in.y < 24.0:
+			return
 		var cw_north_probes: Array[Vector2] = [
 			Vector2(36.5, 29.0),
 			Vector2(35.8, 33.0),
@@ -713,16 +797,21 @@ func rebuild_to_pit_route(phase_name: String, pose_in: Vector3, live_obs: Array,
 			Vector2(28.0, 9.0),
 			Vector2(PIT_LANE_X, 9.0),
 		]
+		if pose_in.y > 26.0 and pose_in.x >= 30.0:
+			cw_south_wp = [Vector2(pose_in.x, pose_in.y), Vector2(36.5, 29.0)] + cw_south_wp
 		if absf(c_cw.y - 9.0) > 0.2:
 			cw_south_wp.append(c_cw)
 		cw_south_wp.append(g_cw)
-		var cw_s_pts := PackedVector2Array([GATE])
+		var cw_s_pts := PackedVector2Array([cw_south_wp[0] as Vector2])
 		cw_s_pts.append_array(polyline(cw_south_wp))
 		var cw_sr: Variant = _make_route(cw_s_pts)
+		to_pit_alt_entrance = true
 		routes[phase_name] = cw_sr
 		if route_name == phase_name:
 			route_index = cw_sr.nearest(pose_in.x, pose_in.y, 0, cw_sr.pts.size())
 			route_done = false
+		return
+	if to_pit_alt_entrance and pose_in.y > 24.0:
 		return
 	var south_probes: Array[Vector2] = [
 		Vector2(35.5, 14.0),
@@ -744,7 +833,7 @@ func rebuild_to_pit_route(phase_name: String, pose_in: Vector3, live_obs: Array,
 				break
 		if south_blocked:
 			break
-	if not south_blocked:
+	if not south_blocked and not (stall_spot_count >= 2 and pose_in.x >= 19.5 and pose_in.y <= 14.5):
 		return
 
 	var north_door_probes: Array[Vector2] = [
@@ -798,6 +887,12 @@ func rebuild_to_pit_route(phase_name: String, pose_in: Vector3, live_obs: Array,
 			Vector2(24.0, 39.25),
 			Vector2(PIT_LANE_X, 39.25),
 		]
+	if pose_in.y < 22.0:
+		var lead_pts: Array = [Vector2(pose_in.x, pose_in.y)]
+		if pose_in.x < 30.0:
+			lead_pts.append(Vector2(34.0, 11.0))
+		lead_pts.append(Vector2(36.5, 16.0))
+		entry_pts = lead_pts + entry_pts
 
 	if not _is_oracle_free() and layout != null:
 		for h in layout.get_human_discs():
@@ -815,9 +910,10 @@ func rebuild_to_pit_route(phase_name: String, pose_in: Vector3, live_obs: Array,
 		waypoints.append(c_pt)
 	waypoints.append(g_pt)
 
-	var north_pts := PackedVector2Array([GATE])
+	var north_pts := PackedVector2Array([waypoints[0] as Vector2])
 	north_pts.append_array(polyline(waypoints))
 	var new_r: Variant = _make_route(north_pts)
+	to_pit_alt_entrance = true
 	routes[phase_name] = new_r
 	if route_name == phase_name:
 		route_index = new_r.nearest(pose_in.x, pose_in.y, 0, new_r.pts.size())
@@ -897,8 +993,9 @@ func build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: f
 		# keep robot centerline inside one constant sub-band across [x0, x1] with explicit standoff from the stripe,
 		# and NEVER fall through to line-crossing per-obstacle S-curves.
 		var sub_bands: Array[Vector2] = []
-		var inner_pref := Vector2(14.35, minf(band.y, 17.0)) if side == "low" else Vector2(maxf(band.x, 31.0), 33.65)
-		var outer_pref := Vector2(maxf(band.x, 8.25), 9.65) if side == "low" else Vector2(38.35, minf(band.y, 39.75))
+		var stripe_buf := minf(0.85, 0.5 * cov_inf)
+		var inner_pref := Vector2(minf(16.2, 14.35 + stripe_buf), minf(band.y, 17.0)) if side == "low" else Vector2(maxf(band.x, 31.0), maxf(31.8, 33.65 - stripe_buf))
+		var outer_pref := Vector2(maxf(band.x, 8.25), maxf(8.45, 9.65 - stripe_buf)) if side == "low" else Vector2(minf(39.55, 38.35 + stripe_buf), minf(band.y, 39.75))
 		var inner_sb := Vector2(13.95, minf(band.y, 17.35)) if side == "low" else Vector2(maxf(band.x, 30.65), 34.05)
 		var outer_sb := Vector2(maxf(band.x, 7.65), 10.05) if side == "low" else Vector2(37.95, minf(band.y, 40.35))
 		if _enforced_lock_active and _enforced_lock_side == side:
@@ -960,13 +1057,20 @@ func build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: f
 		if is_finite(best_enf_y):
 			return [{"x_near": x0, "x_far": x1, "y": best_enf_y}]
 	elif contact_aware_lanes and active_obs.size() >= 2:
-		var wide_iv := widest_open_band_interval(band, active_obs, robot_w, eff_margin)
+		var any_flipped := false
+		for obs_f in active_obs:
+			if bool(lane_flip_ids.get(str(obs_f.get("id", "")), false)):
+				any_flipped = true
+				break
+		var wide_iv := Vector2(1.0, -1.0)
 		var wide_used_fallback := false
-		if wide_iv.x > wide_iv.y and cov_inf > 0.0:
-			wide_iv = widest_open_band_interval(band, active_obs, robot_w, CORRIDOR_MARGIN_IN)
-		if wide_iv.x > wide_iv.y:
-			wide_iv = widest_open_band_interval(band, active_obs, robot_w, 0.05)
-			wide_used_fallback = true
+		if not any_flipped:
+			wide_iv = widest_open_band_interval(band, active_obs, robot_w, eff_margin)
+			if wide_iv.x > wide_iv.y and cov_inf > 0.0:
+				wide_iv = widest_open_band_interval(band, active_obs, robot_w, CORRIDOR_MARGIN_IN)
+			if wide_iv.x > wide_iv.y:
+				wide_iv = widest_open_band_interval(band, active_obs, robot_w, 0.05)
+				wide_used_fallback = true
 		if wide_iv.x <= wide_iv.y:
 			var safe_y := (0.5 * (wide_iv.x + wide_iv.y)) if wide_used_fallback else wall_safe_interval_center(band, wide_iv, robot_w, is_round_chassis, cov_inf)
 			var outer_pad := 0.25 if (is_round_chassis and robot_w < 9.5) else 1.5
@@ -1010,13 +1114,26 @@ func build_spans(side: String, obs_list: Array, x0: float, x1: float, robot_w: f
 				free_ivs = free_center_intervals(band, poly, robot_w, 0.005, 0.075)
 				used_tight_fallback = not free_ivs.is_empty()
 				used_ultra_tight = used_tight_fallback
+			var flip := bool(lane_flip_ids.get(str(obs.get("id", "")), false))
 			if free_ivs.is_empty():
-				var flip := bool(lane_flip_ids.get(str(obs.get("id", "")), false))
 				var obs_w := maxf(float(obs.get("width_in", 8.2)), float(obs.get("length_in", 8.55)))
 				var is_cw_dir := world != null and world.direction == "cw"
 				var lc_base := (0.45 if (is_cw_dir or is_round_chassis) else 0.85) if (obs_w <= 6.5 and not _is_oracle_free()) else CORRIDOR_MARGIN_IN
 				var lc_margin := minf(lc_base + cov_inf, maxf(lc_base, 0.5 * (band.y - band.x - robot_w) - 0.05))
 				lane_y = least_contact_lane_y(band, poly, robot_w, lc_margin, flip)
+			elif flip and free_ivs.size() >= 2:
+				var best_idx := 0
+				for fi in range(1, free_ivs.size()):
+					if (free_ivs[fi].y - free_ivs[fi].x) > (free_ivs[best_idx].y - free_ivs[best_idx].x):
+						best_idx = fi
+				var alt_idx := 1 if best_idx == 0 else 0
+				for fi in range(free_ivs.size()):
+					if fi != best_idx and (free_ivs[fi].y - free_ivs[fi].x) > (free_ivs[alt_idx].y - free_ivs[alt_idx].x):
+						alt_idx = fi
+				lane_y = wall_safe_interval_center(band, free_ivs[alt_idx], robot_w, is_round_chassis, cov_inf)
+			elif flip and free_ivs.size() == 1 and stall_spot_count >= 2:
+				var lc_margin_f := minf(CORRIDOR_MARGIN_IN + cov_inf, maxf(CORRIDOR_MARGIN_IN, 0.5 * (band.y - band.x - robot_w) - 0.05))
+				lane_y = least_contact_lane_y(band, poly, robot_w, lc_margin_f, true)
 			elif used_tight_fallback:
 				if is_round_chassis and robot_w < 9.5:
 					var best_tf: Vector2 = free_ivs[0]
@@ -1516,6 +1633,12 @@ static func choose_arc_radius(center: Vector2, east: bool, obs_list: Array, robo
 		if cost < best_cost:
 			best_cost = cost
 			best_r = cand_r
+	if east and not allow_tight_east and zone_intervals.size() >= 2 and best_cost > 0.5:
+		var inside_cost := 0.0
+		for iv in zone_intervals:
+			inside_cost += maxf(0.0, minf(6.25 + h, iv.y) - maxf(6.25 - h, iv.x))
+		if inside_cost + 0.15 < best_cost:
+			best_r = 6.25
 	return best_r
 
 
@@ -1545,9 +1668,14 @@ func set_route_for_phase(p: String) -> void:
 			if p == "EXIT_PIT":
 				exit_pit_replanned = false
 				exit_pit_cleared_rails = false
+				last_pit_replan_t = -10.0
+				last_pit_replan_vmap_ver = -1
 			elif p in ["TO_PIT", "PARK"]:
 				to_pit_replanned = false
 				to_pit_detour_active = false
+				to_pit_alt_entrance = false
+				last_pit_replan_t = -10.0
+				last_pit_replan_vmap_ver = -1
 	else:
 		pit_stage = ""
 
@@ -1591,6 +1719,9 @@ func maybe_replan_sensed(pose_in: Vector3, vmap: SensorSuite.VehicleMap, t_s: fl
 	var lookahead := 38.0 if sensed_precision_mode else REPLAN_LOOKAHEAD_IN
 	var ahead := false
 	var shifted_ahead := false
+	var enable_shift_replan := sensed_precision_mode or contact_aware_lanes
+	var shift_thresh_in := 0.75 if sensed_precision_mode else 1.25
+	var shift_cooldown_s := 0.25 if sensed_precision_mode else 0.50
 	for v in vehs:
 		if str(v.get("side", "")) != side:
 			continue
@@ -1599,16 +1730,16 @@ func maybe_replan_sensed(pose_in: Vector3, vmap: SensorSuite.VehicleMap, t_s: fl
 		var dx := (vx - pose_in.x) if eastbound else (pose_in.x - vx)
 		if dx > 0.0 and dx <= lookahead:
 			ahead = true
-			if sensed_precision_mode:
+			if enable_shift_replan:
 				var vid := str(v.get("id", ""))
 				if not last_sensed_centers.has(vid):
 					shifted_ahead = true
 				else:
 					var prev_p: Vector2 = last_sensed_centers[vid]
-					if prev_p.distance_to(Vector2(vx, vy)) >= 0.75:
+					if prev_p.distance_to(Vector2(vx, vy)) >= shift_thresh_in:
 						shifted_ahead = true
 	if not count_increased:
-		if not sensed_precision_mode or not shifted_ahead or (t_s - last_sensed_replan_t) < 0.25:
+		if not enable_shift_replan or not shifted_ahead or (t_s - last_sensed_replan_t) < shift_cooldown_s:
 			return
 	if not ahead:
 		return
@@ -1763,14 +1894,15 @@ func replan_lap_after_stall(
 			var cur_side := signf(pose_in.y - 24.0)
 			var is_enf_skip := world != null and world.lane_rule == "enforced"
 			var adv := route_index
+			var cur_stripe_y := 11.98 if pose_in.y < 24.0 else 36.02
 			while adv < lim:
 				var nxt: Vector2 = new_r.pts[adv + 1]
-				if is_enf_skip and (nxt.x < 44.0 or nxt.x > 80.0):
+				if is_enf_skip and nxt.x >= 43.5 and nxt.x <= 80.5 and (nxt.y - cur_stripe_y) * (pose_in.y - cur_stripe_y) < 0.0:
 					break
 				if on_divider_x and (nxt.y - 24.0) * cur_side < 0.0:
 					break
 				var la_pt: Vector2 = new_r.at(float(new_r.s[adv + 1]) + 4.0)
-				if is_enf_skip and (la_pt.x < 44.0 or la_pt.x > 80.0):
+				if is_enf_skip and la_pt.x >= 43.5 and la_pt.x <= 80.5 and (la_pt.y - cur_stripe_y) * (pose_in.y - cur_stripe_y) < 0.0:
 					break
 				if (la_pt.y - 24.0) * cur_side < 0.0 and (on_divider_x or (la_pt.x >= 41.0 and la_pt.x <= 84.5)):
 					break
