@@ -154,6 +154,7 @@ func get_resolved_geometry() -> Dictionary:
 		"start_box": sb,
 		"pit_divider": pd,
 		"center_divider": cd,
+		"box_source": str(_state.get("box_source", "")),
 	}
 
 
@@ -266,6 +267,7 @@ func _draw() -> void:
 
 	# Pit Boxes #1 (y=3..15), #2 (y=18..30), #3 (y=33..45) & Start Box (x=13.48..25.48, y=33..45)
 	var assigned_box := int(_state.get("assigned_box", 1))
+	var box_source := str(_state.get("box_source", ""))
 	var parked := bool(_state.get("parked", false))
 	for bi in range(boxes.size()):
 		var bdict: Dictionary = boxes[bi]
@@ -276,7 +278,10 @@ func _draw() -> void:
 		var is_target := box_num == assigned_box
 		var fill_c := COL_BOX_IDLE
 		if is_target:
-			fill_c = Color(COL_BOX_PARKED.r, COL_BOX_PARKED.g, COL_BOX_PARKED.b, 0.28) if parked else Color(COL_BOX_TARGET.r, COL_BOX_TARGET.g, COL_BOX_TARGET.b, 0.24)
+			var fill_a := 0.28 if parked else 0.24
+			if box_source == "zero_oracle_default":
+				fill_a *= 0.7
+			fill_c = Color(COL_BOX_PARKED.r, COL_BOX_PARKED.g, COL_BOX_PARKED.b, fill_a) if parked else Color(COL_BOX_TARGET.r, COL_BOX_TARGET.g, COL_BOX_TARGET.b, fill_a)
 		draw_rect(brect, fill_c, true)
 		draw_rect(brect, (COL_BOX_PARKED if parked else COL_BOX_TARGET) if is_target else Color(0.55, 0.65, 0.75, 0.45), false, 1.6 if is_target else 1.0)
 

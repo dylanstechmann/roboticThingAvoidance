@@ -122,6 +122,23 @@ func run(t: TestHarness) -> void:
 	t.assert_true(bool(url_res.get("ok", false)), "apply_url_params handles Wave 2-4 params + reserved ?mode=st")
 	var share_q: String = main.build_share_query()
 	t.assert_false(share_q.contains("mode="), "build_share_query never emits ?mode=")
+	# 4b. MainJsBridge.merge_reserved_mode keeps the active tab's reserved ?mode across URL sync
+	t.assert_eq(MainJsBridge.merge_reserved_mode("noise=harsh_floor", "?noise=harsh_floor"), "noise=harsh_floor", "merge_reserved_mode leaves share query unchanged when mode is absent")
+	t.assert_eq(MainJsBridge.merge_reserved_mode("noise=harsh_floor", ""), "noise=harsh_floor", "merge_reserved_mode leaves share query unchanged for an empty search")
+	t.assert_eq(MainJsBridge.merge_reserved_mode("", "?mode=st"), "mode=st", "merge_reserved_mode restores mode into an empty share query")
+	t.assert_eq(MainJsBridge.merge_reserved_mode("noise=harsh_floor&wall_in=0.75", "mode=st"), "noise=harsh_floor&wall_in=0.75&mode=st", "merge_reserved_mode joins a search without a leading separator using &")
+	var dup_mode_q: String = MainJsBridge.merge_reserved_mode("mode=old&noise=harsh_floor&mode=older", "?mode=st")
+	t.assert_eq(dup_mode_q, "noise=harsh_floor&mode=st", "merge_reserved_mode replaces every duplicate mode")
+	t.assert_eq(dup_mode_q.count("mode="), 1, "merge_reserved_mode emits mode exactly once")
+	t.assert_eq(MainJsBridge.merge_reserved_mode("", "?mode=st%2Frl"), "mode=st%2Frl", "merge_reserved_mode URI-encodes the mode value")
+	# 4c. MainJsBridge.resolve_sync_search trusts only a String eval result
+	t.assert_eq(MainJsBridge.resolve_sync_search("?mode=st", "?mode=old"), "?mode=st", "resolve_sync_search returns a String search unchanged")
+	t.assert_eq(MainJsBridge.resolve_sync_search(null, "?mode=st"), "?mode=st", "resolve_sync_search falls back to last_query for null")
+	t.assert_eq(MainJsBridge.resolve_sync_search(7, "?mode=st"), "?mode=st", "resolve_sync_search falls back to last_query for an int")
+	t.assert_eq(MainJsBridge.resolve_sync_search({"mode": "st"}, "?mode=st"), "?mode=st", "resolve_sync_search falls back to last_query for a Dictionary")
+	t.assert_eq(MainJsBridge.merge_reserved_mode("noise=x", MainJsBridge.resolve_sync_search(null, "?mode=st")), "noise=x&mode=st", "null sync eval still restores the last synced mode")
+	t.assert_eq(MainJsBridge.merge_reserved_mode("a=1", "?MODE=st"), "a=1&mode=st", "merge_reserved_mode matches an uppercase mode key")
+	t.assert_eq(MainJsBridge.merge_reserved_mode("a=1", "?%6Dode=st"), "a=1&mode=st", "merge_reserved_mode matches a URI-encoded mode key")
 	for expected_tok in ["noise=harsh_floor", "divider=v3_1x2_on_edge_actual", "wall_in=0.75", "sensors=%s" % alt_sensor, "pit_fixture=0"]:
 		t.assert_contains(share_q, expected_tok, "build_share_query includes %s" % expected_tok)
 	main.set_pit_fixture_enabled(true)
@@ -165,7 +182,7 @@ func run(t: TestHarness) -> void:
 	t.assert_true(jv_map.has(100), "Jolt verify results include seed 100")
 	if jv_map.has(100):
 		t.assert_not_null((jv_map[100] as Dictionary).get("jolt_120hz_score", null), "Jolt seed 100 has jolt_120hz_score")
-	t.assert_contains(main.export_batch_sweep_markdown(), "120 Hz 3D Jolt Verification vs 20 Hz Surrogate", "Markdown export includes Jolt verification table")
+	t.assert_contains(main.export_batch_sweep_markdown(), "120 Hz 3D Jolt Verification vs 80 Hz Surrogate", "Markdown export includes Jolt verification table")
 
 	# 8. Waves 2-4 Toggles, Bare-Floor Mechanisms, Adaptive FPS, Pico 2 Bundle & Virtual E02/E03
 	main.set_controller("rl_single_plush_policy")

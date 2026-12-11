@@ -1478,6 +1478,9 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 		if batch_jolt_lbl != null:
 			var j_rows: Array = bs.get("jolt_verify_comparison", [])
 			var j_act := bool(bs.get("jolt_verify_active", false))
+			var j_hz := int(bs.get("surrogate_physics_hz", 0))
+			if j_hz <= 0:
+				j_hz = 80
 			if j_rows.is_empty():
 				batch_jolt_lbl.text = "120 Hz Jolt Verify: Idle (click Verify Selected Seeds in 120 Hz 3D Jolt)."
 			else:
@@ -1490,8 +1493,9 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 						var sur_txt := ("%d" % int(jr.get("surrogate_20hz_score", 0))) if jr.get("surrogate_20hz_score", null) != null else "--"
 						var j_txt := ("%d/390" % int(jr.get("jolt_120hz_score", 0))) if jr.get("jolt_120hz_score", null) != null else str(jr.get("status", "queued"))
 						var done_txt := "DONE" if bool(jr.get("jolt_done", false)) else str(jr.get("jolt_phase", ""))
-						jlines.append("#%d: 20Hz=%s | 120Hz=%s (%s, wc=%d, %.1fs)" % [
+						jlines.append("#%d: %dHz=%s | 120Hz=%s (%s, wc=%d, %.1fs)" % [
 							int(jr.get("seed", 0)),
+							j_hz,
 							sur_txt,
 							j_txt,
 							done_txt,

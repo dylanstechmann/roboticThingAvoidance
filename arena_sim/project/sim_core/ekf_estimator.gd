@@ -369,8 +369,9 @@ func update_range_wall(
 	var h1_jac := -n.y / denom
 	var h2_jac := (-n.dot(p_perp) - h0 * n.dot(Vector2(-u.y, u.x))) / denom
 
-	# Sub-1.0 max_h2_jac is an intentional tight gate; the floor only guards zero/negative input.
-	if absf(h0_jac) > 25.0 or absf(h1_jac) > 25.0 or absf(h2_jac) > clampf(max_h2_jac, 0.05, 400.0):
+	# The gate honors sub-1.0 thresholds for the I2C cone path in mission_controller.update_range_wall
+	# (passes 0.4); non-positive means the default 400; positive values are clamped to 0.05..400.
+	if absf(h0_jac) > 25.0 or absf(h1_jac) > 25.0 or absf(h2_jac) > (400.0 if max_h2_jac <= 0.0 else clampf(max_h2_jac, 0.05, 400.0)):
 		range_rejected += 1
 		return false
 

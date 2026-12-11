@@ -870,9 +870,9 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_eq(int((bs_done.get("summary", {}) as Dictionary).get("done", 0)), 2, "Wave 48: both batch sweep seeds reached DONE")
 	t.assert_gt(float((bs_done.get("summary", {}) as Dictionary).get("mean_pts", 0.0)), 250.0, "Wave 48: batch sweep computes valid mean GM2 score")
 	var bs_csv: String = str(main.invoke_bridge_method("exportBatchSweepCsv", []))
-	t.assert_contains(bs_csv, "browser_20hz_fast_kinematics_synthetic_not_hardware", "Wave 48: batch sweep CSV includes honest 20 Hz synthetic provenance")
+	t.assert_contains(bs_csv, "browser_80hz_fast_kinematics_synthetic_not_hardware", "Wave 48: batch sweep CSV includes honest 80 Hz synthetic provenance")
 	var bs_md: String = str(main.invoke_bridge_method("exportBatchSweepMarkdown", []))
-	t.assert_contains(bs_md, "Browser 20 Hz Fast-Kinematics Multi-Seed Sweep", "Wave 48: batch sweep Markdown includes honest header")
+	t.assert_contains(bs_md, "Browser 80 Hz (4x substepped 2.5D, 20 Hz control) Fast-Kinematics Multi-Seed Sweep", "Wave 48: batch sweep Markdown includes honest header")
 	main.invoke_bridge_method("startBatchSweep", [[100, 101, 102], "harsh_floor", "Cancel Test"])
 	var bs_can: Dictionary = main.invoke_bridge_method("cancelBatchSweep", [])
 	t.assert_true(bool(bs_can.get("ok", false)) and not bool((bs_can.get("state", {}) as Dictionary).get("active", true)), "Wave 48: cancelBatchSweep stops active sweep cleanly")
@@ -2159,6 +2159,8 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 	# v12 Wave 5: QA02/QA03 unswapped labels, Bare-Floor Mandrel 202mm quick profile, 80 Hz surrogate copy & 20 Hz replay preserved
 	var mandrel_btn := mob_hud.find_child("QuickProfileBtn_bare_mandrel_202", true, false) as Button
 	t.assert_not_null(mandrel_btn, "v12 Wave 5: QuickProfileBtn_bare_mandrel_202 exists in Swap Parts")
+	var wedge_btn := mob_hud.find_child("QuickProfileBtn_bare_wedge_202", true, false) as Button
+	t.assert_not_null(wedge_btn, "v12 Wave 5: QuickProfileBtn_bare_wedge_202 exists in Swap Parts")
 	if mandrel_btn != null:
 		t.assert_eq(mandrel_btn.text, "Bare-Floor Mandrel 202mm", "v12 Wave 5: QuickProfileBtn_bare_mandrel_202 has expected label")
 		# v12 Wave 5: bare-floor mandrel quick profile must also clear the pit fixture
@@ -2166,20 +2168,50 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 		t.assert_not_null(mandrel_main, "v12 Wave 5: fresh Main for bare-floor mandrel pit-clear check")
 		if mandrel_main != null:
 			t.tree.root.add_child(mandrel_main)
+			# Lifecycle: let the added Main finish two physics frames before rebinding the HUD to it
+			await t.tree.physics_frame
 			await t.tree.physics_frame
 			mob_hud.setup(mandrel_main, cat, null)
+			t.assert_true(mob_hud._main == mandrel_main, "v12 Wave 5: HUD rebinds _main to the mandrel Main")
 			mandrel_main.set_pit_fixture_enabled(true)
 			t.assert_true(bool(mandrel_main.get_diagnostics().get("pit_fixture_enabled", false)), "v12 Wave 5: pit fixture enabled before pressing bare-floor mandrel")
 			mandrel_btn.pressed.emit()
 			await t.tree.process_frame
-			t.assert_false(mandrel_main._pit_fixture_enabled, "v12 Wave 5: bare-floor mandrel profile clears pit fixture")
-			var mandrel_rc := mandrel_main.get_diagnostics().get("robot_config", {}) as Dictionary
+			var mandrel_diag_w5: Dictionary = mandrel_main.get_diagnostics()
+			t.assert_false(bool(mandrel_diag_w5.get("pit_fixture_enabled", true)), "v12 Wave 5: bare-floor mandrel profile clears pit fixture")
+			var mandrel_rc := mandrel_diag_w5.get("robot_config", {}) as Dictionary
 			t.assert_eq(str(mandrel_rc.get("mechanism_id", "")), "bore_mandrel_fork", "v12 Wave 5: bare-floor mandrel profile still applies bore_mandrel_fork mechanism")
 			t.assert_near(float(mandrel_rc.get("track_mm", 0.0)), 202.0, 1e-4, "v12 Wave 5: bare-floor mandrel profile still applies 202 mm track")
 			t.tree.root.remove_child(mandrel_main)
 			mandrel_main.free()
+			# HUD is already rebound to null; one frame lets it settle against the freed Main
 			mob_hud.setup(null, cat, null)
+			await t.tree.physics_frame
+	if wedge_btn != null:
+		t.assert_eq(wedge_btn.text, "Bare-Floor Wedge 202mm", "v12 Wave 5: QuickProfileBtn_bare_wedge_202 has expected label")
+		# v12 Wave 5: bare-floor wedge quick profile must clear the pit fixture too (parity with mandrel)
+		var wedge_main := packed.instantiate()
+		t.assert_not_null(wedge_main, "v12 Wave 5: fresh Main for bare-floor wedge pit-clear check")
+		if wedge_main != null:
+			t.tree.root.add_child(wedge_main)
+			await t.tree.physics_frame
+			await t.tree.physics_frame
+			mob_hud.setup(wedge_main, cat, null)
+			wedge_main.set_pit_fixture_enabled(true)
+			t.assert_true(bool(wedge_main.get_diagnostics().get("pit_fixture_enabled", false)), "v12 Wave 5: pit fixture enabled before pressing bare-floor wedge")
+			wedge_btn.pressed.emit()
 			await t.tree.process_frame
+			var wedge_diag_w5: Dictionary = wedge_main.get_diagnostics()
+			t.assert_false(wedge_main._pit_fixture_enabled, "v12 Wave 5: bare-floor wedge profile clears pit fixture (private flag)")
+			t.assert_false(bool(wedge_diag_w5.get("pit_fixture_enabled", true)), "v12 Wave 5: bare-floor wedge profile clears pit fixture (diagnostics)")
+			var wedge_rc := wedge_diag_w5.get("robot_config", {}) as Dictionary
+			t.assert_eq(str(wedge_rc.get("mechanism_id", "")), "beveled_wedge_roller_scoop", "v12 Wave 5: bare-floor wedge profile applies beveled_wedge_roller_scoop mechanism")
+			t.assert_near(float(wedge_rc.get("track_mm", 0.0)), 202.0, 1e-4, "v12 Wave 5: bare-floor wedge profile applies 202 mm track")
+			t.tree.root.remove_child(wedge_main)
+			wedge_main.free()
+			mob_hud.setup(null, cat, null)
+			await t.tree.physics_frame
+			t.assert_true(mob_hud._main == null, "v12 Wave 5: HUD rebinds _main to null after the wedge Main is freed")
 	var q_opt := mob_hud.find_child("QuadrantReadingOption", true, false)
 	var t_opt := mob_hud.find_child("ApriltagMountOption", true, false)
 	t.assert_not_null(q_opt, "v12 Wave 5: QuadrantReadingOption exists")
@@ -2195,20 +2227,37 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 		if t_lbl != null:
 			t.assert_eq(t_lbl.text, "QA02 Tag Mount:", "v12 Wave 5: ApriltagMountOption labeled QA02 Tag Mount")
 	# v12 Wave 5: refresh must map each QA key to its own option (no QA02/QA03 swap)
+	# Default-index preset: both options start at 0, so a QA03-only wrong-key read would land on 0 here
+	if q_opt is OptionButton:
+		(q_opt as OptionButton).select(0)
+	if t_opt is OptionButton:
+		(t_opt as OptionButton).select(0)
 	var qa_diag_w5 := {
 		"world_id": "world-ccw-line-sq-adv-align",
 		"pit_fixture_enabled": true,
 		"g02_tolerance_in": 0.0,
-		"quadrant_reading_mode": "sixteen_from_wall",
+		"quadrant_reading_mode": "sixteen_from_divider",
 		"apriltag_mount_variant": "east_divider",
 	}
 	mob_hud.refresh_from_diagnostics(qa_diag_w5)
-	var qm_idx_w5 := Main.VALID_QUADRANT_MODES.find("sixteen_from_wall")
-	var am_idx_w5 := Main.VALID_APRILTAG_MOUNTS.find("east_divider")
+	# Distinct NON-ZERO indices (2 vs 1) prove each QA key drives its own option instead of a colliding index
+	var qm_val_w5 := "sixteen_from_divider"
+	var am_val_w5 := "east_divider"
+	var qm_idx_w5 := Main.VALID_QUADRANT_MODES.find(qm_val_w5)
+	var am_idx_w5 := Main.VALID_APRILTAG_MOUNTS.find(am_val_w5)
+	t.assert_eq(qm_idx_w5, 2, "v12 Wave 5: quadrant_reading_mode sixteen_from_divider index is 2")
+	t.assert_eq(am_idx_w5, 1, "v12 Wave 5: apriltag_mount_variant east_divider index is 1")
+	t.assert_ne(qm_idx_w5, am_idx_w5, "v12 Wave 5: QA03/QA02 refresh indices no longer collide")
 	if q_opt is OptionButton:
-		t.assert_eq((q_opt as OptionButton).selected, qm_idx_w5, "v12 Wave 5: QuadrantReadingOption selects quadrant_reading_mode index (QA02/QA03 keys unswapped)")
+		var q_sel_w5 := (q_opt as OptionButton).selected
+		t.assert_eq(q_sel_w5, qm_idx_w5, "v12 Wave 5: QuadrantReadingOption selects quadrant_reading_mode index (QA02/QA03 keys unswapped)")
+		if q_sel_w5 >= 0:
+			t.assert_eq((q_opt as OptionButton).get_item_text(q_sel_w5), qm_val_w5, "v12 Wave 5: QuadrantReadingOption selected text equals sixteen_from_divider (no stale/out-of-range selection)")
 	if t_opt is OptionButton:
-		t.assert_eq((t_opt as OptionButton).selected, am_idx_w5, "v12 Wave 5: ApriltagMountOption selects apriltag_mount_variant index (QA02/QA03 keys unswapped)")
+		var t_sel_w5 := (t_opt as OptionButton).selected
+		t.assert_eq(t_sel_w5, am_idx_w5, "v12 Wave 5: ApriltagMountOption selects apriltag_mount_variant index (QA02/QA03 keys unswapped)")
+		if t_sel_w5 >= 0:
+			t.assert_eq((t_opt as OptionButton).get_item_text(t_sel_w5), am_val_w5, "v12 Wave 5: ApriltagMountOption selected text equals east_divider (no stale/out-of-range selection)")
 	var rep_btn_w5 := mob_hud.find_child("ReplayToggleBtn", true, false) as Button
 	t.assert_not_null(rep_btn_w5, "v12 Wave 5: ReplayToggleBtn exists")
 	if rep_btn_w5 != null:

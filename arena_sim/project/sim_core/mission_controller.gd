@@ -1411,8 +1411,9 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 	var planned_pts := PackedVector2Array()
 	if not _fast_eval_mode and not _route_name.is_empty() and _routes.has(_route_name):
 		planned_pts = (_routes[_route_name] as RoutePath).pts
-	var clearance_margins_payload: Dictionary = get_clearance_margins()
-	var zero_oracle_audit_payload: Dictionary = get_zero_oracle_audit()
+	var clearance_margins_payload: Dictionary = {} if _fast_eval_mode else get_clearance_margins()
+	var zero_oracle_audit_payload: Dictionary = {} if _fast_eval_mode else get_zero_oracle_audit()
+	var plush_obstacles_live_payload: Array = [] if _fast_eval_mode else (_sim_plush_live.duplicate(true) if not using_external_pose else plush_obstacles)
 
 	return {
 		"diag_suppressed": _fast_eval_mode,
@@ -1424,13 +1425,16 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		"exchange_subphase": _exchange_subphase,
 		"score_breakdown": compute_score(),
 		"events": {} if _fast_eval_mode else _events.duplicate(true),
-		"events_count": _events.size(),
+		"events_count": 0 if _fast_eval_mode else _events.size(),
+		"events_live_count": _events.size(),
 		"planned_path_in": planned_pts,
 		"ekf_pose_in": ekf_pose,
 		"ekf_cov_xy_trace": _ekf.get_covariance_xy_trace(),
 		"ekf_errors": ekf_errs,
 		"tof_hits": tof_hits,
+		"tof_hits_count": tof_hits.size(),
 		"sensed_vehicles": sensed_vehicles,
+		"sensed_vehicles_count": sensed_vehicles.size(),
 		"camera_read": cam_read,
 		"human_abort": _human_abort,
 		"stop_reason": _stop_reason,
@@ -1443,13 +1447,14 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		"pose_in": cur_pose,
 		"odometry_m": _odometry_m,
 		"band_crossings": [] if _fast_eval_mode else _band_crossings.duplicate(true),
-		"band_crossings_count": _band_crossings.size(),
+		"band_crossings_count": 0 if _fast_eval_mode else _band_crossings.size(),
+		"band_crossings_live_count": _band_crossings.size(),
 		"clearance_margins": {} if _fast_eval_mode else clearance_margins_payload,
 		"clearance_margins_count": clearance_margins_payload.size(),
 		"zero_oracle_audit": {} if _fast_eval_mode else zero_oracle_audit_payload,
 		"zero_oracle_audit_count": zero_oracle_audit_payload.size(),
-		"plush_obstacles_live": [] if _fast_eval_mode else (_sim_plush_live.duplicate(true) if not using_external_pose else plush_obstacles),
-		"plush_obstacles_live_count": plush_obstacles.size(),
+		"plush_obstacles_live": plush_obstacles_live_payload,
+		"plush_obstacles_live_count": plush_obstacles_live_payload.size(),
 	}
 
 
@@ -3280,6 +3285,16 @@ func _step_internal_kinematics(v_cmd: float, w_cmd: float, lift_target_m: float,
 	var eff_plush_mass := maxf(0.05, PLUSH_MASS_KG * plush_mass_scale)
 	var eff_plush_mu := maxf(0.10, PLUSH_MU * plush_fric_scale)
 
+	if pico2_firmware_loop_enabled:
+		var phase_switched := (_phase != _pico2_prev_phase) and not (_pico2_prev_phase == "ENTER" and _phase == "LAP")
+		var rec_switched := (_recovery_phase != _pico2_prev_rec_phase)
+		var exch_switched := (_phase == "EXCHANGE" and _exchange_subphase != _pico2_prev_exch_sub)
+		if phase_switched or rec_switched or exch_switched:
+			_reset_pico2_loop_state()
+		_pico2_prev_phase = _phase
+		_pico2_prev_rec_phase = _recovery_phase
+		_pico2_prev_exch_sub = _exchange_subphase if _phase == "EXCHANGE" else ""
+
 	for _si in range(substeps):
 		var eff_v_cmd := clampf(v_cmd, -1.0, 1.0)
 		var eff_w_cmd := clampf(w_cmd, -1.0, 1.0)
@@ -3715,9 +3730,10 @@ func _resolve_box(nav_pose_opt: Variant = null) -> void:
 	elif _box_source.is_empty():
 		if _is_zero_oracle_active():
 			_resolved_box = 2
+			_box_source = "zero_oracle_default"
 		else:
 			_resolved_box = _world.assigned_box if _world != null else 2
-		_box_source = "fallback"
+			_box_source = "world"
 	if _resolved_box != prev_box or (_box_source == "tag" and prev_src != "tag"):
 		_route_planner.rebuild_pit_routes_for_box()
 		if (_phase in ["TO_PIT", "PARK"]) and _resolved_box != prev_box:

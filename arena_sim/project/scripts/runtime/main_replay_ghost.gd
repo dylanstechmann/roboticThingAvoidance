@@ -1406,9 +1406,17 @@ static func _restore_full_checkpoint(main: Node, cp: Dictionary) -> void:
 		mc._pico2_accum_s = float(md.get("pico2_accum_s", 0.0))
 		mc._pico2_carry_enc = _to_v2(md.get("pico2_carry_enc", Vector2.ZERO))
 		mc._pico2_tick_count = int(md.get("pico2_tick_count", 0))
-		mc._pico2_prev_phase = str(md.get("pico2_prev_phase", ""))
-		mc._pico2_prev_rec_phase = str(md.get("pico2_prev_rec_phase", ""))
-		mc._pico2_prev_exch_sub = str(md.get("pico2_prev_exch_sub", ""))
+		var ctx_wd := {}
+		var cp_wd_v: Variant = cp.get("wd", null)
+		if cp_wd_v is Dictionary:
+			ctx_wd = cp_wd_v as Dictionary
+		var ctx_ex := {}
+		var cp_ex_v: Variant = cp.get("ex", null)
+		if cp_ex_v is Dictionary:
+			ctx_ex = cp_ex_v as Dictionary
+		mc._pico2_prev_phase = str(md.get("pico2_prev_phase", md.get("phase", "")))
+		mc._pico2_prev_rec_phase = str(md.get("pico2_prev_rec_phase", ctx_wd.get("recovery_phase", "")))
+		mc._pico2_prev_exch_sub = str(md.get("pico2_prev_exch_sub", md.get("exchange_subphase", ctx_ex.get("exchange_subphase", ""))))
 		if mc._sensor_rng == null:
 			mc._sensor_rng = RandomNumberGenerator.new()
 		if md.has("rng_seed"):
@@ -1533,7 +1541,11 @@ static func _rebuild_last_mission_out(main: Node, cur_pose: Vector3) -> Dictiona
 	if not mc._route_name.is_empty() and mc._routes.has(mc._route_name):
 		planned_pts = (mc._routes[mc._route_name] as MissionController.RoutePath).pts
 	var ekf_pose := mc._ekf.get_pose_in()
+	var sensed_vehicles := mc._vmap.vehicles()
+	var clearance_margins_payload := mc.get_clearance_margins()
+	var zero_oracle_audit_payload := mc.get_zero_oracle_audit()
 	return {
+		"diag_suppressed": false,
 		"v_cmd": mc._last_v_cmd,
 		"w_cmd": mc._last_w_cmd,
 		"lift_target_m": mc._sim_lift_m,
@@ -1542,12 +1554,15 @@ static func _rebuild_last_mission_out(main: Node, cur_pose: Vector3) -> Dictiona
 		"exchange_subphase": mc._exchange_subphase,
 		"score_breakdown": mc.compute_score(),
 		"events": mc._events.duplicate(true),
+		"events_count": mc._events.size(),
 		"planned_path_in": planned_pts,
 		"ekf_pose_in": ekf_pose,
 		"ekf_cov_xy_trace": mc._ekf.get_covariance_xy_trace(),
 		"ekf_errors": mc._ekf.get_errors(cur_pose, false),
 		"tof_hits": [],
-		"sensed_vehicles": mc._vmap.vehicles(),
+		"tof_hits_count": 0,
+		"sensed_vehicles": sensed_vehicles,
+		"sensed_vehicles_count": (sensed_vehicles as Array).size(),
 		"camera_read": mc._last_cam_read.duplicate(true),
 		"human_abort": mc._human_abort,
 		"stop_reason": mc._stop_reason,
@@ -1560,8 +1575,13 @@ static func _rebuild_last_mission_out(main: Node, cur_pose: Vector3) -> Dictiona
 		"pose_in": cur_pose,
 		"odometry_m": mc._odometry_m,
 		"band_crossings": mc._band_crossings.duplicate(true),
-		"clearance_margins": mc.get_clearance_margins(),
-		"zero_oracle_audit": mc.get_zero_oracle_audit(),
+		"band_crossings_count": mc._band_crossings.size(),
+		"plush_obstacles_live": [],
+		"plush_obstacles_live_count": 0,
+		"clearance_margins": clearance_margins_payload,
+		"clearance_margins_count": clearance_margins_payload.size(),
+		"zero_oracle_audit": zero_oracle_audit_payload,
+		"zero_oracle_audit_count": zero_oracle_audit_payload.size(),
 	}
 
 

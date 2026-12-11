@@ -1452,18 +1452,38 @@ func _test_v12_wave0_zero_oracle_integrity_and_wrong_box_referee(t: TestHarness)
 	t.assert_near(float(o1["w_cmd"]), float(o2["w_cmd"]), 1e-6, "Wave 0: zero-oracle RL w_cmd invariant to poisoned ground-truth v/w/wall_contact/vehicle_contact")
 	t.assert_near((o1["ekf_pose_in"] as Vector3).distance_to(o2["ekf_pose_in"] as Vector3), 0.0, 1e-6, "Wave 0: zero-oracle EKF pose invariant to poisoned ground-truth contacts/velocities")
 
-	# 3b. fast_eval_mode suppresses diagnostic payloads while count fields stay present and typed
+	# 3b. Non-fast counters equal the payload sizes they describe
+	t.assert_eq(int(o1["events_count"]), (o1["events"] as Dictionary).size(), "Wave 0: events_count equals events payload size")
+	t.assert_eq(int(o1["band_crossings_count"]), (o1["band_crossings"] as Array).size(), "Wave 0: band_crossings_count equals band_crossings payload size")
+	t.assert_eq(int(o1["events_live_count"]), (o1["events"] as Dictionary).size(), "Wave 0: non-fast events_live_count equals events payload size")
+	t.assert_eq(int(o1["band_crossings_live_count"]), (o1["band_crossings"] as Array).size(), "Wave 0: non-fast band_crossings_live_count equals band_crossings payload size")
+	t.assert_eq(int(o1["clearance_margins_count"]), (o1["clearance_margins"] as Dictionary).size(), "Wave 0: clearance_margins_count equals clearance_margins payload size")
+	t.assert_eq(int(o1["zero_oracle_audit_count"]), (o1["zero_oracle_audit"] as Dictionary).size(), "Wave 0: zero_oracle_audit_count equals zero_oracle_audit payload size")
+	t.assert_eq(int(o1["plush_obstacles_live_count"]), (o1["plush_obstacles_live"] as Array).size(), "Wave 0: plush_obstacles_live_count equals plush_obstacles_live payload size")
+
+	# 3c. fast_eval_mode suppresses diagnostic payloads and zeroes their counts while real-source counts stay exact
 	var mc_fdiag := MissionController.new()
 	mc_fdiag.reset(world, cfg, lay, {"fast_eval_mode": true, "catalog": catalog})
 	var out_fdiag := mc_fdiag.step(base_st, 0.05)
 	t.assert_true(bool(out_fdiag.get("diag_suppressed", false)), "Wave 0: fast_eval_mode marks diag_suppressed")
 	t.assert_true((out_fdiag.get("events", null) as Dictionary).is_empty(), "Wave 0: fast_eval_mode returns empty events payload")
 	t.assert_true((out_fdiag.get("band_crossings", null) as Array).is_empty(), "Wave 0: fast_eval_mode returns empty band_crossings payload")
-	for cnt_key in ["events_count", "band_crossings_count", "clearance_margins_count", "zero_oracle_audit_count", "plush_obstacles_live_count"]:
-		t.assert_true(out_fdiag.has(cnt_key), "Wave 0: fast_eval_mode result carries %s" % cnt_key)
-		if out_fdiag.has(cnt_key):
-			t.assert_true(typeof(out_fdiag[cnt_key]) == TYPE_INT, "Wave 0: %s is an int" % cnt_key)
-			t.assert_true(int(out_fdiag[cnt_key]) >= 0, "Wave 0: %s is non-negative" % cnt_key)
+	t.assert_true((out_fdiag.get("clearance_margins", null) as Dictionary).is_empty(), "Wave 0: fast_eval_mode returns empty clearance_margins payload")
+	t.assert_true((out_fdiag.get("zero_oracle_audit", null) as Dictionary).is_empty(), "Wave 0: fast_eval_mode returns empty zero_oracle_audit payload")
+	t.assert_true((out_fdiag.get("plush_obstacles_live", null) as Array).is_empty(), "Wave 0: fast_eval_mode returns empty plush_obstacles_live payload")
+	t.assert_eq(int(out_fdiag.get("clearance_margins_count", -1)), 0, "Wave 0: fast_eval_mode zeroes clearance_margins_count")
+	t.assert_eq(int(out_fdiag.get("zero_oracle_audit_count", -1)), 0, "Wave 0: fast_eval_mode zeroes zero_oracle_audit_count")
+	t.assert_eq(int(out_fdiag.get("plush_obstacles_live_count", -1)), 0, "Wave 0: fast_eval_mode zeroes plush_obstacles_live_count")
+	# Suppressed counters follow their (empty) payload sizes and hit exactly 0 ...
+	t.assert_eq(int(out_fdiag.get("events_count", -1)), (out_fdiag.get("events", null) as Dictionary).size(), "Wave 0: fast_eval_mode events_count equals suppressed events payload size")
+	t.assert_eq(int(out_fdiag.get("band_crossings_count", -1)), (out_fdiag.get("band_crossings", null) as Array).size(), "Wave 0: fast_eval_mode band_crossings_count equals suppressed band_crossings payload size")
+	t.assert_eq(int(out_fdiag.get("events_count", -1)), 0, "Wave 0: fast_eval_mode zeroes events_count")
+	t.assert_eq(int(out_fdiag.get("band_crossings_count", -1)), 0, "Wave 0: fast_eval_mode zeroes band_crossings_count")
+	# ... while live counters still expose the real backing sources
+	t.assert_eq(int(out_fdiag.get("events_live_count", -1)), mc_fdiag._events.size(), "Wave 0: fast_eval_mode events_live_count equals live events source size")
+	t.assert_eq(int(out_fdiag.get("band_crossings_live_count", -1)), mc_fdiag._band_crossings.size(), "Wave 0: fast_eval_mode band_crossings_live_count equals live band_crossings source size")
+	t.assert_eq(int(out_fdiag.get("tof_hits_count", -1)), (out_fdiag.get("tof_hits", null) as Array).size(), "Wave 0: fast_eval_mode tof_hits_count equals tof_hits payload size")
+	t.assert_eq(int(out_fdiag.get("sensed_vehicles_count", -1)), (out_fdiag.get("sensed_vehicles", null) as Array).size(), "Wave 0: fast_eval_mode sensed_vehicles_count equals sensed_vehicles payload size")
 	t.assert_true(o1.has("box_source"), "Wave 0: invariant step result carries box_source")
 
 	# 4. Wrong-box referee scoring across all 3 sites (world.assigned_box = 1, robot guessed _resolved_box = 2)
@@ -1475,6 +1495,34 @@ func _test_v12_wave0_zero_oracle_integrity_and_wrong_box_referee(t: TestHarness)
 		"pit_align_entry": true,
 		"catalog": catalog,
 	})
+	# 4a. Resolution provenance: zero-oracle falls back to neutral Box 2, non-zero-oracle trusts world.assigned_box
+	mc_ref._box_source = ""
+	mc_ref._resolve_box()
+	t.assert_eq(mc_ref._box_source, "zero_oracle_default", "Wave 0: empty _box_source resolves to zero_oracle_default under zero-oracle mode")
+	t.assert_eq(mc_ref._resolved_box, 2, "Wave 0: zero_oracle_default pins the neutral Box 2")
+	var mc_nonzo := MissionController.new()
+	mc_nonzo.reset(world, cfg, lay, {"controller_mode": "classical", "catalog": catalog})
+	mc_nonzo._box_source = ""
+	mc_nonzo._resolve_box()
+	t.assert_eq(mc_nonzo._box_source, "world", "Wave 0: non-zero-oracle empty _box_source resolves to world")
+	t.assert_eq(mc_nonzo._resolved_box, world.assigned_box, "Wave 0: world resolution adopts world.assigned_box")
+	var facade := MainExportFacade.new()
+	if t.tree == null or t.tree.root == null:
+		t.assert_true(false, "Wave 0: SceneTree root required for minimap provenance test")
+	else:
+		var main_scn := load("res://scenes/main.tscn") as PackedScene
+		t.assert_not_null(main_scn, "Wave 0: main.tscn loads for minimap provenance test")
+		if main_scn != null:
+			var m := main_scn.instantiate()
+			t.tree.root.add_child(m)
+			m._last_mission_out["box_source"] = mc_nonzo._box_source
+			m._last_mission_out["assigned_box"] = mc_nonzo._resolved_box
+			var mm := facade.build_minimap_data(m)
+			t.assert_true(mm.has("box_source"), "Wave 0: minimap data carries box_source provenance")
+			t.assert_eq(str(mm.get("box_source", "")), "world", "Wave 0: minimap box_source mirrors the world resolution source")
+			t.assert_eq(int(mm.get("assigned_box", 0)), world.assigned_box, "Wave 0: minimap assigned_box mirrors the resolved world box")
+			t.tree.root.remove_child(m)
+			m.free()
 	mc_ref._resolved_box = 2
 	mc_ref._box_source = "fallback"
 	mc_ref._laps = 2
@@ -1753,7 +1801,37 @@ func _test_v12_wave5_share_url_aliases_and_bare_mandrel_profile(t: TestHarness) 
 	t.assert_true(bool(m._sensed_rl_enabled), "Wave 5: rl_obs=1 alias enables sensed_rl_enabled")
 	t.assert_false(bool(m._pit_fixture_enabled), "Wave 5: pit_rails=0 alias clears a pre-enabled pit fixture")
 	t.assert_near(float(m._robot_cfg.motor_no_load_rpm), 180.0, 1e-3, "Wave 5: motor_cal=180.0 alias sets motor_no_load_rpm")
-	# Restore stock motor rpm so the canonical bare_mandrel profile still compacts cleanly for the round-trip
+	t.assert_true((res["applied"] as Array).has("motor_cal=180.0"), "Wave 5: alias query receipts supplied motor_cal key")
+	# Alias alone applies and receipts the alias key
+	m.set_pit_fixture_enabled(true)
+	var pf_res := facade.apply_url_params(m, {"pit_rails": "0"})
+	t.assert_false(bool(m._pit_fixture_enabled), "Wave 5: pit_rails=0 alone clears a pre-enabled pit fixture")
+	t.assert_true((pf_res["applied"] as Array).has("pit_rails=0"), "Wave 5: pit_rails=0 alone receipts the alias key")
+	var res2 := facade.apply_url_params(m, {"rl_obs": "2"})
+	t.assert_true((res2["ignored"] as Array).has("rl_obs"), "Wave 5: invalid rl_obs value ignores the alias key")
+	# Canonical keys outrank aliases when both are supplied
+	var prec_pf := facade.apply_url_params(m, {"pit_fixture": "1", "pit_rails": "0"})
+	t.assert_true(bool(m._pit_fixture_enabled), "Wave 5: canonical pit_fixture=1 outranks pit_rails=0")
+	t.assert_true((prec_pf["applied"] as Array).has("pit_fixture=1"), "Wave 5: canonical pit_fixture receipts supplied canonical key")
+	var prec_mr := facade.apply_url_params(m, {"motor_rpm": "200.0", "motor_cal": "180.0"})
+	t.assert_near(float(m._robot_cfg.motor_no_load_rpm), 200.0, 1e-3, "Wave 5: canonical motor_rpm=200.0 outranks motor_cal=180.0")
+	t.assert_true((prec_mr["applied"] as Array).has("motor_rpm=200.0"), "Wave 5: canonical motor_rpm receipts supplied canonical key")
+	# Blank canonical keys fall back to their alias and receipt the alias key
+	var fb_mrpm := facade.apply_url_params(m, {"motor_rpm": "", "motor_cal": "180"})
+	t.assert_near(float(m._robot_cfg.motor_no_load_rpm), 180.0, 1e-3, "Wave 5: blank motor_rpm falls back to motor_cal=180")
+	t.assert_true((fb_mrpm["applied"] as Array).has("motor_cal=180"), "Wave 5: blank motor_rpm receipts the motor_cal fallback as motor_cal=180")
+	m.set_start_trigger_mode("flag_raise")
+	var fb_qa08 := facade.apply_url_params(m, {"qa08": "flag_lower"})
+	t.assert_eq(m._start_trigger_mode, "flag_lower", "Wave 5: qa08=flag_lower alone sets start_trigger_mode")
+	t.assert_true((fb_qa08["applied"] as Array).has("qa08=flag_lower"), "Wave 5: qa08=flag_lower alone receipts the alias key")
+	facade.apply_url_params(m, {"i2c_tof": "0"})
+	t.assert_false(bool(m._realistic_i2c_tof), "Wave 5: canonical i2c_tof=0 disables realistic_i2c_tof before the fallback case")
+	var fb_i2c := facade.apply_url_params(m, {"i2c_tof": "", "i2c": "1"})
+	t.assert_true(bool(m._realistic_i2c_tof), "Wave 5: blank i2c_tof falls back to i2c=1")
+	t.assert_true((fb_i2c["applied"] as Array).has("i2c=1"), "Wave 5: blank i2c_tof receipts the i2c fallback as i2c=1")
+	var inv_both := facade.apply_url_params(m, {"start_trigger": "bogus", "qa08": "nope"})
+	t.assert_true((inv_both["ignored"] as Array).has("start_trigger"), "Wave 5: invalid start_trigger plus invalid qa08 ignores start_trigger")
+	t.assert_true((inv_both["ignored"] as Array).has("qa08"), "Wave 5: invalid start_trigger plus invalid qa08 ignores qa08")
 	facade.apply_url_params(m, {"motor_rpm": "150.0"})
 	t.assert_near(float(m._robot_cfg.motor_no_load_rpm), 150.0, 1e-3, "Wave 5: restoring stock motor_rpm keeps profile compaction deterministic")
 	var built_q := facade.build_share_query(m)
@@ -1762,6 +1840,22 @@ func _test_v12_wave5_share_url_aliases_and_bare_mandrel_profile(t: TestHarness) 
 	t.assert_contains(built_q, "i2c_tof=1", "Wave 5: build_share_query emits canonical i2c_tof=1")
 	t.assert_contains(built_q, "pico2_loop=1", "Wave 5: build_share_query emits canonical pico2_loop=1")
 	t.assert_contains(built_q, "tire_mass_g=110.0", "Wave 5: build_share_query emits canonical tire_mass_g")
+	facade.apply_url_params(m, {"start_trigger": "flag_raise"})
+	t.assert_eq(m._start_trigger_mode, "flag_raise", "Wave 5: restoring start_trigger keeps later assertions deterministic")
+
+	# bare_wedge_202 profile clears the pit fixture and auto-receipts pit_fixture=0
+	m.set_pit_fixture_enabled(true)
+	var wedge_res := facade.apply_url_params(m, {"profile": "bare_wedge_202"})
+	t.assert_false(bool(m._pit_fixture_enabled), "Wave 5: profile=bare_wedge_202 clears a pre-enabled pit fixture")
+	t.assert_eq(m._robot_cfg.mechanism_id, "beveled_wedge_roller_scoop", "Wave 5: profile=bare_wedge_202 sets mechanism_id=beveled_wedge_roller_scoop")
+	t.assert_true((wedge_res["applied"] as Array).has("pit_fixture=0"), "Wave 5: profile=bare_wedge_202 auto-receipts pit_fixture=0")
+	# An explicitly supplied pit_fixture wins: fixture ends true and only the canonical key is receipted
+	m.set_pit_fixture_enabled(true)
+	var wedge_canon := facade.apply_url_params(m, {"profile": "bare_wedge_202", "pit_fixture": "1"})
+	t.assert_true(bool(m._pit_fixture_enabled), "Wave 5: pit_fixture=1 after profile=bare_wedge_202 leaves the fixture enabled")
+	t.assert_true((wedge_canon["applied"] as Array).has("profile=bare_wedge_202"), "Wave 5: profile=bare_wedge_202 receipts the profile key")
+	t.assert_true((wedge_canon["applied"] as Array).has("pit_fixture=1"), "Wave 5: explicit pit_fixture=1 wins and is receipted")
+	t.assert_false((wedge_canon["applied"] as Array).has("pit_fixture=0"), "Wave 5: explicit pit_fixture=1 suppresses the auto pit_fixture=0 receipt")
 
 	# Checkpoint symmetry: Pico 2 accumulator carry counters survive capture/restore round-trip
 	var cp: Dictionary = MainReplayGhost._capture_full_checkpoint(m)
@@ -1773,16 +1867,21 @@ func _test_v12_wave5_share_url_aliases_and_bare_mandrel_profile(t: TestHarness) 
 		mc_w5._pico2_carry_enc = Vector2(1, 2)
 		mc_w5._pico2_tick_count = 7
 		mc_w5._pico2_prev_phase = "LAP"
-		mc_w5._pico2_prev_rec_phase = "recover"
+		mc_w5._pico2_prev_rec_phase = "reverse"
 		mc_w5._pico2_prev_exch_sub = "stage_blue"
+		mc_w5._phase = "LAP"
+		mc_w5._recovery_phase = mc_w5._pico2_prev_rec_phase if not mc_w5._pico2_prev_rec_phase.is_empty() else "normal"
+		mc_w5._exchange_subphase = "stage_blue"
 		cp = MainReplayGhost._capture_full_checkpoint(m)
 		cp_mc = cp.get("mc", {}) as Dictionary
 		t.assert_near(float(cp_mc.get("pico2_accum_s", -1.0)), 0.05, 1e-6, "Wave 5: checkpoint captures pico2_accum_s")
 		t.assert_eq(cp_mc.get("pico2_carry_enc", Vector2.ZERO) as Vector2, Vector2(1, 2), "Wave 5: checkpoint captures pico2_carry_enc")
 		t.assert_eq(int(cp_mc.get("pico2_tick_count", -1)), 7, "Wave 5: checkpoint captures pico2_tick_count")
 		t.assert_eq(str(cp_mc.get("pico2_prev_phase", "")), "LAP", "Wave 5: checkpoint captures pico2_prev_phase")
-		t.assert_eq(str(cp_mc.get("pico2_prev_rec_phase", "")), "recover", "Wave 5: checkpoint captures pico2_prev_rec_phase")
+		t.assert_eq(str(cp_mc.get("pico2_prev_rec_phase", "")), "reverse", "Wave 5: checkpoint captures pico2_prev_rec_phase")
 		t.assert_eq(str(cp_mc.get("pico2_prev_exch_sub", "")), "stage_blue", "Wave 5: checkpoint captures pico2_prev_exch_sub")
+		t.assert_eq(str((cp["wd"] as Dictionary).get("recovery_phase", "")), "reverse", "Wave 5: checkpoint wd context captures recovery_phase")
+		t.assert_eq(str((cp["ex"] as Dictionary).get("exchange_subphase", "")), "stage_blue", "Wave 5: checkpoint ex context captures exchange_subphase")
 		mc_w5._pico2_accum_s = 0.0
 		mc_w5._pico2_carry_enc = Vector2.ZERO
 		mc_w5._pico2_tick_count = 0
@@ -1794,7 +1893,42 @@ func _test_v12_wave5_share_url_aliases_and_bare_mandrel_profile(t: TestHarness) 
 		t.assert_eq(mc_w5._pico2_carry_enc, Vector2(1, 2), "Wave 5: restore reapplies pico2_carry_enc")
 		t.assert_eq(mc_w5._pico2_tick_count, 7, "Wave 5: restore reapplies pico2_tick_count")
 		t.assert_eq(mc_w5._pico2_prev_phase, "LAP", "Wave 5: restore reapplies pico2_prev_phase")
-		t.assert_eq(mc_w5._pico2_prev_rec_phase, "recover", "Wave 5: restore reapplies pico2_prev_rec_phase")
+		t.assert_eq(mc_w5._pico2_prev_rec_phase, "reverse", "Wave 5: restore reapplies pico2_prev_rec_phase")
 		t.assert_eq(mc_w5._pico2_prev_exch_sub, "stage_blue", "Wave 5: restore reapplies pico2_prev_exch_sub")
+		# Continuity: restoring then stepping in the same phase must not reset the accumulator
+		mc_w5.step({
+			"pose_in": Vector3(20.0, 24.0, 0.0),
+			"v_in_s": 2.0,
+			"w_rad_s": 0.0,
+			"encoder_delta": Vector2(20, 20),
+			"phase_override": "LAP",
+			"sim_time_s": 1.0,
+		}, 1.0 / 120.0)
+		t.assert_eq(mc_w5._pico2_prev_phase, "LAP", "Wave 5: same-phase step does not reset pico2 transition state")
+		t.assert_true(mc_w5._pico2_tick_count > 7, "Wave 5: same-phase step continues the pico2 accumulator past the restored tick count")
+		# Backward compat: legacy checkpoints without pico2_prev_* keys fall back to the captured phase
+		var cp_legacy: Dictionary = cp.duplicate(true)
+		var mc_legacy: Dictionary = cp_legacy["mc"] as Dictionary
+		mc_legacy.erase("pico2_prev_phase")
+		mc_legacy.erase("pico2_prev_rec_phase")
+		mc_legacy.erase("pico2_prev_exch_sub")
+		mc_w5._pico2_prev_phase = "STALE"
+		MainReplayGhost._restore_full_checkpoint(m, cp_legacy)
+		t.assert_eq(mc_w5._pico2_prev_phase, str((cp["mc"] as Dictionary).get("phase", "")), "Wave 5: legacy restore falls back to captured phase for pico2_prev_phase")
+		t.assert_eq(mc_w5._pico2_prev_phase, "LAP", "Wave 5: legacy backward-compat fallback resolves to the captured LAP phase")
+		t.assert_eq(mc_w5._pico2_prev_rec_phase, str((cp["wd"] as Dictionary).get("recovery_phase", "")), "Wave 5: legacy restore falls back to captured watchdog recovery_phase")
+		t.assert_eq(mc_w5._pico2_prev_rec_phase, "reverse", "Wave 5: legacy recovery_phase fallback resolves to the captured reverse")
+		t.assert_eq(mc_w5._pico2_prev_exch_sub, str((cp["ex"] as Dictionary).get("exchange_subphase", "")), "Wave 5: legacy restore falls back to captured exchange_subphase")
+		t.assert_eq(mc_w5._pico2_prev_exch_sub, "stage_blue", "Wave 5: legacy exchange_subphase fallback resolves to the captured stage_blue")
+		mc_w5.step({
+			"pose_in": Vector3(20.0, 24.0, 0.0),
+			"v_in_s": 2.0,
+			"w_rad_s": 0.0,
+			"encoder_delta": Vector2(20, 20),
+			"phase_override": "LAP",
+			"sim_time_s": 1.0,
+		}, 1.0 / 120.0)
+		t.assert_eq(mc_w5._pico2_prev_phase, "LAP", "Wave 5: legacy-fallback step does not reset pico2 transition state")
+		t.assert_true(mc_w5._pico2_tick_count > 7, "Wave 5: legacy-fallback step continues the pico2 accumulator past the restored tick count 7")
 	t.tree.root.remove_child(m)
 	m.free()

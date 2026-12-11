@@ -413,6 +413,10 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 		var bc_hist_raw: Variant = bc.get("history", [])
 		var bc_has_gen := (bc_hist_raw is Array) and not (bc_hist_raw as Array).is_empty()
 		var bd_act := bool(bd.get("active", false))
+		var bd_hz := int(bd.get("surrogate_physics_hz", 0))
+		if bd_hz <= 0:
+			bd_hz = 80
+		var bd_phys := "%d Hz %s / 20 Hz ctrl" % [bd_hz, "pico2" if bd_hz >= 200 else "2.5D"]
 		var raw_snaps: Variant = diag.get("browser_cem_snapshots", [])
 		var snaps: Array = (raw_snaps as Array) if (raw_snaps is Array) else []
 		var sel_id := str(diag.get("selected_cem_snapshot_id", ""))
@@ -492,8 +496,9 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 			)
 			if is_cem_duel and bd_act:
 				var vs_tag := "Snap A vs Snap B" if not bd_src_pid_a.is_empty() else "Classical vs Browser CEM"
-				cem_duel_lbl.text = "Held-Out Duel (%s, 80 Hz 2.5D / 20 Hz ctrl): %d/%d unseen pairs complete..." % [
+				cem_duel_lbl.text = "Held-Out Duel (%s, %s): %d/%d unseen pairs complete..." % [
 					vs_tag,
+					bd_phys,
 					int(bd.get("completed_pairs", 0)),
 					int(bd.get("total_pairs", 5)),
 				]
@@ -508,8 +513,9 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 				var per_seed_str := (" | Seeds(A/B): " + " · ".join(pair_tokens)) if not pair_tokens.is_empty() else ""
 				var lbl_a := "SnapA" if not bd_src_pid_a.is_empty() else "Cls"
 				var lbl_b := "SnapB" if not bd_src_pid_a.is_empty() else "CEM"
-				cem_duel_lbl.text = "Held-Out Eval (%d seeds) [80 Hz 2.5D / 20 Hz ctrl]: %s %.1f vs %s %.1f (Δ %+.1f · W/T/L %d/%d/%d)%s" % [
+				cem_duel_lbl.text = "Held-Out Eval (%d seeds) [%s]: %s %.1f vs %s %.1f (Δ %+.1f · W/T/L %d/%d/%d)%s" % [
 					int(bd.get("completed_pairs", 0)),
+					bd_phys,
 					lbl_a,
 					float(bd.get("mean_a", 0.0)),
 					lbl_b,

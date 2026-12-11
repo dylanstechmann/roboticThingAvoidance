@@ -638,6 +638,23 @@ func _test_wave1_zero_leak_persistent_workers_ekf_parity_and_physics_only(t: Tes
 	t.assert_true(trainer._worker_mc == null, "Wave 1 BrowserCemTrainer releases worker on finish/cancel")
 	t.assert_eq(trainer._eval_world_cache.size(), 0, "Wave 1 BrowserCemTrainer clears cached worlds on finish/cancel")
 
+	# 2b. Pico 2 200 Hz firmware loop provenance survives trainer state and policy export
+	var trainer_200 := BrowserCemTrainer.new()
+	var start_200 := trainer_200.start(catalog, world, cfg, {
+		"generations": 1,
+		"population": 3,
+		"train_seeds": [0],
+		"master_seed": 42,
+		"pico2_firmware_loop_enabled": true,
+	})
+	t.assert_true(bool(start_200.get("ok", false)), "Wave 1 BrowserCemTrainer starts with pico2 200 Hz firmware loop enabled")
+	var prov_200: Dictionary = trainer_200.export_policy_dict().get("provenance", {}) as Dictionary
+	t.assert_eq(int(prov_200.get("physics_hz", 0)), 200, "Wave 1 200 Hz trainer policy provenance physics_hz == 200")
+	t.assert_eq(int(prov_200.get("control_hz", 0)), 20, "Wave 1 200 Hz trainer policy provenance control_hz == 20")
+	t.assert_contains(str(prov_200.get("sim_backend", "")), "200hz", "Wave 1 200 Hz trainer policy provenance sim_backend marks 200hz")
+	t.assert_contains(str(trainer_200.get_state().get("provenance", "")), "200 Hz (10x substepped pico2, 20 Hz control)", "Wave 1 200 Hz trainer provenance string labels the substepped 200 Hz / 20 Hz backend")
+	trainer_200.cancel()
+
 	# 3. Unrolled scalar EKF predict() + Joseph-form _scalar_update() strict < 1e-9 parity
 	var ekf := EkfEstimator.new()
 	ekf.init_pose(Vector3(24.0, 16.5, 0.25))
@@ -912,6 +929,25 @@ func _test_v12_wave6_ekf_h2_gate_floor(t: TestHarness) -> void:
 	ctrl_tight.init_pose(ctrl_pose)
 	t.assert_true(ctrl_tight.update_range_wall(Vector2.ZERO, 0.0, ctrl_meas, world.barriers_in, EkfEstimator.TOF_RANGE_NOISE_IN, EkfEstimator.TOF_GATE_SIGMA, SensorSuite.MAX_RANGE_IN, 0.0, 1, 0.4), "Wave 6: 0.4 max_h2 floor still accepts small-h2 head-on ray")
 
+	# Direct fixed tight case: 3.5 in off the west wall face at y=10.0, 0.12 rad ray. The h2 lever is
+	# ~0.42, above the 0.4 tight gate yet well under the old 1.0 floor, so the split must happen here
+	# without depending on scan order.
+	var tight_pose := Vector3(wall_x + 3.5, 10.0, heading_to_wall)
+	var tight_meas := SensorSuite.ray_cast_polygons(SensorSuite.to_world(tight_pose, Vector2.ZERO), tight_pose.z + scan_ang, barriers_polys, SensorSuite.MAX_RANGE_IN)
+	t.assert_gt(tight_meas, 0.0, "Wave 6: fixed 3.5 in offset ray hits the west wall")
+	var tight_lever := tight_meas * tan(scan_ang)
+	t.assert_lt(tight_lever, 1.0, "Wave 6: fixed 3.5 in case keeps h2 lever %.3f under the old 1.0 floor" % tight_lever)
+	t.assert_true(tight_lever > 0.4 and tight_lever < 0.6, "Wave 6: fixed 3.5 in case h2 lever %.3f stays inside the 0.4-0.6 split band" % tight_lever)
+	var tight_low := EkfEstimator.new()
+	var tight_hi := EkfEstimator.new()
+	var tight_sentinel := EkfEstimator.new()
+	tight_low.init_pose(tight_pose)
+	tight_hi.init_pose(tight_pose)
+	tight_sentinel.init_pose(tight_pose)
+	t.assert_false(tight_low.update_range_wall(Vector2.ZERO, scan_ang, tight_meas, world.barriers_in, EkfEstimator.TOF_RANGE_NOISE_IN, EkfEstimator.TOF_GATE_SIGMA, SensorSuite.MAX_RANGE_IN, 0.0, 1, 0.4), "Wave 6: 0.4 tight gate rejects the fixed 3.5 in oblique wall ray")
+	t.assert_true(tight_hi.update_range_wall(Vector2.ZERO, scan_ang, tight_meas, world.barriers_in, EkfEstimator.TOF_RANGE_NOISE_IN, EkfEstimator.TOF_GATE_SIGMA, SensorSuite.MAX_RANGE_IN, 0.0, 1, 400.0), "Wave 6: 400.0 gate accepts the identical fixed 3.5 in oblique wall ray")
+	t.assert_true(tight_sentinel.update_range_wall(Vector2.ZERO, scan_ang, tight_meas, world.barriers_in, EkfEstimator.TOF_RANGE_NOISE_IN, EkfEstimator.TOF_GATE_SIGMA, SensorSuite.MAX_RANGE_IN, 0.0, 1, 0.0), "Wave 6: max_h2_jac 0.0 sentinel accepts the tight ray via default 400 semantics")
+
 	# Self-validating scan along the west wall: an oblique ray grows the h2 lever with range until the 0.4
 	# gate rejects while the 400.0 gate (default) still accepts the identical pose/covariance/ray inputs.
 	var found := {}
@@ -938,8 +974,11 @@ func _test_v12_wave6_ekf_h2_gate_floor(t: TestHarness) -> void:
 	t.assert_false(found.is_empty(), "Wave 6: wall scan finds a pose where max_h2=400 accepts and max_h2=0.4 rejects")
 	if found.is_empty():
 		return
+	t.assert_lt(float(found["meas"]) * tan(scan_ang), 1.0, "H2 gate: found case has lever < old 1.0 floor (got %.3f)" % (float(found["meas"]) * tan(scan_ang)))
 	t.assert_true(bool(found["same_state"]), "Wave 6: both EKFs share identical pose/covariance inputs before the gate split")
 	t.assert_true(float(found["offset"]) >= 1.0 and float(found["offset"]) <= 10.0, "Wave 6: found case offset stays inside the 1.0-10.0 in scan bound")
+	t.assert_eq(float(found["offset"]), 3.5, "Wave 6: first qualifying scan case is the deterministic 3.5 in offset")
+	t.assert_eq(float(found["y"]), 10.0, "Wave 6: first qualifying scan case is the deterministic y=10.0 row")
 	t.assert_true(float(found["y"]) >= 10.0 and float(found["y"]) <= 40.0, "Wave 6: found case y stays inside the 10-40 in scan bound")
 	t.assert_gt(float(found["meas"]) * tan(scan_ang), 0.4, "Wave 6: found rejection case has h2 lever %.3f above the 0.4 floor" % (float(found["meas"]) * tan(scan_ang)))
 	t.assert_lt(float(found["meas"]), 10.0, "Wave 6: found rejection case stays inside the short-range scan bound (range %.2f in)" % float(found["meas"]))
@@ -984,6 +1023,29 @@ func _test_v12_wave4_pico2_200hz_accumulator_slipped_enc_and_shaping(t: TestHarn
 	t.assert_near(mc_slip._pico2_shaper_yaw_rad_s, 0.0, 1e-9, "Wave 4: reset clears DriveShaper yaw_rate")
 	t.assert_near(mc_slip._pico2_pi_int_l, 0.0, 1e-9, "Wave 4: reset clears left PI integrator")
 	t.assert_near(mc_slip._pico2_pi_int_r, 0.0, 1e-9, "Wave 4: reset clears right PI integrator")
+
+	# 3b. _step_internal_kinematics keeps Pico 2 state across LAP ticks but resets it on an EXCHANGE subphase switch
+	var mc_ik := MissionController.new()
+	mc_ik.reset(world, cfg, layout, {"catalog": catalog, "controller_mode": "sensed_recovery", "pico2_firmware_loop_enabled": true})
+	mc_ik._phase = "LAP"
+	mc_ik._pico2_prev_phase = "LAP"
+	mc_ik._pico2_prev_rec_phase = ""
+	mc_ik._pico2_tick_count = 500
+	mc_ik._pico2_pi_int_l = 99.0
+	# Preset an over-speed roll so the saturated PI integrator is not held flat by anti-windup on the kept-state leg
+	mc_ik._sim_vx_m_s = 1.0
+	mc_ik._step_internal_kinematics(0.5, 0.0, 0.0, 0.0, dt_120)
+	t.assert_gt(mc_ik._pico2_tick_count, 500, "Wave 4: LAP-to-LAP internal kinematics keeps _pico2_tick_count (only the call's substeps add)")
+	t.assert_ne(mc_ik._pico2_pi_int_l, 99.0, "Wave 4: LAP-to-LAP internal kinematics keeps PI state and its 200 Hz loop still integrates")
+	mc_ik._phase = "EXCHANGE"
+	mc_ik._exchange_subphase = "stage_blue"
+	mc_ik._pico2_tick_count = 999
+	mc_ik._pico2_pi_int_l = 99.0
+	mc_ik._step_internal_kinematics(0.5, 0.0, 0.0, 0.0, dt_120)
+	t.assert_lt(mc_ik._pico2_tick_count, 10, "Wave 4: EXCHANGE subphase switch resets _pico2_tick_count before the call's substeps")
+	t.assert_eq(mc_ik._pico2_prev_phase, "EXCHANGE", "Wave 4: internal kinematics records the switched prev phase")
+	t.assert_eq(mc_ik._pico2_prev_exch_sub, "stage_blue", "Wave 4: internal kinematics records the switched prev exchange subphase")
+	t.assert_ne(mc_ik._pico2_pi_int_l, 99.0, "Wave 4: EXCHANGE subphase switch resets the left PI integrator")
 
 	# 4. Wider EXIT_PIT divider arc when pico2_loop is enabled
 	var mc_p2 := MissionController.new()
