@@ -32,8 +32,22 @@ var _err_max_in: float = 0.0
 var _head_err_max_rad: float = 0.0
 
 var _cached_sig: Array = []
-var _cached_aabbs: Array[Dictionary] = []
-var _cached_poly_segs: Array[Dictionary] = []
+var _cached_barriers_ref: Array = []
+var _cached_barriers_ver: int = -1
+var _cached_aabb_count: int = 0
+var _cached_aabb_slab: PackedFloat64Array = PackedFloat64Array()
+var _cached_aabb_idx: PackedInt32Array = PackedInt32Array()
+var _cached_seg_count: int = 0
+var _cached_seg_slab: PackedFloat64Array = PackedFloat64Array()
+var _cached_seg_idx: PackedInt32Array = PackedInt32Array()
+var _last_hit_dist: float = -1.0
+var _last_hit_ax: float = 0.0
+var _last_hit_ay: float = 0.0
+var _last_hit_bx: float = 0.0
+var _last_hit_by: float = 0.0
+var _last_hit_nx: float = 0.0
+var _last_hit_ny: float = 0.0
+var _last_hit_idx: int = -1
 
 
 func _init(pos_sd: float = 0.5, heading_sd: float = 0.03, bias_sd: float = 0.02) -> void:
@@ -264,7 +278,8 @@ func update_range_wall(
 	fov_cone_deg: float = 0.0,
 	subray_count: int = 1,
 	max_h2_jac: float = 400.0,
-	suppress_heading_update: bool = false
+	suppress_heading_update: bool = false,
+	barriers_ver: int = -1
 ) -> bool:
 	if not is_finite(measured_in) or measured_in < 0.0 or not is_finite(ray_angle_local):
 		range_rejected += 1
@@ -284,34 +299,52 @@ func update_range_wall(
 		_x[1] + ray_origin_local_in.x * s + ray_origin_local_in.y * c
 	)
 	var ray_ang := th + ray_angle_local
-	var hit: Dictionary = {}
 	var eff_noise := range_noise_in
+	var h0 := -1.0
+	var nx := 0.0
+	var ny := 0.0
+	var sax := 0.0
+	var say := 0.0
+	var sbx := 0.0
+	var sby := 0.0
+	var hit_bi := -1
 	if is_finite(fov_cone_deg) and fov_cone_deg > 0.0 and subray_count > 1:
 		var half_cone := deg_to_rad(0.5 * fov_cone_deg)
 		var best_d := INF
 		var best_ang := ray_ang
-		var best_hit: Dictionary = {}
 		for si in range(subray_count):
 			var frac := -1.0 + 2.0 * float(si) / float(subray_count - 1)
 			var sa := ray_ang + frac * half_cone
-			var sh := _ray_cast_barriers_cached(p_ray, sa, barriers_in, max_range_in)
-			var sd := float(sh.get("hit_dist", -1.0))
+			var sd := _ray_cast_barriers_fast(p_ray, sa, barriers_in, max_range_in, barriers_ver)
 			if sd >= 0.0 and sd < best_d:
 				best_d = sd
 				best_ang = sa
-				best_hit = sh
-		hit = best_hit
+				nx = _last_hit_nx
+				ny = _last_hit_ny
+				sax = _last_hit_ax
+				say = _last_hit_ay
+				sbx = _last_hit_bx
+				sby = _last_hit_by
+				hit_bi = _last_hit_idx
+		if not is_inf(best_d):
+			h0 = best_d
 		ray_ang = best_ang
 		# Account for 20 deg cone beamwidth discretization uncertainty
 		eff_noise = sqrt(range_noise_in * range_noise_in + 0.35 * 0.35)
 	else:
-		hit = _ray_cast_barriers_cached(p_ray, ray_ang, barriers_in, max_range_in)
-	var h0 := float(hit.get("hit_dist", -1.0))
+		h0 = _ray_cast_barriers_fast(p_ray, ray_ang, barriers_in, max_range_in, barriers_ver)
+		nx = _last_hit_nx
+		ny = _last_hit_ny
+		sax = _last_hit_ax
+		say = _last_hit_ay
+		sbx = _last_hit_bx
+		sby = _last_hit_by
+		hit_bi = _last_hit_idx
 	if h0 < 0.0:
 		range_rejected += 1
 		return false
 
-	var n: Vector2 = hit["normal"]
+	var n := Vector2(nx, ny)
 	var u := Vector2(cos(ray_ang), sin(ray_ang))
 	var denom := n.dot(u)
 	if absf(denom) < 1e-9 or denom >= 0.0:
@@ -321,11 +354,10 @@ func update_range_wall(
 	# Reject corner-grazing discontinuities (e.g., ray skimming an exterior divider corner where
 	# a tiny perturbation jumps across the corner and can destabilize the EKF).
 	var p_hit := p_ray + h0 * u
-	var seg_a: Vector2 = hit["seg_a"]
-	var seg_b: Vector2 = hit["seg_b"]
+	var seg_a := Vector2(sax, say)
+	var seg_b := Vector2(sbx, sby)
 	if minf(p_hit.distance_to(seg_a), p_hit.distance_to(seg_b)) <= 0.011:
-		var hit_bi := int(hit.get("barrier_idx", -1))
-		if not _point_covered_by_other_aabb(p_hit, hit_bi):
+		if not _point_covered_by_other_aabb_xy(p_hit.x, p_hit.y, hit_bi):
 			range_rejected += 1
 			return false
 
@@ -333,10 +365,9 @@ func update_range_wall(
 		-ray_origin_local_in.y * c - ray_origin_local_in.x * s,
 		-ray_origin_local_in.y * s + ray_origin_local_in.x * c
 	)
-	var u_perp := Vector2(-u.y, u.x)
 	var h0_jac := -n.x / denom
 	var h1_jac := -n.y / denom
-	var h2_jac := (-n.dot(p_perp) - h0 * n.dot(u_perp)) / denom
+	var h2_jac := (-n.dot(p_perp) - h0 * n.dot(Vector2(-u.y, u.x))) / denom
 
 	if absf(h0_jac) > 25.0 or absf(h1_jac) > 25.0 or absf(h2_jac) > minf(400.0, maxf(1.0, max_h2_jac)):
 		range_rejected += 1
@@ -370,18 +401,34 @@ func _barriers_match_cache(barriers_in: Array) -> bool:
 	return true
 
 
-func _ensure_barrier_cache(barriers_in: Array) -> bool:
+func _ensure_barrier_cache(barriers_in: Array, barriers_ver: int = -1) -> bool:
 	if barriers_in.is_empty():
 		_cached_sig.clear()
-		_cached_aabbs.clear()
-		_cached_poly_segs.clear()
+		_cached_barriers_ref = []
+		_cached_barriers_ver = -1
+		_cached_aabb_count = 0
+		_cached_aabb_slab.clear()
+		_cached_aabb_idx.clear()
+		_cached_seg_count = 0
+		_cached_seg_slab.clear()
+		_cached_seg_idx.clear()
 		return false
+	if barriers_ver >= 0 and barriers_ver == _cached_barriers_ver and is_same(barriers_in, _cached_barriers_ref) and barriers_in.size() == _cached_sig.size():
+		return (_cached_aabb_count > 0 or _cached_seg_count > 0)
 	if _barriers_match_cache(barriers_in):
-		return not (_cached_aabbs.is_empty() and _cached_poly_segs.is_empty())
+		_cached_barriers_ref = barriers_in
+		_cached_barriers_ver = barriers_ver
+		return (_cached_aabb_count > 0 or _cached_seg_count > 0)
 
 	_cached_sig.clear()
-	_cached_aabbs.clear()
-	_cached_poly_segs.clear()
+	_cached_barriers_ref = barriers_in
+	_cached_barriers_ver = barriers_ver
+	_cached_aabb_count = 0
+	_cached_aabb_slab.clear()
+	_cached_aabb_idx.clear()
+	_cached_seg_count = 0
+	_cached_seg_slab.clear()
+	_cached_seg_idx.clear()
 	for idx in range(barriers_in.size()):
 		var b: Variant = barriers_in[idx]
 		if b is Dictionary:
@@ -397,13 +444,12 @@ func _ensure_barrier_cache(barriers_in: Array) -> bool:
 			var ay0 := minf(y0, y1)
 			var ay1 := maxf(y0, y1)
 			if absf(dyaw) < 1e-12:
-				_cached_aabbs.append({
-					"idx": idx,
-					"x0": ax0,
-					"y0": ay0,
-					"x1": ax1,
-					"y1": ay1,
-				})
+				_cached_aabb_slab.append(ax0)
+				_cached_aabb_slab.append(ay0)
+				_cached_aabb_slab.append(ax1)
+				_cached_aabb_slab.append(ay1)
+				_cached_aabb_idx.append(idx)
+				_cached_aabb_count += 1
 			else:
 				var cx := 0.5 * (ax0 + ax1)
 				var cy := 0.5 * (ay0 + ay1)
@@ -427,7 +473,7 @@ func _ensure_barrier_cache(barriers_in: Array) -> bool:
 			_append_poly_segments(corners_arr, idx)
 		else:
 			_cached_sig.append(null)
-	return not (_cached_aabbs.is_empty() and _cached_poly_segs.is_empty())
+	return (_cached_aabb_count > 0 or _cached_seg_count > 0)
 
 
 func _append_poly_segments(pts: Array, barrier_idx: int) -> void:
@@ -441,59 +487,87 @@ func _append_poly_segments(pts: Array, barrier_idx: int) -> void:
 		var elen := edge.length()
 		if elen <= 1e-12:
 			continue
-		var nrm := Vector2(edge.y / elen, -edge.x / elen)
-		_cached_poly_segs.append({
-			"idx": barrier_idx,
-			"a": a,
-			"b": b,
-			"n": nrm,
-		})
+		var nx := edge.y / elen
+		var ny := -edge.x / elen
+		_cached_seg_slab.append(a.x)
+		_cached_seg_slab.append(a.y)
+		_cached_seg_slab.append(b.x)
+		_cached_seg_slab.append(b.y)
+		_cached_seg_slab.append(nx)
+		_cached_seg_slab.append(ny)
+		_cached_seg_idx.append(barrier_idx)
+		_cached_seg_count += 1
 
 
 func _point_covered_by_other_aabb(pt: Vector2, exclude_idx: int) -> bool:
-	for box in _cached_aabbs:
-		if int(box["idx"]) == exclude_idx:
+	return _point_covered_by_other_aabb_xy(pt.x, pt.y, exclude_idx)
+
+
+func _point_covered_by_other_aabb_xy(px: float, py: float, exclude_idx: int) -> bool:
+	for i in range(_cached_aabb_count):
+		if _cached_aabb_idx[i] == exclude_idx:
 			continue
-		if pt.x >= float(box["x0"]) - 1e-4 and pt.x <= float(box["x1"]) + 1e-4 and pt.y >= float(box["y0"]) - 1e-4 and pt.y <= float(box["y1"]) + 1e-4:
+		var base := i * 4
+		if (
+			px >= _cached_aabb_slab[base] - 1e-4
+			and px <= _cached_aabb_slab[base + 2] + 1e-4
+			and py >= _cached_aabb_slab[base + 1] - 1e-4
+			and py <= _cached_aabb_slab[base + 3] + 1e-4
+		):
 			return true
 	return false
 
 
-func _ray_cast_barriers_cached(
+func _ray_cast_barriers_fast(
 	origin: Vector2,
 	angle_rad: float,
 	barriers_in: Array,
-	max_range_in: float
-) -> Dictionary:
+	max_range_in: float,
+	barriers_ver: int = -1
+) -> float:
 	if not is_finite(origin.x) or not is_finite(origin.y) or not is_finite(angle_rad):
-		return {"hit_dist": -1.0}
-	if not _ensure_barrier_cache(barriers_in):
-		return {"hit_dist": -1.0}
+		_last_hit_dist = -1.0
+		return -1.0
+	if not _ensure_barrier_cache(barriers_in, barriers_ver):
+		_last_hit_dist = -1.0
+		return -1.0
 
+	var ox := origin.x
+	var oy := origin.y
 	var u := Vector2(cos(angle_rad), sin(angle_rad))
+	var ux := u.x
+	var uy := u.y
 	var best_t := INF
-	var best_a := Vector2.ZERO
-	var best_b := Vector2.ZERO
-	var best_n := Vector2.ZERO
+	var best_ax := 0.0
+	var best_ay := 0.0
+	var best_bx := 0.0
+	var best_by := 0.0
+	var best_nx := 0.0
+	var best_ny := 0.0
 	var best_idx := -1
+	var ux_small := absf(ux) < 1e-12
+	var uy_small := absf(uy) < 1e-12
+	var inv_x := 0.0 if ux_small else (1.0 / ux)
+	var inv_y := 0.0 if uy_small else (1.0 / uy)
+	var aabb_slab := _cached_aabb_slab
 
-	for box in _cached_aabbs:
-		var ax0 := float(box["x0"])
-		var ay0 := float(box["y0"])
-		var ax1 := float(box["x1"])
-		var ay1 := float(box["y1"])
+	for i in range(_cached_aabb_count):
+		var base := i * 4
+		var ax0 := aabb_slab[base]
+		var ay0 := aabb_slab[base + 1]
+		var ax1 := aabb_slab[base + 2]
+		var ay1 := aabb_slab[base + 3]
 
 		var tx_min := -INF
 		var tx_max := INF
 		var nx_enter := 0.0
 		var nx_exit := 0.0
-		if absf(u.x) < 1e-12:
-			if origin.x < ax0 or origin.x > ax1:
+		if ux_small:
+			if ox < ax0 or ox > ax1:
 				continue
 		else:
-			var inv_x := 1.0 / u.x
-			var t1 := (ax0 - origin.x) * inv_x
-			var t2 := (ax1 - origin.x) * inv_x
+			var t1 := (ax0 - ox) * inv_x
+			var t2 := (ax1 - ox) * inv_x
 			if t1 <= t2:
 				tx_min = t1
 				tx_max = t2
@@ -509,13 +583,12 @@ func _ray_cast_barriers_cached(
 		var ty_max := INF
 		var ny_enter := 0.0
 		var ny_exit := 0.0
-		if absf(u.y) < 1e-12:
-			if origin.y < ay0 or origin.y > ay1:
+		if uy_small:
+			if oy < ay0 or oy > ay1:
 				continue
 		else:
-			var inv_y := 1.0 / u.y
-			var t1y := (ay0 - origin.y) * inv_y
-			var t2y := (ay1 - origin.y) * inv_y
+			var t1y := (ay0 - oy) * inv_y
+			var t2y := (ay1 - oy) * inv_y
 			if t1y <= t2y:
 				ty_min = t1y
 				ty_max = t2y
@@ -527,8 +600,8 @@ func _ray_cast_barriers_cached(
 				ny_enter = 1.0
 				ny_exit = -1.0
 
-		var t_enter := maxf(tx_min, ty_min)
-		var t_exit := minf(tx_max, ty_max)
+		var t_enter := tx_min if tx_min > ty_min else ty_min
+		var t_exit := tx_max if tx_max < ty_max else ty_max
 		if t_exit < 0.0 or t_enter > t_exit:
 			continue
 
@@ -537,58 +610,85 @@ func _ray_cast_barriers_cached(
 			continue
 
 		best_t = t_hit
-		best_idx = int(box["idx"])
+		best_idx = _cached_aabb_idx[i]
 		if t_enter >= 0.0:
 			if tx_min >= ty_min:
 				var xf := ax0 if nx_enter < 0.0 else ax1
-				best_a = Vector2(xf, ay0)
-				best_b = Vector2(xf, ay1)
-				best_n = Vector2(nx_enter, 0.0)
+				best_ax = xf; best_ay = ay0; best_bx = xf; best_by = ay1
+				best_nx = nx_enter; best_ny = 0.0
 			else:
 				var yf := ay0 if ny_enter < 0.0 else ay1
-				best_a = Vector2(ax0, yf)
-				best_b = Vector2(ax1, yf)
-				best_n = Vector2(0.0, ny_enter)
+				best_ax = ax0; best_ay = yf; best_bx = ax1; best_by = yf
+				best_nx = 0.0; best_ny = ny_enter
 		else:
 			if tx_max <= ty_max:
 				var xf_ex := ax1 if nx_exit > 0.0 else ax0
-				best_a = Vector2(xf_ex, ay0)
-				best_b = Vector2(xf_ex, ay1)
-				best_n = Vector2(-nx_exit, 0.0)
+				best_ax = xf_ex; best_ay = ay0; best_bx = xf_ex; best_by = ay1
+				best_nx = -nx_exit; best_ny = 0.0
 			else:
 				var yf_ex := ay1 if ny_exit > 0.0 else ay0
-				best_a = Vector2(ax0, yf_ex)
-				best_b = Vector2(ax1, yf_ex)
-				best_n = Vector2(0.0, -ny_exit)
+				best_ax = ax0; best_ay = yf_ex; best_bx = ax1; best_by = yf_ex
+				best_nx = 0.0; best_ny = -ny_exit
 
-	for seg in _cached_poly_segs:
-		var a: Vector2 = seg["a"]
-		var b: Vector2 = seg["b"]
-		var ex := b.x - a.x
-		var ey := b.y - a.y
-		var den := u.x * ey - u.y * ex
+	var seg_slab := _cached_seg_slab
+	for j in range(_cached_seg_count):
+		var sbase := j * 6
+		var ax := seg_slab[sbase]
+		var ay := seg_slab[sbase + 1]
+		var bx := seg_slab[sbase + 2]
+		var by := seg_slab[sbase + 3]
+		var ex := bx - ax
+		var ey := by - ay
+		var den := ux * ey - uy * ex
 		if absf(den) < 1e-12:
 			continue
-		var t := ((a.x - origin.x) * ey - (a.y - origin.y) * ex) / den
-		var u_seg := ((a.x - origin.x) * u.y - (a.y - origin.y) * u.x) / den
-		if t >= 0.0 and u_seg >= 0.0 and u_seg <= 1.0 and t <= max_range_in and t < best_t:
-			var nrm: Vector2 = seg["n"]
-			if nrm.dot(u) > 0.0:
-				nrm = -nrm
+		var inv_den := 1.0 / den
+		var dx0 := ax - ox
+		var dy0 := ay - oy
+		var t := (dx0 * ey - dy0 * ex) * inv_den
+		if t < 0.0 or t > max_range_in or t >= best_t:
+			continue
+		var u_seg := (dx0 * uy - dy0 * ux) * inv_den
+		if u_seg >= 0.0 and u_seg <= 1.0:
+			var snx := seg_slab[sbase + 4]
+			var sny := seg_slab[sbase + 5]
+			if snx * ux + sny * uy > 0.0:
+				snx = -snx
+				sny = -sny
 			best_t = t
-			best_a = a
-			best_b = b
-			best_n = nrm
-			best_idx = int(seg["idx"])
+			best_ax = ax; best_ay = ay; best_bx = bx; best_by = by
+			best_nx = snx; best_ny = sny
+			best_idx = _cached_seg_idx[j]
 
 	if is_inf(best_t):
+		_last_hit_dist = -1.0
+		return -1.0
+	_last_hit_dist = best_t
+	_last_hit_ax = best_ax; _last_hit_ay = best_ay
+	_last_hit_bx = best_bx; _last_hit_by = best_by
+	_last_hit_nx = best_nx; _last_hit_ny = best_ny
+	_last_hit_idx = best_idx
+	return best_t
+
+
+func _ray_cast_barriers_cached(
+	origin: Vector2,
+	angle_rad: float,
+	barriers_in: Array,
+	max_range_in: float,
+	barriers_ver: int = -1
+) -> Dictionary:
+	if not is_finite(origin.x) or not is_finite(origin.y) or not is_finite(angle_rad):
+		return {"hit_dist": -1.0}
+	var d := _ray_cast_barriers_fast(origin, angle_rad, barriers_in, max_range_in, barriers_ver)
+	if d < 0.0:
 		return {"hit_dist": -1.0}
 	return {
-		"hit_dist": best_t,
-		"seg_a": best_a,
-		"seg_b": best_b,
-		"normal": best_n,
-		"barrier_idx": best_idx,
+		"hit_dist": d,
+		"seg_a": Vector2(_last_hit_ax, _last_hit_ay),
+		"seg_b": Vector2(_last_hit_bx, _last_hit_by),
+		"normal": Vector2(_last_hit_nx, _last_hit_ny),
+		"barrier_idx": _last_hit_idx,
 	}
 
 
@@ -673,12 +773,13 @@ func update_line_crossing(
 func _point_inside_any_barrier_pad(px: float, py: float, pad_in: float = 1.0) -> bool:
 	if px < 1.0 + pad_in or px > 95.0 - pad_in or py < 1.0 + pad_in or py > 47.0 - pad_in:
 		return true
-	for box in _cached_aabbs:
+	for i in range(_cached_aabb_count):
+		var base := i * 4
 		if (
-			px >= float(box["x0"]) - pad_in
-			and px <= float(box["x1"]) + pad_in
-			and py >= float(box["y0"]) - pad_in
-			and py <= float(box["y1"]) + pad_in
+			px >= _cached_aabb_slab[base] - pad_in
+			and px <= _cached_aabb_slab[base + 2] + pad_in
+			and py >= _cached_aabb_slab[base + 1] - pad_in
+			and py <= _cached_aabb_slab[base + 3] + pad_in
 		):
 			return true
 	return false
@@ -688,7 +789,8 @@ func _score_tof_candidate(
 	cand: Vector3,
 	ray_samples: Array,
 	barriers_in: Array,
-	max_range_in: float
+	max_range_in: float,
+	barriers_ver: int = -1
 ) -> Dictionary:
 	var c := cos(cand.z)
 	var s := sin(cand.z)
@@ -699,8 +801,7 @@ func _score_tof_candidate(
 		var al := float(rs["angle_local_rad"])
 		var meas := float(rs["range_in"])
 		var ro := Vector2(cand.x + ol.x * c - ol.y * s, cand.y + ol.x * s + ol.y * c)
-		var hit := _ray_cast_barriers_cached(ro, cand.z + al, barriers_in, max_range_in)
-		var pred := float(hit.get("hit_dist", -1.0))
+		var pred := _ray_cast_barriers_fast(ro, cand.z + al, barriers_in, max_range_in, barriers_ver)
 		if pred < 0.0:
 			cost += 2.5
 			continue

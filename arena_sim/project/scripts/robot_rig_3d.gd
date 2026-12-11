@@ -790,14 +790,15 @@ func _apply_wheel_dynamics_and_grip(dt: float) -> void:
 
 	_wheel_angles_rad.x = wrapf(_wheel_angles_rad.x + omega_l * dt, -PI, PI)
 	_wheel_angles_rad.y = wrapf(_wheel_angles_rad.y + omega_r * dt, -PI, PI)
-	if _part_nodes.has("wheel_left") and is_instance_valid(_part_nodes["wheel_left"]):
-		(_part_nodes["wheel_left"] as Node3D).rotation = Vector3(0.0, 0.0, -_wheel_angles_rad.x)
-	if _part_nodes.has("wheel_right") and is_instance_valid(_part_nodes["wheel_right"]):
-		(_part_nodes["wheel_right"] as Node3D).rotation = Vector3(0.0, 0.0, -_wheel_angles_rad.y)
-	if _part_nodes.has("roller_scoop") and is_instance_valid(_part_nodes["roller_scoop"]):
-		var roller_omega := maxf(2.5, absf(current_v) * 18.0) if (_current_gate_open > 0.15 or absf(current_v) > 0.03) else 0.0
-		_roller_angle_rad = wrapf(_roller_angle_rad + roller_omega * dt, -PI, PI)
-		(_part_nodes["roller_scoop"] as Node3D).rotation = Vector3(0.0, 0.0, _roller_angle_rad)
+	if not physics_only:
+		if _part_nodes.has("wheel_left") and is_instance_valid(_part_nodes["wheel_left"]):
+			(_part_nodes["wheel_left"] as Node3D).rotation = Vector3(0.0, 0.0, -_wheel_angles_rad.x)
+		if _part_nodes.has("wheel_right") and is_instance_valid(_part_nodes["wheel_right"]):
+			(_part_nodes["wheel_right"] as Node3D).rotation = Vector3(0.0, 0.0, -_wheel_angles_rad.y)
+		if _part_nodes.has("roller_scoop") and is_instance_valid(_part_nodes["roller_scoop"]):
+			var roller_omega := maxf(2.5, absf(current_v) * 18.0) if (_current_gate_open > 0.15 or absf(current_v) > 0.03) else 0.0
+			_roller_angle_rad = wrapf(_roller_angle_rad + roller_omega * dt, -PI, PI)
+			(_part_nodes["roller_scoop"] as Node3D).rotation = Vector3(0.0, 0.0, _roller_angle_rad)
 
 
 func apply_replay_pose(
@@ -903,36 +904,70 @@ func get_state_snapshot() -> Dictionary:
 	var blue_contact := false
 
 	if is_inside_tree():
-		for entry in get_physical_contacts(PHYSICAL_CONTACT_SEP_TOL_M):
-			var col_node := entry["node"] as Node
-			if col_node == null or not is_instance_valid(col_node):
-				continue
-			var kind := str(col_node.get_meta("arena_kind", ""))
-			if kind == "wall" or kind == "divider":
-				# GM2 V3.1 §3.2 & §3.6: +15/lap is awarded for not contacting the GRAY course walls
-				# (racecourse walls x > 28 in + gray dividers); black pit perimeter walls (x <= 28 in)
-				# are tracked separately in pit_wall_contact telemetry.
-				var wall_color := str(col_node.get_meta("wall_color", "gray"))
-				if wall_color == "black":
-					pit_wall_contact = true
-				elif wall_color == "split":
-					var cp_arena := ArenaBuilder.world_to_arena_in(entry["world_pos"] as Vector3, _arena_y)
-					if cp_arena.x > ArenaBuilder.PIT_RACE_SPLIT_X_IN:
-						wall_contact = true
-					else:
+		var ds := PhysicsServer3D.body_get_direct_state(get_rid())
+		if ds != null:
+			var cc := ds.get_contact_count()
+			for k in range(cc):
+				var col_obj := ds.get_contact_collider_object(k)
+				if not (col_obj is Node) or not is_instance_valid(col_obj):
+					continue
+				var lp := ds.get_contact_local_position(k)
+				var cp := ds.get_contact_collider_position(k)
+				var nrm := ds.get_contact_local_normal(k)
+				if (lp - cp).dot(nrm) > PHYSICAL_CONTACT_SEP_TOL_M:
+					continue
+				var col_node := col_obj as Node
+				var kind := str(col_node.get_meta("arena_kind", ""))
+				if kind == "wall" or kind == "divider":
+					var wall_color := str(col_node.get_meta("wall_color", "gray"))
+					if wall_color == "black":
 						pit_wall_contact = true
-				else:
-					wall_contact = true
-			elif kind == "plush" or col_node.is_in_group("plush_obstacle"):
-				vehicle_contact = true
-			elif kind == "human_disc" or col_node.is_in_group("human_obstacle"):
-				human_contact = true
-			elif kind == "tire":
-				var tc := str(col_node.get_meta("tire_color", ""))
-				if tc == "red":
-					red_contact = true
-				elif tc == "blue":
-					blue_contact = true
+					elif wall_color == "split":
+						var cp_arena := ArenaBuilder.world_to_arena_in(cp, _arena_y)
+						if cp_arena.x > ArenaBuilder.PIT_RACE_SPLIT_X_IN:
+							wall_contact = true
+						else:
+							pit_wall_contact = true
+					else:
+						wall_contact = true
+				elif kind == "plush" or col_node.is_in_group("plush_obstacle"):
+					vehicle_contact = true
+				elif kind == "human_disc" or col_node.is_in_group("human_obstacle"):
+					human_contact = true
+				elif kind == "tire":
+					var tc := str(col_node.get_meta("tire_color", ""))
+					if tc == "red":
+						red_contact = true
+					elif tc == "blue":
+						blue_contact = true
+		else:
+			for entry in get_physical_contacts(PHYSICAL_CONTACT_SEP_TOL_M):
+				var col_node := entry["node"] as Node
+				if col_node == null or not is_instance_valid(col_node):
+					continue
+				var kind := str(col_node.get_meta("arena_kind", ""))
+				if kind == "wall" or kind == "divider":
+					var wall_color := str(col_node.get_meta("wall_color", "gray"))
+					if wall_color == "black":
+						pit_wall_contact = true
+					elif wall_color == "split":
+						var cp_arena := ArenaBuilder.world_to_arena_in(entry["world_pos"] as Vector3, _arena_y)
+						if cp_arena.x > ArenaBuilder.PIT_RACE_SPLIT_X_IN:
+							wall_contact = true
+						else:
+							pit_wall_contact = true
+					else:
+						wall_contact = true
+				elif kind == "plush" or col_node.is_in_group("plush_obstacle"):
+					vehicle_contact = true
+				elif kind == "human_disc" or col_node.is_in_group("human_obstacle"):
+					human_contact = true
+				elif kind == "tire":
+					var tc := str(col_node.get_meta("tire_color", ""))
+					if tc == "red":
+						red_contact = true
+					elif tc == "blue":
+						blue_contact = true
 
 	_ensure_tire_contact_cache(pose_in, red_contact, blue_contact)
 	red_contact = _tire_cache_red_contact
@@ -981,8 +1016,8 @@ func get_state_snapshot() -> Dictionary:
 		"gate_stalled": _gate_stalled,
 		"carried_tire_mass_kg": _carried_tire_mass_kg,
 		"com_local_m": _effective_com_local_m,
-		"wheel_slip_metrics": get_wheel_slip_metrics(),
-		"last_drive_forces": _last_drive_forces.duplicate(true),
+		"wheel_slip_metrics": {} if physics_only else get_wheel_slip_metrics(),
+		"last_drive_forces": {} if physics_only else _last_drive_forces.duplicate(true),
 	}
 
 

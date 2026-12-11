@@ -115,7 +115,7 @@ var _fast_eval_mode: bool = true
 
 func _initialize() -> void:
 	Engine.physics_ticks_per_second = 120
-	Engine.max_physics_steps_per_frame = 16
+	Engine.max_physics_steps_per_frame = 64
 	Engine.time_scale = 1.0
 
 	for arg in OS.get_cmdline_user_args():

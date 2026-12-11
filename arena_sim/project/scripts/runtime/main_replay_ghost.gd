@@ -991,6 +991,8 @@ static func _restore_vmap_checkpoint(vmap: SensorSuite.VehicleMap, d: Dictionary
 				"point_dirs": pds,
 			})
 	vmap.clusters = out_cls
+	vmap._version += 1
+	vmap._cached_veh_ver = -1
 
 
 static func _capture_full_checkpoint(main: Node) -> Dictionary:

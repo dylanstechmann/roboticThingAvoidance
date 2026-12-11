@@ -5,6 +5,7 @@ func run(t: TestHarness) -> void:
 	_test_vehicle_map_multiface_obb_and_cov_inflate(t)
 	_test_camera_occlusion_foreshortening_and_blur(t)
 	_test_fpv_reticle_overlay_upgrades(t)
+	_test_wave1_slab_raycast_and_cadence_obb_cache(t)
 
 
 func _test_vehicle_map_multiface_obb_and_cov_inflate(t: TestHarness) -> void:
@@ -277,3 +278,64 @@ func _test_fpv_reticle_overlay_upgrades(t: TestHarness) -> void:
 	ret.free()
 	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
 	t.assert_eq(int(end_orphans), int(base_orphans), "FpvReticleOverlay cleanup leaks zero orphan nodes")
+
+
+func _test_wave1_slab_raycast_and_cadence_obb_cache(t: TestHarness) -> void:
+	var cat := ArenaCatalog.load_default()
+	t.assert_not_null(cat, "catalog loads for Wave 1 slab test")
+	if cat == null:
+		return
+	var world := RulesetWorld.build(cat, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 107, "single_plush", {"g02_tolerance_in": 1.0})
+	t.assert_not_null(world, "G02 world builds for Wave 1 slab test")
+	if world == null:
+		return
+	t.assert_gt(world.barriers_version, 0, "RulesetWorld assigns positive barriers_version")
+	var nom_slabs := world.get_nominal_barrier_slabs()
+	var phys_slabs := world.get_physical_barrier_slabs()
+	var nom_polys := world.get_nominal_barrier_polygons()
+	var phys_polys := world.get_physical_barrier_polygons()
+	var max_nom_err := 0.0
+	var max_phys_err := 0.0
+	for k in range(24):
+		var ang := float(k) * TAU / 24.0 + 0.07
+		var orig := Vector2(36.0 + float(k % 5) * 9.0, 10.0 + float(k % 3) * 12.0)
+		var ux := cos(ang)
+		var uy := sin(ang)
+		var dn_ref := SensorSuite.ray_cast_polygons(orig, ang, nom_polys, SensorSuite.MAX_RANGE_IN)
+		var dn_slab := SensorSuite.ray_cast_barrier_slabs(orig.x, orig.y, ux, uy, nom_slabs["aabbs"], nom_slabs["segs"], SensorSuite.MAX_RANGE_IN)
+		max_nom_err = maxf(max_nom_err, absf(dn_ref - dn_slab))
+		var dp_ref := SensorSuite.ray_cast_polygons(orig, ang, phys_polys, SensorSuite.MAX_RANGE_IN)
+		var dp_slab := SensorSuite.ray_cast_barrier_slabs(orig.x, orig.y, ux, uy, phys_slabs["aabbs"], phys_slabs["segs"], SensorSuite.MAX_RANGE_IN)
+		max_phys_err = maxf(max_phys_err, absf(dp_ref - dp_slab))
+	t.assert_lt(max_nom_err, 1e-4, "nominal slab raycast matches polygon raycast (max_err=%.6f)" % max_nom_err)
+	t.assert_lt(max_phys_err, 1e-4, "G02 physical slab raycast matches polygon raycast (max_err=%.6f)" % max_phys_err)
+
+	# Verify VehicleMap dirty-flag cache and <40 ms negligible-delta reuse vs bbox expansion refit
+	var vm := SensorSuite.VehicleMap.new(3, 6.0, 8.55, 8.2, SensorSuite.CENTRE_Y_IN, true)
+	var hits_init: Array[Dictionary] = []
+	for i in range(15):
+		hits_init.append({"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(46.0, 10.0), "world_xy": Vector2(57.5, 10.0 + float(i % 5) * 0.8)})
+		hits_init.append({"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(58.0, 3.0), "world_xy": Vector2(57.5 + float(i % 5) * 0.9, 10.0)})
+	vm.add(hits_init, Vector3(46.0, 10.0, 0.0), 1.000)
+	var v1 := vm.vehicles()
+	t.assert_eq(v1.size(), 1, "cadence OBB test builds 1 saturated cluster")
+	t.assert_true(bool(v1[0].get("obb_fitted", false)), "saturated L-cluster fits OBB")
+	var fit_t1 := float(vm.clusters[0].get("_obb_fit_t_s", -1.0))
+	t.assert_near(fit_t1, 1.000, 1e-6, "initial OBB records fit timestamp 1.000s")
+	# Repeated balanced interior hits within <40 ms with negligible bbox/centroid change reuse cached OBB
+	var p0_rep: Vector2 = (vm.clusters[0]["points"] as Array)[0]
+	var d0_rep: Vector2 = (vm.clusters[0]["point_dirs"] as Array)[0]
+	var p1_rep: Vector2 = (vm.clusters[0]["points"] as Array)[1]
+	var d1_rep: Vector2 = (vm.clusters[0]["point_dirs"] as Array)[1]
+	var orig0 := p0_rep - d0_rep * 5.0
+	var orig1 := p1_rep - d1_rep * 5.0
+	vm.add([
+		{"is_vehicle": true, "dropped": false, "origin_world_in": orig0, "world_xy": p0_rep},
+		{"is_vehicle": true, "dropped": false, "origin_world_in": orig1, "world_xy": p1_rep},
+	], Vector3(orig0.x, orig0.y, 0.0), 1.010)
+	var _v2 := vm.vehicles()
+	t.assert_near(float(vm.clusters[0].get("_obb_fit_t_s", -1.0)), 1.000, 1e-6, "negligible interior hit within <40 ms reuses OBB cache")
+	# Expanding bbox beyond tolerance forces immediate refit even within <40 ms
+	vm.add([{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(46.0, 10.0), "world_xy": Vector2(62.2, 14.2)}], Vector3(46.0, 10.0, 0.0), 1.020)
+	var _v3 := vm.vehicles()
+	t.assert_near(float(vm.clusters[0].get("_obb_fit_t_s", -1.0)), 1.020, 1e-6, "bbox expansion forces immediate OBB refit")
