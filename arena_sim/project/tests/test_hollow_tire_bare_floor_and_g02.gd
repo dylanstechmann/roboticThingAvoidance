@@ -573,6 +573,10 @@ func _layout_identity_snapshot(layout: ArenaLayoutModel) -> Array:
 	return snap
 
 
+func _arena_item_body(arena: ArenaBuilder, prefix: String, item_id: String) -> Node:
+	return arena.find_child("%s_%s" % [prefix, item_id], true, false)
+
+
 func _blue_tire_bottom(arena: ArenaBuilder) -> float:
 	var tire := arena.get_blue_tire()
 	if tire == null:
@@ -609,6 +613,12 @@ func _test_main_option_rebuild_preserves_layout_and_undo(t: TestHarness) -> void
 	bm.set_selected_kind("pit_rail")
 	var rail_res: Dictionary = bm.place_at_arena_in(Vector2(8.0, 20.0), 15.0)
 	t.assert_true(bool(rail_res.get("ok", false)), "custom pit rail places before option change")
+	var plush_id := str(plush_res.get("id", ""))
+	var human_id := str(human_res.get("id", ""))
+	var rail_id := str(rail_res.get("id", ""))
+	t.assert_not_null(_arena_item_body(arena, "Plush", plush_id), "custom plush physical body exists before option change")
+	t.assert_not_null(_arena_item_body(arena, "HumanDisc", human_id), "custom human physical body exists before option change")
+	t.assert_not_null(_arena_item_body(arena, "CustomRail", rail_id), "custom pit rail physical body exists before option change")
 	var baseline_items := _layout_identity_snapshot(m._layout)
 	var baseline_undo := int(m.get_diagnostics().get("build_undo_count", 0))
 	t.assert_eq(baseline_items.size(), initial_layout_count + 3, "layout holds all three custom items plus the seeded obstacles")
@@ -627,15 +637,18 @@ func _test_main_option_rebuild_preserves_layout_and_undo(t: TestHarness) -> void
 	t.assert_eq(int(m.get_diagnostics().get("build_undo_count", 0)), baseline_undo, "actual fixture change preserves undo history")
 	t.assert_eq(arena.get_pit_rail_bodies().size(), 1, "bare floor keeps the explicit custom pit rail only")
 	t.assert_near(_blue_tire_bottom(arena), 0.0, 1e-3, "bare floor seats the spare tire on the table surface")
+	t.assert_not_null(_arena_item_body(arena, "Plush", plush_id), "custom plush physical body survives the fixture rebuild")
+	t.assert_not_null(_arena_item_body(arena, "HumanDisc", human_id), "custom human physical body survives the fixture rebuild")
 
 	var undo_res: Dictionary = m.undo_build_edit()
 	t.assert_true(bool(undo_res.get("ok", false)), "undo still works after the fixture rebuild")
 	t.assert_eq(int(m.get_diagnostics().get("build_item_count", 0)), baseline_items.size() - 1, "undo removes the last custom item after rebuild")
 	t.assert_eq(arena.get_pit_rail_bodies().size(), 0, "undo removes the custom rail body after rebuild")
+	var redo_res: Dictionary = m.redo_build_edit()
+	t.assert_true(bool(redo_res.get("ok", false)), "redo restores the undone rail after the fixture rebuild")
+	t.assert_eq(_layout_identity_snapshot(m._layout), baseline_items, "redo restores the exact rail layout after the fixture rebuild")
+	t.assert_eq(arena.get_pit_rail_bodies().size(), 1, "redo restores the custom rail physical body after the fixture rebuild")
 
-	bm.set_selected_kind("pit_rail")
-	var rail2_res: Dictionary = bm.place_at_arena_in(Vector2(8.0, 20.0), 15.0)
-	t.assert_true(bool(rail2_res.get("ok", false)), "custom rail re-places after undo")
 	baseline_items = _layout_identity_snapshot(m._layout)
 	baseline_undo = int(m.get_diagnostics().get("build_undo_count", 0))
 
@@ -645,6 +658,8 @@ func _test_main_option_rebuild_preserves_layout_and_undo(t: TestHarness) -> void
 	t.assert_eq(arena.get_pit_rail_bodies().size(), 4, "fixture enable restores three default rail pairs plus the custom rail")
 	t.assert_near(_blue_tire_bottom(arena), ArenaBuilder.RAIL_HEIGHT_M, 1e-3, "fixture enable restores 14 mm rail tire seating")
 	t.assert_eq(_layout_identity_snapshot(m._layout), baseline_items, "fixture enable preserves every custom item")
+	t.assert_not_null(_arena_item_body(arena, "Plush", plush_id), "custom plush physical body survives the fixture enable rebuild")
+	t.assert_not_null(_arena_item_body(arena, "HumanDisc", human_id), "custom human physical body survives the fixture enable rebuild")
 
 	m.step_headless_ticks(18)
 	var noop_items := _layout_identity_snapshot(m._layout)
@@ -671,8 +686,15 @@ func _test_main_option_rebuild_preserves_layout_and_undo(t: TestHarness) -> void
 	t.assert_eq(int(m.get_diagnostics().get("build_undo_count", 0)), g02_undo, "actual G02 change preserves undo history")
 	var shifted_divider := arena.find_child("Barrier_center_divider", true, false) as StaticBody3D
 	t.assert_gt(shifted_divider.position.distance_to(nominal_divider_pos), 1e-4, "G02 rebuild shifts physical divider geometry")
+	t.assert_not_null(_arena_item_body(arena, "Plush", plush_id), "custom plush physical body survives the G02 rebuild")
+	t.assert_not_null(_arena_item_body(arena, "HumanDisc", human_id), "custom human physical body survives the G02 rebuild")
 	var g02_undo_res: Dictionary = m.undo_build_edit()
 	t.assert_true(bool(g02_undo_res.get("ok", false)), "undo still works after the G02 rebuild")
+	var g02_redo_res: Dictionary = m.redo_build_edit()
+	t.assert_true(bool(g02_redo_res.get("ok", false)), "redo still works after the G02 rebuild")
+	t.assert_eq(arena.get_pit_rail_bodies().size(), 4, "G02 redo restores the rail physical bodies after rebuild")
+	var g02_redo_divider := arena.find_child("Barrier_center_divider", true, false) as StaticBody3D
+	t.assert_gt(g02_redo_divider.position.distance_to(nominal_divider_pos), 1e-4, "G02 redo keeps the rebuilt physical divider geometry")
 
 	var g02_noop_undo := int(m.get_diagnostics().get("build_undo_count", 0))
 	var g02_noop_items := _layout_identity_snapshot(m._layout)
@@ -682,6 +704,27 @@ func _test_main_option_rebuild_preserves_layout_and_undo(t: TestHarness) -> void
 	t.assert_eq(int(m.get_diagnostics().get("sim_ticks", -1)), 9, "no-op G02 change leaves the match running")
 	t.assert_eq(_layout_identity_snapshot(m._layout), g02_noop_items, "no-op G02 change preserves the layout")
 	t.assert_eq(int(m.get_diagnostics().get("build_undo_count", 0)), g02_noop_undo, "no-op G02 change preserves undo history")
+
+	# Tiny nonzero delta is equal-approx but must still mutate the world and rebuild.
+	var tiny_tol := 0.5 + 1e-7
+	var tiny_prev: Dictionary = m._world.physical_perturbations.duplicate(true)
+	var tiny_prev_div: Vector3 = (arena.find_child("Barrier_center_divider", true, false) as StaticBody3D).position
+	var tiny_items := _layout_identity_snapshot(m._layout)
+	t.assert_true(is_equal_approx(0.5, tiny_tol), "tiny G02 delta is equal-approx to the current tolerance")
+	m.step_headless_ticks(7)
+	var tiny_res: Dictionary = m.set_g02_tolerance_in(tiny_tol)
+	t.assert_true(bool(tiny_res.get("ok", false)), "tiny G02 delta succeeds")
+	t.assert_eq(float(tiny_res.get("g02_tolerance_in", -1.0)), tiny_tol, "tiny G02 receipt keeps the exact requested tolerance")
+	t.assert_eq(m._world.g02_tolerance_in, tiny_tol, "tiny G02 delta mutates the live world tolerance")
+	t.assert_eq(float(m._world.physical_perturbations.get("tolerance_in", -1.0)), tiny_tol, "tiny G02 delta syncs physical perturbation options")
+	t.assert_ne(m._world.physical_perturbations.get("center_divider", {}), tiny_prev.get("center_divider", {}), "tiny G02 delta recomputes the divider perturbation")
+	t.assert_eq(int(m.get_diagnostics().get("sim_ticks", -1)), 0, "tiny G02 delta rebuilds and resets the match")
+	t.assert_eq(_layout_identity_snapshot(m._layout), tiny_items, "tiny G02 delta preserves layout items")
+	t.assert_eq(m._mission._world, m._world, "tiny G02 delta keeps mission reset options bound to the mutated world")
+	t.assert_eq(m._mission._world.g02_tolerance_in, tiny_tol, "tiny G02 delta keeps reset world options synchronized")
+	t.assert_true((arena.find_child("Barrier_center_divider", true, false) as StaticBody3D).position != tiny_prev_div, "tiny G02 delta rebuilds arena divider geometry")
+	t.assert_not_null(_arena_item_body(arena, "Plush", plush_id), "custom plush physical body survives the tiny G02 rebuild")
+	t.assert_not_null(_arena_item_body(arena, "HumanDisc", human_id), "custom human physical body survives the tiny G02 rebuild")
 
 	# Explicit set_world remains a reset: regenerated baseline layout and cleared undo.
 	m.step_headless_ticks(6)

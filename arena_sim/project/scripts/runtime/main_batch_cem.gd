@@ -1253,6 +1253,7 @@ func list_browser_cem_snapshots(main: Node) -> Array[Dictionary]:
 			"best_score": float(snap.get("best_score", 0.0)),
 			"best_fitness": float(snap.get("best_fitness", 0.0)),
 			"best_done_rate": float(snap.get("best_done_rate", 0.0)),
+			"physics_hz": _snapshot_phys_hz(snap),
 			"eval_summary": (snap.get("eval_summary", {}) as Dictionary).duplicate(true),
 		})
 	return out
@@ -1403,12 +1404,12 @@ func cancel_browser_cem_train(main: Node) -> Dictionary:
 	if main.hud != null:
 		main.hud.refresh_from_diagnostics(main.get_diagnostics())
 	main._push_js_bridge_state()
-	return {"ok": true, "state": get_browser_cem_state()}
+	return {"ok": true, "state": get_browser_cem_state(main)}
 
 
 func step_browser_cem_budget(main: Node, max_ticks: int = CEM_TRAIN_TICKS_PER_FRAME) -> Dictionary:
 	if cem_trainer == null or not cem_trainer.is_active():
-		return get_browser_cem_state()
+		return get_browser_cem_state(main)
 	var step_res := cem_trainer.step_budget(max_ticks)
 	if bool(step_res.get("changed", false)):
 		var st_d: Dictionary = step_res.get("state", {}) as Dictionary
@@ -1430,10 +1431,20 @@ func step_browser_cem_budget(main: Node, max_ticks: int = CEM_TRAIN_TICKS_PER_FR
 	return step_res.get("state", {}) as Dictionary
 
 
-func get_browser_cem_state() -> Dictionary:
+func get_browser_cem_state(main: Node = null) -> Dictionary:
+	var st: Dictionary
 	if cem_trainer == null:
-		return {"active": false, "finished": false, "has_policy": false, "available_presets": BrowserCemTrainer.list_presets()}
-	return cem_trainer.get_state()
+		st = {"active": false, "finished": false, "has_policy": false, "available_presets": BrowserCemTrainer.list_presets()}
+	else:
+		st = cem_trainer.get_state()
+		if bool(st.get("active", false)) or bool(st.get("finished", false)) or int(st.get("completed_evals", 0)) > 0:
+			return st
+		st = st.duplicate(true)
+	var pending_hz := 200 if main != null and bool(main.get("_pico2_firmware_loop_enabled")) else 80
+	st["physics_hz"] = pending_hz
+	st["physics_desc"] = BrowserCemTrainer.physics_desc_for(pending_hz)
+	st["physics_label"] = BrowserCemTrainer.physics_label_for(pending_hz)
+	return st
 
 
 func export_browser_cem_policy_json() -> String:

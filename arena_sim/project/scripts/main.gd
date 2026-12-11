@@ -658,7 +658,7 @@ func get_diagnostics() -> Dictionary:
 		"tof_hits": tof_hits_arr,
 		"batch_sweep": get_batch_sweep_state(),
 		"batch_duel": get_batch_duel_state(),
-		"browser_cem": get_browser_cem_state(),
+		"browser_cem": _batch_cem.get_browser_cem_state(self),
 		"browser_cem_snapshots": list_browser_cem_snapshots(),
 		"selected_cem_snapshot_id": _batch_cem.selected_cem_snapshot_id,
 		"policy_inspection": _mission.get_policy_inspection() if _mission != null else {},
@@ -960,9 +960,7 @@ func set_g02_tolerance_in(tol_in: float) -> Dictionary:
 		return {"ok": true, "g02_tolerance_in": _g02_tolerance_in}
 	var receipt := _world_option_receipt()
 	receipt["g02_tolerance_in"] = _g02_tolerance_in
-	if is_equal_approx(_world.g02_tolerance_in, next_tol):
-		if _world.g02_tolerance_in != next_tol:
-			_world.set_g02_tolerance_in(next_tol)
+	if _world.g02_tolerance_in == next_tol:
 		return receipt
 	_world.set_g02_tolerance_in(next_tol)
 	_rebuild_simulation_state(true, true, true)
@@ -2865,7 +2863,7 @@ func step_browser_cem_budget(max_ticks: int = CEM_TRAIN_TICKS_PER_FRAME) -> Dict
 
 
 func get_browser_cem_state() -> Dictionary:
-	return _batch_cem.get_browser_cem_state()
+	return _batch_cem.get_browser_cem_state(self)
 
 
 func export_browser_cem_policy_json() -> String:

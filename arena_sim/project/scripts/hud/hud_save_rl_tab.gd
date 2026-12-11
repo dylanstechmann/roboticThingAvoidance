@@ -584,13 +584,14 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 					var pid_s := str(sn_d.get("policy_id", ""))
 					var ev_s0: Dictionary = sn_d.get("eval_summary", {}) as Dictionary
 					new_ids.append(pid_s)
-					sig_parts.append("%s|%.1f|%d|%.1f|%s|%s" % [
+					sig_parts.append("%s|%.1f|%d|%.1f|%s|%s|%d" % [
 						pid_s,
 						float(sn_d.get("best_score", 0.0)),
 						int(ev_s0.get("completed_pairs", 0)),
 						float(ev_s0.get("mean_b", 0.0)),
 						"1" if bool(sn_d.get("world_mismatch", false)) else "0",
 						"1" if bool(sn_d.get("chassis_mismatch", false)) else "0",
+						int(sn_d.get("physics_hz", 0)),
 					])
 			var snap_sig := ";".join(sig_parts)
 			if new_ids != cem_snapshot_ids or snap_sig != str(refs.get("cem_snapshot_sig", "")) or (cem_snapshot_opt.item_count == 0):

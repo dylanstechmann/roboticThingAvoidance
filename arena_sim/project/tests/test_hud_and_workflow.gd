@@ -1709,6 +1709,44 @@ func _test_browser_cem_rate_copy(t: TestHarness) -> void:
 	if chart != null:
 		t.assert_contains(str(chart.get_chart_summary().get("caption", "")), "Synthetic 80 Hz 2.5D / 20 Hz CEM", "Rate copy: empty chart state defaults to the 80 Hz 2.5D caption")
 
+	# Legacy partial and empty browser_cem payloads still format through the structured rate helpers.
+	var refs_hud: Dictionary = hud.get("_refs") as Dictionary
+	var save_rl_tab := hud.get("_save_rl_tab") as HudSaveRlTab
+	t.assert_not_null(save_rl_tab, "Rate copy: Save & RL presenter available for legacy payload checks")
+	if save_rl_tab != null:
+		save_rl_tab.refresh({"browser_cem": {"physics_hz": 200}, "browser_cem_snapshots": [], "selected_cem_snapshot_id": ""}, main, refs_hud)
+		if status_lbl != null:
+			t.assert_contains(status_lbl.text, "on synthetic 200 Hz (10x substepped pico2, 20 Hz control)", "Rate copy: partial legacy browser_cem {physics_hz:200} labels idle status at 200 Hz pico2")
+		if snapshots_lbl != null:
+			t.assert_contains(snapshots_lbl.text, "Session snapshots (synthetic 200 Hz pico2)", "Rate copy: partial legacy browser_cem {physics_hz:200} labels the empty snapshot status at 200 Hz pico2")
+		if chart != null:
+			t.assert_contains(str(chart.get_chart_summary().get("caption", "")), "Synthetic 200 Hz pico2 / 20 Hz CEM", "Rate copy: partial legacy browser_cem {physics_hz:200} labels the empty chart at 200 Hz pico2")
+		save_rl_tab.refresh({"browser_cem": {}, "browser_cem_snapshots": [], "selected_cem_snapshot_id": ""}, main, refs_hud)
+		if status_lbl != null:
+			t.assert_contains(status_lbl.text, "on synthetic 80 Hz (4x substepped 2.5D, 20 Hz control)", "Rate copy: empty legacy browser_cem {} falls back to the 80 Hz idle status")
+		if snapshots_lbl != null:
+			t.assert_contains(snapshots_lbl.text, "Session snapshots (synthetic 80 Hz 2.5D)", "Rate copy: empty legacy browser_cem {} falls back to the 80 Hz empty snapshot status")
+		if chart != null:
+			t.assert_contains(str(chart.get_chart_summary().get("caption", "")), "Synthetic 80 Hz 2.5D / 20 Hz CEM", "Rate copy: empty legacy browser_cem {} falls back to the 80 Hz empty chart caption")
+
+	# Idle copy follows the pending pico2 setting before any trainer exists, including toggles while idle.
+	main.set_pico2_firmware_loop_enabled(true)
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	if status_lbl != null:
+		t.assert_contains(status_lbl.text, "on synthetic 200 Hz (10x substepped pico2, 20 Hz control)", "Rate copy: idle status follows pending pico2 before the first start")
+	if snapshots_lbl != null:
+		t.assert_contains(snapshots_lbl.text, "200 Hz pico2", "Rate copy: idle snapshot status follows pending pico2 before the first start")
+	if chart != null:
+		t.assert_contains(str(chart.get_chart_summary().get("caption", "")), "Synthetic 200 Hz pico2 / 20 Hz CEM", "Rate copy: idle chart follows pending pico2 before the first start")
+	main.set_pico2_firmware_loop_enabled(false)
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	if status_lbl != null:
+		t.assert_contains(status_lbl.text, "on synthetic 80 Hz (4x substepped 2.5D, 20 Hz control)", "Rate copy: idle status returns to the pending 80 Hz setting")
+	main.set_pico2_firmware_loop_enabled(true)
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	if status_lbl != null:
+		t.assert_contains(status_lbl.text, "on synthetic 200 Hz (10x substepped pico2, 20 Hz control)", "Rate copy: idle status follows pico2 toggled back on while idle")
+
 	# pico2 loop: visible copy must follow the actual 200 Hz trainer state
 	main.set_pico2_firmware_loop_enabled(true)
 	if train_btn != null:
@@ -1726,6 +1764,17 @@ func _test_browser_cem_rate_copy(t: TestHarness) -> void:
 	if toast_lbl != null:
 		t.assert_contains(toast_lbl.text, "Started synthetic 200 Hz (10x substepped pico2, 20 Hz control)", "Rate copy: start toast derives the pico2 200 Hz description")
 	main.cancel_browser_cem_train()
+
+	# Cancelling before any completed evaluation leaves no actual run to describe: pending settings win.
+	main.set_pico2_firmware_loop_enabled(false)
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	t.assert_eq(int(main.get_browser_cem_state().get("completed_evals", -1)), 0, "Rate copy: idle cancel keeps zero completed evaluations")
+	if status_lbl != null:
+		t.assert_contains(status_lbl.text, "Paused/Stopped (synthetic 80 Hz (4x substepped 2.5D, 20 Hz control))", "Rate copy: cancelled idle status follows pending 80 Hz after a 200 Hz start")
+	if snapshots_lbl != null:
+		t.assert_contains(snapshots_lbl.text, "Session snapshots (synthetic 80 Hz 2.5D)", "Rate copy: cancelled idle snapshot status follows pending 80 Hz")
+	if chart != null:
+		t.assert_contains(str(chart.get_chart_summary().get("caption", "")), "Synthetic 80 Hz 2.5D / 20 Hz CEM", "Rate copy: cancelled idle chart follows pending 80 Hz")
 
 	# default: 80 Hz description returns and remains the safe fallback
 	main.set_pico2_firmware_loop_enabled(false)
@@ -1745,6 +1794,44 @@ func _test_browser_cem_rate_copy(t: TestHarness) -> void:
 	if toast_lbl != null:
 		t.assert_contains(toast_lbl.text, "Started synthetic 80 Hz (4x substepped 2.5D, 20 Hz control)", "Rate copy: start toast returns to the default 80 Hz description")
 	main.cancel_browser_cem_train()
+
+	# Done and Paused/Stopped formatting must place the rate and score arguments correctly.
+	if save_rl_tab != null:
+		save_rl_tab.refresh({
+			"browser_cem": {
+				"active": false,
+				"finished": true,
+				"has_policy": true,
+				"physics_hz": 200,
+				"generations": 3,
+				"best_score": 250.5,
+				"best_fitness": 120.0,
+				"best_done_rate": 0.5,
+				"history": [{}],
+			},
+			"browser_cem_snapshots": [],
+			"selected_cem_snapshot_id": "",
+		}, main, refs_hud)
+		if status_lbl != null:
+			t.assert_contains(status_lbl.text, "Done (3 gen, synthetic 200 Hz (10x substepped pico2, 20 Hz control))", "Rate copy: Done status puts the frozen rate in the generation slot")
+			t.assert_contains(status_lbl.text, "Best 250.5/390 (fit 120.0, DONE 50%)", "Rate copy: Done status puts score, fitness, and DONE percent in order")
+		save_rl_tab.refresh({
+			"browser_cem": {
+				"active": false,
+				"finished": false,
+				"has_policy": true,
+				"physics_hz": 80,
+				"best_score": 123.5,
+				"best_fitness": 70.0,
+				"history": [{}],
+			},
+			"browser_cem_snapshots": [],
+			"selected_cem_snapshot_id": "",
+		}, main, refs_hud)
+		if status_lbl != null:
+			t.assert_contains(status_lbl.text, "Paused/Stopped (synthetic 80 Hz (4x substepped 2.5D, 20 Hz control))", "Rate copy: Paused/Stopped status puts the frozen rate in the rate slot")
+			t.assert_contains(status_lbl.text, "Best 123.5/390 (fit 70.0) available to Load.", "Rate copy: Paused/Stopped status puts score and fitness in order")
+	hud.refresh_from_diagnostics(main.get_diagnostics())
 
 	t.tree.root.remove_child(main)
 	main.free()

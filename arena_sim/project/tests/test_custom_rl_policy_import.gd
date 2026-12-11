@@ -526,6 +526,57 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 			var duel_btn_after := hud_node.find_child("BrowserCemDuelBtn", true, false) as Button
 			if duel_btn_after != null:
 				t.assert_false(duel_btn_after.disabled, "Wave 81b: BrowserCemDuelBtn remains enabled for saved snapshot after Gen-0 cancel")
+
+		# Rate copy: a real pico2-trained snapshot projects physics_hz and renders 200 Hz in both HUD labels.
+		main.set_pico2_firmware_loop_enabled(true)
+		var pico_start: Dictionary = main.start_browser_cem_train(1, 3, [0], 88, "quick_demo")
+		t.assert_true(bool(pico_start.get("ok", false)), "Rate copy: pico2 snapshot training starts cleanly")
+		var pico_st: Dictionary = main.get_browser_cem_state()
+		var pico_iters := 0
+		while bool(pico_st.get("active", false)) and pico_iters < 400:
+			pico_st = main.step_browser_cem_budget(300)
+			pico_iters += 1
+		t.assert_true(bool(pico_st.get("finished", false)), "Rate copy: pico2 snapshot training finishes within budget")
+		var pico_snaps: Array = main.invoke_bridge_method("listBrowserCemSnapshots", []) as Array
+		var pico_idx := -1
+		var pico_pid := ""
+		for pico_i in range(pico_snaps.size()):
+			var pico_snap: Dictionary = pico_snaps[pico_i] as Dictionary
+			if int(pico_snap.get("physics_hz", 0)) == 200:
+				pico_idx = pico_i
+				pico_pid = str(pico_snap.get("policy_id", ""))
+		t.assert_true(pico_idx >= 0, "Rate copy: pico2 snapshot publicly projects physics_hz == 200")
+		if pico_idx >= 0 and hud_node != null:
+			hud_node.refresh_from_diagnostics(main.get_diagnostics())
+			var pico_snap_opt := hud_node.find_child("BrowserCemSnapshotOption", true, false) as OptionButton
+			var pico_snapshots_lbl := hud_node.find_child("BrowserCemSnapshotsLabel", true, false) as Label
+			t.assert_not_null(pico_snap_opt, "Rate copy: BrowserCemSnapshotOption present for pico2 snapshot")
+			t.assert_not_null(pico_snapshots_lbl, "Rate copy: BrowserCemSnapshotsLabel present for pico2 snapshot")
+			if pico_snap_opt != null and pico_idx < pico_snap_opt.item_count:
+				var pico_item := pico_snap_opt.get_item_text(pico_idx)
+				t.assert_contains(pico_item, "200 Hz pico2", "Rate copy: BrowserCemSnapshotOption labels a pico2 snapshot 200 Hz pico2, not default 80")
+				t.assert_false("80 Hz" in pico_item, "Rate copy: pico2 snapshot dropdown item omits the 80 Hz fallback")
+			if pico_snapshots_lbl != null:
+				t.assert_contains(pico_snapshots_lbl.text, "200 Hz pico2", "Rate copy: BrowserCemSnapshotsLabel renders the pico2 snapshot at 200 Hz pico2")
+			# Retraining the same policy_id at 80 Hz must refresh the same dropdown slot through the HUD signature.
+			main.set_pico2_firmware_loop_enabled(false)
+			var pico_rerun: Dictionary = main.start_browser_cem_train(1, 3, [0], 88, "quick_demo")
+			t.assert_true(bool(pico_rerun.get("ok", false)), "Rate copy: same-policy 80 Hz retrain starts cleanly")
+			var rerun_st: Dictionary = main.get_browser_cem_state()
+			var rerun_iters := 0
+			while bool(rerun_st.get("active", false)) and rerun_iters < 400:
+				rerun_st = main.step_browser_cem_budget(300)
+				rerun_iters += 1
+			var rerun_snaps: Array = main.invoke_bridge_method("listBrowserCemSnapshots", []) as Array
+			var rerun_hz := -1
+			for rerun_i in range(rerun_snaps.size()):
+				var rerun_snap: Dictionary = rerun_snaps[rerun_i] as Dictionary
+				if str(rerun_snap.get("policy_id", "")) == pico_pid:
+					rerun_hz = int(rerun_snap.get("physics_hz", -1))
+			t.assert_eq(rerun_hz, 80, "Rate copy: retraining the same policy_id at 80 Hz replaces its projected physics_hz")
+			hud_node.refresh_from_diagnostics(main.get_diagnostics())
+			if pico_snap_opt != null and pico_idx < pico_snap_opt.item_count:
+				t.assert_contains(pico_snap_opt.get_item_text(pico_idx), "80 Hz 2.5D", "Rate copy: physics_hz in the HUD signature refreshes the same-policy dropdown slot to 80 Hz")
 		# Switching chassis flags chassis_mismatch on snapshots trained on previous chassis
 		main.apply_robot_patch({"chassis_id": "round_8_5in", "track_mm": 202.0})
 		var snaps_mis: Array = main.invoke_bridge_method("listBrowserCemSnapshots", []) as Array
