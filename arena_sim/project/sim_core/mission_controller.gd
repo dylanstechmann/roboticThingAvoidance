@@ -1333,6 +1333,15 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 			_maybe_replan_sensed(ctrl_pose_pre)
 		elif sensed_replan_active and _phase == "ENTER":
 			_maybe_replan_sensed_cw_enter(ctrl_pose_pre)
+		if pico2_firmware_loop_enabled and step_dt > 0.0 and not (_phase in ["DONE", "STOPPED"]):
+			var phase_switched := (_phase != _pico2_prev_phase) and not (_pico2_prev_phase == "ENTER" and _phase == "LAP")
+			var rec_switched := (_recovery_phase != _pico2_prev_rec_phase)
+			var exch_switched := (_phase == "EXCHANGE" and _exchange_subphase != _pico2_prev_exch_sub)
+			if phase_switched or rec_switched or exch_switched:
+				_reset_pico2_loop_state()
+			_pico2_prev_phase = _phase
+			_pico2_prev_rec_phase = _recovery_phase
+			_pico2_prev_exch_sub = _exchange_subphase if _phase == "EXCHANGE" else ""
 		cmd = _compute_command(state, ctrl_pose_pre, _sensed_v_in_s if zero_oracle else cur_v_in_s, _sensed_w_rad_s if zero_oracle else cur_w_rad_s, cur_lift_m, cur_gate_open, step_dt)
 
 		if step_dt > 0.0 and not (_phase in ["DONE", "STOPPED"]):
@@ -3284,16 +3293,6 @@ func _step_internal_kinematics(v_cmd: float, w_cmd: float, lift_target_m: float,
 	var plush_fric_scale := float(_hw_noise.get("plush_friction_scale", 1.0)) if (not _hw_noise.is_empty() and not bool(_hw_noise.get("is_nominal", true))) else 1.0
 	var eff_plush_mass := maxf(0.05, PLUSH_MASS_KG * plush_mass_scale)
 	var eff_plush_mu := maxf(0.10, PLUSH_MU * plush_fric_scale)
-
-	if pico2_firmware_loop_enabled:
-		var phase_switched := (_phase != _pico2_prev_phase) and not (_pico2_prev_phase == "ENTER" and _phase == "LAP")
-		var rec_switched := (_recovery_phase != _pico2_prev_rec_phase)
-		var exch_switched := (_phase == "EXCHANGE" and _exchange_subphase != _pico2_prev_exch_sub)
-		if phase_switched or rec_switched or exch_switched:
-			_reset_pico2_loop_state()
-		_pico2_prev_phase = _phase
-		_pico2_prev_rec_phase = _recovery_phase
-		_pico2_prev_exch_sub = _exchange_subphase if _phase == "EXCHANGE" else ""
 
 	for _si in range(substeps):
 		var eff_v_cmd := clampf(v_cmd, -1.0, 1.0)

@@ -1544,6 +1544,7 @@ static func _rebuild_last_mission_out(main: Node, cur_pose: Vector3) -> Dictiona
 	var sensed_vehicles := mc._vmap.vehicles()
 	var clearance_margins_payload := mc.get_clearance_margins()
 	var zero_oracle_audit_payload := mc.get_zero_oracle_audit()
+	var plush_live := mc._sim_plush_live.duplicate(true)
 	return {
 		"diag_suppressed": false,
 		"v_cmd": mc._last_v_cmd,
@@ -1555,6 +1556,7 @@ static func _rebuild_last_mission_out(main: Node, cur_pose: Vector3) -> Dictiona
 		"score_breakdown": mc.compute_score(),
 		"events": mc._events.duplicate(true),
 		"events_count": mc._events.size(),
+		"events_live_count": mc._events.size(),
 		"planned_path_in": planned_pts,
 		"ekf_pose_in": ekf_pose,
 		"ekf_cov_xy_trace": mc._ekf.get_covariance_xy_trace(),
@@ -1576,8 +1578,9 @@ static func _rebuild_last_mission_out(main: Node, cur_pose: Vector3) -> Dictiona
 		"odometry_m": mc._odometry_m,
 		"band_crossings": mc._band_crossings.duplicate(true),
 		"band_crossings_count": mc._band_crossings.size(),
-		"plush_obstacles_live": [],
-		"plush_obstacles_live_count": 0,
+		"band_crossings_live_count": mc._band_crossings.size(),
+		"plush_obstacles_live": plush_live,
+		"plush_obstacles_live_count": plush_live.size(),
 		"clearance_margins": clearance_margins_payload,
 		"clearance_margins_count": clearance_margins_payload.size(),
 		"zero_oracle_audit": zero_oracle_audit_payload,

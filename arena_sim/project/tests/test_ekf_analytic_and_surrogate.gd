@@ -642,12 +642,14 @@ func _test_wave1_zero_leak_persistent_workers_ekf_parity_and_physics_only(t: Tes
 	var trainer_200 := BrowserCemTrainer.new()
 	var start_200 := trainer_200.start(catalog, world, cfg, {
 		"generations": 1,
-		"population": 3,
+		"pop_size": 3,
 		"train_seeds": [0],
 		"master_seed": 42,
 		"pico2_firmware_loop_enabled": true,
 	})
 	t.assert_true(bool(start_200.get("ok", false)), "Wave 1 BrowserCemTrainer starts with pico2 200 Hz firmware loop enabled")
+	trainer_200.step_budget(60)
+	t.assert_true(trainer_200._worker_mc != null and trainer_200._worker_mc.pico2_firmware_loop_enabled, "Wave 1 200 Hz trainer flag reaches the worker physics")
 	var prov_200: Dictionary = trainer_200.export_policy_dict().get("provenance", {}) as Dictionary
 	t.assert_eq(int(prov_200.get("physics_hz", 0)), 200, "Wave 1 200 Hz trainer policy provenance physics_hz == 200")
 	t.assert_eq(int(prov_200.get("control_hz", 0)), 20, "Wave 1 200 Hz trainer policy provenance control_hz == 20")
@@ -1024,7 +1026,7 @@ func _test_v12_wave4_pico2_200hz_accumulator_slipped_enc_and_shaping(t: TestHarn
 	t.assert_near(mc_slip._pico2_pi_int_l, 0.0, 1e-9, "Wave 4: reset clears left PI integrator")
 	t.assert_near(mc_slip._pico2_pi_int_r, 0.0, 1e-9, "Wave 4: reset clears right PI integrator")
 
-	# 3b. _step_internal_kinematics keeps Pico 2 state across LAP ticks but resets it on an EXCHANGE subphase switch
+	# 3b. step() internal branch keeps Pico 2 state across LAP ticks but resets it on an EXCHANGE subphase switch
 	var mc_ik := MissionController.new()
 	mc_ik.reset(world, cfg, layout, {"catalog": catalog, "controller_mode": "sensed_recovery", "pico2_firmware_loop_enabled": true})
 	mc_ik._phase = "LAP"
@@ -1034,17 +1036,17 @@ func _test_v12_wave4_pico2_200hz_accumulator_slipped_enc_and_shaping(t: TestHarn
 	mc_ik._pico2_pi_int_l = 99.0
 	# Preset an over-speed roll so the saturated PI integrator is not held flat by anti-windup on the kept-state leg
 	mc_ik._sim_vx_m_s = 1.0
-	mc_ik._step_internal_kinematics(0.5, 0.0, 0.0, 0.0, dt_120)
-	t.assert_gt(mc_ik._pico2_tick_count, 500, "Wave 4: LAP-to-LAP internal kinematics keeps _pico2_tick_count (only the call's substeps add)")
-	t.assert_ne(mc_ik._pico2_pi_int_l, 99.0, "Wave 4: LAP-to-LAP internal kinematics keeps PI state and its 200 Hz loop still integrates")
+	mc_ik.step({"phase_override": "LAP", "encoder_delta": Vector2.ZERO, "sim_time_s": 1.0, "flag_up": false}, dt_120)
+	t.assert_gt(mc_ik._pico2_tick_count, 500, "Wave 4: LAP-to-LAP step() internal branch keeps _pico2_tick_count (only the call's substeps add)")
+	t.assert_ne(mc_ik._pico2_pi_int_l, 99.0, "Wave 4: LAP-to-LAP step() internal branch keeps PI state and its 200 Hz loop still integrates")
 	mc_ik._phase = "EXCHANGE"
 	mc_ik._exchange_subphase = "stage_blue"
 	mc_ik._pico2_tick_count = 999
 	mc_ik._pico2_pi_int_l = 99.0
-	mc_ik._step_internal_kinematics(0.5, 0.0, 0.0, 0.0, dt_120)
+	mc_ik.step({"phase_override": "EXCHANGE", "encoder_delta": Vector2.ZERO, "sim_time_s": 1.1, "flag_up": false}, dt_120)
 	t.assert_lt(mc_ik._pico2_tick_count, 10, "Wave 4: EXCHANGE subphase switch resets _pico2_tick_count before the call's substeps")
-	t.assert_eq(mc_ik._pico2_prev_phase, "EXCHANGE", "Wave 4: internal kinematics records the switched prev phase")
-	t.assert_eq(mc_ik._pico2_prev_exch_sub, "stage_blue", "Wave 4: internal kinematics records the switched prev exchange subphase")
+	t.assert_eq(mc_ik._pico2_prev_phase, "EXCHANGE", "Wave 4: step() internal branch records the switched prev phase")
+	t.assert_eq(mc_ik._pico2_prev_exch_sub, "stage_blue", "Wave 4: step() internal branch records the switched prev exchange subphase")
 	t.assert_ne(mc_ik._pico2_pi_int_l, 99.0, "Wave 4: EXCHANGE subphase switch resets the left PI integrator")
 
 	# 4. Wider EXIT_PIT divider arc when pico2_loop is enabled

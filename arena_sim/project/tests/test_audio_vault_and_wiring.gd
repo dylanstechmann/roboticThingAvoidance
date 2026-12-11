@@ -139,6 +139,11 @@ func run(t: TestHarness) -> void:
 	t.assert_eq(MainJsBridge.merge_reserved_mode("noise=x", MainJsBridge.resolve_sync_search(null, "?mode=st")), "noise=x&mode=st", "null sync eval still restores the last synced mode")
 	t.assert_eq(MainJsBridge.merge_reserved_mode("a=1", "?MODE=st"), "a=1&mode=st", "merge_reserved_mode matches an uppercase mode key")
 	t.assert_eq(MainJsBridge.merge_reserved_mode("a=1", "?%6Dode=st"), "a=1&mode=st", "merge_reserved_mode matches a URI-encoded mode key")
+	# 4d. MainJsBridge.build_synced_search composes share query + reserved mode
+	t.assert_eq(MainJsBridge.build_synced_search("noise=x", "?mode=st", "?mode=old"), "noise=x&mode=st", "build_synced_search prefers the String eval search")
+	t.assert_eq(MainJsBridge.build_synced_search("noise=x", null, "?mode=st"), "noise=x&mode=st", "build_synced_search falls back to last_query for null eval")
+	t.assert_eq(MainJsBridge.build_synced_search("a=1", "?mode=a+b", ""), "a=1&mode=a%20b", "build_synced_search decodes + as space and re-encodes")
+	t.assert_eq(MainJsBridge.build_synced_search("a=1", "?mode=a%2Bb", ""), "a=1&mode=a%2Bb", "build_synced_search preserves a literal encoded plus")
 	for expected_tok in ["noise=harsh_floor", "divider=v3_1x2_on_edge_actual", "wall_in=0.75", "sensors=%s" % alt_sensor, "pit_fixture=0"]:
 		t.assert_contains(share_q, expected_tok, "build_share_query includes %s" % expected_tok)
 	main.set_pit_fixture_enabled(true)

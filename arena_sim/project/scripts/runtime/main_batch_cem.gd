@@ -79,13 +79,13 @@ func step_active_budgets(main: Node) -> void:
 		step_browser_cem_budget(main, CEM_TRAIN_TICKS_PER_FRAME)
 
 
-func _phys_desc(pico2: bool) -> String:
-	var phys_hz := 200 if pico2 else 80
-	return "%d Hz (%dx substepped %s, 20 Hz control)" % [phys_hz, 10 if pico2 else 4, "pico2" if pico2 else "2.5D"]
+func _phys_desc(hz: int) -> String:
+	var phys_hz := hz if hz > 0 else 80
+	return "%d Hz (%s, 20 Hz control)" % [phys_hz, "10x substepped pico2" if phys_hz >= 200 else "4x substepped 2.5D"]
 
 
 func _batch_phys_desc() -> String:
-	return _phys_desc(_batch_pico2_firmware_loop)
+	return _phys_desc(200 if _batch_pico2_firmware_loop else 80)
 
 
 func _policy_json_phys_hz(pjson: String) -> int:
@@ -339,6 +339,7 @@ func verify_batch_seeds_in_jolt(main: Node, seeds_raw: Variant = null, opts: Dic
 		_jolt_verify_obstacle_preset = live_world.obstacle_preset if live_world != null else "single_plush"
 		_jolt_verify_controller_mode = "classical" if str(main._controller_mode) == "manual_teleop" else str(main._controller_mode)
 		_jolt_verify_noise_profile = str(main._hardware_noise_profile)
+		_batch_pico2_firmware_loop = bool(main.get("_pico2_firmware_loop_enabled"))
 		_jolt_verify_cfg = main._robot_cfg.clone()
 
 	for sv in _jolt_verify_queue:
@@ -1281,7 +1282,7 @@ func select_browser_cem_snapshot(main: Node, policy_id: String, load_live: bool 
 			if c_mis or w_mis:
 				mis_note = " [note: trained on %s / %s]" % [snap_c, snap_w]
 			var snap_hz := _snapshot_phys_hz(snap)
-			var snap_desc := _phys_desc(snap_hz >= 200) if snap_hz > 0 else ""
+			var snap_desc := _phys_desc(snap_hz)
 			var rate_note := (" " + snap_desc) if not snap_desc.is_empty() else ""
 			main.hud.show_toast("Switched live RL policy to snapshot %s (synthetic%s CEM).%s" % [selected_cem_snapshot_id, rate_note, mis_note], false)
 	else:

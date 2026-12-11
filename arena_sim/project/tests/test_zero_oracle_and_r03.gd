@@ -1930,5 +1930,25 @@ func _test_v12_wave5_share_url_aliases_and_bare_mandrel_profile(t: TestHarness) 
 		}, 1.0 / 120.0)
 		t.assert_eq(mc_w5._pico2_prev_phase, "LAP", "Wave 5: legacy-fallback step does not reset pico2 transition state")
 		t.assert_true(mc_w5._pico2_tick_count > 7, "Wave 5: legacy-fallback step continues the pico2 accumulator past the restored tick count 7")
+	# Last-mission-out rebuild: live counters, plush payload, and diagnostics/telemetry box_source parity
+	m._mission._events = {"zone_enter": 2}
+	m._mission._band_crossings = [{"band": "low"}] as Array[Dictionary]
+	m._mission._sim_plush_live.clear()
+	m._mission._sim_plush_live.append({"id": "live_plush_0", "cx_in": 20.0, "cy_in": 24.0})
+	var rebuilt: Dictionary = MainReplayGhost._rebuild_last_mission_out(m, Vector3(20.0, 24.0, 0.0))
+	t.assert_false(bool(rebuilt.get("diag_suppressed", true)), "Wave 5: rebuild reports diag_suppressed false")
+	t.assert_eq(int(rebuilt.get("events_count", -1)), 1, "Wave 5: rebuild counts the one live event")
+	t.assert_eq(int(rebuilt.get("events_live_count", -1)), 1, "Wave 5: rebuild live event count matches events")
+	t.assert_eq(int(rebuilt.get("band_crossings_count", -1)), 1, "Wave 5: rebuild counts the one live band crossing")
+	t.assert_eq(int(rebuilt.get("band_crossings_live_count", -1)), 1, "Wave 5: rebuild live band crossing count matches crossings")
+	t.assert_eq(int(rebuilt.get("plush_obstacles_live_count", -1)), (rebuilt["plush_obstacles_live"] as Array).size(), "Wave 5: rebuild plush_obstacles_live_count matches payload size")
+	t.assert_gt(float(rebuilt.get("plush_obstacles_live_count", 0)), 0.0, "Wave 5: rebuild carries the live plush obstacle payload")
+	m._last_mission_out = rebuilt
+	t.assert_eq(str(m.get_diagnostics()["box_source"]), str(rebuilt["box_source"]), "Wave 5: diagnostics box_source follows the rebuilt last mission out")
+	var tel := facade.export_run_telemetry_json(m, "test")
+	var parsed_tel: Variant = JSON.parse_string(tel)
+	t.assert_true(parsed_tel is Dictionary, "Wave 5: exported run telemetry parses as JSON")
+	if parsed_tel is Dictionary:
+		t.assert_eq(str((parsed_tel as Dictionary).get("box_source", "")), str(rebuilt["box_source"]), "Wave 5: telemetry box_source matches the rebuilt payload")
 	t.tree.root.remove_child(m)
 	m.free()

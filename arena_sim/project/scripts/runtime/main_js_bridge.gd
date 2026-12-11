@@ -815,7 +815,7 @@ static func merge_reserved_mode(share_q: String, location_search: String) -> Str
 		var eq := pair.find("=")
 		if eq > 0 and pair.substr(0, eq).uri_decode().strip_edges().to_lower() == "mode":
 			mode_val = pair.substr(eq + 1)
-	mode_val = mode_val.strip_edges().uri_decode()
+	mode_val = mode_val.replace("+", " ").strip_edges().uri_decode().strip_edges()
 	if mode_val.is_empty():
 		return share_q
 	var kept: Array[String] = []
@@ -835,13 +835,16 @@ static func resolve_sync_search(raw: Variant, last_query: String) -> String:
 	return str(raw) if raw is String else last_query
 
 
+static func build_synced_search(share_q: String, raw_eval: Variant, last_query: String) -> String:
+	return merge_reserved_mode(share_q, resolve_sync_search(raw_eval, last_query))
+
+
 func sync_web_url_query(main: Node) -> void:
 	if not bool(main._url_sync_enabled) or not OS.has_feature("web") or not bool(main.is_ready):
 		return
 	var q: String = main.build_share_query()
 	var raw_cur: Variant = JavaScriptBridge.eval("window.location ? (window.location.search || '') : ''", true)
-	var cur_qs := resolve_sync_search(raw_cur, str(main._last_synced_url_query))
-	q = merge_reserved_mode(q, cur_qs)
+	q = build_synced_search(q, raw_cur, str(main._last_synced_url_query))
 	if q == str(main._last_synced_url_query):
 		return
 	main._last_synced_url_query = q

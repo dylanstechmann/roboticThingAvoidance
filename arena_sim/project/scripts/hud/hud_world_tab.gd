@@ -701,8 +701,8 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	clr_hist_btn.pressed.connect(func() -> void: call_main.call("clear_run_history", []))
 	hist_row.add_child(clr_hist_btn)
 
-	# Wave 48: Non-Blocking Browser Batch Sweep Lab (80 Hz 4x Substepped 2.5D Fast-Kinematics Surrogate)
-	var batch_card := HudThemeHelpers.make_section_card(page, "Browser Batch Sweep Lab (80 Hz 2.5D)")
+	# Wave 48: Non-Blocking Browser Batch Sweep Lab (80–200 Hz 2.5D Fast-Kinematics Surrogate)
+	var batch_card := HudThemeHelpers.make_section_card(page, "Browser Batch Sweep Lab (80–200 Hz 2.5D)")
 	var batch_presets := HFlowContainer.new()
 	batch_presets.add_theme_constant_override("h_separation", 6)
 	batch_presets.add_theme_constant_override("v_separation", 4)
@@ -768,7 +768,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	refs["batch_status_lbl"] = batch_status_lbl
 
 	var batch_summary_lbl := HudThemeHelpers.make_rich_label("BatchSweepSummaryLabel", 68.0)
-	batch_summary_lbl.text = "No sweep results yet. Fast 80 Hz (4x substepped 2.5D) browser surrogate (use benchmark_suite.py for 120 Hz 3D Jolt)."
+	batch_summary_lbl.text = "No sweep results yet. Fast browser surrogate: 80 Hz default (4x substepped 2.5D), 200 Hz with pico2 loop enabled (use benchmark_suite.py for 120 Hz 3D Jolt)."
 	batch_card.add_child(batch_summary_lbl)
 	refs["batch_summary_lbl"] = batch_summary_lbl
 
@@ -800,7 +800,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	batch_exp_row.add_child(duel_md_btn)
 
 	var verify_jolt_btn := HudThemeHelpers.make_chip_button("Verify Selected Seeds in 120 Hz 3D Jolt", "VerifyBatchJoltBtn", HudThemeHelpers.COL_AMBER, false)
-	verify_jolt_btn.tooltip_text = "Queue current batch sweep seeds (or active seed) into an isolated 120 Hz 3D Jolt worker & compare against 80 Hz (4x substepped 2.5D) surrogate"
+	verify_jolt_btn.tooltip_text = "Queue current batch sweep seeds (or active seed) into an isolated 120 Hz 3D Jolt worker & compare against 80 Hz default (4x substepped 2.5D) surrogate, 200 Hz with pico2 loop enabled"
 	verify_jolt_btn.pressed.connect(func() -> void:
 		call_main.call("verify_batch_seeds_in_jolt", [null, {}])
 		var toast_cb: Variant = refs.get("show_toast")
@@ -1386,6 +1386,8 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 		var b_active := bool(bs.get("active", false))
 		var b_comp := int(bs.get("completed", 0))
 		var b_tot := int(bs.get("total", 0))
+		var rate_hz := int(bd.get("surrogate_physics_hz", 80)) if is_duel else int(bs.get("surrogate_physics_hz", 80))
+		var backend := "pico2" if rate_hz >= 200 else "2.5D"
 		batch_progress.value = (float(bd.get("progress_frac", 0.0)) if is_duel else float(bs.get("progress_frac", 0.0))) * 100.0
 		if batch_cancel_btn != null:
 			batch_cancel_btn.visible = b_active
@@ -1410,7 +1412,7 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 				batch_status_lbl.add_theme_color_override("font_color", HudThemeHelpers.COL_EMERALD)
 			var p_arr: Array = bd.get("pairs", [])
 			if p_arr.is_empty():
-				batch_summary_lbl.text = "Running paired CRN duel (80 Hz 4x substepped 2.5D synthetic surrogate)..."
+				batch_summary_lbl.text = "Running paired CRN duel: %d Hz (%s) synthetic surrogate..." % [rate_hz, backend]
 			else:
 				var dchips: Array[String] = []
 				for item in p_arr:
@@ -1418,9 +1420,10 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 						var pd := item as Dictionary
 						dchips.append("#%d:%d/%d(%+d)" % [int(pd.get("seed", 0)), int(pd.get("pts_a", 0)), int(pd.get("pts_b", 0)), int(pd.get("delta_pts", 0))])
 				batch_summary_lbl.text = (
-					"A=%s (%.1fs, 390:%d) vs B=%s (%.1fs, 390:%d) [80 Hz 2.5D CRN]\n%s" % [
+					"A=%s (%.1fs, 390:%d) vs B=%s (%.1fs, 390:%d) [%d Hz (%s) CRN]\n%s" % [
 						ca, float(bd.get("avg_time_a", 0.0)), int(bd.get("perfect_a", 0)),
 						cb, float(bd.get("avg_time_b", 0.0)), int(bd.get("perfect_b", 0)),
+						rate_hz, backend,
 						"  ".join(dchips),
 					]
 				)
@@ -1454,7 +1457,7 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 		if not is_duel:
 			var b_res: Array = bs.get("results", [])
 			if b_res.is_empty():
-				batch_summary_lbl.text = "No sweep results yet. Fast 80 Hz (4x substepped 2.5D) browser surrogate (use benchmark_suite.py for 120 Hz 3D Jolt)."
+				batch_summary_lbl.text = "No sweep results yet. Fast browser surrogate: 80 Hz default (4x substepped 2.5D), 200 Hz with pico2 loop enabled (use benchmark_suite.py for 120 Hz 3D Jolt)."
 			else:
 				var chips: Array[String] = []
 				for item in b_res:
@@ -1463,13 +1466,14 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 						chips.append("#%d:%d" % [int(rd.get("seed", 0)), int(rd.get("total_pts", 0))])
 				var sm2: Dictionary = bs.get("summary", {})
 				batch_summary_lbl.text = (
-					"DONE %d/%d | Avg %.1fs | Min %d / Max %d | Contacts %d (80 Hz 2.5D synthetic)\n%s" % [
+					"DONE %d/%d | Avg %.1fs | Min %d / Max %d | Contacts %d | %d Hz (%s) synthetic\n%s" % [
 						int(sm2.get("done", 0)),
 						b_comp,
 						float(sm2.get("avg_time_s", 0.0)),
 						int(sm2.get("min_pts", 0)),
 						int(sm2.get("max_pts", 0)),
 						int(bs.get("contact_count", 0)),
+						rate_hz, backend,
 						"  ".join(chips),
 					]
 				)

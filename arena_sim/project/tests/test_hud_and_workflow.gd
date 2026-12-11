@@ -877,6 +877,44 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	var bs_can: Dictionary = main.invoke_bridge_method("cancelBatchSweep", [])
 	t.assert_true(bool(bs_can.get("ok", false)) and not bool((bs_can.get("state", {}) as Dictionary).get("active", true)), "Wave 48: cancelBatchSweep stops active sweep cleanly")
 
+	# Pico2-rate sweep provenance: 200 Hz state/CSV/Markdown/HUD
+	main.set_pico2_firmware_loop_enabled(true)
+	var pico_start: Dictionary = main.invoke_bridge_method("startBatchSweep", [[100], "nominal", "Pico2 Rate"])
+	t.assert_true(bool(pico_start.get("ok", false)), "Pico2 rate: startBatchSweep starts cleanly with pico2 loop enabled")
+	for _pk in range(30):
+		var pst: Dictionary = main.step_batch_sweep_budget(200)
+		if not bool(pst.get("active", false)):
+			break
+	var pico_done: Dictionary = main.invoke_bridge_method("getBatchSweepState", [])
+	t.assert_false(bool(pico_done.get("active", true)), "Pico2 rate: 1-seed sweep completes within frame budget")
+	t.assert_eq(int(pico_done.get("surrogate_physics_hz", 0)), 200, "Pico2 rate: sweep state reports surrogate_physics_hz == 200")
+	var pico_csv: String = str(main.invoke_bridge_method("exportBatchSweepCsv", []))
+	t.assert_contains(pico_csv, "browser_200hz_fast_kinematics_synthetic_not_hardware", "Pico2 rate: CSV provenance records 200 Hz synthetic fast kinematics")
+	var pico_md: String = str(main.invoke_bridge_method("exportBatchSweepMarkdown", []))
+	t.assert_contains(pico_md, "200 Hz (10x substepped pico2, 20 Hz control)", "Pico2 rate: Markdown header records 10x substepped pico2")
+	var pico_sum_lbl := hud.find_child("BatchSweepSummaryLabel", true, false) as RichTextLabel
+	t.assert_not_null(pico_sum_lbl, "Pico2 rate: BatchSweepSummaryLabel present")
+	if pico_sum_lbl != null:
+		hud.refresh_from_diagnostics(main.get_diagnostics())
+		t.assert_contains(pico_sum_lbl.text, "200 Hz (pico2)", "Pico2 rate: HUD summary reports 200 Hz (pico2)")
+
+	# Mid-sweep pico2 disable keeps the rate snapshotted at sweep start
+	var pico2_start: Dictionary = main.invoke_bridge_method("startBatchSweep", [[100], "nominal", "Pico2 Toggle Invariance"])
+	t.assert_true(bool(pico2_start.get("ok", false)), "Pico2 toggle: second sweep starts with pico2 loop still enabled")
+	var pico2_mid: Dictionary = main.step_batch_sweep_budget(30)
+	t.assert_true(bool(pico2_mid.get("active", false)), "Pico2 toggle: sweep remains active after small mid-run budget")
+	main.set_pico2_firmware_loop_enabled(false)
+	for _p2k in range(30):
+		var p2st: Dictionary = main.step_batch_sweep_budget(200)
+		if not bool(p2st.get("active", false)):
+			break
+	var pico2_done: Dictionary = main.invoke_bridge_method("getBatchSweepState", [])
+	t.assert_false(bool(pico2_done.get("active", true)), "Pico2 toggle: sweep completes after mid-run disable")
+	t.assert_eq(int(pico2_done.get("surrogate_physics_hz", 0)), 200, "Pico2 toggle: mid-sweep disable preserves surrogate_physics_hz == 200")
+	var pico2_csv: String = str(main.invoke_bridge_method("exportBatchSweepCsv", []))
+	t.assert_contains(pico2_csv, "browser_200hz", "Pico2 toggle: CSV provenance stays browser_200hz after mid-sweep disable")
+	main.set_pico2_firmware_loop_enabled(false)
+
 	# Wave 49: FPV Reticle Overlay (PiP + Onboard), Camera Viewpoints, Lighting Mood & Contact Heatmap checkbox
 	var pip_ret := hud.find_child("PipFpvReticleOverlay", true, false) as FpvReticleOverlay
 	var onb_ret := hud.find_child("OnboardFpvReticleOverlay", true, false) as FpvReticleOverlay
@@ -2265,7 +2303,7 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 	var bs_lbl_w5 := mob_hud.find_child("BatchSweepSummaryLabel", true, false) as RichTextLabel
 	t.assert_not_null(bs_lbl_w5, "v12 Wave 5: BatchSweepSummaryLabel exists")
 	if bs_lbl_w5 != null:
-		t.assert_contains(bs_lbl_w5.text, "80 Hz (4x substepped 2.5D)", "v12 Wave 5: BatchSweepSummaryLabel accurately reports 80 Hz (4x substepped 2.5D) surrogate")
+		t.assert_contains(bs_lbl_w5.text, "80 Hz default (4x substepped 2.5D)", "v12 Wave 5: BatchSweepSummaryLabel accurately reports 80 Hz default (4x substepped 2.5D) surrogate")
 	var bw_lbl_w5 := mob_hud.find_child("BuildWarningsLabel", true, false) as RichTextLabel
 	t.assert_not_null(bw_lbl_w5, "v12 Wave 5: BuildWarningsLabel exists")
 	if bw_lbl_w5 != null:
