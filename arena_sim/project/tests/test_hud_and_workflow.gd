@@ -4,6 +4,7 @@ extends RefCounted
 func run(t: TestHarness) -> void:
 	await _test_main_boot_presets_toggles_and_swaps(t)
 	await _test_save_roundtrip_telemetry_rl_and_mobile_touch(t)
+	await _test_browser_cem_rate_copy(t)
 	await _test_badges_bom_build_sync_paused_walk_and_js_bridge(t)
 	await _test_fix_round_1_regressions(t)
 
@@ -1671,6 +1672,84 @@ func _test_save_roundtrip_telemetry_rl_and_mobile_touch(t: TestHarness) -> void:
 	main.free()
 	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
 	t.assert_eq(int(end_orphans), int(base_orphans), "save/telemetry/touch workflow leaks zero orphan nodes")
+
+
+func _test_browser_cem_rate_copy(t: TestHarness) -> void:
+	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	var packed := ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	if packed == null:
+		return
+	var main := packed.instantiate()
+	t.tree.root.add_child(main)
+	await t.tree.physics_frame
+
+	var hud := main.get_node_or_null("HudLayer") as HudController
+	t.assert_not_null(hud, "Rate copy: HudLayer present for Save & RL rate copy checks")
+	if hud == null:
+		t.tree.root.remove_child(main)
+		main.free()
+		return
+	var train_btn := hud.find_child("BrowserCemTrainBtn", true, false) as Button
+	var status_lbl := hud.find_child("BrowserCemStatusLabel", true, false) as Label
+	var snapshots_lbl := hud.find_child("BrowserCemSnapshotsLabel", true, false) as Label
+	var toast_box := hud.find_child("StatusToast", true, false) as PanelContainer
+	var toast_lbl: Label = (toast_box.get_child(0) as Label) if toast_box != null and toast_box.get_child_count() > 0 else null
+	var chart := hud.get_cem_fitness_chart_panel()
+	t.assert_not_null(train_btn, "Rate copy: BrowserCemTrainBtn present")
+	t.assert_not_null(status_lbl, "Rate copy: BrowserCemStatusLabel present")
+	t.assert_not_null(snapshots_lbl, "Rate copy: BrowserCemSnapshotsLabel present")
+	t.assert_not_null(toast_lbl, "Rate copy: StatusToastLabel present")
+	t.assert_not_null(chart, "Rate copy: CemFitnessChartPanel present")
+
+	# boot / legacy-unavailable state: safe 80 Hz default before any trainer state exists
+	if status_lbl != null:
+		t.assert_contains(status_lbl.text, "80 Hz (4x substepped 2.5D, 20 Hz control)", "Rate copy: idle status defaults to the 80 Hz description")
+	if snapshots_lbl != null:
+		t.assert_contains(snapshots_lbl.text, "80 Hz 2.5D", "Rate copy: idle snapshot status defaults to the 80 Hz 2.5D label")
+	if chart != null:
+		t.assert_contains(str(chart.get_chart_summary().get("caption", "")), "Synthetic 80 Hz 2.5D / 20 Hz CEM", "Rate copy: empty chart state defaults to the 80 Hz 2.5D caption")
+
+	# pico2 loop: visible copy must follow the actual 200 Hz trainer state
+	main.set_pico2_firmware_loop_enabled(true)
+	if train_btn != null:
+		train_btn.pressed.emit()
+	await t.tree.process_frame
+	var st_200: Dictionary = main.get_browser_cem_state()
+	t.assert_eq(int(st_200.get("physics_hz", 0)), 200, "Rate copy: pico2 UI start exposes physics_hz == 200")
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	if status_lbl != null:
+		t.assert_contains(status_lbl.text, "200 Hz (10x substepped pico2, 20 Hz control)", "Rate copy: active status derives the pico2 200 Hz description")
+	if snapshots_lbl != null:
+		t.assert_contains(snapshots_lbl.text, "200 Hz pico2", "Rate copy: empty snapshot status derives the pico2 200 Hz label")
+	if chart != null:
+		t.assert_contains(str(chart.get_chart_summary().get("caption", "")), "Synthetic 200 Hz pico2 / 20 Hz CEM", "Rate copy: chart caption derives the pico2 200 Hz label")
+	if toast_lbl != null:
+		t.assert_contains(toast_lbl.text, "Started synthetic 200 Hz (10x substepped pico2, 20 Hz control)", "Rate copy: start toast derives the pico2 200 Hz description")
+	main.cancel_browser_cem_train()
+
+	# default: 80 Hz description returns and remains the safe fallback
+	main.set_pico2_firmware_loop_enabled(false)
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	if train_btn != null:
+		train_btn.pressed.emit()
+	await t.tree.process_frame
+	var st_80: Dictionary = main.get_browser_cem_state()
+	t.assert_eq(int(st_80.get("physics_hz", 0)), 80, "Rate copy: default UI start exposes physics_hz == 80")
+	hud.refresh_from_diagnostics(main.get_diagnostics())
+	if status_lbl != null:
+		t.assert_contains(status_lbl.text, "80 Hz (4x substepped 2.5D, 20 Hz control)", "Rate copy: active status returns to the default 80 Hz description")
+	if snapshots_lbl != null:
+		t.assert_contains(snapshots_lbl.text, "80 Hz 2.5D", "Rate copy: empty snapshot status returns to the default 80 Hz 2.5D label")
+	if chart != null:
+		t.assert_contains(str(chart.get_chart_summary().get("caption", "")), "Synthetic 80 Hz 2.5D / 20 Hz CEM", "Rate copy: chart caption returns to the default 80 Hz 2.5D label")
+	if toast_lbl != null:
+		t.assert_contains(toast_lbl.text, "Started synthetic 80 Hz (4x substepped 2.5D, 20 Hz control)", "Rate copy: start toast returns to the default 80 Hz description")
+	main.cancel_browser_cem_train()
+
+	t.tree.root.remove_child(main)
+	main.free()
+	var end_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	t.assert_eq(int(end_orphans), int(base_orphans), "Rate copy test leaks zero orphan nodes")
 
 
 func _test_badges_bom_build_sync_paused_walk_and_js_bridge(t: TestHarness) -> void:

@@ -21,6 +21,21 @@ const MAX_TRAIN_SEEDS := 4
 
 const NOISE_DR_PROFILES: Array[String] = ["nominal", "bench_conservative", "harsh_floor"]
 
+
+static func physics_hz_for_pico2(pico2_enabled: bool) -> int:
+	return 200 if pico2_enabled else 80
+
+
+static func physics_desc_for(physics_hz: int) -> String:
+	var hz := 200 if physics_hz >= 200 else 80
+	return "%d Hz (%dx substepped %s, 20 Hz control)" % [hz, 10 if hz >= 200 else 4, "pico2" if hz >= 200 else "2.5D"]
+
+
+static func physics_label_for(physics_hz: int) -> String:
+	var hz := 200 if physics_hz >= 200 else 80
+	return "%d Hz %s" % [hz, "pico2" if hz >= 200 else "2.5D"]
+
+
 const PRESETS: Array[Dictionary] = [
 	{
 		"id": "quick_demo",
@@ -421,8 +436,8 @@ func step_budget(max_ticks: int = 120) -> Dictionary:
 
 
 func get_state() -> Dictionary:
-	var phys_hz := 200 if _pico2_firmware_loop_enabled else 80
-	var phys_desc := "%d Hz (%dx substepped %s, 20 Hz control)" % [phys_hz, 10 if _pico2_firmware_loop_enabled else 4, "pico2" if _pico2_firmware_loop_enabled else "2.5D"]
+	var phys_hz := physics_hz_for_pico2(_pico2_firmware_loop_enabled)
+	var phys_desc := physics_desc_for(phys_hz)
 	var evals_per_cand := maxi(1, _eval_schedule.size())
 	var total_evals := _generations * _pop_size * evals_per_cand
 	var completed_evals := 0
@@ -471,6 +486,10 @@ func get_state() -> Dictionary:
 		"best_score": snappedf(_best_score, 0.1),
 		"best_done_rate": snappedf(_best_done_rate, 0.01),
 		"history": _history.duplicate(true),
+		"physics_hz": phys_hz,
+		"physics_desc": phys_desc,
+		"physics_label": physics_label_for(phys_hz),
+		"control_hz": 20,
 		"provenance": "SYNTHETIC %s BROWSER CEM — disjoint train seeds (0-99), not physical hardware or competition qualification." % phys_desc,
 	}
 
@@ -478,8 +497,8 @@ func get_state() -> Dictionary:
 func export_policy_dict() -> Dictionary:
 	if not has_policy():
 		return {}
-	var phys_hz := 200 if _pico2_firmware_loop_enabled else 80
-	var phys_desc := "%d Hz (%dx substepped %s, 20 Hz control)" % [phys_hz, 10 if _pico2_firmware_loop_enabled else 4, "pico2" if _pico2_firmware_loop_enabled else "2.5D"]
+	var phys_hz := physics_hz_for_pico2(_pico2_firmware_loop_enabled)
+	var phys_desc := physics_desc_for(phys_hz)
 	var rounded_w: Array[float] = []
 	for w in _best_weights:
 		rounded_w.append(snappedf(float(w), 0.0001))

@@ -338,6 +338,10 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 	t.assert_true(bool(cem_st.get("finished", false)), "Wave 70: browser CEM finishes within budget (%d slices)" % guard_iters)
 	t.assert_true(bool(cem_st.get("has_policy", false)), "Wave 70: browser CEM produces an evolved 38-weight policy")
 	t.assert_eq((cem_st.get("history", []) as Array).size(), 2, "Wave 70: history records 2 generation summaries")
+	t.assert_eq(int(cem_st.get("physics_hz", 0)), 80, "Rate copy: default trainer state exposes structured physics_hz == 80")
+	t.assert_eq(int(cem_st.get("control_hz", 0)), 20, "Rate copy: default trainer state keeps structured control_hz == 20")
+	t.assert_contains(str(cem_st.get("physics_desc", "")), "4x substepped 2.5D", "Rate copy: default trainer state physics_desc labels 4x substepped 2.5D")
+	t.assert_eq(str(cem_st.get("physics_label", "")), "80 Hz 2.5D", "Rate copy: default trainer state physics_label is 80 Hz 2.5D")
 	t.assert_gt(float(cem_st.get("best_score", 0.0)), 100.0, "Wave 70: evolved browser CEM achieves meaningful GM2 V3.1 score (got %.1f)" % float(cem_st.get("best_score", 0.0)))
 
 	var cem_json: String = main.export_browser_cem_policy_json()
@@ -385,6 +389,13 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 			t.assert_near(float(csum.get("ref_score_line", 0.0)), 390.0, 1e-4, "Wave 74: chart displays 390/390 score reference line")
 			t.assert_contains(str(csum.get("caption", "")), "80 Hz 2.5D", "Wave 74/v12: chart caption carries honest synthetic 80 Hz 2.5D label")
 			t.assert_contains(str(csum.get("caption", "")), "20 Hz", "Wave 74/v12: chart caption preserves 20 Hz policy cadence label")
+			var chart_legacy := CemFitnessChartPanel.new()
+			hud_node.add_child(chart_legacy)
+			chart_legacy.update_trainer_state({})
+			t.assert_contains(str(chart_legacy.get_chart_summary().get("caption", "")), "Synthetic 80 Hz 2.5D / 20 Hz CEM", "Rate copy: empty legacy chart state falls back to the 80 Hz 2.5D caption")
+			chart_legacy.update_trainer_state({"physics_hz": 200})
+			t.assert_contains(str(chart_legacy.get_chart_summary().get("caption", "")), "200 Hz pico2", "Rate copy: structured legacy state without physics_label derives the pico2 label")
+			chart_legacy.free()
 
 	var overlap_duel: Dictionary = main.invoke_bridge_method("duelBrowserCemVsClassical", [[0, 100], "nominal"]) as Dictionary
 	t.assert_false(bool(overlap_duel.get("ok", true)), "Wave 74: duelBrowserCemVsClassical rejects eval seed overlapping train seed [0]")
@@ -486,6 +497,11 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 				t.assert_contains(duel_lbl_79.text, "100:", "Wave 79: snapshot duel readout prints per-seed score for seed 100")
 			if snap_opt != null and snap_opt.item_count >= 2:
 				t.assert_contains(snap_opt.get_item_text(snap_opt.selected), "eval", "Wave 81b: BrowserCemSnapshotOption refreshes item text with eval score after duel completes")
+				t.assert_contains(snap_opt.get_item_text(0), "80 Hz 2.5D", "Rate copy: BrowserCemSnapshotOption labels stored default-rate snapshots 80 Hz 2.5D")
+			var snapshots_lbl_79 := hud_node.find_child("BrowserCemSnapshotsLabel", true, false) as Label
+			t.assert_not_null(snapshots_lbl_79, "Rate copy: BrowserCemSnapshotsLabel present in Save & RL")
+			if snapshots_lbl_79 != null:
+				t.assert_contains(snapshots_lbl_79.text, "80 Hz 2.5D", "Rate copy: snapshot status label renders structured default 80 Hz 2.5D rate")
 
 		# Wave 81b hardening: 5th-element held-out eval seed guard, non-numeric guard, active-training duel guard, Gen-0 cancel preserving snapshots & chassis mismatch detection
 		var bad_5th_eval: Dictionary = main.start_browser_cem_train(1, 3, [0, 1, 2, 3, 100], 42)
