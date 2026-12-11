@@ -1735,6 +1735,34 @@ func _test_badges_bom_build_sync_paused_walk_and_js_bridge(t: TestHarness) -> vo
 		t.assert_near(float((d_bs.get("robot_config", {}) as Dictionary).get("track_mm", 0.0)), 190.0, 1e-4, "Baseline 190mm restores 190 mm track")
 		t.assert_false(bool((d_bs.get("gates", {}) as Dictionary).get("motor_gap_pass", true)), "Baseline 190mm restores motor_gap_pass=false")
 
+	# Bare-floor quick profiles keep custom Build Mode items and undo history across their fixture disable.
+	var bare_floor_btn := hud.find_child("QuickProfileBtn_bare_wedge_202", true, false) as Button
+	t.assert_not_null(bare_floor_btn, "v12 layout preservation: QuickProfileBtn_bare_wedge_202 present")
+	if bare_floor_btn != null:
+		main.set_pit_fixture_enabled(true)
+		main.build_mode.set_selected_kind("plush_guide")
+		var qp_plush: Dictionary = main.build_mode.place_at_arena_in(Vector2(62.0, 12.25), 15.0)
+		t.assert_true(bool(qp_plush.get("ok", false)), "quick-profile layout preservation: custom plush places")
+		main.build_mode.set_selected_kind("pit_rail")
+		var qp_rail: Dictionary = main.build_mode.place_at_arena_in(Vector2(8.0, 20.0), 15.0)
+		t.assert_true(bool(qp_rail.get("ok", false)), "quick-profile layout preservation: custom rail places")
+		var qp_items: Array = main._layout.snapshot_items().get("items", [])
+		var qp_undo := int(main.get_diagnostics().get("build_undo_count", 0))
+		main.step_headless_ticks(10)
+		bare_floor_btn.pressed.emit()
+		await t.tree.physics_frame
+		t.assert_false(bool(main.get_diagnostics().get("pit_fixture_enabled", true)), "bare-floor quick profile disables the fixture")
+		t.assert_eq(int(main.get_diagnostics().get("build_item_count", 0)), qp_items.size(), "quick-profile fixture change keeps custom items")
+		t.assert_eq(main._layout.snapshot_items().get("items", []) as Array, qp_items, "quick-profile fixture change keeps item ids/poses/yaws")
+		t.assert_eq(int(main.get_diagnostics().get("build_undo_count", 0)), qp_undo, "quick-profile fixture change keeps undo history")
+		bare_floor_btn.pressed.emit()
+		await t.tree.physics_frame
+		t.assert_eq(int(main.get_diagnostics().get("build_item_count", 0)), qp_items.size(), "repeated bare-floor quick profile keeps custom items")
+		t.assert_eq(int(main.get_diagnostics().get("build_undo_count", 0)), qp_undo, "repeated bare-floor quick profile keeps undo history")
+		var qp_undo_res: Dictionary = main.undo_build_edit()
+		t.assert_true(bool(qp_undo_res.get("ok", false)), "undo works after quick-profile fixture rebuild")
+		t.assert_eq(int(main.get_diagnostics().get("build_item_count", 0)), qp_items.size() - 1, "undo removes the custom rail after quick-profile rebuild")
+
 	# Wave 25: Markdown Build Sheet & Pre-Build Caliper Checklist export in Assembly & BOM
 	var exp_md_btn := hud.find_child("ExportBuildSheetBtn", true, false) as Button
 	var chk0 := hud.find_child("CaliperCheck_0", true, false) as CheckBox
