@@ -1130,6 +1130,12 @@ static func _capture_full_checkpoint(main: Node) -> Dictionary:
 		"pico2_last_target_rpm_r": mc._pico2_last_target_rpm_r,
 		"pico2_enc_accum": mc._pico2_enc_accum,
 		"pico2_enc_counts": mc._pico2_enc_counts,
+		"pico2_accum_s": mc._pico2_accum_s,
+		"pico2_carry_enc": mc._pico2_carry_enc,
+		"pico2_tick_count": mc._pico2_tick_count,
+		"pico2_prev_phase": mc._pico2_prev_phase,
+		"pico2_prev_rec_phase": mc._pico2_prev_rec_phase,
+		"pico2_prev_exch_sub": mc._pico2_prev_exch_sub,
 		"rng_seed": str(mc._sensor_rng.seed) if mc._sensor_rng != null else "100",
 		"rng_state": str(mc._sensor_rng.state) if mc._sensor_rng != null else "0",
 	}
@@ -1397,6 +1403,12 @@ static func _restore_full_checkpoint(main: Node, cp: Dictionary) -> void:
 		mc._pico2_last_target_rpm_r = float(md.get("pico2_last_target_rpm_r", 0.0))
 		mc._pico2_enc_accum = _to_v2(md.get("pico2_enc_accum", Vector2.ZERO))
 		mc._pico2_enc_counts = _to_v2i(md.get("pico2_enc_counts", Vector2i.ZERO))
+		mc._pico2_accum_s = float(md.get("pico2_accum_s", 0.0))
+		mc._pico2_carry_enc = _to_v2(md.get("pico2_carry_enc", Vector2.ZERO))
+		mc._pico2_tick_count = int(md.get("pico2_tick_count", 0))
+		mc._pico2_prev_phase = str(md.get("pico2_prev_phase", ""))
+		mc._pico2_prev_rec_phase = str(md.get("pico2_prev_rec_phase", ""))
+		mc._pico2_prev_exch_sub = str(md.get("pico2_prev_exch_sub", ""))
 		if mc._sensor_rng == null:
 			mc._sensor_rng = RandomNumberGenerator.new()
 		if md.has("rng_seed"):
@@ -1544,6 +1556,7 @@ static func _rebuild_last_mission_out(main: Node, cur_pose: Vector3) -> Dictiona
 		"line_violations": mc._line_violations,
 		"laps": mc._laps,
 		"assigned_box": mc._resolved_box,
+		"box_source": mc._box_source,
 		"pose_in": cur_pose,
 		"odometry_m": mc._odometry_m,
 		"band_crossings": mc._band_crossings.duplicate(true),

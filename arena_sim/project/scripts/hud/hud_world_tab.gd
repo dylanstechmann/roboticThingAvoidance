@@ -281,7 +281,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 		if not bool(refs.get("syncing_ui", false)) and idx >= 0 and idx < Main.VALID_QUADRANT_MODES.size():
 			call_main.call("set_quadrant_reading_mode", [Main.VALID_QUADRANT_MODES[idx]])
 	)
-	refs["qa02_opt"] = qa03_opt
+	refs["qa03_opt"] = qa03_opt
 
 	var qa02_opt := HudThemeHelpers.add_labeled_option(w_card, "QA02 Tag Mount", "ApriltagMountOption")
 	for am in Main.VALID_APRILTAG_MOUNTS:
@@ -290,7 +290,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 		if not bool(refs.get("syncing_ui", false)) and idx >= 0 and idx < Main.VALID_APRILTAG_MOUNTS.size():
 			call_main.call("set_apriltag_mount_variant", [Main.VALID_APRILTAG_MOUNTS[idx]])
 	)
-	refs["qa03_opt"] = qa02_opt
+	refs["qa02_opt"] = qa02_opt
 
 	var qa08_opt := HudThemeHelpers.add_labeled_option(w_card, "QA08 Start", "StartTriggerOption")
 	for st in Main.VALID_START_TRIGGERS:
@@ -976,16 +976,16 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 		HudThemeHelpers.set_spin_if_diff(tire_mu_spin, float(diag.get("tire_ground_mu", 0.65)))
 	var qa02_opt := refs.get("qa02_opt") as OptionButton
 	if qa02_opt != null:
-		var qm_cur := str(diag.get("quadrant_reading_mode", "offsets"))
-		var qm_idx := Main.VALID_QUADRANT_MODES.find(qm_cur)
-		if qm_idx >= 0:
-			qa02_opt.select(qm_idx)
-	var qa03_opt := refs.get("qa03_opt") as OptionButton
-	if qa03_opt != null:
 		var am_cur := str(diag.get("apriltag_mount_variant", "pit_post"))
 		var am_idx := Main.VALID_APRILTAG_MOUNTS.find(am_cur)
 		if am_idx >= 0:
-			qa03_opt.select(am_idx)
+			qa02_opt.select(am_idx)
+	var qa03_opt := refs.get("qa03_opt") as OptionButton
+	if qa03_opt != null:
+		var qm_cur := str(diag.get("quadrant_reading_mode", "offsets"))
+		var qm_idx := Main.VALID_QUADRANT_MODES.find(qm_cur)
+		if qm_idx >= 0:
+			qa03_opt.select(qm_idx)
 	var qa08_opt := refs.get("qa08_opt") as OptionButton
 	if qa08_opt != null:
 		var st_cur := str(diag.get("start_trigger_mode", "flag_raise"))

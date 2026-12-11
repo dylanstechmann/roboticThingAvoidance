@@ -369,7 +369,8 @@ func update_range_wall(
 	var h1_jac := -n.y / denom
 	var h2_jac := (-n.dot(p_perp) - h0 * n.dot(Vector2(-u.y, u.x))) / denom
 
-	if absf(h0_jac) > 25.0 or absf(h1_jac) > 25.0 or absf(h2_jac) > minf(400.0, maxf(1.0, max_h2_jac)):
+	# Sub-1.0 max_h2_jac is an intentional tight gate; the floor only guards zero/negative input.
+	if absf(h0_jac) > 25.0 or absf(h1_jac) > 25.0 or absf(h2_jac) > clampf(max_h2_jac, 0.05, 400.0):
 		range_rejected += 1
 		return false
 

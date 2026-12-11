@@ -236,6 +236,7 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 				applied.append("profile=bare_wedge_202")
 			"bare_mandrel_202":
 				main.apply_robot_patch({"chassis_id": "square_10in", "motor_id": "pololu_4754_70to1", "wheel_id": "80mm_rubber", "mechanism_id": "bore_mandrel_fork", "track_mm": 202.0, "source_voltage_v": 12.0})
+				main.set_pit_fixture_enabled(false)
 				applied.append("profile=bare_mandrel_202")
 			_:
 				ignored.append("profile")
@@ -322,8 +323,8 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 			applied.append("track_mm=%s" % raw_trk)
 		else:
 			ignored.append("track_mm")
-	if params.has("motor_rpm"):
-		var raw_mrpm := str(params.get("motor_rpm", "")).strip_edges()
+	if params.has("motor_rpm") or params.has("motor_cal"):
+		var raw_mrpm := str(params.get("motor_rpm", params.get("motor_cal", ""))).strip_edges()
 		if raw_mrpm.is_valid_float() and float(raw_mrpm) >= 10.0 and float(raw_mrpm) <= 5000.0:
 			custom_robot_patch["motor_no_load_rpm"] = float(raw_mrpm)
 			applied.append("motor_rpm=%s" % raw_mrpm)
@@ -473,8 +474,8 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 		else:
 			ignored.append("sensors")
 
-	if params.has("pit_fixture"):
-		var raw_pf := str(params.get("pit_fixture", "")).strip_edges().to_lower()
+	if params.has("pit_fixture") or params.has("pit_rails"):
+		var raw_pf := str(params.get("pit_fixture", params.get("pit_rails", ""))).strip_edges().to_lower()
 		if raw_pf in ["1", "true", "yes"]:
 			main.set_pit_fixture_enabled(true)
 			applied.append("pit_fixture=1")
@@ -496,8 +497,8 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 		else:
 			ignored.append("g02_tol")
 
-	if params.has("sensed_rl"):
-		var raw_sr := str(params.get("sensed_rl", "")).strip_edges().to_lower()
+	if params.has("sensed_rl") or params.has("rl_obs"):
+		var raw_sr := str(params.get("sensed_rl", params.get("rl_obs", ""))).strip_edges().to_lower()
 		if raw_sr in ["1", "true", "yes"]:
 			main.set_sensed_rl_enabled(true)
 			applied.append("sensed_rl=1")
@@ -574,8 +575,8 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 	if not sensor_toggle_patch.is_empty():
 		main.set_sensor_realism_options(sensor_toggle_patch)
 
-	if params.has("quadrant"):
-		var raw_q := str(params.get("quadrant", "")).strip_edges().to_lower()
+	if params.has("quadrant") or params.has("quadrant_mode"):
+		var raw_q := str(params.get("quadrant", params.get("quadrant_mode", ""))).strip_edges().to_lower()
 		if raw_q in RulesetWorld.list_quadrant_reading_modes():
 			main.set_quadrant_reading_mode(raw_q)
 			applied.append("quadrant=%s" % raw_q)

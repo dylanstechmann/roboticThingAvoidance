@@ -146,9 +146,12 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 		var pid := str(pdef["id"])
 		var p_patch: Dictionary = pdef["patch"] as Dictionary
 		var pbtn := HudThemeHelpers.make_chip_button(str(pdef["label"]), "QuickProfileBtn_%s" % pid, HudThemeHelpers.COL_BORDER, false)
+		var clears_pit_fixture := pid == "bare_mandrel_202"
 		pbtn.pressed.connect(func() -> void:
 			refs["last_synced_robot_sig"] = ""
 			call_main.call("apply_robot_patch", [p_patch.duplicate(true)])
+			if clears_pit_fixture:
+				call_main.call("set_pit_fixture_enabled", [false])
 		)
 		prof_row.add_child(pbtn)
 		quick_profile_buttons[pid] = pbtn

@@ -808,6 +808,13 @@ func sync_web_url_query(main: Node) -> void:
 	if not bool(main._url_sync_enabled) or not OS.has_feature("web") or not bool(main.is_ready):
 		return
 	var q: String = main.build_share_query()
+	var raw_cur: Variant = JavaScriptBridge.eval("window.location ? (window.location.search || '') : ''", true)
+	if raw_cur is String:
+		var cur_qs := str(raw_cur).strip_edges()
+		if not cur_qs.is_empty():
+			var cur_params: Dictionary = main.parse_query_string(cur_qs)
+			if cur_params.has("mode"):
+				q = "%s&mode=%s" % [q, str(cur_params["mode"]).uri_encode()]
 	if q == str(main._last_synced_url_query):
 		return
 	main._last_synced_url_query = q

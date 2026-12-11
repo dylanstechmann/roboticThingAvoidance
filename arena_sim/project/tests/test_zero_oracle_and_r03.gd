@@ -1383,6 +1383,40 @@ func _test_v12_wave0_zero_oracle_integrity_and_wrong_box_referee(t: TestHarness)
 	mc_zo._last_sensed_tof_hits.clear()
 	t.assert_near(mc_zo._park_front_tof_min_in(), 2.0, 1e-4, "Wave 0: _park_front_tof_min_in reclassifies via EKF + nominal barriers, ignoring poisoned is_vehicle=true")
 
+	# 2b. Zero-oracle contact proxy positive paths: vehicle hit, wall hit, cooldown decay
+	var mc_proxy := MissionController.new()
+	mc_proxy.reset(world, cfg, lay, {"controller_mode": "sensed_recovery", "catalog": catalog})
+	mc_proxy._phase = "LAP"
+	mc_proxy._last_v_cmd = 0.5
+	mc_proxy._last_w_cmd = 0.0
+	mc_proxy._sensed_v_in_s = 0.4
+	mc_proxy._sensed_stall_contact_s = 0.1
+	mc_proxy._mlog_last_wall_tof.clear()
+	mc_proxy._vmap.clusters.clear()
+	var veh_hit: Array[Dictionary] = [{"range_in": 1.0, "is_vehicle": true, "dropped": false}]
+	var wall_hit: Array[Dictionary] = [{"range_in": 0.5, "is_vehicle": false, "dropped": false}]
+	var no_hits: Array[Dictionary] = []
+	t.assert_eq(mc_proxy._compute_zero_oracle_contact_proxy(veh_hit, 0.5, 0.05), Vector2i(0, 1), "Wave 0: proxy reports vehicle contact for <=1.25 in vehicle-classified hit")
+	t.assert_near(mc_proxy._sensed_contact_cooldown_s, 1.5, 1e-6, "Wave 0: vehicle contact proxy arms 1.5 s sensed contact cooldown")
+	var wall_res := mc_proxy._compute_zero_oracle_contact_proxy(wall_hit, 0.5, 0.05)
+	t.assert_eq(wall_res, Vector2i(1, 0), "Wave 0: proxy reports wall-only contact for near wall hit with empty VehicleMap")
+	t.assert_eq(wall_res.y, 0, "Wave 0: wall proxy does not arm vehicle contact")
+	mc_proxy._sensed_contact_cooldown_s = 0.6
+	mc_proxy._compute_zero_oracle_contact_proxy(no_hits, 0.5, 0.1)
+	t.assert_near(mc_proxy._sensed_contact_cooldown_s, 0.5, 1e-6, "Wave 0: sensed contact cooldown decays by dt without hits")
+
+	# 2c. Empty plush obstacle list clears both plush polygon cache signatures
+	var mc_cache := MissionController.new()
+	mc_cache.reset(world, cfg, lay, {"controller_mode": "sensed_recovery", "catalog": catalog})
+	var one_plush: Array = [{"cx_in": 55.0, "cy_in": 16.5, "yaw_rad": 0.0, "length_in": 4.0, "width_in": 4.0}]
+	var warm_pair: Dictionary = mc_cache._get_cached_plush_polys_pair(one_plush)
+	t.assert_false((warm_pair["valid"] as Array).is_empty(), "Wave 0: plush poly cache warms from one obstacle")
+	mc_cache._cached_cam_plush_sig = mc_cache._cached_plush_sig.duplicate()
+	t.assert_false(mc_cache._cached_cam_plush_sig.is_empty(), "Wave 0: camera plush signature seeded before clearing")
+	mc_cache._get_cached_plush_polys_pair([] as Array)
+	t.assert_true(mc_cache._cached_plush_sig.is_empty(), "Wave 0: empty obstacle list clears _cached_plush_sig")
+	t.assert_true(mc_cache._cached_cam_plush_sig.is_empty(), "Wave 0: empty obstacle list clears _cached_cam_plush_sig")
+
 	# 3. Ground-truth contact & velocity poisoning changes 0 zero-oracle EKF/controller/RL outputs when encoder_delta & gyro_rad_s match
 	var mc_c1 := MissionController.new()
 	var mc_c2 := MissionController.new()
@@ -1417,6 +1451,20 @@ func _test_v12_wave0_zero_oracle_integrity_and_wrong_box_referee(t: TestHarness)
 	t.assert_near(float(o1["v_cmd"]), float(o2["v_cmd"]), 1e-6, "Wave 0: zero-oracle RL v_cmd invariant to poisoned ground-truth v/w/wall_contact/vehicle_contact")
 	t.assert_near(float(o1["w_cmd"]), float(o2["w_cmd"]), 1e-6, "Wave 0: zero-oracle RL w_cmd invariant to poisoned ground-truth v/w/wall_contact/vehicle_contact")
 	t.assert_near((o1["ekf_pose_in"] as Vector3).distance_to(o2["ekf_pose_in"] as Vector3), 0.0, 1e-6, "Wave 0: zero-oracle EKF pose invariant to poisoned ground-truth contacts/velocities")
+
+	# 3b. fast_eval_mode suppresses diagnostic payloads while count fields stay present and typed
+	var mc_fdiag := MissionController.new()
+	mc_fdiag.reset(world, cfg, lay, {"fast_eval_mode": true, "catalog": catalog})
+	var out_fdiag := mc_fdiag.step(base_st, 0.05)
+	t.assert_true(bool(out_fdiag.get("diag_suppressed", false)), "Wave 0: fast_eval_mode marks diag_suppressed")
+	t.assert_true((out_fdiag.get("events", null) as Dictionary).is_empty(), "Wave 0: fast_eval_mode returns empty events payload")
+	t.assert_true((out_fdiag.get("band_crossings", null) as Array).is_empty(), "Wave 0: fast_eval_mode returns empty band_crossings payload")
+	for cnt_key in ["events_count", "band_crossings_count", "clearance_margins_count", "zero_oracle_audit_count", "plush_obstacles_live_count"]:
+		t.assert_true(out_fdiag.has(cnt_key), "Wave 0: fast_eval_mode result carries %s" % cnt_key)
+		if out_fdiag.has(cnt_key):
+			t.assert_true(typeof(out_fdiag[cnt_key]) == TYPE_INT, "Wave 0: %s is an int" % cnt_key)
+			t.assert_true(int(out_fdiag[cnt_key]) >= 0, "Wave 0: %s is non-negative" % cnt_key)
+	t.assert_true(o1.has("box_source"), "Wave 0: invariant step result carries box_source")
 
 	# 4. Wrong-box referee scoring across all 3 sites (world.assigned_box = 1, robot guessed _resolved_box = 2)
 	var mc_ref := MissionController.new()
@@ -1690,8 +1738,9 @@ func _test_v12_wave5_share_url_aliases_and_bare_mandrel_profile(t: TestHarness) 
 		return
 	var m := main_scn.instantiate()
 	t.tree.root.add_child(m)
-	# Apply backward-compatible Share-URL aliases (qa08, i2c, pico2, tire_mass) + profile=bare_mandrel_202
-	var parsed := facade.parse_query_string("profile=bare_mandrel_202&qa08=flag_lower&i2c=1&pico2=1&tire_mass=110.0")
+	# Apply backward-compatible Share-URL aliases (qa08, i2c, pico2, tire_mass, quadrant_mode, rl_obs, pit_rails, motor_cal) + profile=bare_mandrel_202
+	var parsed := facade.parse_query_string("profile=bare_mandrel_202&qa08=flag_lower&i2c=1&pico2=1&tire_mass=110.0&quadrant_mode=sixteen_from_wall&rl_obs=1&pit_rails=0&motor_cal=180.0")
+	m.set_pit_fixture_enabled(true)
 	var res := facade.apply_url_params(m, parsed)
 	t.assert_true(bool(res.get("ok", false)), "Wave 5: apply_url_params accepts alias query cleanly")
 	t.assert_eq(m._robot_cfg.mechanism_id, "bore_mandrel_fork", "Wave 5: profile=bare_mandrel_202 sets mechanism_id=bore_mandrel_fork")
@@ -1700,11 +1749,52 @@ func _test_v12_wave5_share_url_aliases_and_bare_mandrel_profile(t: TestHarness) 
 	t.assert_true(bool(m._realistic_i2c_tof), "Wave 5: i2c=1 alias enables realistic_i2c_tof")
 	t.assert_true(bool(m._pico2_firmware_loop_enabled), "Wave 5: pico2=1 alias enables pico2_firmware_loop_enabled")
 	t.assert_near(float(m._tire_mass_g), 110.0, 1e-3, "Wave 5: tire_mass=110.0 alias sets tire_mass_g")
+	t.assert_eq(m._quadrant_reading_mode, "sixteen_from_wall", "Wave 5: quadrant_mode=sixteen_from_wall alias sets quadrant reading mode")
+	t.assert_true(bool(m._sensed_rl_enabled), "Wave 5: rl_obs=1 alias enables sensed_rl_enabled")
+	t.assert_false(bool(m._pit_fixture_enabled), "Wave 5: pit_rails=0 alias clears a pre-enabled pit fixture")
+	t.assert_near(float(m._robot_cfg.motor_no_load_rpm), 180.0, 1e-3, "Wave 5: motor_cal=180.0 alias sets motor_no_load_rpm")
+	# Restore stock motor rpm so the canonical bare_mandrel profile still compacts cleanly for the round-trip
+	facade.apply_url_params(m, {"motor_rpm": "150.0"})
+	t.assert_near(float(m._robot_cfg.motor_no_load_rpm), 150.0, 1e-3, "Wave 5: restoring stock motor_rpm keeps profile compaction deterministic")
 	var built_q := facade.build_share_query(m)
 	t.assert_contains(built_q, "profile=bare_mandrel_202", "Wave 5: build_share_query emits compact profile=bare_mandrel_202")
 	t.assert_contains(built_q, "start_trigger=flag_lower", "Wave 5: build_share_query emits canonical start_trigger")
 	t.assert_contains(built_q, "i2c_tof=1", "Wave 5: build_share_query emits canonical i2c_tof=1")
 	t.assert_contains(built_q, "pico2_loop=1", "Wave 5: build_share_query emits canonical pico2_loop=1")
 	t.assert_contains(built_q, "tire_mass_g=110.0", "Wave 5: build_share_query emits canonical tire_mass_g")
+
+	# Checkpoint symmetry: Pico 2 accumulator carry counters survive capture/restore round-trip
+	var cp: Dictionary = MainReplayGhost._capture_full_checkpoint(m)
+	var cp_mc: Dictionary = cp.get("mc", {}) as Dictionary
+	var mc_w5: MissionController = m._mission
+	t.assert_not_null(mc_w5, "Wave 5: mission exists for checkpoint symmetry test")
+	if mc_w5 != null and not cp_mc.is_empty():
+		mc_w5._pico2_accum_s = 0.05
+		mc_w5._pico2_carry_enc = Vector2(1, 2)
+		mc_w5._pico2_tick_count = 7
+		mc_w5._pico2_prev_phase = "LAP"
+		mc_w5._pico2_prev_rec_phase = "recover"
+		mc_w5._pico2_prev_exch_sub = "stage_blue"
+		cp = MainReplayGhost._capture_full_checkpoint(m)
+		cp_mc = cp.get("mc", {}) as Dictionary
+		t.assert_near(float(cp_mc.get("pico2_accum_s", -1.0)), 0.05, 1e-6, "Wave 5: checkpoint captures pico2_accum_s")
+		t.assert_eq(cp_mc.get("pico2_carry_enc", Vector2.ZERO) as Vector2, Vector2(1, 2), "Wave 5: checkpoint captures pico2_carry_enc")
+		t.assert_eq(int(cp_mc.get("pico2_tick_count", -1)), 7, "Wave 5: checkpoint captures pico2_tick_count")
+		t.assert_eq(str(cp_mc.get("pico2_prev_phase", "")), "LAP", "Wave 5: checkpoint captures pico2_prev_phase")
+		t.assert_eq(str(cp_mc.get("pico2_prev_rec_phase", "")), "recover", "Wave 5: checkpoint captures pico2_prev_rec_phase")
+		t.assert_eq(str(cp_mc.get("pico2_prev_exch_sub", "")), "stage_blue", "Wave 5: checkpoint captures pico2_prev_exch_sub")
+		mc_w5._pico2_accum_s = 0.0
+		mc_w5._pico2_carry_enc = Vector2.ZERO
+		mc_w5._pico2_tick_count = 0
+		mc_w5._pico2_prev_phase = ""
+		mc_w5._pico2_prev_rec_phase = ""
+		mc_w5._pico2_prev_exch_sub = ""
+		MainReplayGhost._restore_full_checkpoint(m, cp)
+		t.assert_near(mc_w5._pico2_accum_s, 0.05, 1e-6, "Wave 5: restore reapplies pico2_accum_s")
+		t.assert_eq(mc_w5._pico2_carry_enc, Vector2(1, 2), "Wave 5: restore reapplies pico2_carry_enc")
+		t.assert_eq(mc_w5._pico2_tick_count, 7, "Wave 5: restore reapplies pico2_tick_count")
+		t.assert_eq(mc_w5._pico2_prev_phase, "LAP", "Wave 5: restore reapplies pico2_prev_phase")
+		t.assert_eq(mc_w5._pico2_prev_rec_phase, "recover", "Wave 5: restore reapplies pico2_prev_rec_phase")
+		t.assert_eq(mc_w5._pico2_prev_exch_sub, "stage_blue", "Wave 5: restore reapplies pico2_prev_exch_sub")
 	t.tree.root.remove_child(m)
 	m.free()

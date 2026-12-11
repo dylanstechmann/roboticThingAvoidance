@@ -207,7 +207,6 @@ static func build(
 		var tv := str(p_options["apriltag_mount_variant"]).strip_edges().to_lower()
 		if tv in VALID_APRILTAG_MOUNT_VARIANTS:
 			world.apriltag_mount_variant = tv
-			world._apply_apriltag_mount_variant_pose()
 
 	world.divider_variant = p_divider_variant
 	world.divider_width_in = float(chosen_variant.get("width_in", 1.0))
@@ -242,6 +241,7 @@ static func build(
 		world._wall_x1 - world._wall_x0,
 		world._wall_y1 - world._wall_y0
 	)
+	world._apply_apriltag_mount_variant_pose()
 
 	# Center divider
 	var cd_rect: Array = cd_cfg.get("rect", [44.0, 23.5, 80.0, 24.5])

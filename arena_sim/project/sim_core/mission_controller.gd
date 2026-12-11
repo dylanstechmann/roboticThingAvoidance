@@ -836,6 +836,8 @@ func set_inspector_preview_enabled(enabled: bool) -> void:
 
 
 func set_pico2_firmware_loop_enabled(enabled: bool) -> void:
+	if enabled != pico2_firmware_loop_enabled:
+		_reset_pico2_loop_state()
 	pico2_firmware_loop_enabled = enabled
 	if _route_planner != null:
 		_route_planner.pico2_loop = enabled
@@ -855,6 +857,13 @@ func _reset_pico2_loop_state() -> void:
 	_pico2_last_target_rpm_l = 0.0
 	_pico2_last_target_rpm_r = 0.0
 	_pico2_carry_enc = Vector2.ZERO
+	_pico2_accum_s = 0.0
+	_pico2_enc_accum = Vector2.ZERO
+	_pico2_enc_counts = Vector2i.ZERO
+	_pico2_tick_count = 0
+	_pico2_prev_phase = ""
+	_pico2_prev_rec_phase = ""
+	_pico2_prev_exch_sub = ""
 
 
 func set_start_trigger_mode(mode: String) -> bool:
@@ -1402,8 +1411,11 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 	var planned_pts := PackedVector2Array()
 	if not _fast_eval_mode and not _route_name.is_empty() and _routes.has(_route_name):
 		planned_pts = (_routes[_route_name] as RoutePath).pts
+	var clearance_margins_payload: Dictionary = get_clearance_margins()
+	var zero_oracle_audit_payload: Dictionary = get_zero_oracle_audit()
 
 	return {
+		"diag_suppressed": _fast_eval_mode,
 		"v_cmd": float(cmd["v_cmd"]),
 		"w_cmd": float(cmd["w_cmd"]),
 		"lift_target_m": float(cmd["lift_target_m"]),
@@ -1412,6 +1424,7 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		"exchange_subphase": _exchange_subphase,
 		"score_breakdown": compute_score(),
 		"events": {} if _fast_eval_mode else _events.duplicate(true),
+		"events_count": _events.size(),
 		"planned_path_in": planned_pts,
 		"ekf_pose_in": ekf_pose,
 		"ekf_cov_xy_trace": _ekf.get_covariance_xy_trace(),
@@ -1426,12 +1439,17 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 		"line_violations": _line_violations,
 		"laps": _laps,
 		"assigned_box": _resolved_box,
+		"box_source": _box_source,
 		"pose_in": cur_pose,
 		"odometry_m": _odometry_m,
 		"band_crossings": [] if _fast_eval_mode else _band_crossings.duplicate(true),
-		"clearance_margins": {} if _fast_eval_mode else get_clearance_margins(),
-		"zero_oracle_audit": {} if _fast_eval_mode else get_zero_oracle_audit(),
+		"band_crossings_count": _band_crossings.size(),
+		"clearance_margins": {} if _fast_eval_mode else clearance_margins_payload,
+		"clearance_margins_count": clearance_margins_payload.size(),
+		"zero_oracle_audit": {} if _fast_eval_mode else zero_oracle_audit_payload,
+		"zero_oracle_audit_count": zero_oracle_audit_payload.size(),
 		"plush_obstacles_live": [] if _fast_eval_mode else (_sim_plush_live.duplicate(true) if not using_external_pose else plush_obstacles),
+		"plush_obstacles_live_count": plush_obstacles.size(),
 	}
 
 
@@ -4300,6 +4318,11 @@ func _update_ekf_ranges(
 func _get_cached_plush_polys_pair(obstacles: Array) -> Dictionary:
 	var n := obstacles.size()
 	if n == 0:
+		_cached_plush_sig.clear()
+		_cached_plush_polys_raw.clear()
+		_cached_plush_polys_valid.clear()
+		_cached_cam_plush_sig.clear()
+		_cached_cam_flag_pose = Vector2(NAN, NAN)
 		return {"raw": ([] as Array[PackedVector2Array]), "valid": ([] as Array[PackedVector2Array])}
 	var all_obb := true
 	var sig_match := (_cached_plush_sig.size() == n * 5) and (_cached_plush_polys_raw.size() == n)

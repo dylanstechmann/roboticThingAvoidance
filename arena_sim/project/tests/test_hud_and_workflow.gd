@@ -2161,6 +2161,25 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 	t.assert_not_null(mandrel_btn, "v12 Wave 5: QuickProfileBtn_bare_mandrel_202 exists in Swap Parts")
 	if mandrel_btn != null:
 		t.assert_eq(mandrel_btn.text, "Bare-Floor Mandrel 202mm", "v12 Wave 5: QuickProfileBtn_bare_mandrel_202 has expected label")
+		# v12 Wave 5: bare-floor mandrel quick profile must also clear the pit fixture
+		var mandrel_main := packed.instantiate()
+		t.assert_not_null(mandrel_main, "v12 Wave 5: fresh Main for bare-floor mandrel pit-clear check")
+		if mandrel_main != null:
+			t.tree.root.add_child(mandrel_main)
+			await t.tree.physics_frame
+			mob_hud.setup(mandrel_main, cat, null)
+			mandrel_main.set_pit_fixture_enabled(true)
+			t.assert_true(bool(mandrel_main.get_diagnostics().get("pit_fixture_enabled", false)), "v12 Wave 5: pit fixture enabled before pressing bare-floor mandrel")
+			mandrel_btn.pressed.emit()
+			await t.tree.process_frame
+			t.assert_false(mandrel_main._pit_fixture_enabled, "v12 Wave 5: bare-floor mandrel profile clears pit fixture")
+			var mandrel_rc := mandrel_main.get_diagnostics().get("robot_config", {}) as Dictionary
+			t.assert_eq(str(mandrel_rc.get("mechanism_id", "")), "bore_mandrel_fork", "v12 Wave 5: bare-floor mandrel profile still applies bore_mandrel_fork mechanism")
+			t.assert_near(float(mandrel_rc.get("track_mm", 0.0)), 202.0, 1e-4, "v12 Wave 5: bare-floor mandrel profile still applies 202 mm track")
+			t.tree.root.remove_child(mandrel_main)
+			mandrel_main.free()
+			mob_hud.setup(null, cat, null)
+			await t.tree.process_frame
 	var q_opt := mob_hud.find_child("QuadrantReadingOption", true, false)
 	var t_opt := mob_hud.find_child("ApriltagMountOption", true, false)
 	t.assert_not_null(q_opt, "v12 Wave 5: QuadrantReadingOption exists")
@@ -2175,6 +2194,21 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 		t.assert_not_null(t_lbl, "v12 Wave 5: ApriltagMountOption row has label")
 		if t_lbl != null:
 			t.assert_eq(t_lbl.text, "QA02 Tag Mount:", "v12 Wave 5: ApriltagMountOption labeled QA02 Tag Mount")
+	# v12 Wave 5: refresh must map each QA key to its own option (no QA02/QA03 swap)
+	var qa_diag_w5 := {
+		"world_id": "world-ccw-line-sq-adv-align",
+		"pit_fixture_enabled": true,
+		"g02_tolerance_in": 0.0,
+		"quadrant_reading_mode": "sixteen_from_wall",
+		"apriltag_mount_variant": "east_divider",
+	}
+	mob_hud.refresh_from_diagnostics(qa_diag_w5)
+	var qm_idx_w5 := Main.VALID_QUADRANT_MODES.find("sixteen_from_wall")
+	var am_idx_w5 := Main.VALID_APRILTAG_MOUNTS.find("east_divider")
+	if q_opt is OptionButton:
+		t.assert_eq((q_opt as OptionButton).selected, qm_idx_w5, "v12 Wave 5: QuadrantReadingOption selects quadrant_reading_mode index (QA02/QA03 keys unswapped)")
+	if t_opt is OptionButton:
+		t.assert_eq((t_opt as OptionButton).selected, am_idx_w5, "v12 Wave 5: ApriltagMountOption selects apriltag_mount_variant index (QA02/QA03 keys unswapped)")
 	var rep_btn_w5 := mob_hud.find_child("ReplayToggleBtn", true, false) as Button
 	t.assert_not_null(rep_btn_w5, "v12 Wave 5: ReplayToggleBtn exists")
 	if rep_btn_w5 != null:

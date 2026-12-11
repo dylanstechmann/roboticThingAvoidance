@@ -846,6 +846,25 @@ func _test_v12_wave2_ekf_antiflip_and_cone_scoring(t: TestHarness) -> void:
 	t.assert_false(bool(flip_res.get("applied", true)), "Wave 2: bounded-cov EKF refuses spurious >90 deg symmetry flip")
 	t.assert_lt(absf(rad_to_deg(SensorSuite.wrap_angle(ekf_sym.get_pose_in().z - sym_pose.z))), 1.0, "Wave 2: heading untouched when >90 deg flip rejected")
 
+	# 2b. A genuine 180-deg flip against a nearby asymmetric wall is accepted, proving the ambiguity check above
+	# distinguishes mirrored straightaway symmetry from real flips. Unbounded covariance enables the wide sweep.
+	var ekf_genuine := EkfEstimator.new(0.4, 0.015, 0.005)
+	var genuine_assumed := Vector3(10.0, 12.0, 0.0)
+	ekf_genuine.init_pose(genuine_assumed, 6.0, 0.05, 0.005)
+	var genuine_truth := Vector3(10.0, 12.0, PI)
+	var genuine_hits := SensorSuite.scan_tof(genuine_truth, world, [], "tof_5ray_plus_cam", null)
+	var genuine_samples: Array[Dictionary] = []
+	for gh in genuine_hits:
+		var gr := float(gh.get("range_in", -1.0))
+		if gr >= 0.0:
+			genuine_samples.append({"origin_local_in": gh["origin_local_in"], "angle_local_rad": float(gh["angle_local_rad"]), "range_in": gr})
+	t.assert_eq(genuine_samples.size(), 5, "Wave 2: genuine flip fixture yields all five consistent wall rays")
+	var genuine_res := ekf_genuine.recover_yaw_from_tof_rays(genuine_samples, world.barriers_in)
+	t.assert_true(bool(genuine_res.get("applied", false)), "Wave 2: genuine 180-deg flip with asymmetric wall rays is accepted")
+	t.assert_gt(absf(float(genuine_res.get("yaw_shift_deg", 0.0))), 170.0, "Wave 2: accepted genuine case is a real ~180-deg flip")
+	var genuine_herr := rad_to_deg(absf(SensorSuite.wrap_angle(ekf_genuine.get_pose_in().z - genuine_truth.z)))
+	t.assert_lt(genuine_herr, 3.0, "Wave 2: genuine 180-deg flip restores heading within 3 deg (got %.2f deg)" % genuine_herr)
+
 	# 3. Real 25-deg drift under 20-deg I2C cone recovers cleanly with conservative post-snap covariance (P_xy >= 1.5, P_th >= 0.08)
 	var ekf_cone := EkfEstimator.new(0.4, 0.015, 0.005)
 	var truth_c := Vector3(75.8, 17.0, deg_to_rad(80.0))
@@ -872,6 +891,58 @@ func _test_v12_wave2_ekf_antiflip_and_cone_scoring(t: TestHarness) -> void:
 	t.assert_true(float(ekf_cone._P[0][0]) >= 1.5, "Wave 2: conservative post-snap P_xx >= 1.5")
 	t.assert_true(float(ekf_cone._P[1][1]) >= 1.5, "Wave 2: conservative post-snap P_yy >= 1.5")
 	t.assert_true(float(ekf_cone._P[2][2]) >= 0.08, "Wave 2: conservative post-snap P_th >= 0.08")
+
+
+func _test_v12_wave6_ekf_h2_gate_floor(t: TestHarness) -> void:
+	var fx := _make_fixture()
+	var world: RulesetWorld = fx["world"]
+	var barriers_polys := SensorSuite.barriers_to_polygons(world.barriers_in)
+	var wall_x := world.walls_inner_in.position.x
+	var heading_to_wall := PI
+	var scan_ang := 0.12
+
+	# Control: a head-on wall ray has ~zero h2 lever, so the default gate and the sub-1.0 floor both accept.
+	var ctrl_pose := Vector3(wall_x + 1.0, 10.0, heading_to_wall)
+	var ctrl_meas := SensorSuite.ray_cast_polygons(SensorSuite.to_world(ctrl_pose, Vector2.ZERO), ctrl_pose.z, barriers_polys, SensorSuite.MAX_RANGE_IN)
+	t.assert_gt(ctrl_meas, 0.0, "Wave 6: head-on wall ray hits for the small-h2 control")
+	var ctrl_ekf := EkfEstimator.new()
+	ctrl_ekf.init_pose(ctrl_pose)
+	t.assert_true(ctrl_ekf.update_range_wall(Vector2.ZERO, 0.0, ctrl_meas, world.barriers_in), "Wave 6: default max_h2 gate accepts a small-h2 head-on wall ray")
+	var ctrl_tight := EkfEstimator.new()
+	ctrl_tight.init_pose(ctrl_pose)
+	t.assert_true(ctrl_tight.update_range_wall(Vector2.ZERO, 0.0, ctrl_meas, world.barriers_in, EkfEstimator.TOF_RANGE_NOISE_IN, EkfEstimator.TOF_GATE_SIGMA, SensorSuite.MAX_RANGE_IN, 0.0, 1, 0.4), "Wave 6: 0.4 max_h2 floor still accepts small-h2 head-on ray")
+
+	# Self-validating scan along the west wall: an oblique ray grows the h2 lever with range until the 0.4
+	# gate rejects while the 400.0 gate (default) still accepts the identical pose/covariance/ray inputs.
+	var found := {}
+	for oi in range(19):
+		var offset := 1.0 + 0.5 * float(oi)
+		for yi in range(61):
+			var wy := 10.0 + 0.5 * float(yi)
+			var pose := Vector3(wall_x + offset, wy, heading_to_wall)
+			var meas := SensorSuite.ray_cast_polygons(SensorSuite.to_world(pose, Vector2.ZERO), pose.z + scan_ang, barriers_polys, SensorSuite.MAX_RANGE_IN)
+			if meas < 0.0:
+				continue
+			var e_low := EkfEstimator.new()
+			var e_hi := EkfEstimator.new()
+			e_low.init_pose(pose)
+			e_hi.init_pose(pose)
+			var same_state := (e_low._x == e_hi._x) and (e_low._P == e_hi._P)
+			var low_ok := e_low.update_range_wall(Vector2.ZERO, scan_ang, meas, world.barriers_in, EkfEstimator.TOF_RANGE_NOISE_IN, EkfEstimator.TOF_GATE_SIGMA, SensorSuite.MAX_RANGE_IN, 0.0, 1, 0.4)
+			var hi_ok := e_hi.update_range_wall(Vector2.ZERO, scan_ang, meas, world.barriers_in, EkfEstimator.TOF_RANGE_NOISE_IN, EkfEstimator.TOF_GATE_SIGMA, SensorSuite.MAX_RANGE_IN, 0.0, 1, 400.0)
+			if hi_ok and not low_ok:
+				found = {"offset": offset, "y": wy, "meas": meas, "same_state": same_state}
+				break
+		if not found.is_empty():
+			break
+	t.assert_false(found.is_empty(), "Wave 6: wall scan finds a pose where max_h2=400 accepts and max_h2=0.4 rejects")
+	if found.is_empty():
+		return
+	t.assert_true(bool(found["same_state"]), "Wave 6: both EKFs share identical pose/covariance inputs before the gate split")
+	t.assert_true(float(found["offset"]) >= 1.0 and float(found["offset"]) <= 10.0, "Wave 6: found case offset stays inside the 1.0-10.0 in scan bound")
+	t.assert_true(float(found["y"]) >= 10.0 and float(found["y"]) <= 40.0, "Wave 6: found case y stays inside the 10-40 in scan bound")
+	t.assert_gt(float(found["meas"]) * tan(scan_ang), 0.4, "Wave 6: found rejection case has h2 lever %.3f above the 0.4 floor" % (float(found["meas"]) * tan(scan_ang)))
+	t.assert_lt(float(found["meas"]), 10.0, "Wave 6: found rejection case stays inside the short-range scan bound (range %.2f in)" % float(found["meas"]))
 
 
 func _test_v12_wave4_pico2_200hz_accumulator_slipped_enc_and_shaping(t: TestHarness) -> void:
@@ -925,6 +996,39 @@ func _test_v12_wave4_pico2_200hz_accumulator_slipped_enc_and_shaping(t: TestHarn
 			max_y_top = maxf(max_y_top, p.y)
 	t.assert_true(max_y_top >= 39.5, "Wave 4: pico2_loop EXIT_PIT widens north divider arc (max_y=%.2f >= 39.5)" % max_y_top)
 
+	# 5. step() feeds the 200 Hz loop from 120 Hz external-pose frames, then the setter reset must clear all extended state
+	var mc_step := MissionController.new()
+	mc_step.reset(world, cfg, layout, {"catalog": catalog, "controller_mode": "sensed_recovery", "pico2_firmware_loop_enabled": true})
+	mc_step._phase = "LAP"
+	mc_step._set_route_for_phase("LAP")
+	mc_step._last_v_cmd = 0.6
+	var step_pose := mc_step._sim_pose_in
+	var step_state := {"pose_in": step_pose, "encoder_delta": Vector2(20.0, 20.0), "v_in_s": 0.0, "w_rad_s": 0.0, "flag_up": true}
+	var accum_advance := 0.0
+	var prev_accum := mc_step._pico2_accum_s
+	var prev_ticks := mc_step._pico2_tick_count
+	for _i in range(3):
+		mc_step.step(step_state, dt_120)
+		accum_advance += (mc_step._pico2_accum_s - prev_accum) + float(mc_step._pico2_tick_count - prev_ticks) * MissionController.PICO2_DT_S
+		prev_accum = mc_step._pico2_accum_s
+		prev_ticks = mc_step._pico2_tick_count
+	t.assert_near(accum_advance, 3.0 * dt_120, 1e-9, "Wave 4: step() advances _pico2_accum_s by ~3/120 s of 120 Hz frame time")
+	t.assert_true(mc_step._pico2_accum_s >= 0.0 and mc_step._pico2_accum_s < MissionController.PICO2_DT_S, "Wave 4: residual pico2 accumulator stays inside one 5 ms tick")
+	t.assert_eq(mc_step._pico2_tick_count, 5, "Wave 4: step() runs 5 x 200 Hz Pico 2 ticks across 3 x 120 Hz frames")
+	t.assert_gt(mc_step._pico2_shaper_speed_m_s, 0.0, "Wave 4: step()-driven DriveShaper speed is nonzero")
+	mc_step._pico2_accum_s = 0.123
+	mc_step._pico2_tick_count = 77
+	mc_step.set_pico2_firmware_loop_enabled(false)
+	t.assert_false(mc_step.pico2_firmware_loop_enabled, "Wave 4: setter disables pico2 firmware loop")
+	t.assert_near(mc_step._pico2_accum_s, 0.0, 1e-12, "Wave 4: setter reset clears _pico2_accum_s")
+	t.assert_eq(mc_step._pico2_carry_enc, Vector2.ZERO, "Wave 4: setter reset clears _pico2_carry_enc")
+	t.assert_eq(mc_step._pico2_enc_accum, Vector2.ZERO, "Wave 4: setter reset clears _pico2_enc_accum")
+	t.assert_eq(mc_step._pico2_enc_counts, Vector2i.ZERO, "Wave 4: setter reset clears _pico2_enc_counts")
+	t.assert_eq(mc_step._pico2_tick_count, 0, "Wave 4: setter reset clears _pico2_tick_count")
+	t.assert_eq(mc_step._pico2_prev_phase, "", "Wave 4: setter reset clears _pico2_prev_phase")
+	t.assert_eq(mc_step._pico2_prev_rec_phase, "", "Wave 4: setter reset clears _pico2_prev_rec_phase")
+	t.assert_eq(mc_step._pico2_prev_exch_sub, "", "Wave 4: setter reset clears _pico2_prev_exch_sub")
+
 
 func run(t: TestHarness) -> void:
 	_test_ekf_analytic_jacobians_and_cov_trace(t)
@@ -934,5 +1038,6 @@ func run(t: TestHarness) -> void:
 	_test_item16_pico2_loop_and_item20_mlp_jacobian(t)
 	_test_wave1_zero_leak_persistent_workers_ekf_parity_and_physics_only(t)
 	_test_v12_wave2_ekf_antiflip_and_cone_scoring(t)
+	_test_v12_wave6_ekf_h2_gate_floor(t)
 	_test_v12_wave4_pico2_200hz_accumulator_slipped_enc_and_shaping(t)
 	_test_wave0_ekf_contact_heading_spike_repro(t)
