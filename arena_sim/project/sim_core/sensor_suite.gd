@@ -78,6 +78,8 @@ const DEFAULT_INNER_RING: Array = [
 
 class VehicleMap extends RefCounted:
 	const MAX_TRACK_POINTS := 28
+	const MAX_CLUSTERS := 10
+	const HIGH_COV_CLUSTER_GATE := 8.0
 	const AGE_DECAY := 0.94
 	const OUTLIER_GATE_IN := 8.5
 	const OBB_MIN_HITS := 5
@@ -191,12 +193,13 @@ class VehicleMap extends RefCounted:
 		var est_y := mid_y + (0.5 * rem_y * clampf(dir_y, -1.0, 1.0) if absf(dir_y) > 0.35 else 0.0)
 		return Vector2(est_x, est_y)
 
-	func _merge_overlapping_clusters() -> void:
+	func _merge_overlapping_clusters(wide_high_cov: bool = false) -> void:
 		if not estimate_center or clusters.size() < 2:
 			return
-		var merge_dist := maxf(3.6, 0.78 * minf(guide_length_in, guide_width_in))
-		var overlap_dx := maxf(4.6, 0.90 * guide_length_in)
-		var overlap_dy := maxf(3.8, 0.90 * guide_width_in)
+		var scale_m := 1.25 if wide_high_cov else 1.0
+		var merge_dist := maxf(3.6, 0.78 * minf(guide_length_in, guide_width_in)) * scale_m
+		var overlap_dx := maxf(4.6, 0.90 * guide_length_in) * scale_m
+		var overlap_dy := maxf(3.8, 0.90 * guide_width_in) * scale_m
 		var changed := true
 		while changed:
 			changed = false
@@ -319,9 +322,38 @@ class VehicleMap extends RefCounted:
 		_cached_veh_list.clear()
 		_last_add_t_s = -1.0
 
-	func add(hits: Array, pose_in: Vector3, t_s: float = -1.0) -> void:
+	func _prune_and_cap_clusters(t_s: float) -> bool:
+		var changed := false
+		if t_s >= 0.0:
+			var kept: Array[Dictionary] = []
+			for c in clusters:
+				var cnt := int(c.get("count", 0))
+				var last_t := float(c.get("last_seen_t", t_s))
+				if cnt < min_hits and (t_s - last_t) > 6.0:
+					changed = true
+					continue
+				kept.append(c)
+			if changed:
+				clusters = kept
+		while clusters.size() > MAX_CLUSTERS:
+			var drop_i := 0
+			var drop_score := INF
+			for i in range(clusters.size()):
+				var c: Dictionary = clusters[i]
+				var cnt := int(c.get("count", 0))
+				var last_t := float(c.get("last_seen_t", 0.0))
+				var sc := float(cnt) * 4.0 + last_t
+				if sc < drop_score:
+					drop_score = sc
+					drop_i = i
+			clusters.remove_at(drop_i)
+			changed = true
+		return changed
+
+	func add(hits: Array, pose_in: Vector3, t_s: float = -1.0, cov_xy_trace: float = 0.0) -> void:
 		last_pose_in = pose_in
 		_last_add_t_s = t_s
+		var high_cov_hygiene := is_finite(cov_xy_trace) and cov_xy_trace > HIGH_COV_CLUSTER_GATE
 		var decayed_clusters: Dictionary = {}
 		var assoc_gate := minf(cluster_in, OUTLIER_GATE_IN)
 		var added_any := false
@@ -362,7 +394,13 @@ class VehicleMap extends RefCounted:
 						ray_dir = rv2.normalized()
 			if not is_finite(pt.x) or not is_finite(pt.y):
 				continue
-			added_any = true
+			# Reject wall/divider boundary artifacts from noisy I2C/harsh ToF hits in live navigation
+			if estimate_center and (
+				pt.x < 1.65 or pt.x > 94.35 or pt.y < 1.65 or pt.y > 46.35
+				or (pt.x >= 43.4 and pt.x <= 80.6 and pt.y >= 22.9 and pt.y <= 25.1)
+				or (pt.x >= 25.8 and pt.x <= 28.65 and pt.y >= 15.35 and pt.y <= 32.65)
+			):
+				continue
 
 			var best_idx := -1
 			var best_dist := INF
@@ -382,6 +420,7 @@ class VehicleMap extends RefCounted:
 					joins_existing = false
 
 			if joins_existing:
+				added_any = true
 				var c: Dictionary = clusters[best_idx]
 				var pts: Array = c["points"]
 				var weights: Array = _ensure_weight_array(c, pts.size())
@@ -395,6 +434,8 @@ class VehicleMap extends RefCounted:
 				var sy := float(c["sy"]) + pt.y
 				c["count"] = count
 				c["clear_hits"] = 0
+				if t_s >= 0.0:
+					c["last_seen_t"] = t_s
 				c["sx"] = sx
 				c["sy"] = sy
 				c["dir_sx"] = float(c.get("dir_sx", 0.0)) + ray_dir.x
@@ -415,7 +456,8 @@ class VehicleMap extends RefCounted:
 				else:
 					c["cx"] = sx / float(count)
 					c["cy"] = sy / float(count)
-			else:
+			elif not high_cov_hygiene:
+				added_any = true
 				var nc := {
 					"cx": pt.x,
 					"cy": pt.y,
@@ -429,6 +471,7 @@ class VehicleMap extends RefCounted:
 					"max_y": pt.y,
 					"count": 1,
 					"clear_hits": 0,
+					"last_seen_t": maxf(0.0, t_s),
 					"points": [pt],
 					"point_weights": [1.0],
 					"point_dirs": [ray_dir],
@@ -440,7 +483,9 @@ class VehicleMap extends RefCounted:
 				decayed_clusters[clusters.size()] = true
 				clusters.append(nc)
 		if estimate_center and clusters.size() >= 2:
-			_merge_overlapping_clusters()
+			_merge_overlapping_clusters(high_cov_hygiene)
+		if estimate_center and _prune_and_cap_clusters(t_s):
+			added_any = true
 		if added_any:
 			_version += 1
 

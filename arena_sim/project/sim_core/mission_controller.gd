@@ -1239,19 +1239,24 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 			if contact_aware_lanes and zero_oracle:
 				if _vmap.prune_ray_cleared(vmap_hits, 6, ekf_pose) > 0:
 					_route_planner.replanned_vehicle_count = mini(_route_planner.replanned_vehicle_count, maxi(0, _vmap.vehicles().size() - 1))
-			_vmap.add(vmap_hits, ekf_pose, _t)
+			var vmap_cov_tr := _ekf.get_covariance_xy_trace() if zero_oracle else 0.0
+			_vmap.add(vmap_hits, ekf_pose, _t, vmap_cov_tr)
 		var ctrl_pose := ekf_pose if zero_oracle else cur_pose
 		var ctrl_v_in_s := _sensed_v_in_s if zero_oracle else cur_v_in_s
 		var ctrl_w_rad_s := _sensed_w_rad_s if zero_oracle else cur_w_rad_s
 		_apply_post_motion(state, prev_pose, cur_pose, ctrl_pose, cur_lift_m, cur_gate_open, cam_read, plush_obstacles, step_dt)
-		if (contact_aware_lanes or pit_align_entry) and _phase == "EXIT_PIT" and not _route_planner.exit_pit_replanned:
+		if (contact_aware_lanes or pit_align_entry) and _phase == "EXIT_PIT" and _route_planner.should_dynamic_replan_pit(_phase, ctrl_pose, _vmap._version, _t):
 			var exit_obs: Array = _vmap.vehicles() if zero_oracle else ((state.get("plush_obstacles_live", plush_obstacles) as Array) if (state.get("plush_obstacles_live", plush_obstacles) is Array) else [])
 			_rebuild_exit_pit_route_for_live_obstacles(ctrl_pose, exit_obs)
 			_route_planner.exit_pit_replanned = true
-		elif (contact_aware_lanes or pit_align_entry) and (_phase in ["TO_PIT", "PARK"]) and not _route_planner.to_pit_replanned:
+			_route_planner.last_pit_replan_t = _t
+			_route_planner.last_pit_replan_vmap_ver = _vmap._version
+		elif (contact_aware_lanes or pit_align_entry) and (_phase in ["TO_PIT", "PARK"]) and _route_planner.should_dynamic_replan_pit(_phase, ctrl_pose, _vmap._version, _t):
 			var pit_obs: Array = _vmap.vehicles() if zero_oracle else ((state.get("plush_obstacles_live", plush_obstacles) as Array) if (state.get("plush_obstacles_live", plush_obstacles) is Array) else [])
 			_rebuild_to_pit_route_for_live_obstacles(_phase, ctrl_pose, pit_obs)
 			_route_planner.to_pit_replanned = true
+			_route_planner.last_pit_replan_t = _t
+			_route_planner.last_pit_replan_vmap_ver = _vmap._version
 		if sensed_replan_active and _phase == "LAP":
 			_maybe_replan_sensed(ctrl_pose)
 		elif sensed_replan_active and _phase == "ENTER":
@@ -1311,17 +1316,22 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 				if contact_aware_lanes and zero_oracle:
 					if _vmap.prune_ray_cleared(vmap_hits_i, 6, ekf_pose) > 0:
 						_route_planner.replanned_vehicle_count = mini(_route_planner.replanned_vehicle_count, maxi(0, _vmap.vehicles().size() - 1))
-				_vmap.add(vmap_hits_i, ekf_pose, _t)
+				var vmap_cov_tr_i := _ekf.get_covariance_xy_trace() if zero_oracle else 0.0
+				_vmap.add(vmap_hits_i, ekf_pose, _t, vmap_cov_tr_i)
 		var ctrl_pose_post := ekf_pose if zero_oracle else cur_pose
 		_apply_post_motion(state, prev_pose, cur_pose, ctrl_pose_post, cur_lift_m, cur_gate_open, cam_read, plush_obstacles, step_dt)
-		if (contact_aware_lanes or pit_align_entry) and _phase == "EXIT_PIT" and not _route_planner.exit_pit_replanned:
+		if (contact_aware_lanes or pit_align_entry) and _phase == "EXIT_PIT" and _route_planner.should_dynamic_replan_pit(_phase, ctrl_pose_post, _vmap._version, _t):
 			var exit_obs_int: Array = _vmap.vehicles() if zero_oracle else plush_obstacles
 			_rebuild_exit_pit_route_for_live_obstacles(ctrl_pose_post, exit_obs_int)
 			_route_planner.exit_pit_replanned = true
-		elif (contact_aware_lanes or pit_align_entry) and (_phase in ["TO_PIT", "PARK"]) and not _route_planner.to_pit_replanned:
+			_route_planner.last_pit_replan_t = _t
+			_route_planner.last_pit_replan_vmap_ver = _vmap._version
+		elif (contact_aware_lanes or pit_align_entry) and (_phase in ["TO_PIT", "PARK"]) and _route_planner.should_dynamic_replan_pit(_phase, ctrl_pose_post, _vmap._version, _t):
 			var pit_obs_int: Array = _vmap.vehicles() if zero_oracle else plush_obstacles
 			_rebuild_to_pit_route_for_live_obstacles(_phase, ctrl_pose_post, pit_obs_int)
 			_route_planner.to_pit_replanned = true
+			_route_planner.last_pit_replan_t = _t
+			_route_planner.last_pit_replan_vmap_ver = _vmap._version
 		if step_dt > 0.0 and watchdog_active and (_phase in DRIVE_PHASES):
 			_update_stall_watchdog(state, ctrl_pose_post, cmd, step_dt)
 		else:
@@ -2431,7 +2441,40 @@ func _update_supervisor_and_exchange(
 			_lap_ref_odo_m = _odometry_m
 			if _laps == 2:
 				_flag_servo_up = true
-			if _world != null and _world.lane_rule == "enforced":
+			if zero_oracle and _world != null and _world.lane_rule == "enforced" and _ekf.get_covariance_xy_trace() > 0.5:
+				var cur_sensed_relock := _vmap.vehicles()
+				var relock_polys: Array[PackedVector2Array] = []
+				for sv_r in cur_sensed_relock:
+					var sp_r := SensorSuite.obstacle_to_polygon(sv_r)
+					if sp_r.size() >= 3:
+						relock_polys.append(sp_r)
+				var b_ver := _world.barriers_version
+				var i2c_fov_r := _i2c_fov_deg_cached if _i2c_enabled_cached else 0.0
+				var i2c_sub_r := _i2c_sub_cnt_cached if _i2c_enabled_cached else 1
+				var n_wr := mini(SensorSuite.EKF_WALL_RAYS.size(), _i2c_wall_cached_sample.size())
+				for wi in range(n_wr):
+					var samp: Variant = _i2c_wall_cached_sample[wi]
+					if samp == null:
+						continue
+					var meas_d := float(samp)
+					if not is_finite(meas_d) or meas_d <= 0.0 or meas_d > SensorSuite.MAX_RANGE_IN:
+						continue
+					var wr_d: Dictionary = SensorSuite.EKF_WALL_RAYS[wi]
+					var l_orig := Vector2(float(wr_d["forward_in"]), float(wr_d["lateral_in"]))
+					var l_ang := float(wr_d["angle_rad"])
+					var ep_r := _ekf.get_pose_in()
+					var ro_r := SensorSuite.to_world(ep_r, l_orig)
+					var ra_r := ep_r.z + l_ang
+					var exp_d := _ekf._ray_cast_barriers_fast(ro_r, ra_r, _world.barriers_in, SensorSuite.MAX_RANGE_IN, b_ver)
+					if exp_d < 0.0 or absf(meas_d - exp_d) > 4.0:
+						continue
+					if not relock_polys.is_empty():
+						var d_occ := SensorSuite.ray_cast_polygons(ro_r, ra_r, relock_polys, SensorSuite.MAX_RANGE_IN)
+						if d_occ >= 0.0 and d_occ < exp_d - 1.5:
+							continue
+					_ekf.update_range_wall(l_orig, l_ang, meas_d, _world.barriers_in, 0.55, 5.5, SensorSuite.MAX_RANGE_IN, i2c_fov_r, i2c_sub_r, 0.4, false, b_ver)
+				nav_pose = _ekf.get_pose_in()
+			if _world != null and _world.lane_rule == "enforced" and nav_pose.x >= 38.0 and nav_pose.x <= 86.0:
 				var enf_s_ex := "low" if nav_pose.y < 24.0 else "high"
 				_route_planner._enforced_lock_active = true
 				_route_planner._enforced_lock_side = enf_s_ex
@@ -2843,6 +2886,7 @@ func _update_stall_watchdog(state: Dictionary, pose_in: Vector3, cmd: Dictionary
 		"oracle_free": zero_oracle,
 		"target_pt": target_pt,
 		"pit_align_entry": pit_align_entry,
+		"enforced_lanes": (_world != null and _world.lane_rule == "enforced"),
 	}
 	if pit_align_entry and (_phase in ["TO_PIT", "PARK"]):
 		var cg := _pit_corner_and_goal()

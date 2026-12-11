@@ -6,6 +6,7 @@ func run(t: TestHarness) -> void:
 	_test_camera_occlusion_foreshortening_and_blur(t)
 	_test_fpv_reticle_overlay_upgrades(t)
 	_test_wave1_slab_raycast_and_cadence_obb_cache(t)
+	_test_v12_wave3_vehicle_map_hygiene_and_cap(t)
 
 
 func _test_vehicle_map_multiface_obb_and_cov_inflate(t: TestHarness) -> void:
@@ -339,3 +340,44 @@ func _test_wave1_slab_raycast_and_cadence_obb_cache(t: TestHarness) -> void:
 	vm.add([{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(46.0, 10.0), "world_xy": Vector2(62.2, 14.2)}], Vector3(46.0, 10.0, 0.0), 1.020)
 	var _v3 := vm.vehicles()
 	t.assert_near(float(vm.clusters[0].get("_obb_fit_t_s", -1.0)), 1.020, 1e-6, "bbox expansion forces immediate OBB refit")
+
+
+func _test_v12_wave3_vehicle_map_hygiene_and_cap(t: TestHarness) -> void:
+	var vm := SensorSuite.VehicleMap.new(3, 6.0, 8.55, 8.2, SensorSuite.CENTRE_Y_IN, true)
+	# 1. Wall, center-divider, and pit-divider boundary artifacts are rejected when estimate_center=true
+	vm.add([
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(20.0, 10.0), "world_xy": Vector2(1.2, 10.0)},
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(60.0, 15.0), "world_xy": Vector2(60.0, 24.0)},
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(22.0, 24.0), "world_xy": Vector2(27.2, 24.0)},
+	], Vector3(20.0, 10.0, 0.0), 1.0, 0.2)
+	t.assert_eq(vm.clusters.size(), 0, "Wave 3: VehicleMap rejects wall, center-divider, and pit-divider boundary hits")
+
+	# 2. High EKF covariance (cov_xy_trace > 8.0) skips creating new phantom clusters
+	vm.add([
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(46.0, 10.0), "world_xy": Vector2(58.0, 10.0)},
+	], Vector3(46.0, 10.0, 0.0), 2.0, 12.0)
+	t.assert_eq(vm.clusters.size(), 0, "Wave 3: VehicleMap skips creating new clusters when cov_xy_trace > 8.0")
+
+	# 3. Low covariance creates cluster, and high covariance still updates existing cluster
+	vm.add([
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(46.0, 10.0), "world_xy": Vector2(58.0, 10.0)},
+	], Vector3(46.0, 10.0, 0.0), 2.5, 0.5)
+	t.assert_eq(vm.clusters.size(), 1, "Wave 3: low-covariance hit creates cluster")
+	vm.add([
+		{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(46.0, 10.0), "world_xy": Vector2(58.3, 10.1)},
+	], Vector3(46.0, 10.0, 0.0), 3.0, 12.0)
+	t.assert_eq(int(vm.clusters[0]["count"]), 2, "Wave 3: high-covariance hit still associates to existing cluster")
+
+	# 4. Stale < min_hits clusters older than 6.0 s are evicted
+	vm.add([], Vector3(46.0, 10.0, 0.0), 10.0, 0.5)
+	t.assert_eq(vm.clusters.size(), 0, "Wave 3: stale < min_hits cluster evicted after >6.0 s")
+
+	# 5. Cluster cap enforces MAX_CLUSTERS (10)
+	for k in range(14):
+		var cx := 12.0 + float(k % 7) * 12.0
+		var cy := 9.0 if k < 7 else 39.0
+		for _h in range(3):
+			vm.add([
+				{"is_vehicle": true, "dropped": false, "origin_world_in": Vector2(cx - 4.0, cy), "world_xy": Vector2(cx, cy)},
+			], Vector3(cx - 4.0, cy, 0.0), 11.0 + float(k) * 0.1, 0.2)
+	t.assert_true(vm.clusters.size() <= SensorSuite.VehicleMap.MAX_CLUSTERS, "Wave 3: VehicleMap caps clusters at MAX_CLUSTERS=10 (got %d)" % vm.clusters.size())

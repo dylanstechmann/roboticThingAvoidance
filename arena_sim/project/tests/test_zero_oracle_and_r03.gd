@@ -14,6 +14,7 @@ func run(t: TestHarness) -> void:
 	_test_wave3_hotpath_poly_cache_and_crn_parity(t)
 	_test_v12_wave0_zero_oracle_integrity_and_wrong_box_referee(t)
 	_test_v12_wave2_pit_route_rebuild_qa02_park_and_mandrel(t)
+	_test_v12_wave3_exchange_pit_replan_and_enforced_watchdog(t)
 
 
 func _test_zero_oracle_exchange_sm(t: TestHarness) -> void:
@@ -1589,3 +1590,89 @@ func _test_v12_wave2_pit_route_rebuild_qa02_park_and_mandrel(t: TestHarness) -> 
 	var cg_b3 := sm_m.pit_corner_and_goal("TO_PIT")
 	var drop_y_b3 := (cg_b3[1] as Vector2).y
 	t.assert_true(drop_y_b3 <= 41.26, "Wave 2: bore_mandrel_fork Box-3 drop_y capped <= wall_y1 - half_w - 0.75 (got %.2f)" % drop_y_b3)
+
+
+func _test_v12_wave3_exchange_pit_replan_and_enforced_watchdog(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	t.assert_not_null(catalog, "Wave 3: catalog loads")
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-enf-align", "cad_1x1", 1.0, 105, "single_plush")
+	var cfg := RobotConfig.default_config(catalog)
+	t.assert_not_null(world, "Wave 3: enforced world builds")
+	t.assert_not_null(cfg, "Wave 3: default cfg builds")
+	if world == null or cfg == null:
+		return
+
+	# 1. Exchange stage_blue backs straight out to x >= 16.5 before lateral turn; drive_to_pit_corner backs out of narrow box
+	var sm := MissionExchangeSm.new()
+	sm.configure(world, cfg, {"physical_exchange": true, "pit_align_entry": true, "attempt_exchange": true, "resolved_box": 2})
+	sm.reset_state(Vector2(19.479, 39.0))
+	sm.exchange_subphase = "stage_blue"
+	var cmd_st := sm.exchange_subphase_command({"sensed_pose_in": Vector3(15.4, 25.5, PI), "oracle_free": true, "live_physics": true, "resolved_box": 2})
+	t.assert_lt(float(cmd_st.get("v_cmd", 0.0)), -0.20, "Wave 3: stage_blue backs straight out before lateral turn when x < 16.35")
+	t.assert_lt(absf(float(cmd_st.get("w_cmd", 1.0))), 0.15, "Wave 3: stage_blue holds straight heading PI during pre-stage backoff")
+	var cmd_box := sm.drive_to_pit_corner(Vector3(9.5, 37.0, PI), Vector2(16.6, 37.0), 0.045, 1.0)
+	t.assert_lt(float(cmd_box.get("v_cmd", 0.0)), -0.20, "Wave 3: drive_to_pit_corner backs straight out instead of 180-deg spin inside 12-in pit box")
+
+	# 2. Sustained tine_touch (>= 0.25 s, !gate_touch) closes gate in align_blue even when sensed pose is >4 in from nominal CAD target; gate_touch resets timer
+	sm.exchange_started_s = 49.0
+	sm.exchange_subphase = "align_blue"
+	sm.subphase_t = 0.0
+	sm.align_tine_touch_s = 0.0
+	for _i in range(4):
+		sm.step_exchange_machine({
+			"state": {}, "sensed_pose_in": Vector3(11.5, 22.0, PI), "lift_m": 0.0, "gate_open": 1.0,
+			"t_s": 50.0, "sim_v_in_s": 0.5, "phase": "EXCHANGE", "tine_touch": true, "gate_touch": false,
+			"oracle_free": true, "live_physics": true,
+		}, 0.05)
+	t.assert_eq(sm.exchange_subphase, "align_blue", "Wave 3: align_blue does not close prematurely at 0.20s sustained tine_touch")
+	sm.step_exchange_machine({
+		"state": {}, "sensed_pose_in": Vector3(11.5, 22.0, PI), "lift_m": 0.0, "gate_open": 1.0,
+		"t_s": 50.25, "sim_v_in_s": 0.5, "phase": "EXCHANGE", "tine_touch": true, "gate_touch": true,
+		"oracle_free": true, "live_physics": true,
+	}, 0.05)
+	t.assert_near(sm.align_tine_touch_s, 0.0, 1e-6, "Wave 3: gate_touch resets sustained align_tine_touch_s timer")
+	for _j in range(6):
+		sm.step_exchange_machine({
+			"state": {}, "sensed_pose_in": Vector3(11.5, 22.0, PI), "lift_m": 0.0, "gate_open": 1.0,
+			"t_s": 50.5, "sim_v_in_s": 0.5, "phase": "EXCHANGE", "tine_touch": true, "gate_touch": false,
+			"oracle_free": true, "live_physics": true,
+		}, 0.05)
+	t.assert_eq(sm.exchange_subphase, "close_gate", "Wave 3: sustained tine_touch >= 0.25s without gate_touch transitions align_blue -> close_gate")
+
+	# 3. Dynamic pit replanning cooldown + version check, and lane_flip_ids 2-interval selection
+	var rp := MissionRoutePlanner.new()
+	var w_adv := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush")
+	t.assert_not_null(w_adv, "Wave 3: adv world builds for route planner test")
+	if w_adv != null:
+		rp.configure(w_adv, cfg, ArenaLayoutModel.from_world(w_adv), {"controller_mode": "sensed_recovery", "contact_aware_lanes": true, "pit_align_entry": true})
+		rp.reset_state()
+		t.assert_true(rp.should_dynamic_replan_pit("TO_PIT", Vector3(34.0, 20.0, -1.5), 1, 10.0), "Wave 3: initial TO_PIT triggers dynamic pit replan")
+		rp.to_pit_replanned = true
+		rp.last_pit_replan_t = 10.0
+		rp.last_pit_replan_vmap_ver = 1
+		t.assert_false(rp.should_dynamic_replan_pit("TO_PIT", Vector3(30.0, 14.0, -2.5), 2, 10.4), "Wave 3: dynamic pit replan obeys 0.80s cooldown")
+		t.assert_false(rp.should_dynamic_replan_pit("TO_PIT", Vector3(30.0, 14.0, -2.5), 1, 11.2), "Wave 3: dynamic pit replan skips unchanged VehicleMap version")
+		t.assert_true(rp.should_dynamic_replan_pit("TO_PIT", Vector3(30.0, 14.0, -2.5), 2, 11.0), "Wave 3: dynamic pit replan fires after >=0.80s when VehicleMap updates")
+		# Obstacle centered in middle of low corridor (cy=12.5, width=4.0) leaves two free intervals (below & above)
+		var mid_obs := [{"id": "flip_test", "kind": "plush_guide", "cx_in": 60.0, "cy_in": 12.6, "yaw_rad": 0.0, "length_in": 4.0, "width_in": 2.0}]
+		var sp_norm := rp.build_spans("low", mid_obs, 44.0, 80.0, 8.5, 0.0)
+		rp.lane_flip_ids["flip_test"] = true
+		var sp_flip := rp.build_spans("low", mid_obs, 44.0, 80.0, 8.5, 0.0)
+		t.assert_eq(sp_norm.size(), 1, "Wave 3: build_spans returns 1 span before flip")
+		t.assert_eq(sp_flip.size(), 1, "Wave 3: build_spans returns 1 span after flip")
+		t.assert_true(absf(float(sp_norm[0]["y"]) - float(sp_flip[0]["y"])) > 4.0, "Wave 3: lane_flip_ids switches to alternate free interval when free_ivs.size() >= 2")
+
+	# 4. Enforced-lane MissionWatchdog steers tail away from stripe and clamps stripe-approaching reverse w
+	var wd := MissionWatchdog.new()
+	wd.reset(Vector3(60.0, 9.2, 0.0), 0.0)
+	wd._enforced_lanes_active = true
+	wd.recovery_phase = "reverse"
+	wd.recovery_v = -0.45
+	wd.recovery_w = -0.60  # CW while heading +X south of y=11.98 would drive tail north across stripe
+	var rcmd := wd.get_recovery_command(Vector3(60.0, 9.2, 0.0), Vector2(70.0, 9.2), 0.0, 0.0)
+	t.assert_near(float(rcmd.get("w_cmd", -1.0)), 0.0, 1e-6, "Wave 3: enforced-lane reverse clamps stripe-approaching w_cmd to 0.0")
+	wd.recovery_w = 0.60  # CCW steers tail south away from y=11.98 -> allowed
+	var rcmd_ok := wd.get_recovery_command(Vector3(60.0, 9.2, 0.0), Vector2(70.0, 9.2), 0.0, 0.0)
+	t.assert_near(float(rcmd_ok.get("w_cmd", 0.0)), 0.60, 1e-6, "Wave 3: enforced-lane reverse preserves stripe-avoiding w_cmd")

@@ -7,6 +7,7 @@ const EXCHANGE_TILT_ABORT_DEG := 12.0
 const BLUE_BACKOFF_S := 0.6
 const FORK_POCKET_OFFSET_IN := 0.082 * RobotConfig.M_TO_IN
 const BLUE_STAGE_X_IN := 15.2
+const PIT_STAGE_BACKOFF_X_IN := 16.5
 const PIT_LANE_X := 16.6
 const MIN_DRIVE_CMD := 0.12
 
@@ -31,6 +32,7 @@ var align_retries: int = 0
 var exchange_result: String = ""
 var exchange_subphase: String = "none"
 var subphase_t: float = 0.0
+var align_tine_touch_s: float = 0.0
 var exchange_drop_anchor_in: Vector2 = Vector2.ZERO
 
 var red_tire_carried: bool = true
@@ -68,6 +70,7 @@ func reset_state(start_c: Vector2) -> void:
 	exchange_result = ""
 	exchange_subphase = "none"
 	subphase_t = 0.0
+	align_tine_touch_s = 0.0
 	exchange_drop_anchor_in = Vector2.ZERO
 
 	var has_pickup := cfg.has_pickup if cfg != null else true
@@ -123,6 +126,15 @@ func pit_corner_and_goal(phase_name: String) -> Array:
 func drive_to_pit_corner(pose_in: Vector3, c_pt: Vector2, lift: float, gate: float) -> Dictionary:
 	var pos := Vector2(pose_in.x, pose_in.y)
 	var d := pos.distance_to(c_pt)
+	if pose_in.x < 14.2 and c_pt.x > pose_in.x + 1.5 and cos(pose_in.z) < -0.4:
+		# Inside the narrow 12 in pit box facing west: back straight out east instead of wedging via 180 deg spin-in-place
+		var err_back := SensorSuite.wrap_angle(PI - pose_in.z)
+		return {
+			"v_cmd": -0.36,
+			"w_cmd": clampf(1.2 * err_back, -0.35, 0.35),
+			"lift_target_m": lift,
+			"gate_target_open": gate,
+		}
 	var alpha := SensorSuite.wrap_angle(atan2(c_pt.y - pose_in.y, c_pt.x - pose_in.x) - pose_in.z)
 	if absf(alpha) > deg_to_rad(60.0):
 		return {
@@ -309,6 +321,7 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 					red_tire_last_pos_in = Vector2(true_p.x, true_p.y) if ctx.has("true_pose_in") else exchange_drop_anchor_in
 					evaluate_red_drop_credit(red_tire_last_pos_in, state)
 					exchange_subphase = "align_blue"
+					align_tine_touch_s = 0.0
 					subphase_t = 0.0
 		elif live_tire:
 			var red_out := true
@@ -338,22 +351,31 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 					red_tire_last_pos_in = exchange_drop_anchor_in
 					evaluate_red_drop_credit(red_tire_last_pos_in, state)
 				exchange_subphase = "align_blue"
+				align_tine_touch_s = 0.0
 				subphase_t = 0.0
 	elif exchange_subphase == "stage_blue":
-		var stage_pt := Vector2(BLUE_STAGE_X_IN, blue_target.y)
+		var wall_y0_sb := world.walls_inner_in.position.y if world != null else 1.0
+		var half_w_sb := 0.5 * (cfg.chassis_width_in if cfg != null else 10.0)
+		var stage_y := maxf(blue_target.y, wall_y0_sb + half_w_sb + 0.35)
 		var heading_err := absf(SensorSuite.wrap_angle(PI - pose_in.z))
 		var staged := (
-			absf(pose_in.y - blue_target.y) <= 0.45
-			and absf(pose_in.x - stage_pt.x) <= 2.2
+			absf(pose_in.y - stage_y) <= 0.45
+			and pose_in.x >= BLUE_STAGE_X_IN - 0.5
+			and pose_in.x <= PIT_STAGE_BACKOFF_X_IN + 2.0
 			and heading_err <= 0.10
 		)
-		if staged or subphase_t >= 3.2:
+		if staged or subphase_t >= 3.6:
 			exchange_subphase = "align_blue"
+			align_tine_touch_s = 0.0
 			subphase_t = 0.0
 	elif exchange_subphase == "align_blue":
 		var dist_to_blue := Vector2(pose_in.x, pose_in.y).distance_to(blue_target)
 		if oracle_free:
 			if live_tire:
+				if tine_touch and (not gate_touch):
+					align_tine_touch_s += dt
+				else:
+					align_tine_touch_s = 0.0
 				var local_blue_s := SensorSuite.to_local(pose_in, blue_target)
 				var pocket_off_s := FORK_POCKET_OFFSET_IN if cfg == null else minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * cfg.chassis_length_in - 1.732))
 				var settled_s := (subphase_t >= 2.15 and absf(local_blue_s.y) <= 0.30 and absf(sim_v_in_s) < 0.8)
@@ -366,10 +388,13 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 				var mandrel_aligned_s := is_mandrel and pocket_seated_s and absf(sim_v_in_s) < 2.0
 				var mandrel_pocket_breakbeam := is_mandrel and tine_touch and (not gate_touch) and absf(sim_v_in_s) < 2.0 and subphase_t >= 0.45
 				var wedge_pocket_breakbeam := (mech_id == "beveled_wedge_roller_scoop") and tine_touch and (not gate_touch) and (subphase_t >= 0.35 or (absf(local_blue_s.x - pocket_off_s) <= 0.45 and absf(local_blue_s.y) <= 1.35))
-				if (tine_touch and (not gate_touch) and (pocket_seated_s or settled_s or wedge_pocket_breakbeam)) or mandrel_aligned_s or mandrel_pocket_breakbeam:
+				var sustained_tine_capture := (align_tine_touch_s >= 0.25) and tine_touch and (not gate_touch) and ((not is_mandrel) or absf(sim_v_in_s) < 2.0)
+				if (tine_touch and (not gate_touch) and (pocket_seated_s or settled_s or wedge_pocket_breakbeam)) or mandrel_aligned_s or mandrel_pocket_breakbeam or sustained_tine_capture:
 					exchange_subphase = "insert_mandrel" if is_mandrel else "close_gate"
+					align_tine_touch_s = 0.0
 					subphase_t = 0.0
 				elif subphase_t >= 2.5:
+					align_tine_touch_s = 0.0
 					if align_retries < 2:
 						align_retries += 1
 						exchange_subphase = "back_off_blue"
@@ -422,8 +447,10 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 			exchange_subphase = "close_gate"
 			subphase_t = 0.0
 	elif exchange_subphase == "back_off_blue":
-		if subphase_t >= BLUE_BACKOFF_S:
+		var back_done := ((pose_in.x >= PIT_STAGE_BACKOFF_X_IN and subphase_t >= BLUE_BACKOFF_S) or subphase_t >= 1.65) if live_tire else (subphase_t >= BLUE_BACKOFF_S)
+		if back_done:
 			exchange_subphase = "stage_blue" if live_tire else "align_blue"
+			align_tine_touch_s = 0.0
 			subphase_t = 0.0
 	elif exchange_subphase == "back_off_blue_bail":
 		if subphase_t >= BLUE_BACKOFF_S:
@@ -548,36 +575,41 @@ func exchange_subphase_command(ctx: Dictionary) -> Dictionary:
 	if exchange_subphase == "lift_clear_red":
 		return {"v_cmd": 0.0, "w_cmd": 0.0, "lift_target_m": 0.048, "gate_target_open": 1.0}
 	if exchange_subphase == "back_off_red":
-		return {"v_cmd": -0.35, "w_cmd": 0.0, "lift_target_m": 0.048 if is_mandrel else 0.0, "gate_target_open": 1.0}
+		var err_back_r := SensorSuite.wrap_angle(PI - pose_in.z)
+		return {"v_cmd": -0.36, "w_cmd": clampf(1.4 * err_back_r, -0.35, 0.35), "lift_target_m": 0.048 if is_mandrel else 0.0, "gate_target_open": 1.0}
 	if exchange_subphase == "back_off_blue" or exchange_subphase == "back_off_blue_bail":
-		return {"v_cmd": -0.30, "w_cmd": 0.0, "lift_target_m": 0.048 if is_mandrel else 0.0, "gate_target_open": 1.0}
+		var err_back_b := SensorSuite.wrap_angle(PI - pose_in.z)
+		return {"v_cmd": -0.34, "w_cmd": clampf(1.4 * err_back_b, -0.35, 0.35), "lift_target_m": 0.048 if is_mandrel else 0.0, "gate_target_open": 1.0}
 	if exchange_subphase == "stage_blue":
-		var stage_pt := Vector2(BLUE_STAGE_X_IN, blue_target.y)
+		var wall_y0_sc := world.walls_inner_in.position.y if world != null else 1.0
+		var half_w_sc := 0.5 * (cfg.chassis_width_in if cfg != null else 10.0)
+		var stage_y_cmd := maxf(blue_target.y, wall_y0_sc + half_w_sc + 0.35)
+		var stage_pt := Vector2(PIT_STAGE_BACKOFF_X_IN, stage_y_cmd)
 		var d_stage := Vector2(pose_in.x, pose_in.y).distance_to(stage_pt)
 		var v_stage := 0.0
 		var w_stage := 0.0
+		var err_pi := SensorSuite.wrap_angle(PI - pose_in.z)
 		if blue_target.y < 8.4:
-			var err_pi_b1 := SensorSuite.wrap_angle(PI - pose_in.z)
-			if pose_in.y > blue_target.y + 1.2 and pose_in.x < 18.4:
-				var rev_yaw_b1 := PI - deg_to_rad(17.0)
-				var rev_err_b1 := SensorSuite.wrap_angle(rev_yaw_b1 - pose_in.z)
-				v_stage = -0.28
-				w_stage = clampf(1.6 * rev_err_b1, -0.45, 0.45)
-			elif pose_in.x > stage_pt.x + 0.5 and absf(pose_in.y - blue_target.y) > 0.25:
-				var dx_b1 := maxf(1.5, pose_in.x - (stage_pt.x - 1.5))
-				var dy_b1 := blue_target.y - pose_in.y
-				var slope_rad := clampf(atan2(-dy_b1, dx_b1), -deg_to_rad(14.0), deg_to_rad(14.0))
-				var fwd_yaw_b1 := SensorSuite.wrap_angle(PI + slope_rad)
-				var fwd_err_b1 := SensorSuite.wrap_angle(fwd_yaw_b1 - pose_in.z)
-				v_stage = clampf(0.18 * d_stage, 0.14, 0.25)
-				w_stage = clampf(2.0 * fwd_err_b1, -0.55, 0.55)
-			elif absf(err_pi_b1) > 0.03:
+			# Box 1 clean non-oscillating staging along x = 16.5 in clear of pit rails & south wall
+			if pose_in.x < PIT_STAGE_BACKOFF_X_IN - 0.15 and absf(pose_in.y - stage_y_cmd) > 0.45:
+				v_stage = -0.34
+				w_stage = clampf(1.5 * err_pi, -0.35, 0.35)
+			elif absf(pose_in.y - stage_y_cmd) > 0.35:
+				var ang_b1 := SensorSuite.wrap_angle(atan2(stage_pt.y - pose_in.y, stage_pt.x - pose_in.x) - pose_in.z)
+				if absf(ang_b1) > deg_to_rad(25.0):
+					v_stage = 0.0
+					w_stage = clampf(ang_b1 * 1.6, -0.60, 0.60)
+				else:
+					v_stage = clampf(0.18 * d_stage, 0.14, 0.24)
+					w_stage = clampf(ang_b1 * 1.6, -0.50, 0.50)
+			else:
 				v_stage = 0.0
-				w_stage = clampf(2.0 * err_pi_b1, -0.45, 0.45)
-			elif d_stage > 0.65:
-				v_stage = 0.16 if pose_in.x > stage_pt.x else -0.16
-				w_stage = clampf(1.5 * err_pi_b1, -0.35, 0.35)
-		elif d_stage > 0.65 or absf(pose_in.y - blue_target.y) > 0.25:
+				w_stage = clampf(2.0 * err_pi, -0.45, 0.45) if absf(err_pi) > 0.02 else 0.0
+		elif pose_in.x < PIT_STAGE_BACKOFF_X_IN - 0.15 and absf(pose_in.y - stage_y_cmd) > 0.45:
+			# Ensure robot backs cleanly to x >= 16.5 in before turning laterally (prevents red-tire sweep & retry spinout)
+			v_stage = -0.34
+			w_stage = clampf(1.4 * err_pi, -0.35, 0.35)
+		elif d_stage > 0.65 or absf(pose_in.y - stage_y_cmd) > 0.25:
 			var ang_stage := SensorSuite.wrap_angle(atan2(stage_pt.y - pose_in.y, stage_pt.x - pose_in.x) - pose_in.z)
 			if absf(ang_stage) > deg_to_rad(25.0):
 				v_stage = 0.0
@@ -586,7 +618,6 @@ func exchange_subphase_command(ctx: Dictionary) -> Dictionary:
 				v_stage = clampf(0.16 * d_stage, 0.12, 0.22)
 				w_stage = clampf(ang_stage * 1.6, -0.55, 0.55)
 		else:
-			var err_pi := SensorSuite.wrap_angle(PI - pose_in.z)
 			v_stage = 0.0
 			w_stage = clampf(2.0 * err_pi, -0.45, 0.45) if absf(err_pi) > 0.02 else 0.0
 		return {"v_cmd": v_stage, "w_cmd": w_stage, "lift_target_m": approach_lift, "gate_target_open": 1.0}

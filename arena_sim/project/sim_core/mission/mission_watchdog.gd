@@ -31,6 +31,7 @@ var tipped_t: float = 0.0
 var oracle_reads_count: int = 0
 var last_tilt_deg: float = 0.0
 var last_encoder_delta: Vector2 = Vector2.ZERO
+var _enforced_lanes_active: bool = false
 
 
 func reset(start_pose: Vector3, t_s: float = 0.0) -> void:
@@ -78,9 +79,18 @@ func check_tipped(using_external_pose: bool, state: Dictionary, step_dt: float, 
 
 func get_recovery_command(pose_in: Vector3, target_pt: Vector2, lift_target_m: float, gate_target_open: float) -> Dictionary:
 	if recovery_phase == "reverse":
+		var eff_w := recovery_w
+		if _enforced_lanes_active and pose_in.x >= 41.0 and pose_in.x <= 83.0:
+			var stripe_y_g := 11.98 if pose_in.y < 24.0 else 36.02
+			var dy_g := pose_in.y - stripe_y_g
+			var cos_g := cos(pose_in.z)
+			if absf(dy_g) < 3.5 and absf(cos_g) > 0.25:
+				var safe_w_g := -signf(cos_g) * (1.0 if dy_g >= 0.0 else -1.0)
+				if eff_w * safe_w_g < 0.0:
+					eff_w = 0.0
 		return {
 			"v_cmd": recovery_v,
-			"w_cmd": recovery_w,
+			"w_cmd": eff_w,
 			"lift_target_m": lift_target_m,
 			"gate_target_open": gate_target_open,
 		}
@@ -116,15 +126,29 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 	var tipped_warning := absf(last_tilt_deg) > TIPPED_TILT_DEG
 	var target_pt: Vector2 = ctx.get("target_pt", pos) as Vector2
 	var pit_align_entry := bool(ctx.get("pit_align_entry", false))
+	var enforced_lanes := bool(ctx.get("enforced_lanes", false))
+	_enforced_lanes_active = enforced_lanes
 	var has_pit_corner := ctx.has("pit_corner_pt")
 	var pit_corner_pt: Vector2 = ctx.get("pit_corner_pt", Vector2.ZERO) as Vector2
 
 	if not recovery_phase.is_empty():
 		recovery_t += dt
 		if recovery_phase == "reverse":
+			var near_enforced_stripe := false
+			if enforced_lanes and recovery_t >= 0.15:
+				var stripe_y := 11.98 if pos.y < 24.0 else 36.02
+				var dy_stripe := pos.y - stripe_y
+				var rev_dir_y := -sin(pose_in.z)
+				var moving_to_stripe := (rev_dir_y * dy_stripe < 0.0)
+				if pos.x >= 41.5 and pos.x <= 82.5 and absf(dy_stripe) < 1.85 and moving_to_stripe:
+					near_enforced_stripe = true
+				elif stall_anchor_pos.x > 80.2 and pos.x <= 81.6 and (absf(dy_stripe) < 2.2 or (absf(dy_stripe) < 4.0 and moving_to_stripe)):
+					near_enforced_stripe = true
+				elif stall_anchor_pos.x < 43.8 and pos.x >= 42.4 and (absf(dy_stripe) < 2.2 or (absf(dy_stripe) < 4.0 and moving_to_stripe)):
+					near_enforced_stripe = true
 			var eff_rev_s := RECOVERY_REVERSE_S + (0.35 * float(mini(stall_spot_count - 1, 2)) if stall_spot_count >= 2 else 0.0)
-			if recovery_t >= eff_rev_s:
-				if has_live_obs and pos.distance_to(stall_anchor_pos) < 0.35:
+			if near_enforced_stripe or recovery_t >= eff_rev_s:
+				if (not near_enforced_stripe) and has_live_obs and pos.distance_to(stall_anchor_pos) < 0.35:
 					last_rev_stuck = true
 					rev_stuck_streak += 1
 					stall_spot_count += 1
@@ -291,6 +315,21 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 				recovery_w = 0.5 if (stall_spot_count % 2 == 1) else -0.5
 			if absf(recovery_w) > 1e-6:
 				last_recovery_w_sign = signf(recovery_w)
+		if enforced_lanes and pos.x >= 42.5 and pos.x <= 81.5:
+			var stripe_y_s := 11.98 if pos.y < 24.0 else 36.02
+			var dy_s := pos.y - stripe_y_s
+			if absf(dy_s) < 5.5 and absf(hv.x) > 0.25:
+				# Steer reversing tail strictly AWAY from straightaway white stripe (y=11.98 / 36.02)
+				var safe_w_sign := -signf(hv.x) * (1.0 if dy_s >= 0.0 else -1.0)
+				recovery_w = absf(recovery_w if absf(recovery_w) > 0.2 else 0.45) * safe_w_sign
+				last_recovery_w_sign = safe_w_sign
+			elif absf(dy_s) < 2.5:
+				# Facing nearly perpendicular to stripe: straight backup or abort reverse quickly if tail points at stripe
+				recovery_w = 0.0
+		if (phase in ["TO_PIT", "PARK"]) and pos.x < 14.5 and cos(pose_in.z) < -0.4:
+			# Back straight out of the narrow 12 in pit box instead of swinging corners into rails/red tire
+			recovery_v = -0.42
+			recovery_w = clampf(1.2 * SensorSuite.wrap_angle(PI - pose_in.z), -0.30, 0.30)
 
 		recovery_phase = "reverse"
 		recovery_t = 0.0
