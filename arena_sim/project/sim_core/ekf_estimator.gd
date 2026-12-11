@@ -790,10 +790,14 @@ func _score_tof_candidate(
 	ray_samples: Array,
 	barriers_in: Array,
 	max_range_in: float,
-	barriers_ver: int = -1
+	barriers_ver: int = -1,
+	fov_cone_deg: float = 0.0,
+	subray_count: int = 1
 ) -> Dictionary:
 	var c := cos(cand.z)
 	var s := sin(cand.z)
+	var use_cone := is_finite(fov_cone_deg) and fov_cone_deg > 0.0 and subray_count > 1
+	var half_cone := deg_to_rad(0.5 * fov_cone_deg) if use_cone else 0.0
 	var inliers := 0
 	var cost := 0.0
 	for rs in ray_samples:
@@ -801,7 +805,19 @@ func _score_tof_candidate(
 		var al := float(rs["angle_local_rad"])
 		var meas := float(rs["range_in"])
 		var ro := Vector2(cand.x + ol.x * c - ol.y * s, cand.y + ol.x * s + ol.y * c)
-		var pred := _ray_cast_barriers_fast(ro, cand.z + al, barriers_in, max_range_in, barriers_ver)
+		var pred := -1.0
+		if use_cone:
+			var best_d := INF
+			var base_ang := cand.z + al
+			for si in range(subray_count):
+				var frac := -1.0 + 2.0 * float(si) / float(subray_count - 1)
+				var sd := _ray_cast_barriers_fast(ro, base_ang + frac * half_cone, barriers_in, max_range_in, barriers_ver)
+				if sd >= 0.0 and sd < best_d:
+					best_d = sd
+			if not is_inf(best_d):
+				pred = best_d
+		else:
+			pred = _ray_cast_barriers_fast(ro, cand.z + al, barriers_in, max_range_in, barriers_ver)
 		if pred < 0.0:
 			cost += 2.5
 			continue
@@ -812,24 +828,66 @@ func _score_tof_candidate(
 	return {"inliers": inliers, "cost": cost}
 
 
+static func _recovery_prior_penalty(dth_abs: float, dxy_len: float, unbounded_cov: bool) -> float:
+	var xy_pen := (0.10 if unbounded_cov else 0.22) * dxy_len
+	if unbounded_cov:
+		return 0.08 * dth_abs + xy_pen
+	var flip_pen := (1.20 * (dth_abs - 0.5 * PI) / (0.5 * PI)) if dth_abs > 0.5 * PI else 0.0
+	return 0.18 * dth_abs + flip_pen + xy_pen
+
+
+static func _yaw_sector_bin(yaw_rad: float) -> int:
+	var norm := fposmod(yaw_rad + PI, TAU)
+	return clampi(int(floor(norm / (TAU / 12.0))), 0, 11)
+
+
 func recover_yaw_from_tof_rays(
 	ray_samples: Array,
 	barriers_in: Array,
-	max_range_in: float = SensorSuite.MAX_RANGE_IN
+	max_range_in: float = SensorSuite.MAX_RANGE_IN,
+	fov_cone_deg: float = 0.0,
+	subray_count: int = 1,
+	barriers_ver: int = -1
 ) -> Dictionary:
-	if ray_samples.size() < 3 or not _ensure_barrier_cache(barriers_in):
+	if ray_samples.size() < 4 or not _ensure_barrier_cache(barriers_in, barriers_ver):
 		return {"applied": false, "reason": "insufficient_rays"}
+	_ensure_p_matrix()
+	var cov_xy_tr := float(_P[0][0]) + float(_P[1][1])
+	var p_th := float(_P[2][2])
+	var unbounded_cov := cov_xy_tr > 25.0 or p_th > 1.0
 	var cur_pose := get_pose_in()
-	var cur_eval := _score_tof_candidate(cur_pose, ray_samples, barriers_in, max_range_in)
+	var cur_eval := _score_tof_candidate(cur_pose, ray_samples, barriers_in, max_range_in, barriers_ver, fov_cone_deg, subray_count)
 	var cur_inliers := int(cur_eval["inliers"])
 	var cur_cost := float(cur_eval["cost"])
+
+	# If the current pose already explains nearly all rays cleanly (e.g. G02 wall shift or 1-2 unmapped plush rays),
+	# never risk a discontinuous pose snap.
+	if not unbounded_cov and cur_inliers >= maxi(4, ray_samples.size() - 1) and cur_cost <= 1.25 * float(ray_samples.size()):
+		return {"applied": false, "reason": "already_consistent", "cur_inliers": cur_inliers, "best_inliers": cur_inliers}
 
 	var best_pose := cur_pose
 	var best_inliers := cur_inliers
 	var best_score := cur_cost
 
+	# Track per-30-deg yaw sector peak by unified penalized score (cost + prior) so false
+	# 180-deg parallel-wall symmetries cannot bypass the yaw/spatial prior via 1 extra inlier.
+	var sec_inliers: Array[int] = []
+	var sec_scores: Array[float] = []
+	var sec_yaws: Array[float] = []
+	for _bi in range(12):
+		sec_inliers.append(-1)
+		sec_scores.append(INF)
+		sec_yaws.append(0.0)
+
+	var cur_bin := _yaw_sector_bin(cur_pose.z)
+	sec_inliers[cur_bin] = cur_inliers
+	sec_scores[cur_bin] = cur_cost
+	sec_yaws[cur_bin] = cur_pose.z
+
 	# Pass 1a: pure yaw sweep [-75, +75] deg (step 3 deg) at current (x, y) first so valid
 	# position does not trade off against yaw via (dx, dy) ambiguity between parallel walls.
+	# Wide >75 deg sweep is ONLY permitted when covariance is genuinely unbounded AND current pose has <= 1 inlier.
+	var allow_wide_yaw := unbounded_cov and cur_inliers <= 1
 	var pure_best_inliers := cur_inliers
 	var pure_best_score := cur_cost
 	var pure_best_pose := cur_pose
@@ -837,37 +895,54 @@ func recover_yaw_from_tof_rays(
 		for deg_i in range(-25, 26):
 			var dyaw := deg_to_rad(float(deg_i * 3))
 			var cand := Vector3(cur_pose.x, cur_pose.y, SensorSuite.wrap_angle(cur_pose.z + dyaw))
-			var ev := _score_tof_candidate(cand, ray_samples, barriers_in, max_range_in)
+			var ev := _score_tof_candidate(cand, ray_samples, barriers_in, max_range_in, barriers_ver, fov_cone_deg, subray_count)
 			var inl := int(ev["inliers"])
-			var sc := float(ev["cost"]) + 0.015 * absf(dyaw)
-			if (inl > pure_best_inliers) or (inl == pure_best_inliers and sc < pure_best_score):
+			var sc := float(ev["cost"]) + _recovery_prior_penalty(absf(dyaw), 0.0, unbounded_cov)
+			var b := _yaw_sector_bin(cand.z)
+			if sc < sec_scores[b]:
+				sec_inliers[b] = inl
+				sec_scores[b] = sc
+				sec_yaws[b] = cand.z
+			if inl >= 4 and sc < pure_best_score:
 				pure_best_inliers = inl
 				pure_best_score = sc
 				pure_best_pose = cand
-		if pure_best_inliers < ray_samples.size():
+		if allow_wide_yaw and pure_best_inliers < ray_samples.size():
 			for deg_w in range(-36, 37):
 				if absf(float(deg_w * 5)) <= 75.0:
 					continue
 				var dyaw_w := deg_to_rad(float(deg_w * 5))
 				var cand_w := Vector3(cur_pose.x, cur_pose.y, SensorSuite.wrap_angle(cur_pose.z + dyaw_w))
-				var ev_w := _score_tof_candidate(cand_w, ray_samples, barriers_in, max_range_in)
+				var ev_w := _score_tof_candidate(cand_w, ray_samples, barriers_in, max_range_in, barriers_ver, fov_cone_deg, subray_count)
 				var inl_w := int(ev_w["inliers"])
-				var sc_w := float(ev_w["cost"]) + 0.015 * absf(dyaw_w)
-				if (inl_w > pure_best_inliers) or (inl_w == pure_best_inliers and sc_w < pure_best_score):
+				var sc_w := float(ev_w["cost"]) + _recovery_prior_penalty(absf(dyaw_w), 0.0, unbounded_cov)
+				var bw := _yaw_sector_bin(cand_w.z)
+				if sc_w < sec_scores[bw]:
+					sec_inliers[bw] = inl_w
+					sec_scores[bw] = sc_w
+					sec_yaws[bw] = cand_w.z
+				if inl_w >= 4 and sc_w < pure_best_score:
 					pure_best_inliers = inl_w
 					pure_best_score = sc_w
 					pure_best_pose = cand_w
 
 	# Fine 1-deg yaw polish at current (x, y)
-	if pure_best_inliers >= 3:
+	if pure_best_inliers >= 4:
 		var pure_center := pure_best_pose
 		for fdeg in range(-3, 4):
 			var cand_f := Vector3(cur_pose.x, cur_pose.y, SensorSuite.wrap_angle(pure_center.z + deg_to_rad(float(fdeg))))
 			var dth_tot := absf(SensorSuite.wrap_angle(cand_f.z - cur_pose.z))
-			var ev_f := _score_tof_candidate(cand_f, ray_samples, barriers_in, max_range_in)
+			if (not allow_wide_yaw) and dth_tot > deg_to_rad(78.0):
+				continue
+			var ev_f := _score_tof_candidate(cand_f, ray_samples, barriers_in, max_range_in, barriers_ver, fov_cone_deg, subray_count)
 			var inl_f := int(ev_f["inliers"])
-			var sc_f := float(ev_f["cost"]) + 0.015 * dth_tot
-			if (inl_f > pure_best_inliers) or (inl_f == pure_best_inliers and sc_f < pure_best_score):
+			var sc_f := float(ev_f["cost"]) + _recovery_prior_penalty(dth_tot, 0.0, unbounded_cov)
+			var bf := _yaw_sector_bin(cand_f.z)
+			if sc_f < sec_scores[bf]:
+				sec_inliers[bf] = inl_f
+				sec_scores[bf] = sc_f
+				sec_yaws[bf] = cand_f.z
+			if inl_f >= 4 and sc_f < pure_best_score:
 				pure_best_inliers = inl_f
 				pure_best_score = sc_f
 				pure_best_pose = cand_f
@@ -887,22 +962,28 @@ func recover_yaw_from_tof_rays(
 			var cy := cur_pose.y + sh.y
 			if _point_inside_any_barrier_pad(cx, cy, 1.0):
 				continue
-			var xy_pen := 0.08 * sh.length()
+			var sh_len := sh.length()
 			for deg_i in range(-25, 26):
 				var dyaw := deg_to_rad(float(deg_i * 3))
 				var cand := Vector3(cx, cy, SensorSuite.wrap_angle(cur_pose.z + dyaw))
-				var ev := _score_tof_candidate(cand, ray_samples, barriers_in, max_range_in)
+				var ev := _score_tof_candidate(cand, ray_samples, barriers_in, max_range_in, barriers_ver, fov_cone_deg, subray_count)
 				var inl := int(ev["inliers"])
-				var sc := float(ev["cost"]) + 0.015 * absf(dyaw) + xy_pen
-				if (inl > best_inliers) or (inl == best_inliers and sc < best_score):
+				var sc := float(ev["cost"]) + _recovery_prior_penalty(absf(dyaw), sh_len, unbounded_cov)
+				var bs := _yaw_sector_bin(cand.z)
+				if sc < sec_scores[bs]:
+					sec_inliers[bs] = inl
+					sec_scores[bs] = sc
+					sec_yaws[bs] = cand.z
+				if inl >= 4 and sc < best_score:
 					best_inliers = inl
 					best_score = sc
 					best_pose = cand
-		if best_inliers < 3:
+		if best_inliers < 4 and unbounded_cov:
 			var coarse_shifts: Array[Vector2] = [
 				Vector2(-5.0, 0.0), Vector2(5.0, 0.0), Vector2(0.0, -5.0), Vector2(0.0, 5.0),
-				Vector2(-10.0, 0.0), Vector2(10.0, 0.0), Vector2(-20.0, 0.0), Vector2(20.0, 0.0),
+				Vector2(-10.0, 0.0), Vector2(10.0, 0.0),
 			]
+			var deg_ci_lim := 12 if allow_wide_yaw else 5
 			for shc in coarse_shifts:
 				var cxc := cur_pose.x + shc.x
 				var cyc := cur_pose.y + shc.y
@@ -910,18 +991,23 @@ func recover_yaw_from_tof_rays(
 					continue
 				if _point_inside_any_barrier_pad(cxc, cyc, 1.0):
 					continue
-				var xy_penc := 0.08 * shc.length()
-				for deg_ci in range(-12, 13):
+				var shc_len := shc.length()
+				for deg_ci in range(-deg_ci_lim, deg_ci_lim + 1):
 					var dyawc := deg_to_rad(float(deg_ci * 15))
 					var candc := Vector3(cxc, cyc, SensorSuite.wrap_angle(cur_pose.z + dyawc))
-					var evc := _score_tof_candidate(candc, ray_samples, barriers_in, max_range_in)
+					var evc := _score_tof_candidate(candc, ray_samples, barriers_in, max_range_in, barriers_ver, fov_cone_deg, subray_count)
 					var inlc := int(evc["inliers"])
-					var scc := float(evc["cost"]) + 0.015 * absf(dyawc) + xy_penc
-					if (inlc > best_inliers) or (inlc == best_inliers and scc < best_score):
+					var scc := float(evc["cost"]) + _recovery_prior_penalty(absf(dyawc), shc_len, unbounded_cov)
+					var bc := _yaw_sector_bin(candc.z)
+					if scc < sec_scores[bc]:
+						sec_inliers[bc] = inlc
+						sec_scores[bc] = scc
+						sec_yaws[bc] = candc.z
+					if inlc >= 4 and scc < best_score:
 						best_inliers = inlc
 						best_score = scc
 						best_pose = candc
-		if best_inliers >= 3:
+		if best_inliers >= 4:
 			var center_best := best_pose
 			for dx_i in range(-1, 2):
 				for dy_i in range(-1, 2):
@@ -932,18 +1018,53 @@ func recover_yaw_from_tof_rays(
 					for fdeg in range(-3, 4):
 						var cand_f := Vector3(fx, fy, SensorSuite.wrap_angle(center_best.z + deg_to_rad(float(fdeg))))
 						var dth_tot := absf(SensorSuite.wrap_angle(cand_f.z - cur_pose.z))
+						if (not allow_wide_yaw) and dth_tot > deg_to_rad(78.0):
+							continue
 						var dxy_tot := Vector2(cand_f.x - cur_pose.x, cand_f.y - cur_pose.y).length()
-						var ev_f := _score_tof_candidate(cand_f, ray_samples, barriers_in, max_range_in)
+						var ev_f := _score_tof_candidate(cand_f, ray_samples, barriers_in, max_range_in, barriers_ver, fov_cone_deg, subray_count)
 						var inl_f := int(ev_f["inliers"])
-						var sc_f := float(ev_f["cost"]) + 0.015 * dth_tot + 0.08 * dxy_tot
-						if (inl_f > best_inliers) or (inl_f == best_inliers and sc_f < best_score):
+						var sc_f := float(ev_f["cost"]) + _recovery_prior_penalty(dth_tot, dxy_tot, unbounded_cov)
+						if inl_f >= 4 and sc_f < best_score:
 							best_inliers = inl_f
 							best_score = sc_f
 							best_pose = cand_f
 
-	var improved := (best_inliers >= 3) and (best_inliers > cur_inliers or (best_inliers == cur_inliers and best_score < cur_cost - 0.65))
-	if not improved:
-		return {"applied": false, "cur_inliers": cur_inliers, "best_inliers": best_inliers}
+	# Evaluate strongest distinct runner-up mode (>= 30 deg separated in yaw)
+	var ru_inliers := -1
+	var ru_score := INF
+	for bi in range(12):
+		if sec_inliers[bi] < 0:
+			continue
+		if absf(SensorSuite.wrap_angle(sec_yaws[bi] - best_pose.z)) < deg_to_rad(30.0):
+			continue
+		if sec_scores[bi] < ru_score:
+			ru_inliers = sec_inliers[bi]
+			ru_score = sec_scores[bi]
+
+	var yaw_shift_abs := absf(SensorSuite.wrap_angle(best_pose.z - cur_pose.z))
+	var is_large_flip := yaw_shift_abs > 0.5 * PI
+	if is_large_flip and not allow_wide_yaw:
+		return {
+			"applied": false,
+			"reason": "blocked_large_flip",
+			"cur_inliers": cur_inliers,
+			"best_inliers": best_inliers,
+			"runner_up_inliers": ru_inliers,
+		}
+	var req_inliers := maxi(4, ray_samples.size() - 1) if is_large_flip else 4
+	var req_cost_drop := 1.50 if is_large_flip else 0.75
+	var req_ru_margin := 1.00 if is_large_flip else 0.45
+
+	var improved := (best_inliers >= req_inliers) and (best_score < cur_cost - req_cost_drop) and (best_inliers >= cur_inliers)
+	var unique_margin := (ru_inliers < 0) or (best_score <= ru_score - req_ru_margin)
+	if not improved or not unique_margin:
+		return {
+			"applied": false,
+			"reason": "ambiguous_mode" if (improved and not unique_margin) else "no_improvement",
+			"cur_inliers": cur_inliers,
+			"best_inliers": best_inliers,
+			"runner_up_inliers": ru_inliers,
+		}
 
 	_x[0] = best_pose.x
 	_x[1] = best_pose.y
@@ -951,15 +1072,18 @@ func recover_yaw_from_tof_rays(
 	_before = best_pose
 	_after = best_pose
 	_ensure_p_matrix()
-	_P[0][0] = 0.64; _P[0][1] = 0.0; _P[0][2] = 0.0; _P[0][3] = 0.0
-	_P[1][0] = 0.0;  _P[1][1] = 0.64; _P[1][2] = 0.0; _P[1][3] = 0.0
-	_P[2][0] = 0.0;  _P[2][1] = 0.0;  _P[2][2] = 0.015; _P[2][3] = 0.0
-	_P[3][0] = 0.0;  _P[3][1] = 0.0;  _P[3][2] = 0.0;  _P[3][3] = maxf(1e-6, float(_P[3][3]))
+	var post_pxy := clampf(maxf(float(_P[0][0]), float(_P[1][1])), 1.5, 2.5)
+	var post_pth := clampf(float(_P[2][2]), 0.08, 0.15)
+	_P[0][0] = post_pxy; _P[0][1] = 0.0;      _P[0][2] = 0.0;      _P[0][3] = 0.0
+	_P[1][0] = 0.0;      _P[1][1] = post_pxy; _P[1][2] = 0.0;      _P[1][3] = 0.0
+	_P[2][0] = 0.0;      _P[2][1] = 0.0;      _P[2][2] = post_pth; _P[2][3] = 0.0
+	_P[3][0] = 0.0;      _P[3][1] = 0.0;      _P[3][2] = 0.0;      _P[3][3] = maxf(1e-6, float(_P[3][3]))
 	return {
 		"applied": true,
 		"pose_in": best_pose,
 		"cur_inliers": cur_inliers,
 		"best_inliers": best_inliers,
+		"runner_up_inliers": ru_inliers,
 		"yaw_shift_deg": rad_to_deg(SensorSuite.wrap_angle(best_pose.z - cur_pose.z)),
 	}
 

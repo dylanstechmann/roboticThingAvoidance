@@ -180,6 +180,26 @@ func build_routes() -> void:
 	else:
 		enter_pts.append_array(polyline([start_c, Vector2(24.0, 39.25)] + high_exit))
 
+	routes["ENTER"] = _make_route(enter_pts)
+	rebuild_pit_routes_for_box()
+
+
+func rebuild_pit_routes_for_box() -> void:
+	var box := {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0, "center_in": Vector2(7.0, 9.0)}
+	if world != null:
+		var found := world.get_pit_box(resolved_box)
+		if not found.is_empty():
+			box = found
+	var box_cy := 0.5 * (float(box["y0"]) + float(box["y1"]))
+	var bc := Vector2(float(box["x0"]) + 7.6, box_cy)
+	var high_exit := [
+		Vector2(31.0, 39.25),
+		Vector2(34.0, 36.5),
+		Vector2(35.8, 33.0),
+		Vector2(36.5, 29.0),
+		GATE,
+	]
+	var is_cw_live := contact_aware_lanes and world != null and world.direction == "cw"
 	var lane_x := PIT_LANE_X
 	var to_box_pts := PackedVector2Array([GATE])
 	var from_box_pts := PackedVector2Array()
@@ -218,7 +238,6 @@ func build_routes() -> void:
 			[bc, Vector2(lane_x, bc.y), Vector2(lane_x, 39.25), Vector2(24.0, 39.25)] + high_exit
 		)
 
-	routes["ENTER"] = _make_route(enter_pts)
 	routes["TO_PIT"] = _make_route(to_box_pts)
 	routes["EXIT_PIT"] = _make_route(from_box_pts)
 	routes["PARK"] = _make_route(to_box_pts)

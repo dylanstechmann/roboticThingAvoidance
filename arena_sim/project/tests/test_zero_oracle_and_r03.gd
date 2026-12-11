@@ -13,6 +13,7 @@ func run(t: TestHarness) -> void:
 	_test_wave1_zero_oracle_park_tof_wall_confirmation(t)
 	_test_wave3_hotpath_poly_cache_and_crn_parity(t)
 	_test_v12_wave0_zero_oracle_integrity_and_wrong_box_referee(t)
+	_test_v12_wave2_pit_route_rebuild_qa02_park_and_mandrel(t)
 
 
 func _test_zero_oracle_exchange_sm(t: TestHarness) -> void:
@@ -1486,3 +1487,105 @@ func _test_v12_wave0_zero_oracle_integrity_and_wrong_box_referee(t: TestHarness)
 		"surrogate_intake_ok": true,
 	}, 0.05)
 	t.assert_eq(sm_wrong.blue_source_location, "other_box", "Wave 0: surrogate wrong-box blue pickup scored as other_box against world.assigned_box=1")
+
+
+func _test_v12_wave2_pit_route_rebuild_qa02_park_and_mandrel(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	t.assert_not_null(catalog, "catalog loads for Wave 2 pit-route/QA02/park tests")
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 101, "single_plush", {"apriltag_mount_variant": "west_wall"})
+	var cfg := RobotConfig.default_config(catalog)
+	t.assert_not_null(world, "world builds for Wave 2 tests")
+	t.assert_not_null(cfg, "cfg builds for Wave 2 tests")
+	if world == null or cfg == null:
+		return
+	world.assigned_box = 3
+	var lay := ArenaLayoutModel.from_world(world)
+
+	# 1. QA02 west_wall: zero-oracle starts with neutral Box 2 routes, then accumulates votes during TO_PIT,
+	#    locks Box 3, rebuilds TO_PIT / EXIT_PIT / PARK routes, and resets _pit_stage to approach.
+	var mc := MissionController.new()
+	mc.reset(world, cfg, lay, {
+		"controller_mode": "sensed_recovery",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	t.assert_eq(mc._resolved_box, 2, "Wave 2: zero-oracle initializes to neutral Box 2")
+	var init_park_pts: PackedVector2Array = (mc._routes["PARK"] as MissionController.RoutePath).pts
+	t.assert_near(init_park_pts[init_park_pts.size() - 1].y, 24.0, 0.5, "Wave 2: initial neutral PARK route targets Box 2 (y=24)")
+
+	mc._phase = "TO_PIT"
+	mc._box_source = "fallback"
+	mc._set_route_for_phase("TO_PIT")
+	mc._pit_stage = "to_corner"
+	# Position in pit lane facing north (+90 deg) looking at west_wall tag (1.1, 39.0)
+	var look_pose := Vector3(16.6, 12.0, PI * 0.5)
+	mc._ekf.init_pose(look_pose, 0.1, 0.01, 0.01)
+	for ti in range(5):
+		mc.step({
+			"pose_in": look_pose,
+			"v_in_s": 0.0,
+			"w_rad_s": 0.0,
+			"encoder_delta": Vector2.ZERO,
+			"gyro_rad_s": 0.0,
+			"flag_up": true,
+			"sim_time_s": 40.0 + float(ti) * (1.0 / 120.0),
+		}, 1.0 / 120.0)
+	t.assert_eq(mc._box_source, "tag", "Wave 2: QA02 west_wall AprilTag locks during TO_PIT")
+	t.assert_eq(mc._resolved_box, 3, "Wave 2: QA02 west_wall resolves true assigned Box 3 during TO_PIT")
+	var new_park_pts: PackedVector2Array = (mc._routes["PARK"] as MissionController.RoutePath).pts
+	t.assert_near(new_park_pts[new_park_pts.size() - 1].y, 39.0, 0.5, "Wave 2: _resolve_box rebuilds PARK route for Box 3 (y=39)")
+	var new_topit_pts: PackedVector2Array = (mc._routes["TO_PIT"] as MissionController.RoutePath).pts
+	t.assert_near(new_topit_pts[new_topit_pts.size() - 1].y, 39.0, 0.5, "Wave 2: _resolve_box rebuilds TO_PIT route for Box 3 (y=39)")
+
+	# 2. PARK opens intake gate when not carrying blue/red (e.g. bailed out), closes when carrying blue
+	mc._phase = "PARK"
+	mc._blue_tire_carried = false
+	mc._red_tire_carried = false
+	var cmd_open := mc._compute_command({}, Vector3(16.6, 39.0, PI), 0.0, 0.0, 0.045, 0.0, 1.0 / 120.0)
+	t.assert_near(float(cmd_open["gate_target_open"]), 1.0, 1e-6, "Wave 2: PARK opens intake gate when not carrying blue/red tire")
+	mc._blue_tire_carried = true
+	var cmd_closed := mc._compute_command({}, Vector3(16.6, 39.0, PI), 0.0, 0.0, 0.045, 0.0, 1.0 / 120.0)
+	t.assert_near(float(cmd_closed["gate_target_open"]), 0.0, 1e-6, "Wave 2: PARK keeps intake gate closed while carrying blue tire")
+
+	# 3. _zero_oracle_park_tof_check derives wall_x0 from _world.walls_inner_in and handles 20-deg I2C west-wall clip in Box 3
+	var w_thick := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.5, 100, "single_plush")
+	t.assert_not_null(w_thick, "thick-wall world builds for Wave 2 park ToF check")
+	if w_thick != null:
+		w_thick.assigned_box = 3
+		var mc_t := MissionController.new()
+		var hw_i2c := HardwareNoiseProfile.sample_realization("nominal", 100, {"realistic_i2c_tof": true})
+		mc_t.reset(w_thick, cfg, ArenaLayoutModel.from_world(w_thick), {
+			"controller_mode": "sensed_recovery",
+			"physical_exchange": true,
+			"contact_aware_lanes": true,
+			"pit_align_entry": true,
+			"hardware_noise": hw_i2c,
+			"catalog": catalog,
+		})
+		mc_t._resolved_box = 3
+		mc_t._box_source = "tag"
+		var p_b3 := Vector3(6.7, 40.0, PI)
+		mc_t._ekf.init_pose(p_b3, 0.1, 0.01, 0.01)
+		# Front ToF = 6.7 - 1.5 - 5.0 = 0.2 in; near north wall = 46.5 - 40.0 - 5.0 = 1.5 in;
+		# far south ray clips west wall at d_west_clip = (6.7 - 1.5) / sin(10 deg) = 29.95 in (y_from_south = 36.45, > 3.0 in off from 40.0)
+		mc_t._last_tof_hits = [{"ray": 0, "origin_local_in": Vector2(5.0, 0.0), "angle_local_rad": 0.0, "range_in": 0.2, "is_vehicle": false, "dropped": false}]
+		mc_t._last_sensed_tof_hits.clear()
+		mc_t._mlog_last_wall_tof = [0.4, 0.4, 29.9, 1.5]
+		var pchk := mc_t._zero_oracle_park_tof_check(p_b3)
+		t.assert_near(float(pchk["wall_x0"]), 1.5, 1e-4, "Wave 2: _zero_oracle_park_tof_check reads wall_x0=1.5 from _world.walls_inner_in")
+		t.assert_near(float(pchk["x_sensed"]), 6.7, 0.05, "Wave 2: x_sensed matches wall_x0 + front_origin_x + front_tof")
+		t.assert_true(bool(pchk["has_y"]), "Wave 2: 20-deg I2C west-wall clip mitigation yields valid has_y in Box 3")
+		t.assert_near(float(pchk["y_sensed"]), 40.0, 0.1, "Wave 2: unclipped north-wall ray yields accurate y_sensed=40.0 in Box 3")
+
+	# 4. bore_mandrel_fork Box-3 drop_y safely capped clear of north wall
+	var cfg_m := cfg.clone()
+	cfg_m.apply_patch({"mechanism_id": "bore_mandrel_fork"})
+	var sm_m := MissionExchangeSm.new()
+	sm_m.configure(world, cfg_m, {"physical_exchange": true, "pit_align_entry": true, "attempt_exchange": true, "resolved_box": 3})
+	var cg_b3 := sm_m.pit_corner_and_goal("TO_PIT")
+	var drop_y_b3 := (cg_b3[1] as Vector2).y
+	t.assert_true(drop_y_b3 <= 41.26, "Wave 2: bore_mandrel_fork Box-3 drop_y capped <= wall_y1 - half_w - 0.75 (got %.2f)" % drop_y_b3)

@@ -1506,7 +1506,7 @@ func _sample_camera(
 					_has_sensed_blue_tire_est = true
 	if _has_sensed_blue_tire_est and not _blue_tire_carried:
 		cam_read["blue_tire_est_in"] = _sensed_blue_tire_est_in
-	if record_votes and bool(cam_read.get("tag_visible", false)) and _phase in ["WAIT_START", "SWITCH_HOLD", "ENTER", "LAP"]:
+	if record_votes and _box_source != "tag" and bool(cam_read.get("tag_visible", false)) and _phase in ["WAIT_START", "SWITCH_HOLD", "ENTER", "LAP", "TO_PIT", "EXIT_PIT", "PARK"]:
 		var tid := int(cam_read.get("tag_id", 0))
 		if tid >= 1 and tid <= 3:
 			_tag_votes[tid] = int(_tag_votes.get(tid, 0)) + 1
@@ -2368,6 +2368,8 @@ func _update_supervisor_and_exchange(
 			_phase = "LAP"
 
 	elif _phase == "LAP":
+		if _box_source != "tag" and not _tag_votes.is_empty():
+			_resolve_box(nav_pose)
 		var need_m := (1.0 - LAP_TOLERANCE) * (_route_planner.lap_length_in * RobotConfig.IN_TO_M)
 		var cross := _route_done or (bool(state.get("checker_crossing", false)) and (_odometry_m - _lap_ref_odo_m) >= need_m)
 		if cross:
@@ -2405,6 +2407,8 @@ func _update_supervisor_and_exchange(
 				_route_done = false
 
 	elif _phase == "TO_PIT":
+		if _box_source != "tag" and not _tag_votes.is_empty():
+			_resolve_box(nav_pose)
 		if _route_done or bool(state.get("at_pit_box", false)):
 			if not _attempt_exchange or (_cfg != null and not _cfg.has_pickup):
 				_exchange_result = "skipped"
@@ -2445,6 +2449,8 @@ func _update_supervisor_and_exchange(
 			_phase = "LAP"
 
 	elif _phase == "PARK":
+		if _box_source != "tag" and not _tag_votes.is_empty():
+			_resolve_box(nav_pose)
 		var box := _world.get_pit_box(_resolved_box) if _world != null else {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0}
 		var true_box := _world.get_pit_box(_world.assigned_box) if _world != null else box
 		# Referee scoring overlap strictly uses true_pose against true_box (_world.assigned_box);
@@ -2486,7 +2492,9 @@ func _update_supervisor_and_exchange(
 			var use_ema := tof_noisy and _park_tof_ema_count > 0
 			front_tof = _park_tof_ema_front if use_ema else float(park_check.get("front_tof", -1.0))
 			var eff_y := _park_tof_ema_y if use_ema else float(park_check.get("y_sensed", -1.0))
-			var eff_x := (1.0 + (5.0 + front_tof) * absf(cos(nav_pose.z))) if (use_ema and cos(nav_pose.z) <= -0.965) else float(park_check.get("x_sensed", -1.0))
+			var park_wall_x0 := float(park_check.get("wall_x0", 1.0))
+			var park_front_ox := float(park_check.get("front_origin_x", 5.0))
+			var eff_x := (park_wall_x0 + (park_front_ox + front_tof) * absf(cos(nav_pose.z))) if (use_ema and cos(nav_pose.z) <= -0.965) else float(park_check.get("x_sensed", -1.0))
 			if bool(park_check.get("can_reloc", false)) and ((not tof_noisy) or _park_tof_ema_count >= 3 or bool(park_check.get("wrong_box", false))):
 				var reloc_x := float(park_check["x_sensed"]) if bool(park_check.get("wrong_box", false)) else eff_x
 				var reloc_y := float(park_check["y_sensed"]) if bool(park_check.get("wrong_box", false)) else eff_y
@@ -2590,7 +2598,7 @@ func _compute_command(
 ) -> Dictionary:
 	var has_pickup_cfg := _cfg == null or _cfg.has_pickup
 	var lift_target_m := 0.045 if (_red_tire_carried or _blue_tire_carried or (_phase == "PARK" and has_pickup_cfg)) else 0.0
-	var gate_target_open := 0.0
+	var gate_target_open := 1.0 if (_phase == "PARK" and has_pickup_cfg and not _blue_tire_carried and not _red_tire_carried) else 0.0
 
 	if _phase in ["DONE", "STOPPED"]:
 		return {
@@ -2659,7 +2667,14 @@ func _compute_command(
 		var chk_creep := _zero_oracle_park_tof_check(pose_in)
 		var f_tof_park := float(chk_creep.get("front_tof", -1.0))
 		var eff_f_creep := _park_tof_ema_front if (_park_tof_ema_count > 0) else f_tof_park
-		if pose_in.x <= 15.5:
+		if _route_done and (pose_in.x > 13.5 or (pose_in.x >= 12.6 and (bool(chk_creep.get("wrong_box", false)) or absf(pose_in.y - g_cmd_creep.y) > 3.5))):
+			_route_done = false
+			_pit_stage = "approach"
+			if _routes.has("PARK"):
+				var rp_park: RoutePath = _routes["PARK"]
+				if rp_park != null and not rp_park.pts.is_empty():
+					_route_index = rp_park.nearest(pose_in.x, pose_in.y, 0, rp_park.pts.size())
+		elif pose_in.x <= 15.5:
 			if pose_in.x <= 13.0 and bool(chk_creep.get("wrong_box", false)):
 				if pose_in.x >= 12.6 and f_tof_park >= 7.5:
 					_route_done = false
@@ -3524,9 +3539,11 @@ func _start_match(kind: String) -> void:
 	_resolve_box()
 
 
-func _resolve_box() -> void:
+func _resolve_box(nav_pose_opt: Variant = null) -> void:
 	if _box_source == "tag":
 		return
+	var prev_box := _resolved_box
+	var prev_src := _box_source
 	var best_id := 0
 	var best_votes := 0
 	var runner_up := 0
@@ -3547,6 +3564,22 @@ func _resolve_box() -> void:
 		else:
 			_resolved_box = _world.assigned_box if _world != null else 2
 		_box_source = "fallback"
+	if _resolved_box != prev_box or (_box_source == "tag" and prev_src != "tag"):
+		_route_planner.rebuild_pit_routes_for_box()
+		if (_phase in ["TO_PIT", "PARK"]) and _resolved_box != prev_box:
+			_route_planner.to_pit_replanned = false
+			_route_planner.to_pit_detour_active = false
+			_route_done = false
+			_pit_stage = "approach"
+			var nav_p: Vector3 = (nav_pose_opt as Vector3) if (nav_pose_opt is Vector3) else (_ekf.get_pose_in() if _is_zero_oracle_active() else _sim_pose_in)
+			if _routes.has(_phase):
+				var rp: RoutePath = _routes[_phase]
+				if rp != null and not rp.pts.is_empty():
+					_route_index = rp.nearest(nav_p.x, nav_p.y, 0, rp.pts.size())
+			if _phase == "PARK":
+				_park_tof_ema_count = 0
+				_park_tof_confirm_streak = 0
+				_park_tof_confirmed = false
 
 
 func _enter_stopped(reason: String) -> void:
@@ -3751,10 +3784,19 @@ func _zero_oracle_park_tof_check(pose_in: Vector3) -> Dictionary:
 	var front_tof := _park_front_tof_min_in()
 	var cos_west := cos(pose_in.z)
 	var west_facing := cos_west <= -0.965
+	var wall_x0 := _world.walls_inner_in.position.x if _world != null else 1.0
+	var wall_y0 := _world.walls_inner_in.position.y if _world != null else 1.0
+	var wall_y1 := (_world.walls_inner_in.position.y + _world.walls_inner_in.size.y) if _world != null else 47.0
+	var suite_id := _cfg.sensor_suite_id if _cfg != null else "tof_5ray_plus_cam"
 	var front_origin_x := 5.0
-	var half_w := 5.0
+	for r_spec in SensorSuite.get_tof_rays(suite_id):
+		if absf(float(r_spec.get("angle_rad", 99.0))) <= 0.12:
+			front_origin_x = float(r_spec.get("forward_in", 5.0))
+			break
+	var lat_south_off := absf(float(SensorSuite.EKF_WALL_RAYS[2].get("lateral_in", 5.0))) if SensorSuite.EKF_WALL_RAYS.size() > 2 else 5.0
+	var lat_north_off := absf(float(SensorSuite.EKF_WALL_RAYS[3].get("lateral_in", 5.0))) if SensorSuite.EKF_WALL_RAYS.size() > 3 else 5.0
 	var has_x := west_facing and front_tof >= 0.1 and front_tof <= 16.0
-	var x_sensed := (1.0 + (front_origin_x + front_tof) * absf(cos_west)) if has_x else -1.0
+	var x_sensed := (wall_x0 + (front_origin_x + front_tof) * absf(cos_west)) if has_x else -1.0
 
 	var d_fwd_l30 := -1.0
 	var d_fwd_r30 := -1.0
@@ -3781,19 +3823,54 @@ func _zero_oracle_park_tof_check(pose_in: Vector3) -> Dictionary:
 			if is_finite(dn) and dn >= 0.1 and dn < SensorSuite.MAX_RANGE_IN - 0.5:
 				d_north = dn
 
-	var box := _world.get_pit_box(_resolved_box) if _world != null else {"x0": 1.0, "y0": 18.0, "x1": 13.0, "y1": 30.0}
+	# West-wall lower-bound guard: no west-facing ±30 deg ray can travel past the westernmost arena wall.
+	# If a displaced plush/loose tire sits in the pit box directly ahead of the 0-deg ray while a ±30 deg ray
+	# sees past it to the deeper west wall (> 0.90 in deeper, well above Gaussian ToF noise), use the deeper wall depth.
+	if has_x and SensorSuite.EKF_WALL_RAYS.size() >= 2:
+		var sin_w := sin(pose_in.z)
+		var eff_front_tof := front_tof
+		for fi_w in range(2):
+			var df_w := d_fwd_l30 if fi_w == 0 else d_fwd_r30
+			if df_w >= 0.1 and df_w <= 16.0:
+				var r_w: Dictionary = SensorSuite.EKF_WALL_RAYS[fi_w]
+				var r_fwd := float(r_w.get("forward_in", 5.0))
+				var r_lat := float(r_w.get("lateral_in", 0.0))
+				var r_ang := float(r_w.get("angle_rad", 0.0))
+				var c_ray := cos(pose_in.z + r_ang)
+				if c_ray < -0.5:
+					var orig_x_off := -(r_fwd * cos_west - r_lat * sin_w)
+					var x_ray := wall_x0 + orig_x_off + df_w * absf(c_ray)
+					if x_ray <= 20.0 and x_ray > x_sensed + 0.90:
+						x_sensed = x_ray
+						eff_front_tof = maxf(eff_front_tof, (x_sensed - wall_x0) / maxf(0.5, absf(cos_west)) - front_origin_x)
+		front_tof = eff_front_tof
+
+	var box := _world.get_pit_box(_resolved_box) if _world != null else {"x0": wall_x0, "y0": 18.0, "x1": wall_x0 + 12.0, "y1": 30.0}
 	var box_cy := 0.5 * (float(box.get("y0", 18.0)) + float(box.get("y1", 30.0)))
 	var has_y := false
 	var y_pair_ok := false
 	var y_sensed := -1.0
 	if west_facing:
-		var y_from_south := (1.0 + (half_w + d_south) * absf(cos_west)) if d_south >= 0.1 else -1.0
-		var y_from_north := (47.0 - (half_w + d_north) * absf(cos_west)) if d_north >= 0.1 else -1.0
+		var y_from_south := (wall_y0 + (lat_south_off + d_south) * absf(cos_west)) if d_south >= 0.1 else -1.0
+		var y_from_north := (wall_y1 - (lat_north_off + d_north) * absf(cos_west)) if d_north >= 0.1 else -1.0
 		if y_from_south > 0.0 and y_from_north > 0.0 and absf(y_from_south - y_from_north) <= 3.0:
 			y_sensed = 0.5 * (y_from_south + y_from_north)
 			has_y = true
 			y_pair_ok = true
-		elif d_fwd_l30 >= 0.1 and d_fwd_l30 <= 4.8 and d_fwd_r30 >= 0.1 and d_fwd_r30 <= 4.8:
+		elif _i2c_enabled_cached and has_x and _i2c_fov_deg_cached > 1.0:
+			# Under 20-deg I2C cone in corner Boxes 1 & 3, the far side-wall ray (~35 in) clips the west wall
+			# at d_west_clip = (x_sensed - wall_x0) / sin(half_cone) (~28..32 in) while the near wall ray is unclipped.
+			var sin_hc := sin(deg_to_rad(0.5 * _i2c_fov_deg_cached))
+			var d_west_clip := (x_sensed - wall_x0) / maxf(0.05, sin_hc)
+			if y_from_south > 0.0 and d_south <= 12.0 and (d_north < 0.0 or (d_north >= d_west_clip - 2.5 and d_north <= d_west_clip + 4.5)):
+				y_sensed = y_from_south
+				has_y = true
+				y_pair_ok = (d_north >= d_west_clip - 2.5)
+			elif y_from_north > 0.0 and d_north <= 12.0 and (d_south < 0.0 or (d_south >= d_west_clip - 2.5 and d_south <= d_west_clip + 4.5)):
+				y_sensed = y_from_north
+				has_y = true
+				y_pair_ok = (d_south >= d_west_clip - 2.5)
+		if not has_y and d_fwd_l30 >= 0.1 and d_fwd_l30 <= 4.8 and d_fwd_r30 >= 0.1 and d_fwd_r30 <= 4.8:
 			# One side wall ray may be occluded by an arena obstacle (e.g. world_default); accept single unobstructed outer wall when it agrees with box & EKF
 			var s_ok := y_from_south > 0.0 and absf(y_from_south - box_cy) <= 2.65 and absf(y_from_south - pose_in.y) <= 2.50
 			var n_ok := y_from_north > 0.0 and absf(y_from_north - box_cy) <= 2.65 and absf(y_from_north - pose_in.y) <= 2.50
@@ -3827,6 +3904,8 @@ func _zero_oracle_park_tof_check(pose_in: Vector3) -> Dictionary:
 		"sensed_ov_ok": sensed_ov_ok,
 		"wrong_box": wrong_box,
 		"can_reloc": can_reloc,
+		"wall_x0": wall_x0,
+		"front_origin_x": front_origin_x,
 	}
 
 
@@ -3949,14 +4028,14 @@ func _update_ekf_ranges(
 			d_wall_ekf = _ekf._ray_cast_barriers_fast(ro_w, ra_w, _world.barriers_in, SensorSuite.MAX_RANGE_IN, barriers_ver)
 			if filter_sensed_occlusion and not sensed_polys.is_empty():
 				var d_sensed := SensorSuite.ray_cast_polygons(ro_w, ra_w, sensed_polys, SensorSuite.MAX_RANGE_IN)
-				if d_sensed >= 0.0 and d_wall_ekf >= 0.0 and d_sensed < d_wall_ekf - 1.5 and d_sensed <= r + 2.5:
+				if d_sensed >= 0.0 and d_sensed <= r + 2.5 and (d_wall_ekf < 0.0 or d_sensed < d_wall_ekf - 1.5):
 					continue
 		# Skip ToF updates during active vehicle collision; during high covariance reject > 5.0 in outliers cleanly toward range_rejected streak
 		if skip_wall_updates:
 			continue
 		recovery_samples.append({"origin_local_in": orig_local, "angle_local_rad": ang_local, "range_in": r})
 		attempted += 1
-		if high_cov and d_wall_ekf >= 0.0 and absf(r - d_wall_ekf) > 5.0:
+		if high_cov and d_wall_ekf >= 0.0 and ((d_wall_ekf - r) > 2.5 or (r - d_wall_ekf) > 5.0):
 			_ekf.range_rejected += 1
 			continue
 		if _ekf.update_range_wall(
@@ -4031,13 +4110,13 @@ func _update_ekf_ranges(
 				d_wall_w = _ekf._ray_cast_barriers_fast(ro_ww, ra_ww, _world.barriers_in, SensorSuite.MAX_RANGE_IN, barriers_ver)
 				if filter_sensed_occlusion and not sensed_polys.is_empty():
 					var d_sensed_w := SensorSuite.ray_cast_polygons(ro_ww, ra_ww, sensed_polys, SensorSuite.MAX_RANGE_IN)
-					if d_sensed_w >= 0.0 and d_wall_w >= 0.0 and d_sensed_w < d_wall_w - 1.5 and d_sensed_w <= eff_d + 2.5:
+					if d_sensed_w >= 0.0 and d_sensed_w <= eff_d + 2.5 and (d_wall_w < 0.0 or d_sensed_w < d_wall_w - 1.5):
 						continue
 			if skip_wall_updates:
 				continue
 			recovery_samples.append({"origin_local_in": local_orig, "angle_local_rad": ang_local, "range_in": eff_d})
 			attempted += 1
-			if high_cov and d_wall_w >= 0.0 and absf(eff_d - d_wall_w) > 5.0:
+			if high_cov and d_wall_w >= 0.0 and ((d_wall_w - eff_d) > 2.5 or (eff_d - d_wall_w) > 5.0):
 				_ekf.range_rejected += 1
 				continue
 			if _ekf.update_range_wall(
@@ -4058,13 +4137,21 @@ func _update_ekf_ranges(
 	_mlog_last_wall_tof = wall_tof_sample
 	_i2c_wall_cached_sample = wall_tof_sample
 
-	if accepted > 0:
+	var rejected_cnt := attempted - accepted
+	if accepted >= 2 or (accepted == 1 and rejected_cnt < 2):
 		_ekf_range_reject_streak = 0
-	elif attempted >= 2 and not active_contact:
+	elif accepted <= 1 and rejected_cnt >= 2 and not active_contact:
 		_ekf_range_reject_streak += 1
 		var need_streak := 5 if i2c_on else 10
-		if _ekf_range_reject_streak >= need_streak and recovery_samples.size() >= 3:
-			var rec_res := _ekf.recover_yaw_from_tof_rays(recovery_samples, _world.barriers_in, SensorSuite.MAX_RANGE_IN)
+		if _ekf_range_reject_streak >= need_streak and recovery_samples.size() >= 4:
+			var rec_res := _ekf.recover_yaw_from_tof_rays(
+				recovery_samples,
+				_world.barriers_in,
+				SensorSuite.MAX_RANGE_IN,
+				i2c_fov_deg,
+				i2c_sub_cnt,
+				barriers_ver
+			)
 			if bool(rec_res.get("applied", false)):
 				_ekf_range_reject_streak = 0
 				if zero_oracle and _vmap != null:

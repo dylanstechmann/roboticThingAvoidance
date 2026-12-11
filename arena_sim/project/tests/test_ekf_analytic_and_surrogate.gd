@@ -811,6 +811,69 @@ func _test_wave0_ekf_contact_heading_spike_repro(t: TestHarness) -> void:
 	t.assert_lt(rec_herr_deg, 3.0, "Wave 1 ToF yaw recovery restores heading within 3 deg (got %.2f deg)" % rec_herr_deg)
 
 
+func _test_v12_wave2_ekf_antiflip_and_cone_scoring(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	t.assert_not_null(catalog, "catalog loads for Wave 2 EKF anti-flip tests")
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush")
+	t.assert_not_null(world, "world builds for Wave 2 EKF anti-flip tests")
+	if world == null:
+		return
+
+	# 1. Fewer than 4 rays must be rejected cleanly
+	var ekf_min := EkfEstimator.new(0.4, 0.015, 0.005)
+	ekf_min.init_pose(Vector3(60.0, 15.0, 0.0), 0.4, 0.015, 0.005)
+	var tiny_res := ekf_min.recover_yaw_from_tof_rays([
+		{"origin_local_in": Vector2(5.0, 0.0), "angle_local_rad": 0.0, "range_in": 20.0},
+		{"origin_local_in": Vector2(0.0, 5.0), "angle_local_rad": 1.57, "range_in": 4.0},
+		{"origin_local_in": Vector2(0.0, -5.0), "angle_local_rad": -1.57, "range_in": 9.0},
+	], world.barriers_in)
+	t.assert_false(bool(tiny_res.get("applied", true)), "Wave 2: recover_yaw_from_tof_rays rejects < 4 ray samples")
+
+	# 2. Bounded covariance must refuse a false 180-deg flip in a symmetric straightaway corridor
+	var ekf_sym := EkfEstimator.new(0.4, 0.015, 0.005)
+	var sym_pose := Vector3(62.0, 12.25, 0.0)
+	ekf_sym.init_pose(sym_pose, 0.5, 0.02, 0.005)
+	var flipped_truth := Vector3(62.0, 12.25, PI)
+	var flipped_hits := SensorSuite.scan_tof(flipped_truth, world, [], "tof_5ray_plus_cam", null)
+	var flip_samples: Array[Dictionary] = []
+	for fh in flipped_hits:
+		var fr := float(fh.get("range_in", -1.0))
+		if fr >= 0.0:
+			flip_samples.append({"origin_local_in": fh["origin_local_in"], "angle_local_rad": float(fh["angle_local_rad"]), "range_in": fr})
+	var flip_res := ekf_sym.recover_yaw_from_tof_rays(flip_samples, world.barriers_in)
+	t.assert_false(bool(flip_res.get("applied", true)), "Wave 2: bounded-cov EKF refuses spurious >90 deg symmetry flip")
+	t.assert_lt(absf(rad_to_deg(SensorSuite.wrap_angle(ekf_sym.get_pose_in().z - sym_pose.z))), 1.0, "Wave 2: heading untouched when >90 deg flip rejected")
+
+	# 3. Real 25-deg drift under 20-deg I2C cone recovers cleanly with conservative post-snap covariance (P_xy >= 1.5, P_th >= 0.08)
+	var ekf_cone := EkfEstimator.new(0.4, 0.015, 0.005)
+	var truth_c := Vector3(75.8, 17.0, deg_to_rad(80.0))
+	var drifted_c := Vector3(75.8, 17.0, deg_to_rad(55.0))
+	ekf_cone.init_pose(drifted_c, 0.4, 0.015, 0.005)
+	var cone_samples: Array[Dictionary] = []
+	var half_c := deg_to_rad(10.0)
+	for r_spec in SensorSuite.get_tof_rays("tof_5ray_plus_cam"):
+		var lo := Vector2(float(r_spec["forward_in"]), float(r_spec["lateral_in"]))
+		var al := float(r_spec["angle_rad"])
+		var ro := SensorSuite.to_world(truth_c, lo)
+		var min_d := INF
+		for si in range(3):
+			var frac := -1.0 + float(si)
+			var d_s := ekf_cone._ray_cast_barriers_fast(ro, truth_c.z + al + frac * half_c, world.barriers_in, SensorSuite.MAX_RANGE_IN, world.barriers_version)
+			if d_s >= 0.0 and d_s < min_d:
+				min_d = d_s
+		if not is_inf(min_d):
+			cone_samples.append({"origin_local_in": lo, "angle_local_rad": al, "range_in": min_d})
+	var cone_res := ekf_cone.recover_yaw_from_tof_rays(cone_samples, world.barriers_in, SensorSuite.MAX_RANGE_IN, 20.0, 3, world.barriers_version)
+	t.assert_true(bool(cone_res.get("applied", false)), "Wave 2: 20-deg cone ToF recovery resolves genuine 25-deg yaw drift")
+	var cone_herr := rad_to_deg(absf(SensorSuite.wrap_angle(ekf_cone.get_pose_in().z - truth_c.z)))
+	t.assert_lt(cone_herr, 3.0, "Wave 2: 20-deg cone ToF recovery restores heading within 3 deg (got %.2f deg)" % cone_herr)
+	t.assert_true(float(ekf_cone._P[0][0]) >= 1.5, "Wave 2: conservative post-snap P_xx >= 1.5")
+	t.assert_true(float(ekf_cone._P[1][1]) >= 1.5, "Wave 2: conservative post-snap P_yy >= 1.5")
+	t.assert_true(float(ekf_cone._P[2][2]) >= 0.08, "Wave 2: conservative post-snap P_th >= 0.08")
+
+
 func run(t: TestHarness) -> void:
 	_test_ekf_analytic_jacobians_and_cov_trace(t)
 	_test_sensed_recovery_ekf_fix_and_80hz_surrogate(t)
@@ -818,4 +881,5 @@ func run(t: TestHarness) -> void:
 	_test_sensed_rl_obs_gating_and_start_triggers(t)
 	_test_item16_pico2_loop_and_item20_mlp_jacobian(t)
 	_test_wave1_zero_leak_persistent_workers_ekf_parity_and_physics_only(t)
+	_test_v12_wave2_ekf_antiflip_and_cone_scoring(t)
 	_test_wave0_ekf_contact_heading_spike_repro(t)
