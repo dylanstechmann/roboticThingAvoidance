@@ -1,0 +1,56 @@
+{
+  "input_hashes": {
+    "2b74ed2b61941d9647b3649d6b891b7659451da4": {
+      "arena_sim/project/data/arena-catalog.json": "df898542cf4e916bf24325527270c6d0b92ee7fcc62b78b4162b5b36313770e0",
+      "arena_sim/project/project.godot": "b8a268e4fbe42373d7df9a5c0e73e941d8902078a260d89b08e2559f3a00f526",
+      "arena_sim/project/scripts/arena_builder.gd": "7301a454155e53de47556a895d319c58abe9181afa90376d27a9a74c1cefd2fd",
+      "arena_sim/project/scripts/robot_rig_3d.gd": "a6175a090ad7a04c6be6ed0969429eb1d843b83e69505fa729208da9a8c3d419",
+      "arena_sim/project/sim_core/mission/mission_exchange_sm.gd": "3ad9ce231eeb4f8415296d47b030a48014d0f0667c8d984a5b7cd510e37bc454",
+      "arena_sim/project/sim_core/mission_controller.gd": "18cee649521c83347a7dbfc1aea63ac03eb5cdcde5e071e77ac7de8f931ef8cb",
+      "arena_sim/project/sim_core/ruleset_world.gd": "f229e48808dea6fda6e4634dfe6a6b3d09d12c4b179982aa6258ccf3dccfc25b",
+      "arena_sim/tools/benchmark_suite.py": "9c04278baa590638396c78b2f93ab02ac00326430d78e13b6cde7065dcfbb6fa",
+      "arena_sim/tools/live_mission_sweep.gd": "0eb7f78b5e5abdd437bcda522d8affcbaf7642f08e96f33992b0c98003c37c77"
+    },
+    "651bbc94c5197e0ca52c53be16b4f274a47e8051": {
+      "arena_sim/project/data/arena-catalog.json": "df898542cf4e916bf24325527270c6d0b92ee7fcc62b78b4162b5b36313770e0",
+      "arena_sim/project/project.godot": "b8a268e4fbe42373d7df9a5c0e73e941d8902078a260d89b08e2559f3a00f526",
+      "arena_sim/project/scripts/arena_builder.gd": "7301a454155e53de47556a895d319c58abe9181afa90376d27a9a74c1cefd2fd",
+      "arena_sim/project/scripts/robot_rig_3d.gd": "22c950504acc352730c22d93235e9aa3f9ff5236e4231e5f859407f245c2900f",
+      "arena_sim/project/sim_core/mission/mission_exchange_sm.gd": "8983b5f3531bca3b7afb6dbff23e595b40b2f3ff8949947e426f87ad5f13f03f",
+      "arena_sim/project/sim_core/mission_controller.gd": "02b4a5dc5e21bbd43862f3a0f57d0aa679c43724c122f9ffcce3889c836e0c2b",
+      "arena_sim/project/sim_core/ruleset_world.gd": "f229e48808dea6fda6e4634dfe6a6b3d09d12c4b179982aa6258ccf3dccfc25b",
+      "arena_sim/tools/benchmark_suite.py": "9c04278baa590638396c78b2f93ab02ac00326430d78e13b6cde7065dcfbb6fa",
+      "arena_sim/tools/live_mission_sweep.gd": "a30347784e194f89e24ea5d9c6cd016b31d5c3ed081af67b8f04c8b712663881"
+    }
+  },
+  "output_hashes": {
+    "README.md": "fa8b3b0faafdcd0396a14ae0a24a9b392988e0d6f15698060ed55247d57a778a",
+    "configuration.json": "6299f60ae3b51617e4bf5f2868c5670f1e2db67beb49dbb3efeb9537bb220d26",
+    "reports/baseline-101.json.gz": "1e33c3548bc53111ff1b9118aadcd0c1d87ace0d33b4c085a88231bed1cce6dc",
+    "reports/baseline-dev-repeat-1.json.gz": "42dd93d88ea79aeb3806361b5dfa3cc134581e2680a1d6e354b132ec5103b6df",
+    "reports/baseline-dev-repeat-2.json.gz": "d66b0bfe59b442a51e26ca1d841668df2b26d1f7faf4c3d2e7fbff8a2b2f5f06",
+    "reports/baseline-dev-repeat-3.json.gz": "fbaf0b5f3d9a778e6925b51807f324713b8a4d1b9ae54e06422ec6731389d9e4",
+    "reports/baseline-e04.json.gz": "dc85568842f778a73d1d1ecb83e2b96ebeb3425553361ed1aaa6a13e97d59053",
+    "reports/baseline-floor-mandrel.json.gz": "e43ecdf93fe56e194b2578a415b816b357b3be9693a83bfab72e3e1170d3fe99",
+    "reports/baseline-nominal-fork.json.gz": "0e15a1408eb4aa41dae57032230ee4c12ecc8dc6672cf718c59d9ab608fd93d5",
+    "reports/baseline-rail-wedge.json.gz": "b5f92605cf627af6fb4376e6ef68817cff8e1fda7be2bd2c296cd3efa599c70a",
+    "reports/baseline-reserved-1.json.gz": "3679a5b48852f74269680de773bacb5e30d6adf9b86d6f6c4e2069bdf91314f4",
+    "reports/baseline-reserved-2.json.gz": "95d28aea42cb604b09177ee6b8ac087d14b6067bacac15fb38cd7e7bfe55dfd3",
+    "reports/baseline-reserved-3.json.gz": "728d18fe8965db1c12a185a45c1b4682435d3d614edc8ac7918ac5a9cda84a86",
+    "reports/final-dev-repeat-1.json.gz": "3ca21fb54e6a98bcee51d55ad61a4960ed642ec6b8be13d25945750fa97238cc",
+    "reports/final-dev-repeat-2.json.gz": "f750da28c3fddecb60255510facd8f4d6ccdc3603fdeaf7c512f0e136dcb652e",
+    "reports/final-dev-repeat-3.json.gz": "521bb17d1368b27cefdc7dd53db15d3cc3ba703773f1e689b41ad4d1d31572f8",
+    "reports/final-development-full.json.gz": "96fefaeb13b2431f78f8fa651546a2e2f5de19d9c2d2c8b865798b00fa49ff4b",
+    "reports/final-development-half.json.gz": "3d0551cbf95414ed03ed1a10426c6270ccfacba7978ad5473741f9a1963a4ad7",
+    "reports/final-e04.json.gz": "75b27b967b69dd16b6facd5900adde33787bbaa704e23939fa8b4c94fc089728",
+    "reports/final-floor-mandrel.json.gz": "90b8f504285ffb6f6831e3880cedd0eb834e3456a915bb8bb603f60301e7a4cc",
+    "reports/final-nominal-fork.json.gz": "fcecb123aef27b510b6e98c5bc1c034631042e76470429772a31977ea91487b6",
+    "reports/final-rail-wedge.json.gz": "3228180e3e78cca3523d3e7ac895e8721e7d24c30d5e696b25ff6656fa14ddf2",
+    "reports/final-reserved.json.gz": "297119d28f6e18eadbc927c31f4f8a11c93d50bcc6d30c2d0092b84b7d9f5a67",
+    "reports/grid.log.gz": "7cdb923410ee2c42f94ad6c4861f8ce06ef917ac3216d24984b375d5507d8e5f",
+    "summary.json": "0326a46eecec6071094d6736e8ce61382d741be0486389371928b0b89004d8b0",
+    "verify.py": "1598251b6daec4d4cd605c650e22b7f3bf67a41bc01bfc35b3b6908d7d6859f1"
+  },
+  "schema_version": 1,
+  "status": "agent-run synthetic evidence"
+}

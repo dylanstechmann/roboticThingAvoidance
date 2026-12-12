@@ -1,0 +1,1151 @@
+{
+  "accepted": false,
+  "control_score_deltas": {
+    "floor-mandrel": 0.0,
+    "nominal-fork": -5.0,
+    "rail-wedge": 0.0
+  },
+  "controls": {
+    "floor-mandrel": true,
+    "nominal-fork": true,
+    "rail-wedge": true
+  },
+  "e04": {
+    "baseline": {
+      "beveled_wedge_roller_scoop_bare_0mm": {
+        "acquired": 50,
+        "bailout_clean": 50,
+        "concept": "beveled_wedge_roller_scoop_bare_0mm",
+        "e04_pass": true,
+        "every_cell_4_of_5": true,
+        "mechanism_id": "beveled_wedge_roller_scoop",
+        "pit_fixture_enabled": false,
+        "released": 50,
+        "retained": 50,
+        "runs": 50
+      },
+      "bore_mandrel_fork_bare_0mm": {
+        "acquired": 50,
+        "bailout_clean": 50,
+        "concept": "bore_mandrel_fork_bare_0mm",
+        "e04_pass": true,
+        "every_cell_4_of_5": true,
+        "mechanism_id": "bore_mandrel_fork",
+        "pit_fixture_enabled": false,
+        "released": 50,
+        "retained": 50,
+        "runs": 50
+      },
+      "fork_and_54mm_gate_bare_0mm": {
+        "acquired": 9,
+        "bailout_clean": 50,
+        "concept": "fork_and_54mm_gate_bare_0mm",
+        "e04_pass": false,
+        "every_cell_4_of_5": false,
+        "mechanism_id": "fork_and_54mm_gate",
+        "pit_fixture_enabled": false,
+        "released": 2,
+        "retained": 9,
+        "runs": 50
+      },
+      "fork_and_54mm_gate_rails_14mm": {
+        "acquired": 22,
+        "bailout_clean": 50,
+        "concept": "fork_and_54mm_gate_rails_14mm",
+        "e04_pass": false,
+        "every_cell_4_of_5": false,
+        "mechanism_id": "fork_and_54mm_gate",
+        "pit_fixture_enabled": true,
+        "released": 17,
+        "retained": 22,
+        "runs": 50
+      }
+    },
+    "final": {
+      "beveled_wedge_roller_scoop_bare_0mm": {
+        "acquired": 50,
+        "bailout_clean": 50,
+        "concept": "beveled_wedge_roller_scoop_bare_0mm",
+        "e04_pass": true,
+        "every_cell_4_of_5": true,
+        "mechanism_id": "beveled_wedge_roller_scoop",
+        "pit_fixture_enabled": false,
+        "released": 50,
+        "retained": 50,
+        "runs": 50
+      },
+      "bore_mandrel_fork_bare_0mm": {
+        "acquired": 50,
+        "bailout_clean": 50,
+        "concept": "bore_mandrel_fork_bare_0mm",
+        "e04_pass": true,
+        "every_cell_4_of_5": true,
+        "mechanism_id": "bore_mandrel_fork",
+        "pit_fixture_enabled": false,
+        "released": 50,
+        "retained": 50,
+        "runs": 50
+      },
+      "fork_and_54mm_gate_bare_0mm": {
+        "acquired": 9,
+        "bailout_clean": 50,
+        "concept": "fork_and_54mm_gate_bare_0mm",
+        "e04_pass": false,
+        "every_cell_4_of_5": false,
+        "mechanism_id": "fork_and_54mm_gate",
+        "pit_fixture_enabled": false,
+        "released": 3,
+        "retained": 9,
+        "runs": 50
+      },
+      "fork_and_54mm_gate_rails_14mm": {
+        "acquired": 21,
+        "bailout_clean": 50,
+        "concept": "fork_and_54mm_gate_rails_14mm",
+        "e04_pass": false,
+        "every_cell_4_of_5": false,
+        "mechanism_id": "fork_and_54mm_gate",
+        "pit_fixture_enabled": true,
+        "released": 17,
+        "retained": 21,
+        "runs": 50
+      }
+    }
+  },
+  "gates": {
+    "control_score_no_regression": false,
+    "control_success_and_safety": true,
+    "development": false,
+    "e04_no_regression": false,
+    "physical_pocket_seating": false,
+    "reserved": false,
+    "same_physical_perturbations": true,
+    "stage_and_pocket_guards": true,
+    "static_grid": false,
+    "zero_oracle": true
+  },
+  "grid": {
+    "bare_floor_acquired": false,
+    "failed_cases": [
+      16,
+      17,
+      18,
+      20,
+      27,
+      28,
+      29,
+      31,
+      32,
+      33
+    ],
+    "gate_violations": [],
+    "lateral_grid_acquired": 23,
+    "off_end_acquired": 1,
+    "physical_pocket_misses": 9,
+    "premature_close": 0,
+    "rail_support": {
+      "both_rails": {
+        "acquired": 15,
+        "cases": 15
+      },
+      "no_rails": {
+        "acquired": 1,
+        "cases": 6
+      },
+      "one_rail": {
+        "acquired": 8,
+        "cases": 12
+      }
+    },
+    "stage_skew": 0
+  },
+  "perturbations": {
+    "matching_pairs": 25,
+    "paired_seed_configurations": 25
+  },
+  "runs": {
+    "baseline-101": {
+      "acquired": 0,
+      "bailouts": 1,
+      "cases": 1,
+      "completed_exchange": 0,
+      "done": 1,
+      "failed_exchange_seeds": [
+        101
+      ],
+      "failed_seeds_by_class": {
+        "stage_skew": [
+          101
+        ]
+      },
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 3,
+      "mean_score": 270.0,
+      "physical_pocket_misses": null,
+      "pickup_credit_only_seeds": [],
+      "premature_close": 0,
+      "rail_support": {
+        "one_rail": {
+          "acquired": 0,
+          "cases": 1,
+          "completed_exchange": 0,
+          "failed_seeds": [
+            101
+          ]
+        }
+      },
+      "retry_reason_counts": {},
+      "stage_skew": 3,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "baseline-dev-repeat-1": {
+      "acquired": 4,
+      "bailouts": 0,
+      "cases": 5,
+      "completed_exchange": 4,
+      "done": 5,
+      "failed_exchange_seeds": [
+        123
+      ],
+      "failed_seeds_by_class": {
+        "stage_skew": [
+          123
+        ]
+      },
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 1,
+      "mean_score": 306.0,
+      "physical_pocket_misses": null,
+      "pickup_credit_only_seeds": [],
+      "premature_close": 1,
+      "rail_support": {
+        "both_rails": {
+          "acquired": 3,
+          "cases": 4,
+          "completed_exchange": 3,
+          "failed_seeds": [
+            123
+          ]
+        },
+        "one_rail": {
+          "acquired": 1,
+          "cases": 1,
+          "completed_exchange": 1,
+          "failed_seeds": []
+        }
+      },
+      "retry_reason_counts": {},
+      "stage_skew": 5,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "baseline-dev-repeat-2": {
+      "acquired": 4,
+      "bailouts": 0,
+      "cases": 5,
+      "completed_exchange": 4,
+      "done": 5,
+      "failed_exchange_seeds": [
+        123
+      ],
+      "failed_seeds_by_class": {
+        "stage_skew": [
+          123
+        ]
+      },
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 1,
+      "mean_score": 306.0,
+      "physical_pocket_misses": null,
+      "pickup_credit_only_seeds": [],
+      "premature_close": 1,
+      "rail_support": {
+        "both_rails": {
+          "acquired": 3,
+          "cases": 4,
+          "completed_exchange": 3,
+          "failed_seeds": [
+            123
+          ]
+        },
+        "one_rail": {
+          "acquired": 1,
+          "cases": 1,
+          "completed_exchange": 1,
+          "failed_seeds": []
+        }
+      },
+      "retry_reason_counts": {},
+      "stage_skew": 5,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "baseline-dev-repeat-3": {
+      "acquired": 4,
+      "bailouts": 0,
+      "cases": 5,
+      "completed_exchange": 4,
+      "done": 5,
+      "failed_exchange_seeds": [
+        123
+      ],
+      "failed_seeds_by_class": {
+        "stage_skew": [
+          123
+        ]
+      },
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 1,
+      "mean_score": 306.0,
+      "physical_pocket_misses": null,
+      "pickup_credit_only_seeds": [],
+      "premature_close": 1,
+      "rail_support": {
+        "both_rails": {
+          "acquired": 2,
+          "cases": 3,
+          "completed_exchange": 2,
+          "failed_seeds": [
+            123
+          ]
+        },
+        "one_rail": {
+          "acquired": 2,
+          "cases": 2,
+          "completed_exchange": 2,
+          "failed_seeds": []
+        }
+      },
+      "retry_reason_counts": {},
+      "stage_skew": 5,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "baseline-floor-mandrel": {
+      "acquired": 5,
+      "bailouts": 0,
+      "cases": 5,
+      "completed_exchange": 5,
+      "done": 5,
+      "failed_exchange_seeds": [],
+      "failed_seeds_by_class": {},
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 1,
+      "mean_score": 296.0,
+      "physical_pocket_misses": null,
+      "pickup_credit_only_seeds": [],
+      "premature_close": 0,
+      "rail_support": {
+        "no_rails": {
+          "acquired": 5,
+          "cases": 5,
+          "completed_exchange": 5,
+          "failed_seeds": []
+        }
+      },
+      "retry_reason_counts": {},
+      "stage_skew": 0,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "baseline-nominal-fork": {
+      "acquired": 5,
+      "bailouts": 0,
+      "cases": 5,
+      "completed_exchange": 5,
+      "done": 5,
+      "failed_exchange_seeds": [],
+      "failed_seeds_by_class": {},
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 1,
+      "mean_score": 312.0,
+      "physical_pocket_misses": null,
+      "pickup_credit_only_seeds": [],
+      "premature_close": 0,
+      "rail_support": {
+        "both_rails": {
+          "acquired": 5,
+          "cases": 5,
+          "completed_exchange": 5,
+          "failed_seeds": []
+        }
+      },
+      "retry_reason_counts": {},
+      "stage_skew": 5,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "baseline-rail-wedge": {
+      "acquired": 2,
+      "bailouts": 0,
+      "cases": 5,
+      "completed_exchange": 2,
+      "done": 2,
+      "failed_exchange_seeds": [
+        121,
+        123,
+        124
+      ],
+      "failed_seeds_by_class": {
+        "unclassified": [
+          121,
+          123,
+          124
+        ]
+      },
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 1,
+      "mean_score": 271.0,
+      "physical_pocket_misses": null,
+      "pickup_credit_only_seeds": [],
+      "premature_close": 0,
+      "rail_support": {
+        "both_rails": {
+          "acquired": 1,
+          "cases": 2,
+          "completed_exchange": 1,
+          "failed_seeds": [
+            124
+          ]
+        },
+        "one_rail": {
+          "acquired": 1,
+          "cases": 3,
+          "completed_exchange": 1,
+          "failed_seeds": [
+            121,
+            123
+          ]
+        }
+      },
+      "retry_reason_counts": {},
+      "stage_skew": 0,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "baseline-reserved-1": {
+      "acquired": 1,
+      "bailouts": 4,
+      "cases": 5,
+      "completed_exchange": 1,
+      "done": 5,
+      "failed_exchange_seeds": [
+        100,
+        101,
+        103,
+        104
+      ],
+      "failed_seeds_by_class": {
+        "stage_skew": [
+          100,
+          101,
+          103,
+          104
+        ]
+      },
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 3,
+      "mean_score": 280.0,
+      "physical_pocket_misses": null,
+      "pickup_credit_only_seeds": [],
+      "premature_close": 1,
+      "rail_support": {
+        "both_rails": {
+          "acquired": 1,
+          "cases": 2,
+          "completed_exchange": 1,
+          "failed_seeds": [
+            104
+          ]
+        },
+        "no_rails": {
+          "acquired": 0,
+          "cases": 1,
+          "completed_exchange": 0,
+          "failed_seeds": [
+            100
+          ]
+        },
+        "one_rail": {
+          "acquired": 0,
+          "cases": 2,
+          "completed_exchange": 0,
+          "failed_seeds": [
+            101,
+            103
+          ]
+        }
+      },
+      "retry_reason_counts": {},
+      "stage_skew": 10,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "baseline-reserved-2": {
+      "acquired": 2,
+      "bailouts": 3,
+      "cases": 5,
+      "completed_exchange": 2,
+      "done": 5,
+      "failed_exchange_seeds": [
+        100,
+        101,
+        104
+      ],
+      "failed_seeds_by_class": {
+        "stage_skew": [
+          100,
+          101,
+          104
+        ]
+      },
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 3,
+      "mean_score": 288.0,
+      "physical_pocket_misses": null,
+      "pickup_credit_only_seeds": [],
+      "premature_close": 2,
+      "rail_support": {
+        "both_rails": {
+          "acquired": 2,
+          "cases": 3,
+          "completed_exchange": 2,
+          "failed_seeds": [
+            104
+          ]
+        },
+        "no_rails": {
+          "acquired": 0,
+          "cases": 2,
+          "completed_exchange": 0,
+          "failed_seeds": [
+            100,
+            101
+          ]
+        }
+      },
+      "retry_reason_counts": {},
+      "stage_skew": 8,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "baseline-reserved-3": {
+      "acquired": 3,
+      "bailouts": 2,
+      "cases": 5,
+      "completed_exchange": 3,
+      "done": 5,
+      "failed_exchange_seeds": [
+        100,
+        101
+      ],
+      "failed_seeds_by_class": {
+        "stage_skew": [
+          100,
+          101
+        ]
+      },
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 3,
+      "mean_score": 296.0,
+      "physical_pocket_misses": null,
+      "pickup_credit_only_seeds": [],
+      "premature_close": 2,
+      "rail_support": {
+        "both_rails": {
+          "acquired": 2,
+          "cases": 2,
+          "completed_exchange": 2,
+          "failed_seeds": []
+        },
+        "no_rails": {
+          "acquired": 0,
+          "cases": 1,
+          "completed_exchange": 0,
+          "failed_seeds": [
+            100
+          ]
+        },
+        "one_rail": {
+          "acquired": 1,
+          "cases": 2,
+          "completed_exchange": 1,
+          "failed_seeds": [
+            101
+          ]
+        }
+      },
+      "retry_reason_counts": {},
+      "stage_skew": 9,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "final-dev-repeat-1": {
+      "acquired": 3,
+      "bailouts": 2,
+      "cases": 5,
+      "completed_exchange": 3,
+      "done": 5,
+      "failed_exchange_seeds": [
+        122,
+        123
+      ],
+      "failed_seeds_by_class": {
+        "stale_estimate": [
+          123
+        ],
+        "unclassified": [
+          122
+        ]
+      },
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 2,
+      "mean_score": 296.0,
+      "physical_pocket_misses": 0,
+      "pickup_credit_only_seeds": [],
+      "premature_close": 0,
+      "rail_support": {
+        "both_rails": {
+          "acquired": 3,
+          "cases": 4,
+          "completed_exchange": 3,
+          "failed_seeds": [
+            123
+          ]
+        },
+        "one_rail": {
+          "acquired": 0,
+          "cases": 1,
+          "completed_exchange": 0,
+          "failed_seeds": [
+            122
+          ]
+        }
+      },
+      "retry_reason_counts": {
+        "stage_timeout": 1,
+        "stale_estimate": 1
+      },
+      "stage_skew": 0,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "final-dev-repeat-2": {
+      "acquired": 3,
+      "bailouts": 2,
+      "cases": 5,
+      "completed_exchange": 3,
+      "done": 5,
+      "failed_exchange_seeds": [
+        122,
+        123
+      ],
+      "failed_seeds_by_class": {
+        "stale_estimate": [
+          123
+        ],
+        "unclassified": [
+          122
+        ]
+      },
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 2,
+      "mean_score": 296.0,
+      "physical_pocket_misses": 0,
+      "pickup_credit_only_seeds": [],
+      "premature_close": 0,
+      "rail_support": {
+        "both_rails": {
+          "acquired": 3,
+          "cases": 4,
+          "completed_exchange": 3,
+          "failed_seeds": [
+            123
+          ]
+        },
+        "one_rail": {
+          "acquired": 0,
+          "cases": 1,
+          "completed_exchange": 0,
+          "failed_seeds": [
+            122
+          ]
+        }
+      },
+      "retry_reason_counts": {
+        "stage_timeout": 1,
+        "stale_estimate": 1
+      },
+      "stage_skew": 0,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "final-dev-repeat-3": {
+      "acquired": 3,
+      "bailouts": 2,
+      "cases": 5,
+      "completed_exchange": 3,
+      "done": 5,
+      "failed_exchange_seeds": [
+        122,
+        123
+      ],
+      "failed_seeds_by_class": {
+        "stale_estimate": [
+          123
+        ],
+        "unclassified": [
+          122
+        ]
+      },
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 2,
+      "mean_score": 296.0,
+      "physical_pocket_misses": 0,
+      "pickup_credit_only_seeds": [],
+      "premature_close": 0,
+      "rail_support": {
+        "both_rails": {
+          "acquired": 3,
+          "cases": 4,
+          "completed_exchange": 3,
+          "failed_seeds": [
+            123
+          ]
+        },
+        "one_rail": {
+          "acquired": 0,
+          "cases": 1,
+          "completed_exchange": 0,
+          "failed_seeds": [
+            122
+          ]
+        }
+      },
+      "retry_reason_counts": {
+        "stage_timeout": 1,
+        "stale_estimate": 1
+      },
+      "stage_skew": 0,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "final-development-full": {
+      "acquired": 19,
+      "bailouts": 25,
+      "cases": 40,
+      "completed_exchange": 15,
+      "done": 39,
+      "failed_exchange_seeds": [
+        122,
+        123,
+        125,
+        126,
+        128,
+        131,
+        133,
+        135,
+        136,
+        137,
+        138,
+        139,
+        141,
+        142,
+        143,
+        144,
+        145,
+        146,
+        147,
+        148,
+        149,
+        150,
+        152,
+        158,
+        159
+      ],
+      "failed_seeds_by_class": {
+        "rail_bind": [
+          131,
+          135,
+          136,
+          137,
+          139,
+          142,
+          143,
+          148,
+          159
+        ],
+        "stale_estimate": [
+          123,
+          125,
+          126,
+          128,
+          133,
+          144,
+          145,
+          152,
+          158
+        ],
+        "unclassified": [
+          122,
+          147,
+          150
+        ]
+      },
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 2,
+      "mean_score": 282.88,
+      "physical_pocket_misses": 0,
+      "pickup_credit_only_seeds": [
+        138,
+        141,
+        146,
+        149
+      ],
+      "premature_close": 0,
+      "rail_support": {
+        "both_rails": {
+          "acquired": 14,
+          "cases": 21,
+          "completed_exchange": 10,
+          "failed_seeds": [
+            123,
+            125,
+            126,
+            133,
+            143,
+            152,
+            158
+          ]
+        },
+        "one_rail": {
+          "acquired": 5,
+          "cases": 19,
+          "completed_exchange": 5,
+          "failed_seeds": [
+            122,
+            128,
+            131,
+            135,
+            136,
+            137,
+            139,
+            142,
+            144,
+            145,
+            147,
+            148,
+            150,
+            159
+          ]
+        }
+      },
+      "retry_reason_counts": {
+        "stage_timeout": 17,
+        "stale_estimate": 8
+      },
+      "stage_skew": 0,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "final-development-half": {
+      "acquired": 31,
+      "bailouts": 9,
+      "cases": 40,
+      "completed_exchange": 31,
+      "done": 38,
+      "failed_exchange_seeds": [
+        126,
+        127,
+        130,
+        139,
+        144,
+        145,
+        149,
+        150,
+        156
+      ],
+      "failed_seeds_by_class": {
+        "floor_limit": [
+          156
+        ],
+        "rail_bind": [
+          127,
+          130,
+          139
+        ],
+        "stale_estimate": [
+          126,
+          144,
+          145,
+          149
+        ],
+        "unclassified": [
+          150
+        ]
+      },
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 2,
+      "mean_score": 301.0,
+      "physical_pocket_misses": 0,
+      "pickup_credit_only_seeds": [],
+      "premature_close": 0,
+      "rail_support": {
+        "both_rails": {
+          "acquired": 26,
+          "cases": 35,
+          "completed_exchange": 26,
+          "failed_seeds": [
+            126,
+            127,
+            130,
+            139,
+            144,
+            145,
+            149,
+            150,
+            156
+          ]
+        },
+        "one_rail": {
+          "acquired": 5,
+          "cases": 5,
+          "completed_exchange": 5,
+          "failed_seeds": []
+        }
+      },
+      "retry_reason_counts": {
+        "stage_timeout": 4,
+        "stale_estimate": 6
+      },
+      "stage_skew": 0,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "final-floor-mandrel": {
+      "acquired": 5,
+      "bailouts": 0,
+      "cases": 5,
+      "completed_exchange": 5,
+      "done": 5,
+      "failed_exchange_seeds": [],
+      "failed_seeds_by_class": {},
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 1,
+      "mean_score": 296.0,
+      "physical_pocket_misses": null,
+      "pickup_credit_only_seeds": [],
+      "premature_close": 0,
+      "rail_support": {
+        "no_rails": {
+          "acquired": 5,
+          "cases": 5,
+          "completed_exchange": 5,
+          "failed_seeds": []
+        }
+      },
+      "retry_reason_counts": {},
+      "stage_skew": 0,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "final-nominal-fork": {
+      "acquired": 5,
+      "bailouts": 0,
+      "cases": 5,
+      "completed_exchange": 5,
+      "done": 5,
+      "failed_exchange_seeds": [],
+      "failed_seeds_by_class": {},
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 1,
+      "mean_score": 307.0,
+      "physical_pocket_misses": 0,
+      "pickup_credit_only_seeds": [],
+      "premature_close": 0,
+      "rail_support": {
+        "both_rails": {
+          "acquired": 5,
+          "cases": 5,
+          "completed_exchange": 5,
+          "failed_seeds": []
+        }
+      },
+      "retry_reason_counts": {},
+      "stage_skew": 0,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "final-rail-wedge": {
+      "acquired": 2,
+      "bailouts": 0,
+      "cases": 5,
+      "completed_exchange": 2,
+      "done": 2,
+      "failed_exchange_seeds": [
+        121,
+        123,
+        124
+      ],
+      "failed_seeds_by_class": {
+        "unclassified": [
+          121,
+          123,
+          124
+        ]
+      },
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 1,
+      "mean_score": 271.0,
+      "physical_pocket_misses": null,
+      "pickup_credit_only_seeds": [],
+      "premature_close": 0,
+      "rail_support": {
+        "both_rails": {
+          "acquired": 1,
+          "cases": 4,
+          "completed_exchange": 1,
+          "failed_seeds": [
+            121,
+            123,
+            124
+          ]
+        },
+        "one_rail": {
+          "acquired": 1,
+          "cases": 1,
+          "completed_exchange": 1,
+          "failed_seeds": []
+        }
+      },
+      "retry_reason_counts": {},
+      "stage_skew": 0,
+      "tips": [],
+      "zero_oracle": true
+    },
+    "final-reserved": {
+      "acquired": 8,
+      "bailouts": 13,
+      "cases": 20,
+      "completed_exchange": 7,
+      "done": 18,
+      "failed_exchange_seeds": [
+        100,
+        101,
+        103,
+        104,
+        105,
+        106,
+        108,
+        109,
+        110,
+        111,
+        117,
+        118,
+        119
+      ],
+      "failed_seeds_by_class": {
+        "rail_bind": [
+          100,
+          105,
+          106,
+          108,
+          109,
+          111,
+          119
+        ],
+        "stale_estimate": [
+          103,
+          104,
+          117,
+          118
+        ],
+        "unclassified": [
+          110
+        ]
+      },
+      "false_parks": [],
+      "gate_violations": [],
+      "line_violations": 0,
+      "max_attempts": 2,
+      "mean_score": 278.5,
+      "physical_pocket_misses": 0,
+      "pickup_credit_only_seeds": [
+        101
+      ],
+      "premature_close": 0,
+      "rail_support": {
+        "both_rails": {
+          "acquired": 5,
+          "cases": 9,
+          "completed_exchange": 5,
+          "failed_seeds": [
+            100,
+            103,
+            104,
+            118
+          ]
+        },
+        "one_rail": {
+          "acquired": 3,
+          "cases": 11,
+          "completed_exchange": 2,
+          "failed_seeds": [
+            105,
+            106,
+            108,
+            109,
+            110,
+            111,
+            117,
+            119
+          ]
+        }
+      },
+      "retry_reason_counts": {
+        "stage_timeout": 8,
+        "stale_estimate": 5
+      },
+      "stage_skew": 0,
+      "tips": [],
+      "zero_oracle": true
+    }
+  }
+}

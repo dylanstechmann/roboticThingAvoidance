@@ -158,7 +158,15 @@ All benchmark rows below are **agent-run synthetic `120 Hz` Jolt simulations** o
 | `QA02 west_wall` (`--tag-mount=west_wall`, CCW) · `fork_54mm` (`sensed_recovery`) | `100–119` (20) | `18/20` → **`20/20`** | **`20/20`** (was `14/20`) | **`314.2/390`** (was `295.0`) | **`100%` true-box parks** (`0` wrong-box parks, down from `5` at W0), `15/20` `Rec=0`, `81.0 s` avg (CW `19/20 DONE, 20/20 Exch`) |
 | `0 mm` Bare Floor (`--pit-fixture=false`, `G02 ±1.0 in`) · `bore_mandrel_fork` (`sensed_recovery`) | `100–119` (20) | `11/20` → **`20/20`** | **`20/20`** (was `19/20`) | **`302.2/390`** (was `275.1`) | `15/20` `Rec=0`, `0 LV`, `0` false parks, `88.0 s` avg (seed `107` `rec=1, ov=86%`) |
 | `ccw-line-sq-adv-align` · `--pico2-loop` (`200 Hz` `DriveShaper` + PI, zero oracle) | `100–119` (20) | `11/20` → **`19/20`** | **`20/20`** (was `18/20`) | **`283.0/390`** (was `264.4`) | `firmware/pico2/` gains untouched (`11/11` parity); `13/20` `Rec=0`, `0 LV`, `0` false parks, `89.4 s` avg |
-| `14 mm` Fixed Rails (`G02 ±1.0 in`) · `beveled_wedge` vs `fork_54mm` (`sensed_recovery`) | `100–104` (5 ea) | `5/5` / `5/5` | `5/5` / `1/5` | `300.0` / `241.4` | **Honest negative result:** `beveled_wedge` clears shifted rails `5/5`, while fixed `14 mm` rails break `fork_54mm` `4/5` under `±1.0 in` unmapped shift |
+| `14 mm` Fixed Rails (`G02 ±1.0 in`) · `beveled_wedge` vs `fork_54mm` (`sensed_recovery`) | `100–104` (5 ea) | `5/5` / `5/5` | `5/5` / `1/5` | `300.0` / `241.4` | **Historical synthetic run.** `beveled_wedge` clears shifted rails `5/5`, while fixed `14 mm` rails break `fork_54mm` `4/5` under `±1.0 in` unmapped shift |
+
+**Fixed-rail fork under G02.**
+
+The frozen software wave missed the acceptance criteria. The three same-host baseline repeats on seeds 100–104 acquired 1/5, 2/5 and 3/5. The frozen full-tolerance development run completed 15/40 physical exchanges with 39/40 DONE. The half-tolerance development run completed 31/40 physical exchanges with 38/40 DONE. The single reserved confirmation completed 7/20 physical exchanges with 18/20 DONE, 0 lane violations and 0 false parks.
+
+In the static grid, the fork acquired 15/15 both-rail cases, 8/12 one-rail cases and 1/6 off-rail cases with the fixture installed. The trace recorded 9 close commands outside the true pocket window. The forward camera loses sight of the tire before it reaches the fork pocket. Tire motion during that interval limits capture on one rail and the floor.
+
+The archive includes failed seeds, fixed-affinity repeats and a verifier. [Agent-run synthetic evidence](../derived/arena-sim-g02-fork-v1/README.md)
 
 **Agent-Run `200`-Trial `120 Hz` Jolt Virtual E04 DOE (`tools/analyze_e04_v10.py`, `ground_max = 6.0 mm`) & Hot-Path / CRN Notes:**
 - `beveled_wedge_roller_scoop` (`0 mm` bare floor): **`50/50`** acquire, **`50/50`** retain, **`50/50`** release (`50/50` bailout clean, `Cell >= 4/5 = YES`, strict `20/20` release gate = **`PASS`**, `e04_pass=True`).

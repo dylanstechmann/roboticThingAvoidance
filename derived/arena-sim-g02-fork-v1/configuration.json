@@ -1,0 +1,108 @@
+{
+  "commands": {
+    "e04": "python3 -B arena_sim/tools/benchmark_suite.py --workers 1 --pin-cores 0,10,12,14 --e04-doe --json-out REPORT",
+    "grid": "taskset -c 7,15 GODOT --headless --path arena_sim/project --fixed-fps 2 --script ABSOLUTE_SWEEP_PATH -- --seed=120 --fork-offset-grid",
+    "mission": "python3 -B arena_sim/tools/benchmark_suite.py --workers 1 --pin-cores CPU_SET --world world-ccw-line-sq-adv-align --obstacle-preset single_plush --mode sensed_recovery --track-mm 202 --mechanism MECH --pit-fixture RAILS --g02-tol TOL --seeds SEEDS --trace-exchange --trace-contacts --label RUN --json-out REPORT"
+  },
+  "controller": "sensed_recovery",
+  "cpu_affinity": {
+    "baseline and final development repeats": [
+      1,
+      3,
+      5,
+      7
+    ],
+    "baseline and final nominal, wedge and mandrel controls and E04": [
+      0,
+      10,
+      12,
+      14
+    ],
+    "baseline-reserved and seed 101, full development and reserved confirmation": [
+      2,
+      4,
+      6,
+      8
+    ],
+    "frozen static grid": [
+      7,
+      15
+    ],
+    "half-tolerance development": [
+      9,
+      11,
+      13,
+      15
+    ]
+  },
+  "evidence_status": "agent-run synthetic simulation",
+  "godot": {
+    "binary_sha256": "8d106cbe6144c2dc7e881d61d2429c1a8a76e6b22ef48bd5e48dcf934953f71e",
+    "version": "4.7.2.stable.official.ed1daf0bf"
+  },
+  "host": {
+    "affinity_note": "Independent one-worker rows overlapped on the same host. Some pinned CPU sets share physical cores.",
+    "architecture": "Linux x86_64",
+    "execution": "isolated Git worktree and immutable baseline/frozen source snapshots"
+  },
+  "jolt_hz": 120,
+  "mission_runs": [
+    "baseline-101",
+    "baseline-reserved-1",
+    "baseline-reserved-2",
+    "baseline-reserved-3",
+    "baseline-dev-repeat-1",
+    "baseline-dev-repeat-2",
+    "baseline-dev-repeat-3",
+    "final-dev-repeat-1",
+    "final-dev-repeat-2",
+    "final-dev-repeat-3",
+    "baseline-nominal-fork",
+    "baseline-rail-wedge",
+    "baseline-floor-mandrel",
+    "final-nominal-fork",
+    "final-rail-wedge",
+    "final-floor-mandrel",
+    "final-development-full",
+    "final-development-half",
+    "final-reserved"
+  ],
+  "nominal_rail_height_mm": 14,
+  "obstacles": "single_plush",
+  "rail_support_measurement": {
+    "frozen_runs": "Majority rail-shape overlap from nine read-only downward probes of the settled tire at 1.5 mm. Manifold counts are also retained.",
+    "grid": "27 lateral/yaw pairs at fixed rails, six supplemental 92 mm longitudinal shifts beyond the rails and one nominal bare-floor negative control.",
+    "initial_baseline": "Upward settled contact manifold shape counts at ticks 24\u2013120. Contacts can be omitted by the report limit."
+  },
+  "run_date_utc": "2026-12-12",
+  "seed_protocol": {
+    "baseline_in_single_process_seed": 101,
+    "baseline_retained_window": [
+      100,
+      104
+    ],
+    "confirmation": [
+      100,
+      119
+    ],
+    "confirmation_runs": 1,
+    "development": [
+      120,
+      159
+    ],
+    "paired_repeat_count": 3,
+    "paired_repeat_window": [
+      120,
+      124
+    ],
+    "retained_window_repeats": 3
+  },
+  "source_commits": {
+    "baseline_diagnostics": "2b74ed2b61941d9647b3649d6b891b7659451da4",
+    "frozen_controller": "651bbc94c5197e0ca52c53be16b4f274a47e8051",
+    "plan_base": "e6a09940aa27bc76df7da6e2dffe789645cfd1e6"
+  },
+  "track_mm": 202,
+  "workers_per_row": 1,
+  "world": "world-ccw-line-sq-adv-align"
+}
