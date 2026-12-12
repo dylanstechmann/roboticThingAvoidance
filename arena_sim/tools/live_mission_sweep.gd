@@ -84,6 +84,12 @@ var _physics_only: bool = true
 var _prev_exch_sub: String = ""
 var _prev_exch_phase: String = ""
 var _prev_blue_revoked: bool = false
+var _trace_rail_samples: Dictionary = {}
+var _trace_rail_frames: Array[int] = [0, 0, 0]
+var _trace_exchange_flags: Dictionary = {}
+var _trace_pre_exchange_walls: int = 0
+var _trace_stall_s: float = 0.0
+var _trace_max_tilt_deg: float = 0.0
 
 var _e04_doe: bool = false
 var _e04_concept: String = "fork_and_54mm_gate_rails_14mm"
@@ -442,6 +448,12 @@ func _reset_per_seed_tracking() -> void:
 	_prev_exch_sub = ""
 	_prev_exch_phase = ""
 	_prev_blue_revoked = false
+	_trace_rail_samples.clear()
+	_trace_rail_frames = [0, 0, 0]
+	_trace_exchange_flags.clear()
+	_trace_pre_exchange_walls = 0
+	_trace_stall_s = 0.0
+	_trace_max_tilt_deg = 0.0
 
 
 func _teleport_rigid_body(body: RigidBody3D, xf: Transform3D) -> void:
@@ -768,6 +780,7 @@ func _physics_process(delta: float) -> bool:
 		state_dict["red_tire_carried"] = bool(snap.get("red_tire_carried", false))
 		state_dict["blue_tire_carried"] = bool(snap.get("blue_tire_carried", false))
 
+	var previous_v_cmd := float(_last_mission_out.get("v_cmd", 0.0)) if _trace_exchange else 0.0
 	_last_mission_out = _mission.step(state_dict, FIXED_DT)
 	_robot_rig.apply_drive_command(
 		float(_last_mission_out.get("v_cmd", 0.0)),
@@ -804,6 +817,7 @@ func _physics_process(delta: float) -> bool:
 		_prev_vehicle_contact = cur_vc
 
 	if _trace_exchange:
+		_trace_exchange_tick(snap, pose, previous_v_cmd)
 		var cur_sub := str(_mission._exchange_subphase)
 		var cur_phase := str(_mission._phase)
 		var cur_rev := bool(_mission._blue_revoked)
@@ -876,6 +890,8 @@ func _physics_process(delta: float) -> bool:
 
 	if _mission._phase in ["DONE", "STOPPED"] or _sim_time_s >= 185.0:
 		var sc: Dictionary = _mission.compute_score()
+		if _trace_exchange:
+			_trace_exchange_result(sc)
 		var park_ov_pct := int(roundf(float(sc.get("park_overlap_frac", 0.0)) * 100.0))
 		print(
 			"RESULT seed=%d t=%.1f phase=%s stop=%s laps=%d exch=%s parked=%s park_ov=%d%% recoveries=%d longest_still_s=%.1f lv=%d pts=%d/390 wc=%s vc=%s preset=%s"
@@ -903,6 +919,157 @@ func _physics_process(delta: float) -> bool:
 			return false
 		_need_apply_seed = true
 	return false
+
+
+func _trace_settled_rail_support() -> void:
+	# Sample before the robot gets to the pit. Both rails share a single body.
+	var tire: RigidBody3D = _arena_builder.get_blue_tire()
+	if tire == null:
+		return
+	var state := PhysicsServer3D.body_get_direct_state(tire.get_rid())
+	if state == null:
+		return
+	var supporting_shapes: Dictionary = {}
+	for i in range(state.get_contact_count()):
+		var body := state.get_contact_collider_object(i) as Node
+		if body == null or body.get_meta("arena_kind", "") != "pit_rail":
+			continue
+		var normal := state.get_contact_local_normal(i)
+		var separation := (state.get_contact_local_position(i) - state.get_contact_collider_position(i)).dot(normal)
+		if normal.y > 0.5 and separation <= RobotRig3D.PHYSICAL_CONTACT_SEP_TOL_M:
+			var key := "%s:%d" % [body.name, state.get_contact_collider_shape(i)]
+			supporting_shapes[key] = true
+	for key in supporting_shapes:
+		_trace_rail_samples[key] = int(_trace_rail_samples.get(key, 0)) + 1
+	_trace_rail_frames[mini(2, supporting_shapes.size())] += 1
+
+
+func _trace_support_class() -> String:
+	if _trace_rail_frames[2] >= 6:
+		return "both_rails"
+	if _trace_rail_frames[1] + _trace_rail_frames[2] >= 6:
+		return "one_rail"
+	return "no_rails" if _trace_rail_frames[0] >= 6 else "unknown"
+
+
+func _trace_exchange_tick(snap: Dictionary, true_pose: Vector3, previous_v_cmd: float) -> void:
+	_trace_max_tilt_deg = maxf(_trace_max_tilt_deg, absf(float(snap.get("tilt_deg", 0.0))))
+	if _sim_ticks >= 24 and _sim_ticks <= 120:
+		_trace_settled_rail_support()
+	if _mission._exchange_started_s < 0.0 and (bool(snap.get("wall_contact", false)) or bool(snap.get("pit_wall_contact", false))):
+		_trace_pre_exchange_walls += 1
+	if _mission._phase != "EXCHANGE":
+		return
+
+	_trace_exchange_flags["entered"] = true
+	var sm := _mission._exchange_sm
+	var sub: String = sm.exchange_subphase
+	var entered := sub != _prev_exch_sub
+	var sensed_pose: Vector3 = _mission._ekf.get_pose_in()
+	var camera: Dictionary = _mission._last_cam_read
+	var observed_at := float(camera.get("blue_tire_est_observed_at_s", -1.0))
+	var estimate_age := _mission._t - observed_at if observed_at >= 0.0 else -1.0
+	var fresh := estimate_age >= 0.0 and estimate_age <= 0.6
+	var box := _world.get_pit_box(_mission._resolved_box)
+	var target: Vector2 = sm._resolve_sensed_blue_target({"cam_read": camera}, box)
+	var nominal_fallback := not camera.has("blue_tire_pos_in") and not camera.has("blue_tire_est_in")
+	var tire_pos: Vector2 = snap.get("blue_tire_pos_in", Vector2.ZERO)
+	var local_target := SensorSuite.to_local(sensed_pose, target)
+	var local_true := SensorSuite.to_local(true_pose, tire_pos)
+	var estimate_error := local_target - SensorSuite.to_local(sensed_pose, tire_pos)
+	var heading_error := absf(rad_to_deg(SensorSuite.wrap_angle(PI - sensed_pose.z)))
+	var lateral_error := absf(sensed_pose.y - target.y)
+	var safe_stage_x := (
+		sensed_pose.x >= MissionExchangeSm.BLUE_STAGE_X_IN - 0.5
+		and sensed_pose.x <= MissionExchangeSm.PIT_STAGE_BACKOFF_X_IN + 2.0
+	)
+	var pocket := minf(MissionExchangeSm.FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * _robot_cfg.chassis_length_in - 1.732))
+	var sensed_v: float = _mission._sensed_v_in_s
+	var previous_v_in_s := previous_v_cmd * _mission._v_max_in_s
+	var tine_touch := bool(snap.get("tine_touch", snap.get("blue_tire_in_intake", false)))
+	var tine_touch_source := "contact" if snap.has("tine_touch") else "legacy_intake_proxy"
+	var gate_touch := bool(snap.get("gate_touch", false))
+	var tire_height := float(snap.get("blue_tire_height_m", 0.0))
+	var event := "sample"
+	if entered:
+		event = "%s_entry" % sub
+
+	if _robot_cfg.mechanism_id == "fork_and_54mm_gate":
+		if entered and sub == "align_blue" and (heading_error > 2.0 or lateral_error > 0.20 or not safe_stage_x):
+			_trace_exchange_flags["stage_skew"] = true
+			event = "stage_skew"
+		if sub == "align_blue":
+			if entered:
+				_trace_stall_s = 0.0
+			if not entered and previous_v_in_s > 1.0 and absf(sensed_v) < 0.8 and (tine_touch or bool(snap.get("blue_tire_contact", false))):
+				_trace_stall_s += FIXED_DT
+			else:
+				_trace_stall_s = 0.0
+			if _trace_stall_s >= 0.5 and _trace_support_class() in ["both_rails", "one_rail"]:
+				_trace_exchange_flags["rail_bind"] = true
+			if not fresh and (nominal_fallback or previous_v_in_s > 1.0):
+				_trace_exchange_flags["stale_estimate"] = true
+			if tire_height < 0.005 and local_true.x < pocket + 4.0 and absf(local_true.y) < 1.5:
+				_trace_exchange_flags["floor_limit"] = true
+		if entered and sub == "close_gate" and (
+			sm.blue_close_reason != "pocket_contact" or local_target.x < pocket - 0.45
+		):
+			_trace_exchange_flags["premature_close"] = true
+			event = "premature_close"
+
+	if not entered and _sim_ticks % 12 != 0:
+		return
+	var record := {
+		"seed": _seed, "t_s": _sim_time_s, "event": event, "subphase": sub,
+		"sensed_pose_in_rad": [sensed_pose.x, sensed_pose.y, sensed_pose.z],
+		"true_pose_in_rad": [true_pose.x, true_pose.y, true_pose.z],
+		"estimate_in": [target.x, target.y] if not nominal_fallback else null,
+		"estimate_age_s": estimate_age if estimate_age >= 0.0 else null,
+		"estimate_fresh": fresh, "nominal_fallback": nominal_fallback,
+		"camera_tire_visible": bool(camera.get("blue_tire_visible", false)),
+		"local_estimate_error_in": [estimate_error.x, estimate_error.y] if not nominal_fallback else null,
+		"heading_error_deg": heading_error, "lateral_error_in": lateral_error,
+		"safe_stage_x": safe_stage_x,
+		"commanded_v_in_s": float(_last_mission_out.get("v_cmd", 0.0)) * _mission._v_max_in_s,
+		"commanded_w_rad_s": float(_last_mission_out.get("w_cmd", 0.0)) * _mission._w_max_rad_s,
+		"sensed_v_in_s": sensed_v, "sensed_w_rad_s": _mission._sensed_w_rad_s,
+		"stall_s": _trace_stall_s, "retry": sm.align_retries, "exchange_attempt": sm.exchange_attempt,
+		"tine_touch": tine_touch, "tine_touch_source": tine_touch_source, "gate_touch": gate_touch,
+		"true_robot_tire_contact": bool(snap.get("blue_tire_contact", false)),
+		"close_reason": sm.blue_close_reason, "retry_reason": sm.blue_retry_reason,
+		"local_pocket_error_in": [local_target.x - pocket, local_target.y],
+		"true_local_pocket_error_in": [local_true.x - pocket, local_true.y],
+		"true_tire_height_m": tire_height, "rail_support": _trace_support_class(),
+		"pre_exchange_wall_contact_ticks": _trace_pre_exchange_walls,
+	}
+	print("EXCH_JSON " + JSON.stringify(record))
+
+
+func _trace_exchange_result(score: Dictionary) -> void:
+	var pickup_points := int(score.get("blue_pickup_pts", 0))
+	var physical_pickup := pickup_points > 0 and not _mission._blue_revoked
+	var failure := ""
+	if not physical_pickup:
+		failure = "route_entry" if not _trace_exchange_flags.has("entered") else "unclassified"
+		for reason in ["stage_skew", "premature_close", "floor_limit", "rail_bind", "stale_estimate"]:
+			if _trace_exchange_flags.has(reason):
+				failure = reason
+				break
+	print("EXCH_JSON " + JSON.stringify({
+		"seed": _seed, "event": "result", "t_s": _sim_time_s,
+		"exchange_result": _mission._exchange_result, "physical_pickup": physical_pickup,
+		"blue_pickup_pts": pickup_points, "blue_revoked": _mission._blue_revoked,
+		"failure_class": failure, "observed_flags": _trace_exchange_flags.keys(),
+		"rail_support": _trace_support_class(), "rail_shape_sample_counts": _trace_rail_samples,
+		"rail_support_frames_by_count": _trace_rail_frames,
+		"pre_exchange_wall_contact_ticks": _trace_pre_exchange_walls,
+		"park_overlap_frac": float(score.get("park_overlap_frac", 0.0)),
+		"false_park": _mission._phase == "DONE" and float(score.get("park_overlap_frac", 0.0)) < 0.75,
+		"tipped": _mission._stop_reason == "tipped", "max_tilt_deg": _trace_max_tilt_deg,
+		"zero_oracle_audit": _mission.get_zero_oracle_audit(),
+		"spare_tire_spawn": _world.physical_perturbations.get("spare_tire_spawn", {}),
+		"physical_perturbations_variant_hex_sha256": var_to_bytes(_world.physical_perturbations).hex_encode().sha256_text(),
+	}))
 
 
 func _cleanup_and_quit(code: int) -> void:
