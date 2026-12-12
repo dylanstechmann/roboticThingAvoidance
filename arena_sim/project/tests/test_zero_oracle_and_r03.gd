@@ -5,6 +5,7 @@ func run(t: TestHarness) -> void:
 	_test_zero_oracle_exchange_sm(t)
 	_test_legacy_live_exchange_mechanisms(t)
 	_test_live_fork_final_gates(t)
+	_test_live_fork_recenter_wall_margin(t)
 	_test_zero_oracle_watchdog(t)
 	_test_cov_inflated_route_planner_and_zero_oracle_replan(t)
 	_test_qual_card_gm1_4_7_1_and_r03_switch_hold(t)
@@ -2116,3 +2117,17 @@ func _test_live_fork_final_gates(t: TestHarness) -> void:
 	ctx["t_s"] = 11.5
 	sm.step_exchange_machine(ctx, 0.05)
 	t.assert_eq(sm.exchange_subphase, "close_gate", "Fresh aligned contact permits closing in the pocket")
+
+
+func _test_live_fork_recenter_wall_margin(t: TestHarness) -> void:
+	var sm := MissionExchangeSm.new()
+	sm.exchange_subphase = "stage_blue"
+	sm.fork_stage_motion = "recenter_y"
+	sm.fork_stage_y = 6.8
+	var wall_limit := sm._fork_recenter_angle(8.1, sm.fork_stage_y)
+	var ctx := {"oracle_free": true, "live_physics": true, "sensed_pose_in": Vector3(17.6, 8.1, PI + wall_limit)}
+	var correction := sm.exchange_subphase_command(ctx)
+	t.assert_lt(float(correction["w_cmd"]), -0.05, "Near-wall recenter steers back inside its motion limit")
+	ctx["sensed_pose_in"] = Vector3(17.6, 8.1, PI + wall_limit - 0.06)
+	var resume := sm.exchange_subphase_command(ctx)
+	t.assert_gt(float(resume["v_cmd"]), 0.0, "Near-wall recenter resumes after steering inside the limit")

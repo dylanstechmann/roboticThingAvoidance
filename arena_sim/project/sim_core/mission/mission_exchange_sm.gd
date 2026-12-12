@@ -494,7 +494,9 @@ func _live_fork_command(ctx: Dictionary, pose: Vector3) -> Dictionary:
 					var max_angle := _fork_recenter_angle(pose.y, fork_stage_y)
 					if fork_stage_motion == "local_recenter":
 						max_angle = minf(max_angle, deg_to_rad(15.0))
-					var correction := minf(max_angle, 0.12 + 0.7 * absf(dy))
+					# Aim inside the wall limit so steering lag cannot deadlock the drive gate.
+					var turn_margin := minf(0.06, 0.4 * max_angle)
+					var correction := minf(max_angle - turn_margin, 0.12 + 0.7 * absf(dy))
 					var min_x := FORK_STAGE_MIN_X_IN + 0.18 if align_retries == 0 else fork_retry_start_x + 0.65
 					var reversing := fork_stage_motion == "recenter_y" and fork_recenter_reverse
 					var in_travel_bounds := pose.x < FORK_STAGE_X_IN - 0.12 if reversing else pose.x > min_x
