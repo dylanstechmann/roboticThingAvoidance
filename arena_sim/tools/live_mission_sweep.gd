@@ -11,6 +11,9 @@ extends SceneTree
 
 const FIXED_DT := 1.0 / 120.0
 const AUTO_FLAG_RAISE_S := 0.15
+const FORK_GRID_DY_MM := [0.0, -6.5, 6.5, -10.0, 10.0, -19.0, 19.0, -25.4, 25.4]
+const FORK_GRID_YAW_DEG := [0.0, -10.0, 10.0]
+const FORK_GRID_SETTLE_TICKS := 120
 const DRIVE_PHASES: Array[String] = ["ENTER", "LAP", "TO_PIT", "EXIT_PIT", "PARK"]
 const E04_CELLS: Array[Dictionary] = [
 	{"cell": "L9-1", "lat_mm": -12.7, "lon_mm": -12.7, "yaw_deg": -10.0, "repeats": [1, 2, 3, 4, 5]},
@@ -80,12 +83,15 @@ var _start_trigger_mode: String = "flag_raise"
 var _pico2_firmware_loop_enabled: bool = false
 var _trace_contacts: bool = false
 var _trace_exchange: bool = false
+var _fork_grid: bool = false
+var _fork_grid_trials: Array[Dictionary] = []
 var _physics_only: bool = true
 var _prev_exch_sub: String = ""
 var _prev_exch_phase: String = ""
 var _prev_blue_revoked: bool = false
 var _trace_rail_samples: Dictionary = {}
 var _trace_rail_frames: Array[int] = [0, 0, 0]
+var _trace_rail_probe_frames: Array[int] = [0, 0, 0]
 var _trace_exchange_flags: Dictionary = {}
 var _trace_pre_exchange_walls: int = 0
 var _trace_stall_s: float = 0.0
@@ -191,6 +197,8 @@ func _initialize() -> void:
 			_pico2_firmware_loop_enabled = (p2v == "true" or p2v == "1" or p2v == "yes")
 		elif arg == "--trace-contacts":
 			_trace_contacts = true
+		elif arg == "--fork-offset-grid":
+			_fork_grid = true
 		elif arg == "--trace-exchange":
 			_trace_exchange = true
 		elif arg == "--with-visuals":
@@ -209,6 +217,25 @@ func _initialize() -> void:
 		elif arg.begins_with("--e04-tire-mu="):
 			_e04_tire_mu = float(arg.substr(14))
 
+	if _fork_grid:
+		_seeds_list.clear()
+		for dy in FORK_GRID_DY_MM:
+			for yaw in FORK_GRID_YAW_DEG:
+				_fork_grid_trials.append({"dx_mm": 0.0, "dy_mm": dy, "yaw_deg": yaw, "rails": true})
+				_seeds_list.append(_seed)
+		# Lateral offsets alone can still overlap one rail. Overshoot the end
+		# longitudinally to sample floor support with the fixture still present.
+		for dy in [-25.4, 25.4]:
+			for yaw in FORK_GRID_YAW_DEG:
+				_fork_grid_trials.append({"dx_mm": 92.0, "dy_mm": dy, "yaw_deg": yaw, "rails": true})
+				_seeds_list.append(_seed)
+		_fork_grid_trials.append({"dx_mm": 0.0, "dy_mm": 0.0, "yaw_deg": 0.0, "rails": false})
+		_seeds_list.append(_seed)
+		_controller_mode = "sensed_recovery"
+		_mechanism_id = "fork_and_54mm_gate"
+		_track_mm = 202.0
+		_g02_tolerance_in = 0.0
+		_trace_exchange = true
 	if _seeds_list.is_empty():
 		_seeds_list.append(_seed)
 	_seed_idx = 0
@@ -377,6 +404,8 @@ func _apply_sweep_config(seed_val: int, world_opts: Dictionary = {}) -> bool:
 		return false
 
 	_world = next_world
+	if _fork_grid:
+		_world.assigned_box = 2
 	_layout = ArenaLayoutModel.from_world(_world)
 	_robot_cfg = candidate_cfg
 	_controller_mode = eff_ctrl
@@ -392,6 +421,9 @@ func _apply_sweep_config(seed_val: int, world_opts: Dictionary = {}) -> bool:
 	if _world.start_box_in.has("center_in"):
 		start_c = _world.start_box_in["center_in"]
 	var spawn_pose := Vector3(start_c.x, start_c.y, 0.0)
+	if _fork_grid:
+		# A single west-facing staging start for every tire pose.
+		spawn_pose = Vector3(17.75, 24.75, PI)
 
 	_hardware_noise_realized = HardwareNoiseProfile.sample_realization(norm_noise, _world.seed, {
 		"realistic_i2c_tof": _realistic_i2c_tof,
@@ -413,7 +445,12 @@ func _apply_sweep_config(seed_val: int, world_opts: Dictionary = {}) -> bool:
 	_robot_rig.rebuild_from_config(_robot_cfg, spawn_pose, surf_y)
 	_robot_rig.set_victory_flag_up(false)
 
-	if _physical_exchange:
+	if _fork_grid:
+		var tire: RigidBody3D = _arena_builder.get_blue_tire()
+		var trial := _fork_grid_trials[_seed_idx]
+		var tire_at := tire.global_position + Vector3(float(trial["dx_mm"]) * 0.001, 0.0, -float(trial["dy_mm"]) * 0.001)
+		_teleport_rigid_body(tire, Transform3D(Basis(Vector3.UP, deg_to_rad(float(trial["yaw_deg"]))), tire_at))
+	elif _physical_exchange:
 		_arena_builder.seat_red_tire_on_robot(_robot_rig)
 
 	_mission.reset(_world, _robot_cfg, _layout, {
@@ -450,6 +487,7 @@ func _reset_per_seed_tracking() -> void:
 	_prev_blue_revoked = false
 	_trace_rail_samples.clear()
 	_trace_rail_frames = [0, 0, 0]
+	_trace_rail_probe_frames = [0, 0, 0]
 	_trace_exchange_flags.clear()
 	_trace_pre_exchange_walls = 0
 	_trace_stall_s = 0.0
@@ -738,6 +776,8 @@ func _physics_process(delta: float) -> bool:
 	if _need_apply_seed:
 		_need_apply_seed = false
 		_seed = _seeds_list[_seed_idx]
+		if _fork_grid:
+			_pit_fixture_enabled = bool(_fork_grid_trials[_seed_idx]["rails"])
 		if not _apply_sweep_config(_seed):
 			_cleanup_and_quit(1)
 			return false
@@ -752,6 +792,23 @@ func _physics_process(delta: float) -> bool:
 		_arena_builder.set_start_flag_up(flag_up)
 
 	var snap := _robot_rig.get_state_snapshot()
+	if _fork_grid:
+		if _sim_ticks <= FORK_GRID_SETTLE_TICKS:
+			if _sim_ticks >= 24:
+				_trace_settled_rail_support()
+			_robot_rig.apply_drive_command(0.0, 0.0, 0.004, 1.0, FIXED_DT)
+			return false
+		if _sim_ticks == FORK_GRID_SETTLE_TICKS + 1:
+			var spawn: Vector3 = snap["pose_in"]
+			_mission._ekf.init_pose(spawn, 0.25, 0.25, 0.03)
+			_mission._phase = "EXCHANGE"
+			_mission._resolved_box = _world.assigned_box
+			_mission._box_source = "tag"
+			_mission._laps = 2
+			_mission._red_tire_carried = false
+			_mission._exchange_started_s = _sim_time_s
+			_mission._exchange_subphase = "stage_blue"
+			_mission._exchange_sm.exchange_attempt = 1
 	var state_dict := {
 		"pose_in": snap.get("pose_in", Vector3.ZERO),
 		"v_in_s": float(snap.get("v_in_s", 0.0)),
@@ -766,6 +823,7 @@ func _physics_process(delta: float) -> bool:
 		"red_tire_pos_in": snap.get("red_tire_pos_in", Vector2.ZERO),
 		"blue_tire_pos_in": snap.get("blue_tire_pos_in", Vector2.ZERO),
 		"blue_tire_in_intake": bool(snap.get("blue_tire_in_intake", false)),
+		"fork_tine_touch": bool(snap.get("fork_tine_touch", false)),
 		"gate_touch": bool(snap.get("gate_touch", false)),
 		"blue_tire_source_box": int(snap.get("blue_tire_source_box", 0)),
 		"encoder_delta": snap.get("encoder_delta", Vector2.ZERO),
@@ -872,6 +930,25 @@ func _physics_process(delta: float) -> bool:
 		_prev_exch_phase = cur_phase
 		_prev_blue_revoked = cur_rev
 
+	if _fork_grid and _mission._phase != "EXCHANGE":
+		var result := _fork_grid_trials[_seed_idx].duplicate()
+		result.merge({
+			"case": _seed_idx, "seed": _seed, "exchange_result": _mission._exchange_result,
+			"acquired": bool(snap.get("blue_tire_carried", false)) and _mission._exchange_result == "done",
+			"rail_support": _trace_support_class(), "rail_shape_sample_counts": _trace_rail_samples,
+			"rail_support_frames_by_count": _trace_rail_frames, "observed_flags": _trace_exchange_flags.keys(),
+			"rail_probe_frames_by_count": _trace_rail_probe_frames,
+			"close_reason": _mission._exchange_sm.blue_close_reason, "retry_reason": _mission._exchange_sm.blue_retry_reason,
+			"zero_oracle_audit": _mission.get_zero_oracle_audit(),
+		})
+		print("FORK_GRID " + JSON.stringify(result))
+		_seed_idx += 1
+		if _seed_idx >= _seeds_list.size():
+			_cleanup_and_quit(0)
+		else:
+			_need_apply_seed = true
+		return false
+
 	if _sim_ticks % 120 == 0:
 		var pos := Vector2(pose.x, pose.y)
 		if _mission._phase in DRIVE_PHASES:
@@ -943,13 +1020,36 @@ func _trace_settled_rail_support() -> void:
 		_trace_rail_samples[key] = int(_trace_rail_samples.get(key, 0)) + 1
 	_trace_rail_frames[mini(2, supporting_shapes.size())] += 1
 
+	if _sim_ticks % 12 == 0:
+		# The tire's reported contact manifold can omit one or both rail shapes.
+		# Probe its existing convex segments 1.5 mm down, without moving any body.
+		var params := PhysicsShapeQueryParameters3D.new()
+		params.collision_mask = ArenaBuilder.LAYER_BARRIER
+		var space := tire.get_world_3d().direct_space_state
+		var probe_shapes: Dictionary = {}
+		for child in tire.get_children():
+			var segment := child as CollisionShape3D
+			if segment == null or segment.disabled:
+				continue
+			params.shape = segment.shape
+			params.transform = segment.global_transform.translated(Vector3.DOWN * RobotRig3D.PHYSICAL_CONTACT_SEP_TOL_M)
+			for contact in space.intersect_shape(params):
+				var rail := contact["collider"] as Node
+				if rail != null and rail.get_meta("arena_kind", "") == "pit_rail":
+					probe_shapes["%s:%d" % [rail.name, int(contact["shape"])]] = true
+		_trace_rail_probe_frames[mini(2, probe_shapes.size())] += 1
+
 
 func _trace_support_class() -> String:
-	if _trace_rail_frames[2] >= 6:
+	# Require a majority of the observed probe frames. Nine samples are available.
+	var samples := _trace_rail_probe_frames[0] + _trace_rail_probe_frames[1] + _trace_rail_probe_frames[2]
+	if samples < 3:
+		return "unknown"
+	if _trace_rail_probe_frames[2] * 2 > samples:
 		return "both_rails"
-	if _trace_rail_frames[1] + _trace_rail_frames[2] >= 6:
+	if (_trace_rail_probe_frames[1] + _trace_rail_probe_frames[2]) * 2 > samples:
 		return "one_rail"
-	return "no_rails" if _trace_rail_frames[0] >= 6 else "unknown"
+	return "no_rails"
 
 
 func _trace_exchange_tick(snap: Dictionary, true_pose: Vector3, previous_v_cmd: float) -> void:
@@ -971,23 +1071,25 @@ func _trace_exchange_tick(snap: Dictionary, true_pose: Vector3, previous_v_cmd: 
 	var estimate_age := _mission._t - observed_at if observed_at >= 0.0 else -1.0
 	var fresh := estimate_age >= 0.0 and estimate_age <= 0.6
 	var box := _world.get_pit_box(_mission._resolved_box)
-	var target: Vector2 = sm._resolve_sensed_blue_target({"cam_read": camera}, box)
-	var nominal_fallback := not camera.has("blue_tire_pos_in") and not camera.has("blue_tire_est_in")
+	var gated_fork := sm.uses_live_sensed_fork(_mission._is_zero_oracle_active(), true)
+	var has_estimate := camera.has("blue_tire_est_in") or (not gated_fork and camera.has("blue_tire_pos_in"))
+	var target: Vector2 = camera.get("blue_tire_est_in", Vector2.ZERO) if gated_fork else sm._resolve_sensed_blue_target({"cam_read": camera}, box)
+	var nominal_fallback := not gated_fork and not has_estimate
 	var tire_pos: Vector2 = snap.get("blue_tire_pos_in", Vector2.ZERO)
 	var local_target := SensorSuite.to_local(sensed_pose, target)
 	var local_true := SensorSuite.to_local(true_pose, tire_pos)
 	var estimate_error := local_target - SensorSuite.to_local(sensed_pose, tire_pos)
 	var heading_error := absf(rad_to_deg(SensorSuite.wrap_angle(PI - sensed_pose.z)))
 	var lateral_error := absf(sensed_pose.y - target.y)
-	var safe_stage_x := (
+	var safe_stage_x := sm.fork_safe_stage_x(sensed_pose.x) if gated_fork else (
 		sensed_pose.x >= MissionExchangeSm.BLUE_STAGE_X_IN - 0.5
 		and sensed_pose.x <= MissionExchangeSm.PIT_STAGE_BACKOFF_X_IN + 2.0
 	)
 	var pocket := minf(MissionExchangeSm.FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * _robot_cfg.chassis_length_in - 1.732))
 	var sensed_v: float = _mission._sensed_v_in_s
 	var previous_v_in_s := previous_v_cmd * _mission._v_max_in_s
-	var tine_touch := bool(snap.get("tine_touch", snap.get("blue_tire_in_intake", false)))
-	var tine_touch_source := "contact" if snap.has("tine_touch") else "legacy_intake_proxy"
+	var tine_touch := bool(snap.get("fork_tine_touch", false)) if gated_fork else bool(snap.get("blue_tire_in_intake", false))
+	var tine_touch_source := "contact" if gated_fork else "legacy_intake_proxy"
 	var gate_touch := bool(snap.get("gate_touch", false))
 	var tire_height := float(snap.get("blue_tire_height_m", 0.0))
 	var event := "sample"
@@ -995,7 +1097,7 @@ func _trace_exchange_tick(snap: Dictionary, true_pose: Vector3, previous_v_cmd: 
 		event = "%s_entry" % sub
 
 	if _robot_cfg.mechanism_id == "fork_and_54mm_gate":
-		if entered and sub == "align_blue" and (heading_error > 2.0 or lateral_error > 0.20 or not safe_stage_x):
+		if entered and sub == "align_blue" and (heading_error > 2.0 or lateral_error > 0.20 or not safe_stage_x or (gated_fork and not fresh)):
 			_trace_exchange_flags["stage_skew"] = true
 			event = "stage_skew"
 		if sub == "align_blue":
@@ -1011,9 +1113,10 @@ func _trace_exchange_tick(snap: Dictionary, true_pose: Vector3, previous_v_cmd: 
 				_trace_exchange_flags["stale_estimate"] = true
 			if tire_height < 0.005 and local_true.x < pocket + 4.0 and absf(local_true.y) < 1.5:
 				_trace_exchange_flags["floor_limit"] = true
-		if entered and sub == "close_gate" and (
+		var premature := (not fresh or not sm._fork_pocket_seated(local_target)) if gated_fork else (
 			sm.blue_close_reason != "pocket_contact" or local_target.x < pocket - 0.45
-		):
+		)
+		if entered and sub == "close_gate" and premature:
 			_trace_exchange_flags["premature_close"] = true
 			event = "premature_close"
 
@@ -1023,25 +1126,32 @@ func _trace_exchange_tick(snap: Dictionary, true_pose: Vector3, previous_v_cmd: 
 		"seed": _seed, "t_s": _sim_time_s, "event": event, "subphase": sub,
 		"sensed_pose_in_rad": [sensed_pose.x, sensed_pose.y, sensed_pose.z],
 		"true_pose_in_rad": [true_pose.x, true_pose.y, true_pose.z],
-		"estimate_in": [target.x, target.y] if not nominal_fallback else null,
+		"estimate_in": [target.x, target.y] if has_estimate else null,
+		"stage_motion": sm.fork_stage_motion if gated_fork and sub == "stage_blue" else "",
 		"estimate_age_s": estimate_age if estimate_age >= 0.0 else null,
 		"estimate_fresh": fresh, "nominal_fallback": nominal_fallback,
 		"camera_tire_visible": bool(camera.get("blue_tire_visible", false)),
-		"local_estimate_error_in": [estimate_error.x, estimate_error.y] if not nominal_fallback else null,
+		"local_estimate_error_in": [estimate_error.x, estimate_error.y] if has_estimate else null,
 		"heading_error_deg": heading_error, "lateral_error_in": lateral_error,
 		"safe_stage_x": safe_stage_x,
 		"commanded_v_in_s": float(_last_mission_out.get("v_cmd", 0.0)) * _mission._v_max_in_s,
 		"commanded_w_rad_s": float(_last_mission_out.get("w_cmd", 0.0)) * _mission._w_max_rad_s,
 		"sensed_v_in_s": sensed_v, "sensed_w_rad_s": _mission._sensed_w_rad_s,
-		"stall_s": _trace_stall_s, "retry": sm.align_retries, "exchange_attempt": sm.exchange_attempt,
+		"stall_s": sm.fork_stall_s if gated_fork else _trace_stall_s,
+		"retry": sm.align_retries, "exchange_attempt": sm.exchange_attempt,
 		"tine_touch": tine_touch, "tine_touch_source": tine_touch_source, "gate_touch": gate_touch,
 		"true_robot_tire_contact": bool(snap.get("blue_tire_contact", false)),
 		"close_reason": sm.blue_close_reason, "retry_reason": sm.blue_retry_reason,
-		"local_pocket_error_in": [local_target.x - pocket, local_target.y],
+		"local_pocket_error_in": [local_target.x - pocket, local_target.y] if has_estimate or nominal_fallback else null,
 		"true_local_pocket_error_in": [local_true.x - pocket, local_true.y],
+		"true_pocket_miss": entered and sub == "close_gate" and (
+			local_true.x < pocket - 0.45 or local_true.x > pocket + 0.30 or absf(local_true.y) > 1.35
+		),
 		"true_tire_height_m": tire_height, "rail_support": _trace_support_class(),
 		"pre_exchange_wall_contact_ticks": _trace_pre_exchange_walls,
 	}
+	if _fork_grid:
+		record["case"] = _seed_idx
 	print("EXCH_JSON " + JSON.stringify(record))
 
 
@@ -1058,10 +1168,13 @@ func _trace_exchange_result(score: Dictionary) -> void:
 	print("EXCH_JSON " + JSON.stringify({
 		"seed": _seed, "event": "result", "t_s": _sim_time_s,
 		"exchange_result": _mission._exchange_result, "physical_pickup": physical_pickup,
+		"close_reason": _mission._exchange_sm.blue_close_reason,
+		"retry_reason": _mission._exchange_sm.blue_retry_reason,
 		"blue_pickup_pts": pickup_points, "blue_revoked": _mission._blue_revoked,
 		"failure_class": failure, "observed_flags": _trace_exchange_flags.keys(),
 		"rail_support": _trace_support_class(), "rail_shape_sample_counts": _trace_rail_samples,
 		"rail_support_frames_by_count": _trace_rail_frames,
+		"rail_probe_frames_by_count": _trace_rail_probe_frames,
 		"pre_exchange_wall_contact_ticks": _trace_pre_exchange_walls,
 		"park_overlap_frac": float(score.get("park_overlap_frac", 0.0)),
 		"false_park": _mission._phase == "DONE" and float(score.get("park_overlap_frac", 0.0)) < 0.75,

@@ -10,6 +10,12 @@ const BLUE_STAGE_X_IN := 15.2
 const PIT_STAGE_BACKOFF_X_IN := 16.5
 const PIT_LANE_X := 16.6
 const MIN_DRIVE_CMD := 0.12
+const FORK_ESTIMATE_MAX_AGE_S := 0.6
+const FORK_STAGE_X_IN := 18.0
+const FORK_STAGE_MIN_X_IN := 14.7
+const FORK_STAGE_MAX_X_IN := 18.5
+const FORK_RETRY_BACKOFF_IN := 1.4
+const FORK_ACQUISITION_PHASES := ["stage_blue", "align_blue", "back_off_blue", "back_off_blue_bail", "close_gate", "lift_blue"]
 
 var world: RulesetWorld = null
 var cfg: RobotConfig = null
@@ -36,6 +42,17 @@ var subphase_t: float = 0.0
 var align_tine_touch_s: float = 0.0
 var blue_close_reason: String = ""
 var blue_retry_reason: String = ""
+var fork_stage_motion: String = "back_x"
+var fork_stage_y: float = 0.0
+var fork_recenter_reverse: bool = false
+var fork_lateral_y: float = 0.0
+var fork_lateral_direction: float = 0.0
+var fork_retry_start_x: float = 0.0
+var fork_align_deadline_s: float = 0.0
+var fork_settle_s: float = 0.0
+var fork_stall_s: float = 0.0
+var fork_stale_s: float = 0.0
+var fork_acquisition_complete: bool = false
 var exchange_drop_anchor_in: Vector2 = Vector2.ZERO
 
 var red_tire_carried: bool = true
@@ -77,6 +94,17 @@ func reset_state(start_c: Vector2) -> void:
 	align_tine_touch_s = 0.0
 	blue_close_reason = ""
 	blue_retry_reason = ""
+	fork_stage_motion = "back_x"
+	fork_stage_y = 0.0
+	fork_recenter_reverse = false
+	fork_lateral_y = 0.0
+	fork_lateral_direction = 0.0
+	fork_retry_start_x = 0.0
+	fork_align_deadline_s = 0.0
+	fork_settle_s = 0.0
+	fork_stall_s = 0.0
+	fork_stale_s = 0.0
+	fork_acquisition_complete = false
 	exchange_drop_anchor_in = Vector2.ZERO
 
 	var has_pickup := cfg.has_pickup if cfg != null else true
@@ -260,6 +288,244 @@ func _resolve_sensed_blue_target(ctx: Dictionary, box: Dictionary) -> Vector2:
 	return Vector2(float(box["x0"]) + 4.5, box_c.y - 2.0)
 
 
+func uses_live_sensed_fork(oracle_free: bool, live_physics: bool) -> bool:
+	return physical_exchange and oracle_free and live_physics and not pico2_loop and _mech_id() == "fork_and_54mm_gate"
+
+
+func fork_estimate_fresh(camera: Dictionary, t_s: float) -> bool:
+	var observed_at := float(camera.get("blue_tire_est_observed_at_s", -1.0))
+	return (
+		camera.get("blue_tire_est_in") is Vector2
+		and observed_at >= 0.0 and observed_at <= t_s
+		and t_s - observed_at <= FORK_ESTIMATE_MAX_AGE_S
+	)
+
+
+func fork_safe_stage_x(x: float) -> bool:
+	var lower := FORK_STAGE_MIN_X_IN
+	var upper := FORK_STAGE_MAX_X_IN
+	if align_retries > 0:
+		lower = fork_retry_start_x + 0.45
+		upper = minf(upper, fork_retry_start_x + FORK_RETRY_BACKOFF_IN + 0.4)
+	return x >= lower and x <= upper
+
+
+func _fork_pocket_offset() -> float:
+	return FORK_POCKET_OFFSET_IN if cfg == null else minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * cfg.chassis_length_in - 1.732))
+
+
+func _fork_pocket_seated(local_target: Vector2) -> bool:
+	var dx := local_target.x - _fork_pocket_offset()
+	return dx >= -0.45 and dx <= 0.122 and absf(local_target.y) <= 1.35
+
+
+func _retry_live_fork(reason: String, x: float) -> void:
+	blue_retry_reason = reason
+	fork_retry_start_x = x
+	fork_stall_s = 0.0
+	fork_settle_s = 0.0
+	fork_stale_s = 0.0
+	subphase_t = 0.0
+	if exchange_attempt < mini(max_exchange_attempts, 2):
+		exchange_attempt = maxi(exchange_attempt, 1) + 1
+		align_retries += 1
+		exchange_subphase = "back_off_blue"
+	else:
+		exchange_result = "bailed out"
+		exchange_subphase = "back_off_blue_bail"
+
+
+func _step_live_fork(ctx: Dictionary, pose: Vector3, dt: float, events: Dictionary) -> String:
+	# Keep staging and approach dependent on the accepted camera sample and onboard signals.
+	var camera: Dictionary = ctx.get("cam_read", {})
+	var clock_s := float(ctx.get("t_s", 0.0))
+	var fresh := fork_estimate_fresh(camera, clock_s)
+	var target: Vector2 = camera.get("blue_tire_est_in", Vector2.ZERO)
+	var local := SensorSuite.to_local(pose, target)
+	var v := float(ctx.get("sim_v_in_s", 0.0))
+	var w := float(ctx.get("sensed_w_rad_s", 0.0))
+	var tine := bool(ctx.get("tine_touch", false))
+	var gate_contact := bool(ctx.get("gate_touch", false))
+	var lift := float(ctx.get("lift_m", 0.0))
+	var gate := float(ctx.get("gate_open", 0.0))
+	var west_err := absf(SensorSuite.wrap_angle(PI - pose.z))
+	var settled := absf(v) <= 0.8 and absf(w) <= 0.15
+
+	match exchange_subphase:
+		"stage_blue":
+			var stage_limit := 8.5 if align_retries == 0 else 2.8
+			if subphase_t >= stage_limit:
+				blue_retry_reason = "stage_timeout" if fresh else "stale_estimate"
+				exchange_result = "bailed out"
+				exchange_subphase = "bailed_out"
+				return "EXIT_PIT"
+			# The differential drive turns side-on only in its bounded, turn-clear zone.
+			match fork_stage_motion:
+				"back_x":
+					if fresh and pose.x >= FORK_STAGE_X_IN - 0.18 and west_err <= deg_to_rad(3.0) and settled:
+						fork_stage_y = target.y
+						var bounds := _fork_turn_limits()
+						fork_lateral_y = clampf(target.y, bounds.x, bounds.y)
+						fork_lateral_direction = signf(fork_lateral_y - pose.y)
+						var turn_clear := pose.y >= bounds.x and pose.y <= bounds.y
+						fork_stage_motion = "translate_y" if turn_clear and absf(pose.y - fork_lateral_y) > 0.10 else "recenter_y"
+				"translate_y":
+					if fork_lateral_direction * (fork_lateral_y - pose.y) <= 0.10 and absf(v) <= 0.8:
+						fork_stage_motion = "recenter_y"
+				"recenter_y":
+					if fresh:
+						fork_stage_y = target.y
+					var at_west_edge := pose.x <= FORK_STAGE_MIN_X_IN + 0.18
+					if absf(pose.y - fork_stage_y) <= 0.17:
+						fork_stage_motion = "west_settle"
+					elif at_west_edge and not fork_recenter_reverse and settled:
+						# One mirrored sweep continues toward the same y while backing east.
+						fork_recenter_reverse = true
+				"local_recenter":
+					if fresh:
+						fork_stage_y = target.y
+					if fresh and absf(pose.y - fork_stage_y) <= 0.17:
+						fork_stage_motion = "west_settle"
+			if fork_stage_motion == "west_settle":
+				var ready := fresh and settled and fork_safe_stage_x(pose.x) and west_err <= deg_to_rad(2.0) and absf(pose.y - target.y) <= 0.20
+				fork_settle_s = fork_settle_s + dt if ready else 0.0
+				if fork_settle_s >= 0.08:
+					exchange_subphase = "align_blue"
+					fork_align_deadline_s = clampf(1.5 + 0.50 * maxf(0.0, local.x - _fork_pocket_offset()), 2.0, 6.0)
+					fork_stall_s = 0.0
+					fork_stale_s = 0.0
+					subphase_t = 0.0
+				elif fresh and west_err <= deg_to_rad(3.0) and absf(pose.y - target.y) > 0.20:
+					fork_stage_y = target.y
+					fork_stage_motion = "recenter_y" if align_retries == 0 else "local_recenter"
+
+		"align_blue":
+			var driving := float(ctx.get("previous_v_cmd", 0.0)) > 0.12
+			fork_stall_s = fork_stall_s + dt if driving and absf(v) < 0.8 and tine else 0.0
+			fork_stale_s = 0.0 if fresh else fork_stale_s + dt
+			var seated := fresh and _fork_pocket_seated(local) and not gate_contact and gate >= 0.90 and west_err <= deg_to_rad(8.0)
+			if seated and (tine or local.x <= _fork_pocket_offset() - 0.10):
+				blue_close_reason = "pocket_contact" if tine else "pocket_pose"
+				exchange_subphase = "close_gate"
+				subphase_t = 0.0
+			elif fork_stale_s >= 0.20:
+				_retry_live_fork("stale_estimate", pose.x)
+			elif fork_stall_s >= 0.5:
+				_retry_live_fork("contact_stall", pose.x)
+			elif subphase_t >= fork_align_deadline_s:
+				_retry_live_fork("align_timeout", pose.x)
+
+		"back_off_blue", "back_off_blue_bail":
+			var backed := pose.x >= minf(FORK_STAGE_MAX_X_IN - 0.12, fork_retry_start_x + FORK_RETRY_BACKOFF_IN - 0.10)
+			if (backed and absf(v) <= 0.8) or subphase_t >= 1.5:
+				if exchange_subphase == "back_off_blue_bail" or not backed:
+					exchange_result = "bailed out"
+					exchange_subphase = "bailed_out"
+					return "EXIT_PIT"
+				exchange_subphase = "stage_blue"
+				fork_stage_motion = "local_recenter"
+				fork_stage_y = pose.y
+				fork_settle_s = 0.0
+				subphase_t = 0.0
+
+		"close_gate":
+			if gate <= 0.10:
+				exchange_subphase = "lift_blue"
+				subphase_t = 0.0
+			elif subphase_t >= 0.45:
+				_retry_live_fork("gate_not_closed", pose.x)
+
+		"lift_blue":
+			if lift >= 0.035 and gate <= 0.10 and tine:
+				fork_acquisition_complete = true
+				exchange_result = "done"
+				events["exchange_done"] = clock_s
+				exchange_subphase = "complete"
+				return "EXIT_PIT"
+			if subphase_t >= 0.50:
+				_retry_live_fork("lift_without_contact" if lift >= 0.035 else "lift_timeout", pose.x)
+	return "EXCHANGE"
+
+
+func _fork_turn_limits() -> Vector2:
+	var wall: Rect2 = world.walls_inner_in if world != null else Rect2(1.0, 1.0, 94.0, 46.0)
+	var a := 0.5 * (cfg.chassis_length_in if cfg != null else 10.0)
+	var b := 0.5 * (cfg.chassis_width_in if cfg != null else 10.0)
+	var radius := Vector2(a, b).length()
+	return Vector2(wall.position.y + radius + 0.18, wall.end.y - radius - 0.18)
+
+
+func _fork_recenter_angle(y: float, target_y: float) -> float:
+	var wall: Rect2 = world.walls_inner_in if world != null else Rect2(1.0, 1.0, 94.0, 46.0)
+	var a := 0.5 * (cfg.chassis_length_in if cfg != null else 10.0)
+	var b := 0.5 * (cfg.chassis_width_in if cfg != null else 10.0)
+	var ahead := move_toward(y, target_y, 0.15)
+	var clearance := minf(minf(y, ahead) - wall.position.y, wall.end.y - maxf(y, ahead)) - 0.15
+	var safe_angle := asin(clampf(clearance / Vector2(a, b).length(), 0.0, 1.0)) - atan2(b, a)
+	return clampf(safe_angle, 0.0, deg_to_rad(32.0))
+
+
+func _fork_heading_command(heading: float, pose_heading: float, sensed_w: float) -> float:
+	var err := SensorSuite.wrap_angle(heading - pose_heading)
+	return clampf(1.9 * err - 0.15 * sensed_w, -0.56, 0.56)
+
+
+func _live_fork_command(ctx: Dictionary, pose: Vector3) -> Dictionary:
+	var camera: Dictionary = ctx.get("cam_read", {})
+	var fresh := fork_estimate_fresh(camera, float(ctx.get("t_s", 0.0)))
+	var sensed_w := float(ctx.get("sensed_w_rad_s", 0.0))
+	var lift := 0.004
+	var gate := 1.0
+	var v := 0.0
+	var heading := PI
+	match exchange_subphase:
+		"stage_blue":
+			match fork_stage_motion:
+				"back_x":
+					if fresh and pose.x < FORK_STAGE_X_IN - 0.12 and absf(SensorSuite.wrap_angle(PI - pose.z)) < 0.16:
+						v = -clampf(0.24 * (FORK_STAGE_X_IN - pose.x), 0.10, 0.36)
+				"translate_y":
+					var remaining := fork_lateral_direction * (fork_lateral_y - pose.y)
+					heading = fork_lateral_direction * PI * 0.5
+					if remaining > 0.10 and absf(SensorSuite.wrap_angle(heading - pose.z)) < 0.13:
+						v = clampf(0.35 * remaining, 0.09, 0.32)
+				"recenter_y", "local_recenter":
+					var dy := fork_stage_y - pose.y
+					var max_angle := _fork_recenter_angle(pose.y, fork_stage_y)
+					if fork_stage_motion == "local_recenter":
+						max_angle = minf(max_angle, deg_to_rad(15.0))
+					var correction := minf(max_angle, 0.12 + 0.7 * absf(dy))
+					var min_x := FORK_STAGE_MIN_X_IN + 0.18 if align_retries == 0 else fork_retry_start_x + 0.65
+					var reversing := fork_stage_motion == "recenter_y" and fork_recenter_reverse
+					var in_travel_bounds := pose.x < FORK_STAGE_X_IN - 0.12 if reversing else pose.x > min_x
+					if absf(dy) > 0.17 and in_travel_bounds and correction > 0.04:
+						var direction := -1.0 if reversing else 1.0
+						heading = PI - signf(dy) * direction * correction
+						var within_wall_limit := absf(SensorSuite.wrap_angle(PI - pose.z)) <= max_angle
+						if within_wall_limit and absf(SensorSuite.wrap_angle(heading - pose.z)) < 0.14:
+							v = direction * clampf(0.34 * absf(dy), 0.10, 0.30)
+		"align_blue":
+			if fresh:
+				var target: Vector2 = camera["blue_tire_est_in"]
+				var local := SensorSuite.to_local(pose, target)
+				var remaining := local.x - _fork_pocket_offset()
+				var correction_cap := minf(0.12, _fork_recenter_angle(pose.y, target.y))
+				heading = PI + clampf(atan2(pose.y - target.y, 4.0), -correction_cap, correction_cap)
+				if remaining > -0.14 and not bool(ctx.get("gate_touch", false)) and absf(SensorSuite.wrap_angle(heading - pose.z)) < 0.20:
+					v = clampf(0.25 + 0.018 * remaining, 0.25, 0.36)
+		"back_off_blue", "back_off_blue_bail":
+			var remaining := minf(FORK_STAGE_MAX_X_IN - 0.12, fork_retry_start_x + FORK_RETRY_BACKOFF_IN) - pose.x
+			if remaining > 0.08 and absf(SensorSuite.wrap_angle(PI - pose.z)) < 0.18:
+				v = -clampf(0.34 * remaining, 0.10, 0.30)
+		"close_gate":
+			gate = 0.0
+		"lift_blue":
+			gate = 0.0
+			lift = 0.050
+	var w := _fork_heading_command(heading, pose.z, sensed_w) if gate > 0.0 else 0.0
+	return {"v_cmd": v, "w_cmd": w, "lift_target_m": lift, "gate_target_open": gate}
+
+
 func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 	var state: Dictionary = ctx.get("state", {}) as Dictionary
 	var oracle_free := bool(ctx.get("oracle_free", false))
@@ -288,7 +554,8 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 	var blue_target := Vector2.ZERO
 	if oracle_free:
 		live_tire = bool(ctx.get("live_physics", ctx.has("tine_touch") or state.has("tilt_deg")))
-		blue_target = _resolve_sensed_blue_target(ctx, box)
+		if not uses_live_sensed_fork(oracle_free, live_tire):
+			blue_target = _resolve_sensed_blue_target(ctx, box)
 	else:
 		live_tire = state.has("blue_tire_in_intake")
 		if state.has("blue_tire_pos_in"):
@@ -363,6 +630,8 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 				exchange_subphase = "align_blue"
 				align_tine_touch_s = 0.0
 				subphase_t = 0.0
+	elif uses_live_sensed_fork(oracle_free, live_tire) and exchange_subphase in FORK_ACQUISITION_PHASES:
+		next_phase = _step_live_fork(ctx, pose_in, dt, out_events)
 	elif exchange_subphase == "stage_blue":
 		var wall_y0_sb := world.walls_inner_in.position.y if world != null else 1.0
 		var half_w_sb := 0.5 * (cfg.chassis_width_in if cfg != null else 10.0)
@@ -562,6 +831,9 @@ func exchange_subphase_command(ctx: Dictionary) -> Dictionary:
 	var state: Dictionary = ctx.get("state", {}) as Dictionary
 	var oracle_free := bool(ctx.get("oracle_free", false))
 	var pose_in: Vector3 = (ctx.get("sensed_pose_in", ctx.get("pose_in", Vector3.ZERO)) as Vector3) if oracle_free else (ctx.get("pose_in", ctx.get("sensed_pose_in", Vector3.ZERO)) as Vector3)
+	var live_physics := bool(ctx.get("live_physics", ctx.has("tine_touch") or state.has("tilt_deg")))
+	if uses_live_sensed_fork(oracle_free, live_physics) and exchange_subphase in FORK_ACQUISITION_PHASES:
+		return _live_fork_command(ctx, pose_in)
 	var box := world.get_pit_box(resolved_box) if world != null else {"x0": 1.0, "y0": 3.0, "x1": 13.0, "y1": 15.0, "center_in": Vector2(7.0, 9.0)}
 	var box_c: Vector2 = box.get("center_in", Vector2(7.0, 9.0))
 	var blue_target := Vector2.ZERO

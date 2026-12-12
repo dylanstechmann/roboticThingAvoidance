@@ -2,6 +2,7 @@ extends RefCounted
 
 
 func run(t: TestHarness) -> void:
+	_test_live_fork_estimate_retention(t)
 	_test_sensor_suite_tof_and_vehicle_map(t)
 	_test_sensor_suite_camera_and_lap_line(t)
 	_test_ekf_estimator_loop_and_outlier_rejection(t)
@@ -2268,3 +2269,35 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 	t.assert_true(bool(zoa_rl.get("sensed_rl_enabled", false)), "Wave 2-5 integration: sensed_rl_enabled == true")
 	t.assert_true(bool(zoa_rl.get("controller_oracle_free", false)), "Wave 2-5 integration: sensed RL stays oracle-free after stepping")
 	t.assert_eq(str(zoa_rl.get("sensor_pipeline", "")), "sensed_rl_ekf_tof", "Wave 2-5 integration: sensed RL pipeline == sensed_rl_ekf_tof")
+
+
+func _test_live_fork_estimate_retention(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 120, "single_plush")
+	var cfg := RobotConfig.default_config(catalog)
+	var mc := MissionController.new()
+	mc.reset(world, cfg, ArenaLayoutModel.from_world(world), {"controller_mode": "sensed_recovery"})
+	var anchor := Vector3(15.6, 22.0, PI)
+	mc._ekf.init_pose(anchor, 0.25, 0.25, 0.03)
+	mc._phase = "EXCHANGE"
+	mc._exchange_started_s = 10.0
+	mc._t = 10.2
+	mc._exchange_subphase = "back_off_red"
+	var target := Vector2(6.0, 21.7)
+	mc._sensed_blue_tire_est_in = target
+	mc._has_sensed_blue_tire_est = true
+	mc._blue_tire_est_observed_at_s = 10.0
+	mc._last_cam_read = {"blue_tire_est_in": target, "blue_tire_est_observed_at_s": 10.0}
+	var live_state := {"blue_tire_in_intake": true, "fork_tine_touch": false}
+	mc._step_exchange_machine(live_state, anchor, 0.004, 1.0, 0.10)
+	t.assert_eq(mc._exchange_subphase, "stage_blue", "Live contact, rather than geometric intake, permits red backoff")
+	t.assert_true(mc._has_sensed_blue_tire_est, "Stage entry keeps the accepted camera estimate")
+	t.assert_eq(mc._sensed_blue_tire_est_in, target, "Stage entry retains the shifted target")
+	t.assert_near(mc._blue_tire_est_observed_at_s, 10.0, 0.0001, "Stage entry preserves the observation time")
+	mc._t = 10.7
+	var command := mc._exchange_subphase_command(live_state, anchor)
+	t.assert_near(float(command["v_cmd"]), 0.0, 0.0001, "Stale retained target cannot move the fork using CAD fallback")
+	mc._last_cam_read["blue_tire_est_observed_at_s"] = 10.7
+	command = mc._exchange_subphase_command(live_state, anchor)
+	t.assert_lt(float(command["v_cmd"]), 0.0, "A fresh observation resumes the bounded backoff")
+	t.assert_eq(mc.get_zero_oracle_audit()["oracle_reads_count"], 0, "The fork estimate path leaves the oracle audit clean")

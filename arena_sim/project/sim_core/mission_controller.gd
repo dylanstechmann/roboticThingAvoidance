@@ -1568,7 +1568,9 @@ func _sample_camera(
 		SensorSuite.CAMERA_MAX_RANGE_IN,
 		_cached_cam_opts
 	)
-	if bool(cam_read.get("blue_tire_visible", false)) and not _blue_tire_carried:
+	var fork_live := _exchange_sm.uses_live_sensed_fork(_is_zero_oracle_active(), state.has("blue_tire_in_intake"))
+	var observing_blue := not (_exchange_sm.fork_acquisition_complete if fork_live else _blue_tire_carried)
+	if bool(cam_read.get("blue_tire_visible", false)) and observing_blue:
 		var nav_cam_pose := _ekf.get_pose_in() if (_is_zero_oracle_active() and _ekf != null) else pose_in
 		var nav_cam_orig := SensorSuite.to_world(nav_cam_pose, Vector2(SensorSuite.CAMERA_FORWARD_IN, 0.0))
 		var est_ang := nav_cam_pose.z + float(cam_read.get("blue_tire_bearing_rad", 0.0))
@@ -1590,7 +1592,7 @@ func _sample_camera(
 				else:
 					_sensed_blue_tire_est_in = est_pt
 					_has_sensed_blue_tire_est = true
-	if _has_sensed_blue_tire_est and not _blue_tire_carried:
+	if _has_sensed_blue_tire_est and observing_blue:
 		cam_read["blue_tire_est_in"] = _sensed_blue_tire_est_in
 		cam_read["blue_tire_est_observed_at_s"] = _blue_tire_est_observed_at_s
 	if record_votes and _box_source != "tag" and bool(cam_read.get("tag_visible", false)) and _phase in ["WAIT_START", "SWITCH_HOLD", "ENTER", "LAP", "TO_PIT", "EXIT_PIT", "PARK"]:
@@ -2507,7 +2509,8 @@ func _update_supervisor_and_exchange(
 				_exchange_subphase = "lower_lift" if physical_exchange else "timed_wait"
 				_subphase_t = 0.0
 				_exchange_sm.exchange_drop_anchor_in = Vector2(nav_pose.x, nav_pose.y)
-				_has_sensed_blue_tire_est = false
+				if not _exchange_sm.uses_live_sensed_fork(zero_oracle, state.has("blue_tire_in_intake")):
+					_has_sensed_blue_tire_est = false
 				_phase = "EXCHANGE"
 
 	elif _phase == "EXCHANGE":
@@ -2670,6 +2673,7 @@ func _update_supervisor_and_exchange(
 func _step_exchange_machine(state: Dictionary, pose_in: Vector3, lift_m: float, gate_open: float, dt: float) -> void:
 	var zero_oracle := _is_zero_oracle_active()
 	var has_ext_tire := state.has("blue_tire_in_intake")
+	var fork_live := _exchange_sm.uses_live_sensed_fork(zero_oracle, has_ext_tire)
 	var pit_fixture_on := _world.pit_fixture_enabled if _world != null else true
 	var mech_id := _cfg.mechanism_id if _cfg != null else "fork_and_54mm_gate"
 	var bare_floor_capable := (mech_id == "beveled_wedge_roller_scoop" or mech_id == "bore_mandrel_fork")
@@ -2685,10 +2689,12 @@ func _step_exchange_machine(state: Dictionary, pose_in: Vector3, lift_m: float, 
 		"t_s": _t,
 		"sim_v_in_s": _sensed_v_in_s if zero_oracle else _sim_v_in_s,
 		"phase": _phase,
+		"sensed_w_rad_s": _sensed_w_rad_s,
+		"previous_v_cmd": _last_v_cmd,
 		"resolved_box": _resolved_box,
 		"cam_read": _last_cam_read,
-		"tine_touch": bool(state.get("tine_touch", state.get("blue_tire_in_intake", _sim_blue_tire_in_intake))),
-		"gate_touch": bool(state.get("gate_touch", _sim_gate_open <= 0.15 and _sim_blue_tire_in_intake)),
+		"tine_touch": bool(state.get("fork_tine_touch", state.get("tine_touch", false))) if fork_live else bool(state.get("tine_touch", state.get("blue_tire_in_intake", _sim_blue_tire_in_intake))),
+		"gate_touch": bool(state.get("gate_touch", false if fork_live else (_sim_gate_open <= 0.15 and _sim_blue_tire_in_intake))),
 		"live_physics": has_ext_tire,
 		"oracle_free": zero_oracle,
 		"pit_fixture_enabled": pit_fixture_on,
@@ -2700,7 +2706,13 @@ func _step_exchange_machine(state: Dictionary, pose_in: Vector3, lift_m: float, 
 	var evs: Dictionary = res.get("events", {}) as Dictionary
 	for k in evs.keys():
 		_events[k] = evs[k]
-	if _exchange_subphase == "stage_blue" and prev_sub != "stage_blue":
+	if fork_live and _exchange_sm.fork_acquisition_complete:
+		_sensed_blue_tire_est_in = Vector2.ZERO
+		_has_sensed_blue_tire_est = false
+		_blue_tire_est_observed_at_s = -1.0
+		_last_cam_read.erase("blue_tire_est_in")
+		_last_cam_read.erase("blue_tire_est_observed_at_s")
+	elif not fork_live and _exchange_subphase == "stage_blue" and prev_sub != "stage_blue":
 		_has_sensed_blue_tire_est = false
 	var next_p := str(res.get("next_phase", _phase))
 	if next_p != _phase:
@@ -3033,14 +3045,17 @@ func _exchange_subphase_command(state: Dictionary, pose_in: Vector3) -> Dictiona
 	var zero_oracle := _is_zero_oracle_active()
 	var sensed_p := _ekf.get_pose_in() if zero_oracle else pose_in
 	var has_ext_tire := state.has("blue_tire_in_intake")
+	var fork_live := _exchange_sm.uses_live_sensed_fork(zero_oracle, has_ext_tire)
 	return _exchange_sm.exchange_subphase_command({
+		"t_s": _t,
+		"sensed_w_rad_s": _sensed_w_rad_s,
 		"state": state,
 		"pose_in": sensed_p,
 		"sensed_pose_in": sensed_p,
 		"true_pose_in": _sim_pose_in,
 		"cam_read": _last_cam_read,
-		"tine_touch": bool(state.get("tine_touch", state.get("blue_tire_in_intake", _sim_blue_tire_in_intake))),
-		"gate_touch": bool(state.get("gate_touch", _sim_gate_open <= 0.15 and _sim_blue_tire_in_intake)),
+		"tine_touch": bool(state.get("fork_tine_touch", state.get("tine_touch", false))) if fork_live else bool(state.get("tine_touch", state.get("blue_tire_in_intake", _sim_blue_tire_in_intake))),
+		"gate_touch": bool(state.get("gate_touch", false if fork_live else (_sim_gate_open <= 0.15 and _sim_blue_tire_in_intake))),
 		"live_physics": has_ext_tire,
 		"oracle_free": zero_oracle,
 		"resolved_box": _resolved_box,

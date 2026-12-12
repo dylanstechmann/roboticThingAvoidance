@@ -3,6 +3,8 @@ extends RefCounted
 
 func run(t: TestHarness) -> void:
 	_test_zero_oracle_exchange_sm(t)
+	_test_legacy_live_exchange_mechanisms(t)
+	_test_live_fork_final_gates(t)
 	_test_zero_oracle_watchdog(t)
 	_test_cov_inflated_route_planner_and_zero_oracle_replan(t)
 	_test_qual_card_gm1_4_7_1_and_r03_switch_hold(t)
@@ -58,11 +60,13 @@ func _test_zero_oracle_exchange_sm(t: TestHarness) -> void:
 		sm.subphase_t = 0.0
 		sm.exchange_drop_anchor_in = Vector2(11.8, 25.5)
 
-	var sensed_pose := Vector3(18.0, 24.5, PI)
+	var sensed_pose := Vector3(17.0, 24.5, PI)
+	var shifted_camera := {"blue_tire_est_in": Vector2(5.7, 22.2), "blue_tire_est_observed_at_s": 10.0}
 	var clean_cmd := sm_clean.exchange_subphase_command({
 		"state": {},
 		"sensed_pose_in": sensed_pose,
-		"cam_read": {},
+		"cam_read": shifted_camera,
+		"t_s": 10.0,
 		"tine_touch": false,
 		"gate_touch": false,
 		"oracle_free": true,
@@ -73,6 +77,8 @@ func _test_zero_oracle_exchange_sm(t: TestHarness) -> void:
 		"state": {
 			"blue_tire_pos_in": Vector2(999.0, 999.0),
 			"red_tire_pos_in": Vector2(888.0, -500.0),
+			"blue_tire_height_m": 999.0,
+			"rail_support": "no_rails",
 			"blue_tire_in_intake": true,
 			"red_tire_carried": true,
 			"blue_tire_carried": true,
@@ -80,7 +86,8 @@ func _test_zero_oracle_exchange_sm(t: TestHarness) -> void:
 		"sensed_pose_in": sensed_pose,
 		"true_pose_in": Vector3(85.0, 42.0, 0.5),
 		"pose_in": sensed_pose,
-		"cam_read": {},
+		"cam_read": shifted_camera,
+		"t_s": 10.0,
 		"tine_touch": false,
 		"gate_touch": false,
 		"oracle_free": true,
@@ -158,52 +165,35 @@ func _test_zero_oracle_exchange_sm(t: TestHarness) -> void:
 	}, 0.05)
 	t.assert_eq(sm_flow.exchange_subphase, "stage_blue", "back_off_red transitions to stage_blue when tine_touch clears and backed off")
 
-	sm_flow.step_exchange_machine({
-		"state": base_poison,
-		"sensed_pose_in": Vector3(15.2, 22.0, PI),
-		"lift_m": 0.004,
-		"gate_open": 1.0,
-		"t_s": 11.5,
-		"sim_v_in_s": 0.0,
-		"phase": "EXCHANGE",
-		"tine_touch": false,
-		"gate_touch": false,
-		"oracle_free": true,
-		"live_physics": true,
-	}, 0.05)
-	t.assert_eq(sm_flow.exchange_subphase, "align_blue", "stage_blue transitions to align_blue using sensed_pose_in and CAD target")
+	var fork_ctx := {
+		"state": base_poison, "sensed_pose_in": Vector3(18.0, 22.0, PI),
+		"lift_m": 0.004, "gate_open": 1.0, "t_s": 11.5, "sim_v_in_s": 0.0,
+		"phase": "EXCHANGE", "tine_touch": false, "gate_touch": false,
+		"oracle_free": true, "live_physics": true,
+	}
+	sm_flow.step_exchange_machine(fork_ctx, 0.05)
+	t.assert_eq(sm_flow.exchange_subphase, "stage_blue", "Unobserved fork target cannot use the CAD staging point")
+	fork_ctx["cam_read"] = {"blue_tire_est_in": Vector2(5.5, 22.0), "blue_tire_est_observed_at_s": 11.5}
+	fork_ctx["sensed_pose_in"] = Vector3(18.0, 22.0, PI + 0.08)
+	sm_flow.step_exchange_machine(fork_ctx, 0.10)
+	t.assert_eq(sm_flow.exchange_subphase, "stage_blue", "Fork staging rejects bad heading")
+	fork_ctx["sensed_pose_in"] = Vector3(18.0, 22.30, PI)
+	sm_flow.step_exchange_machine(fork_ctx, 0.10)
+	t.assert_eq(sm_flow.exchange_subphase, "stage_blue", "Fork staging rejects lateral error")
+	fork_ctx["sensed_pose_in"] = Vector3(18.0, 22.0, PI)
+	for _i in range(4):
+		sm_flow.step_exchange_machine(fork_ctx, 0.05)
+	t.assert_eq(sm_flow.exchange_subphase, "align_blue", "Fork staging settles with a fresh centered target")
 
-	# If gate_touch is active (gate pinch), align_blue holds rather than closing gate early
-	sm_flow.step_exchange_machine({
-		"state": base_poison,
-		"sensed_pose_in": Vector3(8.5, 22.0, PI),
-		"lift_m": 0.004,
-		"gate_open": 1.0,
-		"t_s": 11.7,
-		"sim_v_in_s": 2.0,
-		"phase": "EXCHANGE",
-		"tine_touch": true,
-		"gate_touch": true,
-		"oracle_free": true,
-		"live_physics": true,
-	}, 0.05)
-	t.assert_eq(sm_flow.exchange_subphase, "align_blue", "align_blue holds when gate_touch indicates front gate pinch")
-
-	# Once tine_touch=true and gate_touch=false at pocket seating pose, closes gate cleanly
-	sm_flow.step_exchange_machine({
-		"state": base_poison,
-		"sensed_pose_in": Vector3(8.5, 22.0, PI),
-		"lift_m": 0.004,
-		"gate_open": 1.0,
-		"t_s": 11.8,
-		"sim_v_in_s": 0.2,
-		"phase": "EXCHANGE",
-		"tine_touch": true,
-		"gate_touch": false,
-		"oracle_free": true,
-		"live_physics": true,
-	}, 0.05)
-	t.assert_eq(sm_flow.exchange_subphase, "close_gate", "align_blue transitions to close_gate on tine_touch without gate_touch")
+	fork_ctx.merge({
+		"sensed_pose_in": Vector3(8.65, 22.0, PI), "t_s": 11.7,
+		"tine_touch": true, "gate_touch": true,
+	}, true)
+	sm_flow.step_exchange_machine(fork_ctx, 0.05)
+	t.assert_eq(sm_flow.exchange_subphase, "align_blue", "Gate contact rejects a pinched approach")
+	fork_ctx["gate_touch"] = false
+	sm_flow.step_exchange_machine(fork_ctx, 0.05)
+	t.assert_eq(sm_flow.exchange_subphase, "close_gate", "Fresh centered fork pocket and tine contact permit closing")
 
 	sm_flow.step_exchange_machine({
 		"state": base_poison,
@@ -1707,37 +1697,63 @@ func _test_v12_wave3_exchange_pit_replan_and_enforced_watchdog(t: TestHarness) -
 	sm.configure(world, cfg, {"physical_exchange": true, "pit_align_entry": true, "attempt_exchange": true, "resolved_box": 2})
 	sm.reset_state(Vector2(19.479, 39.0))
 	sm.exchange_subphase = "stage_blue"
-	var cmd_st := sm.exchange_subphase_command({"sensed_pose_in": Vector3(15.4, 25.5, PI), "oracle_free": true, "live_physics": true, "resolved_box": 2})
+	var cmd_st := sm.exchange_subphase_command({
+		"sensed_pose_in": Vector3(15.4, 25.5, PI), "oracle_free": true, "live_physics": true,
+		"resolved_box": 2, "t_s": 49.0,
+		"cam_read": {"blue_tire_est_in": Vector2(5.5, 22.0), "blue_tire_est_observed_at_s": 49.0},
+	})
 	t.assert_lt(float(cmd_st.get("v_cmd", 0.0)), -0.20, "Wave 3: stage_blue backs straight out before lateral turn when x < 16.35")
 	t.assert_lt(absf(float(cmd_st.get("w_cmd", 1.0))), 0.15, "Wave 3: stage_blue holds straight heading PI during pre-stage backoff")
 	var cmd_box := sm.drive_to_pit_corner(Vector3(9.5, 37.0, PI), Vector2(16.6, 37.0), 0.045, 1.0)
 	t.assert_lt(float(cmd_box.get("v_cmd", 0.0)), -0.20, "Wave 3: drive_to_pit_corner backs straight out instead of 180-deg spin inside 12-in pit box")
 
-	# 2. Sustained tine_touch (>= 0.25 s, !gate_touch) closes gate in align_blue even when sensed pose is >4 in from nominal CAD target; gate_touch resets timer
+	# 2. A sustained contact outside the pocket triggers a local retry.
 	sm.exchange_started_s = 49.0
+	sm.exchange_attempt = 1
 	sm.exchange_subphase = "align_blue"
 	sm.subphase_t = 0.0
-	sm.align_tine_touch_s = 0.0
+	sm.fork_align_deadline_s = 5.0
+	var bind := {
+		"sensed_pose_in": Vector3(11.5, 22.0, PI), "lift_m": 0.004, "gate_open": 1.0,
+		"t_s": 50.0, "sim_v_in_s": 0.5, "phase": "EXCHANGE", "tine_touch": true,
+		"gate_touch": false, "previous_v_cmd": 0.3, "oracle_free": true, "live_physics": true,
+		"cam_read": {"blue_tire_est_in": Vector2(5.5, 22.0), "blue_tire_est_observed_at_s": 50.0},
+	}
+	for _i in range(7):
+		sm.step_exchange_machine(bind, 0.05)
+	t.assert_eq(sm.exchange_subphase, "align_blue", "Sustained tine contact outside the pocket never closes the fork")
 	for _i in range(4):
-		sm.step_exchange_machine({
-			"state": {}, "sensed_pose_in": Vector3(11.5, 22.0, PI), "lift_m": 0.0, "gate_open": 1.0,
-			"t_s": 50.0, "sim_v_in_s": 0.5, "phase": "EXCHANGE", "tine_touch": true, "gate_touch": false,
-			"oracle_free": true, "live_physics": true,
-		}, 0.05)
-	t.assert_eq(sm.exchange_subphase, "align_blue", "Wave 3: align_blue does not close prematurely at 0.20s sustained tine_touch")
-	sm.step_exchange_machine({
-		"state": {}, "sensed_pose_in": Vector3(11.5, 22.0, PI), "lift_m": 0.0, "gate_open": 1.0,
-		"t_s": 50.25, "sim_v_in_s": 0.5, "phase": "EXCHANGE", "tine_touch": true, "gate_touch": true,
-		"oracle_free": true, "live_physics": true,
-	}, 0.05)
-	t.assert_near(sm.align_tine_touch_s, 0.0, 1e-6, "Wave 3: gate_touch resets sustained align_tine_touch_s timer")
-	for _j in range(6):
-		sm.step_exchange_machine({
-			"state": {}, "sensed_pose_in": Vector3(11.5, 22.0, PI), "lift_m": 0.0, "gate_open": 1.0,
-			"t_s": 50.5, "sim_v_in_s": 0.5, "phase": "EXCHANGE", "tine_touch": true, "gate_touch": false,
-			"oracle_free": true, "live_physics": true,
-		}, 0.05)
-	t.assert_eq(sm.exchange_subphase, "close_gate", "Wave 3: sustained tine_touch >= 0.25s without gate_touch transitions align_blue -> close_gate")
+		sm.step_exchange_machine(bind, 0.05)
+	t.assert_eq(sm.exchange_subphase, "back_off_blue", "A non-capturable stall triggers a local retry")
+	t.assert_eq(sm.exchange_attempt, 2, "Local retry consumes the second attempt")
+	t.assert_near(sm.fork_retry_start_x, 11.5, 0.001, "Retry anchors on the sensed stall pose")
+	t.assert_lt(float(sm.exchange_subphase_command(bind)["v_cmd"]), 0.0, "Local retry commands reverse")
+	bind.merge({"sensed_pose_in": Vector3(12.9, 22.0, PI), "sim_v_in_s": 0.0}, true)
+	t.assert_near(float(sm.exchange_subphase_command(bind)["v_cmd"]), 0.0, 0.001, "Retreat stops after 1.4 in")
+	sm.step_exchange_machine(bind, 0.05)
+	t.assert_eq(sm.exchange_subphase, "stage_blue", "Retry reacquires locally instead of retreating to the pit lane")
+	for _i in range(4):
+		sm.step_exchange_machine(bind, 0.05)
+	t.assert_eq(sm.exchange_subphase, "align_blue", "Fresh camera target permits retry alignment")
+	bind["t_s"] = 50.61
+	t.assert_near(float(sm.exchange_subphase_command(bind)["v_cmd"]), 0.0, 0.001, "Age-out immediately stops forward driving")
+	for _i in range(5):
+		sm.step_exchange_machine(bind, 0.05)
+	t.assert_eq(sm.exchange_subphase, "back_off_blue_bail", "Failed second attempt commits to bailout")
+	t.assert_eq(sm.exchange_attempt, 2, "There is no third attempt")
+	bind["sensed_pose_in"] = Vector3(14.3, 22.0, PI)
+	var bail := sm.step_exchange_machine(bind, 0.05)
+	t.assert_eq(bail["next_phase"], "EXIT_PIT", "Bounded bailout returns to the normal exit route")
+
+	sm.reset_state(Vector2.ZERO)
+	sm.exchange_started_s = 45.0
+	sm.exchange_attempt = 1
+	sm.exchange_subphase = "stage_blue"
+	sm.subphase_t = 8.5
+	bind["sensed_pose_in"] = Vector3(18.0, 25.0, PI - 0.2)
+	var timed_out := sm.step_exchange_machine(bind, 0.05)
+	t.assert_eq(timed_out["next_phase"], "EXIT_PIT", "A misaligned stage timeout cannot enter alignment")
+	t.assert_eq(sm.oracle_reads_count, 0, "Fork acquisition has no oracle reads")
 
 	# 3. Dynamic pit replanning cooldown + version check, and lane_flip_ids 2-interval selection
 	var rp := MissionRoutePlanner.new()
@@ -2033,3 +2049,70 @@ func _test_v12_layout_preservation_url_aliases(t: TestHarness) -> void:
 
 	t.tree.root.remove_child(m)
 	m.free()
+
+
+func _test_legacy_live_exchange_mechanisms(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 120, "single_plush")
+	var cases := [
+		{"mechanism": "beveled_wedge_roller_scoop", "v": 0.30, "lift": 0.0, "gate": 0.82, "phase": "close_gate"},
+		{"mechanism": "bore_mandrel_fork", "v": 0.34, "lift": 0.048, "gate": 1.0, "phase": "insert_mandrel"},
+	]
+	for sample in cases:
+		var cfg := RobotConfig.default_config(catalog)
+		cfg.apply_patch({"mechanism_id": sample["mechanism"]})
+		var sm := MissionExchangeSm.new()
+		sm.configure(world, cfg, {"resolved_box": 2})
+		sm.reset_state(Vector2.ZERO)
+		sm.exchange_subphase = "align_blue"
+		sm.exchange_started_s = 10.0
+		sm.subphase_t = 0.50
+		var ctx := {
+			"oracle_free": true, "live_physics": true, "sensed_pose_in": Vector3(14.0, 22.0, PI),
+			"cam_read": {"blue_tire_est_in": Vector2(5.5, 22.0)},
+			"t_s": 10.8, "sim_v_in_s": 0.5, "tine_touch": true, "gate_touch": false,
+		}
+		var cmd := sm.exchange_subphase_command(ctx)
+		t.assert_near(float(cmd["v_cmd"]), float(sample["v"]), 0.0001, "Legacy live mechanism keeps forward command")
+		t.assert_near(float(cmd["w_cmd"]), 0.0, 0.0001, "Legacy live mechanism keeps heading command")
+		t.assert_near(float(cmd["lift_target_m"]), float(sample["lift"]), 0.0001, "Legacy live mechanism keeps approach lift")
+		t.assert_near(float(cmd["gate_target_open"]), float(sample["gate"]), 0.0001, "Legacy live mechanism keeps approach gate")
+		sm.step_exchange_machine(ctx, 0.05)
+		t.assert_eq(sm.exchange_subphase, sample["phase"], "Legacy live mechanism keeps its contact transition")
+
+
+func _test_live_fork_final_gates(t: TestHarness) -> void:
+	var sm := MissionExchangeSm.new()
+	var target := Vector2(5.5, 22.0)
+	var camera := {"blue_tire_est_in": target, "blue_tire_est_observed_at_s": 11.0}
+	var ctx := {
+		"cam_read": camera, "t_s": 11.0, "oracle_free": true, "live_physics": true,
+		"gate_open": 1.0, "sim_v_in_s": 0.0, "sensed_w_rad_s": 0.0,
+	}
+	var rejected_poses := [
+		Vector3(18.0, target.y, PI + deg_to_rad(2.5)),
+		Vector3(18.0, target.y + 0.21, PI),
+		Vector3(18.51, target.y, PI),
+	]
+	for pose in rejected_poses:
+		sm.reset_state(Vector2.ZERO)
+		sm.exchange_started_s = 10.0
+		sm.exchange_attempt = 1
+		sm.exchange_subphase = "stage_blue"
+		sm.fork_stage_motion = "west_settle"
+		sm.fork_settle_s = 0.079
+		ctx["sensed_pose_in"] = pose
+		sm.step_exchange_machine(ctx, 0.05)
+		t.assert_eq(sm.exchange_subphase, "stage_blue", "Final stage gate rejects a single out-of-bounds coordinate")
+	ctx["sensed_pose_in"] = Vector3(18.0, target.y, PI)
+	for _step in range(2):
+		sm.step_exchange_machine(ctx, 0.05)
+	t.assert_eq(sm.exchange_subphase, "align_blue", "Final stage gate accepts a settled pose within all bounds")
+	ctx["sensed_pose_in"] = Vector3(8.67, target.y, PI)
+	ctx["tine_touch"] = true
+	ctx["t_s"] = 11.61
+	sm.step_exchange_machine(ctx, 0.05)
+	t.assert_eq(sm.exchange_subphase, "align_blue", "Contact in the pocket cannot close the fork with an aged estimate")
+	ctx["t_s"] = 11.5
+	sm.step_exchange_machine(ctx, 0.05)
+	t.assert_eq(sm.exchange_subphase, "close_gate", "Fresh aligned contact permits closing in the pocket")
