@@ -1181,6 +1181,19 @@ static func _capture_full_checkpoint(main: Node) -> Dictionary:
 			"exchange_result": ex.exchange_result,
 			"exchange_subphase": ex.exchange_subphase,
 			"subphase_t": ex.subphase_t,
+			"fork_stage_motion": ex.fork_stage_motion,
+			"fork_stage_y": ex.fork_stage_y,
+			"fork_lateral_y": ex.fork_lateral_y,
+			"fork_lateral_direction": ex.fork_lateral_direction,
+			"fork_recenter_reverse": ex.fork_recenter_reverse,
+			"fork_retry_start_x": ex.fork_retry_start_x,
+			"fork_align_deadline_s": ex.fork_align_deadline_s,
+			"fork_settle_s": ex.fork_settle_s,
+			"fork_stall_s": ex.fork_stall_s,
+			"fork_stale_s": ex.fork_stale_s,
+			"fork_acquisition_complete": ex.fork_acquisition_complete,
+			"blue_close_reason": ex.blue_close_reason,
+			"blue_retry_reason": ex.blue_retry_reason,
 			"exchange_drop_anchor_in": ex.exchange_drop_anchor_in,
 			"red_tire_carried": ex.red_tire_carried,
 			"red_dropped": ex.red_dropped,
@@ -1380,6 +1393,9 @@ static func _restore_full_checkpoint(main: Node, cp: Dictionary) -> void:
 		mc._has_prev_white = bool(md.get("has_prev_white", false))
 		mc._oracle_reads_count = int(md.get("oracle_reads_count", 0))
 		mc._last_cam_read = (md.get("last_cam_read", {}) as Dictionary).duplicate(true)
+		mc._sensed_blue_tire_est_in = _to_v2(md.get("sensed_blue_tire_est_in", Vector2.ZERO))
+		mc._has_sensed_blue_tire_est = bool(md.get("has_sensed_blue_tire_est", false))
+		mc._blue_tire_est_observed_at_s = float(md.get("blue_tire_est_observed_at_s", -1.0))
 		mc._last_encoder_delta_step = _to_v2(md.get("last_encoder_delta_step", Vector2.ZERO))
 		mc._sensed_v_in_s = float(md.get("sensed_v_in_s", 0.0))
 		mc._sensed_w_rad_s = float(md.get("sensed_w_rad_s", 0.0))
@@ -1474,6 +1490,19 @@ static func _restore_full_checkpoint(main: Node, cp: Dictionary) -> void:
 		ex.exchange_result = str(exd.get("exchange_result", ""))
 		ex.exchange_subphase = str(exd.get("exchange_subphase", "none"))
 		ex.subphase_t = float(exd.get("subphase_t", 0.0))
+		ex.fork_stage_motion = str(exd.get("fork_stage_motion", "back_x"))
+		ex.fork_stage_y = float(exd.get("fork_stage_y", 0.0))
+		ex.fork_lateral_y = float(exd.get("fork_lateral_y", 0.0))
+		ex.fork_lateral_direction = float(exd.get("fork_lateral_direction", 0.0))
+		ex.fork_recenter_reverse = bool(exd.get("fork_recenter_reverse", false))
+		ex.fork_retry_start_x = float(exd.get("fork_retry_start_x", mc._ekf.get_pose_in().x))
+		ex.fork_align_deadline_s = float(exd.get("fork_align_deadline_s", 3.0))
+		ex.fork_settle_s = float(exd.get("fork_settle_s", 0.0))
+		ex.fork_stall_s = float(exd.get("fork_stall_s", 0.0))
+		ex.fork_stale_s = float(exd.get("fork_stale_s", 0.0))
+		ex.fork_acquisition_complete = bool(exd.get("fork_acquisition_complete", false))
+		ex.blue_close_reason = str(exd.get("blue_close_reason", ""))
+		ex.blue_retry_reason = str(exd.get("blue_retry_reason", ""))
 		ex.exchange_drop_anchor_in = _to_v2(exd.get("exchange_drop_anchor_in", Vector2.ZERO))
 		ex.red_tire_carried = bool(exd.get("red_tire_carried", true))
 		ex.red_dropped = bool(exd.get("red_dropped", false))
