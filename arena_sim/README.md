@@ -168,7 +168,8 @@ In the static grid, the fork acquired 15/15 both-rail cases, 8/12 one-rail cases
 
 The archive includes failed seeds, fixed-affinity repeats and a verifier. [Agent-run synthetic evidence](../derived/arena-sim-g02-fork-v1/README.md)
 
-**Agent-Run `200`-Trial `120 Hz` Jolt Virtual E04 DOE (`tools/analyze_e04_v10.py`, `ground_max = 6.0 mm`) & Hot-Path / CRN Notes:**
+**Historical `v12` E04 and runtime results.** The agent ran this 200-trial virtual E04 DOE at 120 Hz using `tools/analyze_e04_v10.py` with `ground_max = 6.0 mm`. [Frozen G02 E04 rerun](../derived/arena-sim-g02-fork-v1/README.md#virtual-e04-controls)
+
 - `beveled_wedge_roller_scoop` (`0 mm` bare floor): **`50/50`** acquire, **`50/50`** retain, **`50/50`** release (`50/50` bailout clean, `Cell >= 4/5 = YES`, strict `20/20` release gate = **`PASS`**, `e04_pass=True`).
 - `bore_mandrel_fork` (`0 mm` bare floor): **`50/50`** acquire, **`50/50`** retain, **`50/50`** release (`50/50` bailout clean, `Cell >= 4/5 = YES`, strict `20/20` release gate = **`PASS`**, `e04_pass=True`).
 - `fork_and_54mm_gate` (`14 mm` pit rails negative control): `25/50` acquire, `25/25` retain, `20/25` release (`Cell >= 4/5 = NO`, `e04_pass=False` — lateral/yaw corner offsets bind on rails).
