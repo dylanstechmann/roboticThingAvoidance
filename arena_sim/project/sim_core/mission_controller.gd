@@ -446,6 +446,7 @@ var _refl_cand_bits: Array[bool] = []
 var _refl_cand_streak: Array[int] = []
 var _sensed_blue_tire_est_in: Vector2 = Vector2.ZERO
 var _has_sensed_blue_tire_est: bool = false
+var _blue_tire_est_observed_at_s: float = -1.0
 
 var _v_max_in_s: float = 15.0
 var _w_max_rad_s: float = 2.5
@@ -650,6 +651,7 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_refl_cand_streak = []
 	_sensed_blue_tire_est_in = Vector2.ZERO
 	_has_sensed_blue_tire_est = false
+	_blue_tire_est_observed_at_s = -1.0
 	_oracle_reads_count = 0
 	_last_cam_read.clear()
 	_last_encoder_delta_step = Vector2.ZERO
@@ -1580,6 +1582,7 @@ func _sample_camera(
 				and est_pt.y >= float(box_chk.get("y0", 3.0)) - 2.0
 				and est_pt.y <= float(box_chk.get("y1", 15.0)) + 2.0
 			):
+				_blue_tire_est_observed_at_s = _t
 				if _has_sensed_blue_tire_est:
 					var pit_locked_cam := (_phase == "EXCHANGE" and est_rng <= 16.5 and absf(cos(nav_cam_pose.z)) >= 0.85 and nav_cam_pose.x <= 16.8)
 					var alpha_bt := 0.90 if pit_locked_cam else (0.65 if (_phase == "EXCHANGE" and est_rng <= 18.0) else 0.35)
@@ -1589,6 +1592,7 @@ func _sample_camera(
 					_has_sensed_blue_tire_est = true
 	if _has_sensed_blue_tire_est and not _blue_tire_carried:
 		cam_read["blue_tire_est_in"] = _sensed_blue_tire_est_in
+		cam_read["blue_tire_est_observed_at_s"] = _blue_tire_est_observed_at_s
 	if record_votes and _box_source != "tag" and bool(cam_read.get("tag_visible", false)) and _phase in ["WAIT_START", "SWITCH_HOLD", "ENTER", "LAP", "TO_PIT", "EXIT_PIT", "PARK"]:
 		var tid := int(cam_read.get("tag_id", 0))
 		if tid >= 1 and tid <= 3:

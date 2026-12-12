@@ -34,6 +34,8 @@ var exchange_result: String = ""
 var exchange_subphase: String = "none"
 var subphase_t: float = 0.0
 var align_tine_touch_s: float = 0.0
+var blue_close_reason: String = ""
+var blue_retry_reason: String = ""
 var exchange_drop_anchor_in: Vector2 = Vector2.ZERO
 
 var red_tire_carried: bool = true
@@ -73,6 +75,8 @@ func reset_state(start_c: Vector2) -> void:
 	exchange_subphase = "none"
 	subphase_t = 0.0
 	align_tine_touch_s = 0.0
+	blue_close_reason = ""
+	blue_retry_reason = ""
 	exchange_drop_anchor_in = Vector2.ZERO
 
 	var has_pickup := cfg.has_pickup if cfg != null else true
@@ -398,10 +402,12 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 				var sustained_tine_capture := (align_tine_touch_s >= 0.25) and tine_touch and (not gate_touch) and ((not is_mandrel) or absf(sim_v_in_s) < 2.0)
 				var align_timeout_s := 3.4 if pico2_loop else 2.5
 				if (tine_touch and (not gate_touch) and (pocket_seated_s or settled_s or wedge_pocket_breakbeam)) or mandrel_aligned_s or mandrel_pocket_breakbeam or sustained_tine_capture:
+					blue_close_reason = "pocket_contact" if pocket_seated_s else ("settled" if settled_s else "contact_without_pocket")
 					exchange_subphase = "insert_mandrel" if is_mandrel else "close_gate"
 					align_tine_touch_s = 0.0
 					subphase_t = 0.0
 				elif subphase_t >= align_timeout_s:
+					blue_retry_reason = "align_timeout"
 					align_tine_touch_s = 0.0
 					if align_retries < 2:
 						align_retries += 1
