@@ -251,6 +251,50 @@ func _init() -> void:
             self.assertIn("UNMEASURED", md_txt)
             self.assertIn("fit_motor.py", md_txt)
 
+    def test_post_bailout_park_bump_awards_zero_blue_pickup_pts(self) -> None:
+        script_path = self.tmp_dir / "check_track1a_referee.gd"
+        out_path = self.tmp_dir / "track1a_referee.json"
+        script_path.write_text(
+            f"""extends SceneTree
+func _init() -> void:
+\tvar cat := ArenaCatalog.load_default()
+\tvar w := RulesetWorld.build(cat, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 101, "single_plush")
+\tvar cfg := RobotConfig.default_config(cat)
+\tvar lay := ArenaLayoutModel.from_world(w)
+\tvar mc := MissionController.new()
+\tmc.reset(w, cfg, lay, {{"controller_mode": "sensed_recovery", "pit_align_entry": true, "catalog": cat}})
+\tmc._phase = "PARK"
+\tmc._laps = 3
+\tmc._exchange_sm.exchange_result = "bailed out"
+\tfor i in range(40):
+\t\tmc._t = 85.0 + float(i) * (1.0 / 120.0)
+\t\tmc._update_physical_tires({{"blue_tire_carried": true, "blue_tire_source_box": w.assigned_box}}, Vector3(7.0, 9.0, PI), 1.0 / 120.0)
+\tvar sc_park := mc.compute_score()
+\tvar payload := {{
+\t\t"blue_acquired": mc._exchange_sm.blue_acquired,
+\t\t"blue_pickup_pts": int(sc_park["blue_pickup_pts"]),
+\t\t"blue_revoked": mc._exchange_sm.blue_revoked,
+\t}}
+\tvar f := FileAccess.open("{out_path.as_posix()}", FileAccess.WRITE)
+\tf.store_string(JSON.stringify(payload))
+\tf.close()
+\tquit(0)
+""",
+            encoding="utf-8",
+        )
+        godot_bin = _resolve_godot_bin()
+        proc = subprocess.run(
+            [godot_bin, "--headless", "--path", str(PROJECT_DIR), "--script", str(script_path)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, f"Track 1A referee script failed:\n{proc.stdout}\n{proc.stderr}")
+        res = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertFalse(res["blue_acquired"])
+        self.assertEqual(res["blue_pickup_pts"], 0)
+        self.assertFalse(res["blue_revoked"])
+
 
 if __name__ == "__main__":
     unittest.main()

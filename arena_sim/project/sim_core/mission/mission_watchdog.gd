@@ -8,6 +8,8 @@ const STALL_MIN_TURN_RAD := 0.35
 const RECOVERY_REVERSE_S := 0.7
 const RECOVERY_REAIM_MAX_S := 1.0
 const STALL_SPOT_RADIUS_IN := 6.0
+const REGION_STALL_RADIUS_IN := 18.0
+const REGION_STALL_WINDOW_S := 25.0
 const MAX_RECOVERIES_PER_SPOT := 6
 const TIPPED_TILT_DEG := 45.0
 const TIPPED_HOLD_S := 0.25
@@ -27,6 +29,9 @@ var last_recovery_w_sign: float = 1.0
 var stall_recoveries: int = 0
 var stall_spot: Vector2 = Vector2.ZERO
 var stall_spot_count: int = 0
+var region_stall_pos: Vector2 = Vector2.ZERO
+var region_stall_count: int = 0
+var region_stall_t: float = -100.0
 var tipped_t: float = 0.0
 var oracle_reads_count: int = 0
 var last_tilt_deg: float = 0.0
@@ -50,6 +55,9 @@ func reset(start_pose: Vector3, t_s: float = 0.0) -> void:
 	stall_recoveries = 0
 	stall_spot = Vector2.ZERO
 	stall_spot_count = 0
+	region_stall_pos = Vector2.ZERO
+	region_stall_count = 0
+	region_stall_t = -100.0
 	tipped_t = 0.0
 	oracle_reads_count = 0
 	last_tilt_deg = 0.0
@@ -146,7 +154,10 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 					near_enforced_stripe = true
 				elif stall_anchor_pos.x < 43.8 and pos.x >= 42.4 and (absf(dy_stripe) < 2.2 or (absf(dy_stripe) < 4.0 and moving_to_stripe)):
 					near_enforced_stripe = true
-			var eff_rev_s := RECOVERY_REVERSE_S + (0.35 * float(mini(stall_spot_count - 1, 2)) if stall_spot_count >= 2 else 0.0)
+			var eff_spot_rev := maxi(stall_spot_count, region_stall_count)
+			var eff_rev_s := RECOVERY_REVERSE_S + (0.35 * float(mini(eff_spot_rev - 1, 2)) if eff_spot_rev >= 2 else 0.0)
+			if (phase == "PARK") and stall_anchor_pos.x < 14.5 and eff_spot_rev >= 1:
+				eff_rev_s = maxf(eff_rev_s, 1.15)
 			if near_enforced_stripe or recovery_t >= eff_rev_s:
 				if (not near_enforced_stripe) and has_live_obs and pos.distance_to(stall_anchor_pos) < 0.35:
 					last_rev_stuck = true
@@ -211,6 +222,8 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 		stall_spot_count = 0
 		last_rev_stuck = false
 		rev_stuck_streak = 0
+	if region_stall_count > 0 and (pos.distance_to(region_stall_pos) > REGION_STALL_RADIUS_IN + 6.0 or (t_s - region_stall_t) > REGION_STALL_WINDOW_S):
+		region_stall_count = 0
 
 	var commanding_motion := absf(float(cmd.get("v_cmd", 0.0))) >= 0.08 or absf(float(cmd.get("w_cmd", 0.0))) >= 0.3
 	if not commanding_motion or pos.distance_to(trans_stall_anchor_pos) >= SPIN_STALL_MIN_PROGRESS_IN:
@@ -256,6 +269,14 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 		else:
 			stall_spot = pos
 			stall_spot_count = 1
+
+		if region_stall_count > 0 and pos.distance_to(region_stall_pos) <= REGION_STALL_RADIUS_IN and (t_s - region_stall_t) <= REGION_STALL_WINDOW_S:
+			region_stall_count += 1
+		else:
+			region_stall_pos = pos
+			region_stall_count = 1
+		region_stall_t = t_s
+		var eff_spot_level := maxi(stall_spot_count, region_stall_count)
 
 		if stall_spot_count > MAX_RECOVERIES_PER_SPOT:
 			return {
@@ -304,15 +325,22 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 				recovery_w = -0.65 * last_recovery_w_sign
 				last_recovery_w_sign = -last_recovery_w_sign
 		else:
-			recovery_v = -0.50 if stall_spot_count >= 2 else -0.35
-			if stall_spot_count >= 2:
+			recovery_v = -0.50 if eff_spot_level >= 2 else -0.35
+			if eff_spot_level >= 2:
 				recovery_w = -0.65 * last_recovery_w_sign
+				if (not enforced_lanes) and phase == "LAP" and pos.x >= 40.0 and pos.x <= 84.0:
+					if pos.y < 8.8 and sin(pose_in.z) < -0.20:
+						# Wedged nose-south against outer south wall: back out & swing nose into open inner corridor
+						recovery_w = 0.65 if (eff_spot_level % 2 == 0) else -0.55
+					elif pos.y > 39.2 and sin(pose_in.z) > 0.20:
+						# Wedged nose-north against outer north wall: back out & swing nose into open inner corridor
+						recovery_w = -0.65 if (eff_spot_level % 2 == 0) else 0.55
 			elif not nearest_obs.is_empty():
 				var obs_c := Vector2(float(nearest_obs.get("cx_in", 0.0)), float(nearest_obs.get("cy_in", 0.0)))
 				var cross := hv.cross(obs_c - pos)
 				recovery_w = -0.5 * signf(cross) if absf(cross) > 1e-9 else 0.5
 			else:
-				recovery_w = 0.5 if (stall_spot_count % 2 == 1) else -0.5
+				recovery_w = 0.5 if (eff_spot_level % 2 == 1) else -0.5
 			if absf(recovery_w) > 1e-6:
 				last_recovery_w_sign = signf(recovery_w)
 		if enforced_lanes and pos.x >= 42.5 and pos.x <= 81.5:

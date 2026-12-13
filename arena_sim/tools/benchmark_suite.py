@@ -160,6 +160,7 @@ class SuiteSpec:
     sensed_rl: bool = False
     start_trigger_mode: str = ""
     pico2_loop: bool = False
+    pocket_sensor: bool = False
     trace_exchange: bool = False
 
 
@@ -661,6 +662,8 @@ def build_multi_seed_sweep_cmd(godot_bin: str, spec: SuiteSpec, seeds: Sequence[
         cmd.append(f"--start-trigger={spec.start_trigger_mode}")
     if spec.pico2_loop:
         cmd.append("--pico2-loop=true")
+    if spec.pocket_sensor:
+        cmd.append("--pocket-sensor=true")
     if spec.trace_contacts:
         cmd.append("--trace-contacts")
     if spec.trace_exchange:
@@ -746,15 +749,31 @@ def format_cpu_list(cpus: Sequence[int]) -> str:
 
 def resolve_worker_core_slices(
     workers: int,
-    pin_cores: str = "auto",
+    pin_cores: str = "single",
     available_cpus: Sequence[int] | None = None,
 ) -> list[tuple[int, ...]]:
-    """Partition CPUs into disjoint worker core slices to avoid parallel Jolt thread contention."""
+    """Partition CPUs into disjoint worker core slices to avoid parallel Jolt thread contention.
+
+    Modes:
+      - 'single' / '1-per-worker' (default): assign exactly 1 distinct CPU core per worker
+        (pairs cleanly with project.godot [threading] worker_pool/max_threads=1).
+      - 'auto': partition all available CPUs across workers when workers > 1.
+      - 'off' / 'none' / 'false' / '0' / '': disable taskset CPU pinning.
+      - explicit CPU list (e.g. '0-7', '0,2,4,6'): partition those CPUs across workers
+        (prefix with 'single:' or '1-per-worker:' to pin 1 CPU per worker from that pool).
+    """
     mode = (pin_cores or "").strip().lower()
     if mode in ("", "off", "none", "false", "0"):
         return []
     n_workers = max(1, int(workers))
-    if mode == "auto":
+    single_per_worker = False
+    if mode in ("single", "1-per-worker"):
+        single_per_worker = True
+        pool_cpus = sorted(int(c) for c in (available_cpus if available_cpus is not None else _get_available_cpus()))
+    elif mode.startswith("single:") or mode.startswith("1-per-worker:"):
+        single_per_worker = True
+        pool_cpus = parse_cpu_spec(pin_cores.split(":", 1)[1])
+    elif mode == "auto":
         if n_workers <= 1:
             return []
         pool_cpus = sorted(int(c) for c in (available_cpus if available_cpus is not None else _get_available_cpus()))
@@ -763,6 +782,8 @@ def resolve_worker_core_slices(
     if not pool_cpus:
         return []
     slots = min(n_workers, len(pool_cpus))
+    if single_per_worker:
+        return [(pool_cpus[i],) for i in range(slots)]
     return _partition_seeds(pool_cpus, slots)
 
 
@@ -827,7 +848,7 @@ def run_suites(
     godot_bin: str = "",
     timeout_s: float = 240.0,
     episode_runner: Callable[[SuiteSpec, int], EpisodeResult] | None = None,
-    pin_cores: str = "auto",
+    pin_cores: str = "single",
 ) -> dict[str, Any]:
     """Execute one or more SuiteSpecs across one global worker pool with warm-process seed batching."""
     max_workers = max(1, int(workers))
@@ -1190,7 +1211,7 @@ def run_e04_doe(
     godot_bin: str = "",
     timeout_s: float = 240.0,
     concept_runner: Callable[[E04ConceptSpec], list[E04TrialResult]] | None = None,
-    pin_cores: str = "auto",
+    pin_cores: str = "single",
 ) -> dict[str, Any]:
     """Run 50-trial-per-concept Virtual E04 Tire-Handling DOE across 14 mm rails & 0 mm bare floor."""
     active_concepts = list(concepts) if concepts is not None else build_default_e04_concepts()
@@ -1360,10 +1381,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--sensed-rl", action="store_true", help="Enable zero-oracle EKF + ToF VehicleMap sensing for RL policies")
     p.add_argument("--start-trigger", default="", choices=["", "flag_raise", "flag_lower", "switch_hold_5s"], help="Optional QA08 start trigger mode")
     p.add_argument("--pico2-loop", action="store_true", help="Enable 200 Hz Pico 2 DriveShaper + wheel PI loop")
+    p.add_argument("--pocket-sensor", action="store_true", help="Enable opt-in physical VL53L4CD fork-throat pocket sensor")
     p.add_argument("--trace-exchange", action="store_true", help="Include live exchange diagnostics in episode JSON")
     p.add_argument("--trace-contacts", action="store_true", help="Record rising-edge wall & vehicle contact hotspots")
     p.add_argument("--workers", type=int, default=4, help="Parallel headless Godot workers (default: 4)")
-    p.add_argument("--pin-cores", default="auto", help="Worker CPU core affinity ('auto', 'off', or CPU list e.g. '0-7')")
+    p.add_argument(
+        "--pin-cores",
+        default="single",
+        help="Worker CPU core affinity ('single'/'1-per-worker' [default, 1 CPU/worker], 'auto', 'off', or CPU list e.g. '0-7' / 'single:0-7')",
+    )
     p.add_argument("--timeout-s", type=float, default=240.0, help="Per-seed timeout in seconds")
     p.add_argument("--godot-bin", default="", help="Explicit path to Godot 4.7.2-stable binary")
     p.add_argument("--json-out", default="", help="Optional path to write full JSON benchmark report")
@@ -1450,6 +1476,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sensed_rl=args.sensed_rl,
                 start_trigger_mode=args.start_trigger,
                 pico2_loop=args.pico2_loop,
+                pocket_sensor=args.pocket_sensor,
             )
         ]
 

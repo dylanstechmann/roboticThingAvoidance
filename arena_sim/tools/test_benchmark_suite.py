@@ -367,6 +367,15 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertEqual(unwrapped, ["/usr/bin/godot", "--headless"])
         parsed_args = bs.build_arg_parser().parse_args(["--pin-cores=auto"])
         self.assertEqual(parsed_args.pin_cores, "auto")
+        default_args = bs.build_arg_parser().parse_args([])
+        self.assertEqual(default_args.pin_cores, "single")
+        self.assertEqual(bs.resolve_worker_core_slices(1, "single", list(range(16))), [(0,)])
+        self.assertEqual(bs.resolve_worker_core_slices(4, "single", list(range(16))), [(0,), (1,), (2,), (3,)])
+        self.assertEqual(bs.resolve_worker_core_slices(4, "1-per-worker", list(range(16))), [(0,), (1,), (2,), (3,)])
+        self.assertEqual(bs.resolve_worker_core_slices(3, "single:2,4,6,8"), [(2,), (4,), (6,)])
+        self.assertEqual(bs.resolve_worker_core_slices(4, "single", [0, 1]), [(0,), (1,)])
+        wrapped_single = bs.wrap_cmd_with_core_affinity(["/usr/bin/godot", "--headless"], (3,), taskset_bin="/usr/bin/taskset")
+        self.assertEqual(wrapped_single, ["/usr/bin/taskset", "-c", "3", "/usr/bin/godot", "--headless"])
 
     def test_wave3_cli_flags_and_cmd_propagation(self) -> None:
         parser = bs.build_arg_parser()
@@ -384,6 +393,7 @@ class BenchmarkSuiteTests(unittest.TestCase):
             "--sensed-rl",
             "--start-trigger", "flag_lower",
             "--pico2-loop",
+            "--pocket-sensor",
         ])
         self.assertEqual(args.pit_fixture, "false")
         self.assertAlmostEqual(args.tire_mass_g, 95.0, places=3)
@@ -396,6 +406,7 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertTrue(args.sensed_rl)
         self.assertEqual(args.start_trigger, "flag_lower")
         self.assertTrue(args.pico2_loop)
+        self.assertTrue(args.pocket_sensor)
 
         spec = bs.SuiteSpec(
             label="wave3_parity",
@@ -414,6 +425,7 @@ class BenchmarkSuiteTests(unittest.TestCase):
             sensed_rl=True,
             start_trigger_mode="flag_lower",
             pico2_loop=True,
+            pocket_sensor=True,
         )
         cmd = bs.build_multi_seed_sweep_cmd("/usr/bin/godot", spec, (100, 101))
         self.assertIn("--pit-fixture=false", cmd)
@@ -427,6 +439,7 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertIn("--sensed-rl=true", cmd)
         self.assertIn("--start-trigger=flag_lower", cmd)
         self.assertIn("--pico2-loop=true", cmd)
+        self.assertIn("--pocket-sensor=true", cmd)
 
     def test_wave0_multiseed_subviewport_isolation_and_worker_equivalence(self) -> None:
         sweep_src = (Path(__file__).resolve().parent / "live_mission_sweep.gd").read_text(encoding="utf-8")

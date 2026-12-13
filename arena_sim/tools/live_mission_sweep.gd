@@ -78,6 +78,7 @@ var _reflectance_scuff_dropout: bool = false
 var _sensed_rl_enabled: bool = false
 var _start_trigger_mode: String = "flag_raise"
 var _pico2_firmware_loop_enabled: bool = false
+var _pocket_sensor_enabled: bool = false
 var _trace_contacts: bool = false
 var _trace_exchange: bool = false
 var _physics_only: bool = true
@@ -189,6 +190,11 @@ func _initialize() -> void:
 		elif arg.begins_with("--pico2-loop="):
 			var p2v := arg.substr(13).strip_edges().to_lower()
 			_pico2_firmware_loop_enabled = (p2v == "true" or p2v == "1" or p2v == "yes")
+		elif arg.begins_with("--pocket-sensor="):
+			var psv := arg.substr(16).strip_edges().to_lower()
+			_pocket_sensor_enabled = (psv == "true" or psv == "1" or psv == "yes")
+		elif arg == "--pocket-sensor":
+			_pocket_sensor_enabled = true
 		elif arg == "--trace-contacts":
 			_trace_contacts = true
 		elif arg == "--trace-exchange":
@@ -339,6 +345,8 @@ func _apply_sweep_config(seed_val: int, world_opts: Dictionary = {}) -> bool:
 		patch["sensor_suite_id"] = _sensor_suite_id
 	if _track_mm > 0.0:
 		patch["track_mm"] = _track_mm
+	if _pocket_sensor_enabled:
+		patch["has_pocket_sensor"] = true
 	if not patch.is_empty():
 		var pres := candidate_cfg.apply_patch(patch)
 		if not bool(pres.get("ok", false)):
@@ -767,6 +775,9 @@ func _physics_process(delta: float) -> bool:
 		"blue_tire_pos_in": snap.get("blue_tire_pos_in", Vector2.ZERO),
 		"blue_tire_in_intake": bool(snap.get("blue_tire_in_intake", false)),
 		"gate_touch": bool(snap.get("gate_touch", false)),
+		"pocket_sensor_detected": bool(snap.get("pocket_sensor_detected", false)),
+		"pocket_sensor_range_mm": float(snap.get("pocket_sensor_range_mm", -1.0)),
+		"pocket_sensor_seated": bool(snap.get("pocket_sensor_seated", false)),
 		"blue_tire_source_box": int(snap.get("blue_tire_source_box", 0)),
 		"encoder_delta": snap.get("encoder_delta", Vector2.ZERO),
 		"sim_time_s": _sim_time_s,
@@ -986,8 +997,8 @@ func _trace_exchange_tick(snap: Dictionary, true_pose: Vector3, previous_v_cmd: 
 	var pocket := minf(MissionExchangeSm.FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * _robot_cfg.chassis_length_in - 1.732))
 	var sensed_v: float = _mission._sensed_v_in_s
 	var previous_v_in_s := previous_v_cmd * _mission._v_max_in_s
-	var tine_touch := bool(snap.get("tine_touch", snap.get("blue_tire_in_intake", false)))
-	var tine_touch_source := "contact" if snap.has("tine_touch") else "legacy_intake_proxy"
+	var tine_touch := bool(snap.get("pocket_sensor_seated", false)) if (_robot_cfg != null and _robot_cfg.has_pocket_sensor) else bool(snap.get("tine_touch", snap.get("blue_tire_in_intake", false)))
+	var tine_touch_source := "pocket_sensor" if (_robot_cfg != null and _robot_cfg.has_pocket_sensor) else ("contact" if snap.has("tine_touch") else "legacy_intake_proxy")
 	var gate_touch := bool(snap.get("gate_touch", false))
 	var tire_height := float(snap.get("blue_tire_height_m", 0.0))
 	var event := "sample"
@@ -1012,7 +1023,7 @@ func _trace_exchange_tick(snap: Dictionary, true_pose: Vector3, previous_v_cmd: 
 			if tire_height < 0.005 and local_true.x < pocket + 4.0 and absf(local_true.y) < 1.5:
 				_trace_exchange_flags["floor_limit"] = true
 		if entered and sub == "close_gate" and (
-			sm.blue_close_reason != "pocket_contact" or local_target.x < pocket - 0.45
+			not (sm.blue_close_reason in ["pocket_contact", "pocket_sensor_seated"]) or local_target.x < pocket - 0.45
 		):
 			_trace_exchange_flags["premature_close"] = true
 			event = "premature_close"

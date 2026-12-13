@@ -285,6 +285,7 @@ const BOOL_FIELDS := [
 	"has_pickup",
 	"has_camera",
 	"has_reflectance",
+	"has_pocket_sensor",
 ]
 
 const INT_FIELDS := [
@@ -396,6 +397,7 @@ var sensor_mass_kg: float = 0.09
 var tof_ray_count: int = 5
 var has_camera: bool = true
 var has_reflectance: bool = true
+var has_pocket_sensor: bool = false
 var sensor_height_in: float = 4.5
 
 var uturn_radius_in: float = DEFAULT_UTURN_RADIUS_IN
@@ -504,6 +506,8 @@ func to_dict() -> Dictionary:
 		out.erase("deadband_duty_r")
 		out.erase("tau_s_l")
 		out.erase("tau_s_r")
+	if not has_pocket_sensor:
+		out.erase("has_pocket_sensor")
 	out["schema"] = SCHEMA
 	out["catalog_sha256"] = catalog_sha256
 	return out
@@ -559,7 +563,8 @@ func has_asymmetric_motor_calibration() -> bool:
 func get_total_mass_kg() -> float:
 	var motors_kg := 2.0 * (motor_mass_g * 0.001)
 	var wheels_kg := 2.0 * (wheel_mass_g * 0.001)
-	return chassis_mass_kg + electronics_mass_kg + motors_kg + wheels_kg + mechanism_mass_kg + sensor_mass_kg
+	var pocket_sensor_kg := 0.008 if has_pocket_sensor else 0.0
+	return chassis_mass_kg + electronics_mass_kg + motors_kg + wheels_kg + mechanism_mass_kg + sensor_mass_kg + pocket_sensor_kg
 
 
 func evaluate_gates() -> Dictionary:
@@ -794,6 +799,7 @@ func _snapshot_state_dict() -> Dictionary:
 		"tof_ray_count": tof_ray_count,
 		"has_camera": has_camera,
 		"has_reflectance": has_reflectance,
+		"has_pocket_sensor": has_pocket_sensor,
 		"sensor_height_in": sensor_height_in,
 		"uturn_radius_in": uturn_radius_in,
 		"k_rpm_per_duty_l": k_rpm_per_duty_l,
@@ -853,6 +859,7 @@ func _load_state_dict(state: Dictionary) -> void:
 	tof_ray_count = int(state["tof_ray_count"])
 	has_camera = bool(state["has_camera"])
 	has_reflectance = bool(state["has_reflectance"])
+	has_pocket_sensor = bool(state.get("has_pocket_sensor", false))
 	sensor_height_in = float(state["sensor_height_in"])
 	uturn_radius_in = float(state["uturn_radius_in"])
 	k_rpm_per_duty_l = float(state.get("k_rpm_per_duty_l", 0.0))

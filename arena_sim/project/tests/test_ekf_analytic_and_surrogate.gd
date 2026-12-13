@@ -1112,6 +1112,52 @@ func _test_v12_wave4_pico2_200hz_accumulator_slipped_enc_and_shaping(t: TestHarn
 	t.assert_eq(mc_step._pico2_prev_exch_sub, "", "Wave 4: setter reset clears _pico2_prev_exch_sub")
 
 
+func _test_v13_ekf_plush_occlusion_and_large_jump_consensus(t: TestHarness) -> void:
+	var fx := _make_fixture()
+	var world: RulesetWorld = fx["world"]
+	var cfg: RobotConfig = fx["cfg"]
+	var lay: ArenaLayoutModel = fx["layout"]
+
+	# 1. _is_ray_occluded_by_sensed_polys catches close-range plush hits even when sensor origin
+	#    lies INSIDE the 0.75-in padded VehicleMap polygon (where ray_cast_polygons hits the far face).
+	var mc := MissionController.new()
+	mc.reset(world, cfg, lay, {"controller_mode": "sensed_recovery", "catalog": fx["catalog"]})
+	var plush_obs := [{"id": "p0", "kind": "plush_guide", "cx_in": 70.8, "cy_in": 8.4, "yaw_rad": 0.0, "length_in": 8.4, "width_in": 4.8}]
+	var sensed_polys := SensorSuite.obstacles_to_polygons(plush_obs, 0.75)
+	var ro_inside := Vector2(66.1, 8.35)
+	t.assert_true(SensorSuite.point_in_convex(ro_inside, sensed_polys[0]), "v13 1E: fixture origin lies inside padded vmap polygon")
+	t.assert_true(
+		mc._is_ray_occluded_by_sensed_polys(ro_inside, 0.075, 2.5, 28.9, sensed_polys),
+		"v13 1E: close plush ray with origin inside padded polygon is recognized as occluded"
+	)
+	t.assert_false(
+		mc._is_ray_occluded_by_sensed_polys(Vector2(61.3, 3.0), -0.5 * PI, 2.15, 2.13, sensed_polys),
+		"v13 1E: unobstructed south-wall ray is NOT falsely occluded"
+	)
+
+	# 2. recover_yaw_from_tof_rays rejects a 78-deg wall-aliasing hallucination when bounded EKF pose
+	#    is accurate (cur_inliers >= 3) and only 5/9 rays (4 short plush hits + 1 wall) match the bogus heading.
+	var ekf := EkfEstimator.new(0.4, 0.015, 0.005)
+	var true_pose := Vector3(62.07, 8.13, deg_to_rad(4.0))
+	var est_pose := Vector3(61.11, 7.98, deg_to_rad(4.3))
+	ekf.init_pose(est_pose, 2.2, 0.01, 0.005)
+	var cluttered_samples: Array[Dictionary] = [
+		{"origin_local_in": Vector2(5.0, 0.0), "angle_local_rad": 0.0, "range_in": 2.5},
+		{"origin_local_in": Vector2(5.0, 0.0), "angle_local_rad": deg_to_rad(20.0), "range_in": 2.9},
+		{"origin_local_in": Vector2(5.0, 0.0), "angle_local_rad": deg_to_rad(-20.0), "range_in": 2.5},
+		{"origin_local_in": Vector2(5.0, 0.0), "angle_local_rad": deg_to_rad(32.0), "range_in": 3.8},
+		{"origin_local_in": Vector2(5.0, 0.0), "angle_local_rad": deg_to_rad(-32.0), "range_in": 10.3},
+		{"origin_local_in": Vector2(5.0, 2.0), "angle_local_rad": deg_to_rad(30.0), "range_in": 33.856},
+		{"origin_local_in": Vector2(5.0, -2.0), "angle_local_rad": deg_to_rad(-30.0), "range_in": 2.656},
+		{"origin_local_in": Vector2(0.0, 5.0), "angle_local_rad": 0.5 * PI, "range_in": 2.384},
+		{"origin_local_in": Vector2(0.0, -5.0), "angle_local_rad": -0.5 * PI, "range_in": 2.146},
+	]
+	var rec_clutter := ekf.recover_yaw_from_tof_rays(cluttered_samples, world.barriers_in)
+	t.assert_false(bool(rec_clutter.get("applied", true)), "v13 1E: bounded EKF rejects 78-deg plush-clutter yaw hallucination")
+	var herr_after := rad_to_deg(absf(SensorSuite.wrap_angle(ekf.get_pose_in().z - true_pose.z)))
+	t.assert_lt(herr_after, 1.0, "v13 1E: accurate gyro heading preserved under plush clutter (herr=%.2f deg)" % herr_after)
+
+
 func run(t: TestHarness) -> void:
 	_test_ekf_analytic_jacobians_and_cov_trace(t)
 	_test_sensed_recovery_ekf_fix_and_80hz_surrogate(t)
@@ -1123,3 +1169,4 @@ func run(t: TestHarness) -> void:
 	_test_v12_wave6_ekf_h2_gate_floor(t)
 	_test_v12_wave4_pico2_200hz_accumulator_slipped_enc_and_shaping(t)
 	_test_wave0_ekf_contact_heading_spike_repro(t)
+	_test_v13_ekf_plush_occlusion_and_large_jump_consensus(t)

@@ -17,6 +17,10 @@ func run(t: TestHarness) -> void:
 	_test_v12_wave3_exchange_pit_replan_and_enforced_watchdog(t)
 	_test_v12_wave5_share_url_aliases_and_bare_mandrel_profile(t)
 	await _test_v12_layout_preservation_url_aliases(t)
+	_test_v13_referee_phantom_blue_pickup_guard(t)
+	_test_v13_park_86pct_abandoned_tire_fallback(t)
+	_test_v13_pocket_sensor_and_compact_scaling(t)
+	_test_v13_track1e_pit_transfer_watchdog_and_park_alt(t)
 
 
 func _test_zero_oracle_exchange_sm(t: TestHarness) -> void:
@@ -1954,6 +1958,7 @@ func _test_v12_wave5_share_url_aliases_and_bare_mandrel_profile(t: TestHarness) 
 	t.tree.root.remove_child(m)
 	m.free()
 
+
 func _test_v12_layout_preservation_url_aliases(t: TestHarness) -> void:
 	if t.tree == null or t.tree.root == null:
 		t.assert_true(false, "SceneTree root required for URL alias layout preservation test")
@@ -2033,3 +2038,390 @@ func _test_v12_layout_preservation_url_aliases(t: TestHarness) -> void:
 
 	t.tree.root.remove_child(m)
 	m.free()
+
+
+func _test_v13_referee_phantom_blue_pickup_guard(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush")
+	var cfg := RobotConfig.default_config(catalog)
+	var lay := ArenaLayoutModel.from_world(world)
+	var mc := MissionController.new()
+	mc.reset(world, cfg, lay, {"controller_mode": "sensed_recovery", "pit_align_entry": true, "catalog": catalog})
+
+	# 1. Post-bailout PARK tire bump (even sustained > 0.25 s) must NEVER credit +40 pts
+	mc._phase = "PARK"
+	mc._laps = 3
+	mc._exchange_sm.exchange_result = "bailed out"
+	mc._exchange_sm.blue_acquired = false
+	mc._exchange_sm.blue_tire_carried = false
+	mc._exchange_sm.blue_source_location = "none"
+	mc._exchange_sm.blue_revoked = false
+	for i in range(40):
+		mc._t = 80.0 + float(i) * (1.0 / 120.0)
+		mc._update_physical_tires({
+			"blue_tire_carried": true,
+			"blue_tire_source_box": world.assigned_box,
+		}, Vector3(7.0, 9.0, PI), 1.0 / 120.0)
+	var sc_bail_park := mc.compute_score()
+	t.assert_false(mc._exchange_sm.blue_acquired, "v13 1A: post-bailout PARK bump never acquires blue tire")
+	t.assert_eq(int(sc_bail_park["blue_pickup_pts"]), 0, "v13 1A: post-bailout PARK bump awards 0 blue_pickup_pts")
+
+	# 2. Single-tick / transient (< 0.25 s) rail-bounce carry flash during EXCHANGE must NOT lock blue_acquired
+	var mc_deb := MissionController.new()
+	mc_deb.reset(world, cfg, lay, {"controller_mode": "sensed_recovery", "pit_align_entry": true, "catalog": catalog})
+	mc_deb._phase = "EXCHANGE"
+	mc_deb._laps = 2
+	mc_deb._exchange_sm.exchange_result = ""
+	for i in range(10):  # 10 ticks @ 120 Hz = 0.083 s < 0.25 s
+		mc_deb._t = 50.0 + float(i) * (1.0 / 120.0)
+		mc_deb._update_physical_tires({
+			"blue_tire_carried": true,
+			"blue_tire_source_box": world.assigned_box,
+		}, Vector3(8.5, 9.0, PI), 1.0 / 120.0)
+	t.assert_false(mc_deb._exchange_sm.blue_acquired, "v13 1A: transient 0.083 s carry does not lock blue_acquired")
+	t.assert_eq(int(mc_deb.compute_score()["blue_pickup_pts"]), 0, "v13 1A: transient carry awards 0 pts")
+	# Drop resets carry hold timer
+	mc_deb._update_physical_tires({"blue_tire_carried": false}, Vector3(8.5, 9.0, PI), 1.0 / 120.0)
+	t.assert_false(mc_deb._exchange_sm.is_blue_carry_pending(), "v13 1A: losing carry resets pending hold timer")
+
+	# 3. Sustained >= 0.25 s carry during EXCHANGE locks +40 pts, and dropping during PARK (laps==3, phase!=DONE) revokes it!
+	for i in range(32):  # 32 ticks @ 120 Hz = 0.267 s >= 0.25 s
+		mc_deb._t = 52.0 + float(i) * (1.0 / 120.0)
+		mc_deb._update_physical_tires({
+			"blue_tire_carried": true,
+			"blue_tire_source_box": world.assigned_box,
+		}, Vector3(8.5, 9.0, PI), 1.0 / 120.0)
+	t.assert_true(mc_deb._exchange_sm.blue_acquired, "v13 1A: sustained >= 0.25 s carry locks blue_acquired")
+	t.assert_eq(int(mc_deb.compute_score()["blue_pickup_pts"]), 40, "v13 1A: sustained carry awards +40 pts")
+
+	# Dropping during PARK after Lap 3 (phase == "PARK", laps == 3) MUST revoke credit
+	mc_deb._phase = "PARK"
+	mc_deb._laps = 3
+	mc_deb._t = 90.0
+	mc_deb._update_physical_tires({"blue_tire_carried": false}, Vector3(7.0, 9.0, PI), 1.0 / 120.0)
+	t.assert_true(mc_deb._exchange_sm.blue_revoked, "v13 1A: dropping blue tire during PARK revokes credit")
+	t.assert_eq(int(mc_deb.compute_score()["blue_pickup_pts"]), 0, "v13 1A: revoked blue tire awards 0 pts")
+
+	# 4. Once phase == "DONE", blue pickup credit is preserved
+	var mc_done := MissionController.new()
+	mc_done.reset(world, cfg, lay, {"controller_mode": "sensed_recovery", "pit_align_entry": true, "catalog": catalog})
+	mc_done._phase = "EXIT_PIT"
+	mc_done._laps = 2
+	mc_done._exchange_sm.exchange_result = "done"
+	mc_done._update_physical_tires({
+		"blue_tire_carried": true,
+		"blue_tire_source_box": world.assigned_box,
+	}, Vector3(17.0, 9.0, 0.0), 1.0 / 120.0)
+	t.assert_true(mc_done._exchange_sm.blue_acquired, "v13 1A: carrying past pit exit locks blue_acquired")
+	mc_done._phase = "DONE"
+	mc_done._laps = 3
+	mc_done._update_physical_tires({"blue_tire_carried": false}, Vector3(7.0, 9.0, PI), 1.0 / 120.0)
+	t.assert_false(mc_done._exchange_sm.blue_revoked, "v13 1A: credit stays locked once phase == DONE")
+	t.assert_eq(int(mc_done.compute_score()["blue_pickup_pts"]), 40, "v13 1A: DONE preserves +40 blue_pickup_pts")
+
+
+func _test_v13_park_86pct_abandoned_tire_fallback(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 103, "single_plush")
+	var cfg := RobotConfig.default_config(catalog)
+	var lay := ArenaLayoutModel.from_world(world)
+	var box := world.get_pit_box(world.assigned_box)
+	var box_cy := 0.5 * (float(box["y0"]) + float(box["y1"]))
+
+	# 1. Stalled at x=9.30 in (~87% overlap, front_tof=3.30 in > 2.65 in):
+	#    Must NOT confirm while still moving or before 0.4 s stall, and MUST confirm once stalled >= 0.4 s.
+	var mc_ok := MissionController.new()
+	mc_ok.reset(world, cfg, lay, {"controller_mode": "sensed_recovery", "pit_align_entry": true, "catalog": catalog})
+	mc_ok._resolved_box = world.assigned_box
+	mc_ok._box_source = "tag"
+	mc_ok._phase = "PARK"
+	mc_ok._set_route_for_phase("PARK")
+	mc_ok._laps = 3
+	mc_ok._pit_stage = "enter"
+	mc_ok._route_done = true
+	var stall_pose := Vector3(9.30, box_cy, PI)
+	mc_ok._ekf.init_pose(stall_pose, 0.05, 0.05, 0.005)
+	# First 0.25 s while moving (encoder delta nonzero -> v_sensed ~ 3 in/s) -> must remain in PARK
+	for i in range(30):
+		mc_ok.step({
+			"pose_in": stall_pose,
+			"encoder_delta": Vector2(12.0, 12.0),
+			"gyro_rad_s": 0.0,
+			"flag_up": true,
+			"sim_time_s": 80.0 + float(i) * (1.0 / 120.0),
+		}, 1.0 / 120.0)
+	t.assert_eq(mc_ok._phase, "PARK", "v13 1C: moving robot at front_tof=3.30 in does not confirm prematurely")
+	# Stall for 0.30 s (< 0.40 s) -> still PARK
+	for i in range(36):
+		mc_ok.step({
+			"pose_in": stall_pose,
+			"encoder_delta": Vector2.ZERO,
+			"gyro_rad_s": 0.0,
+			"flag_up": true,
+			"sim_time_s": 81.0 + float(i) * (1.0 / 120.0),
+		}, 1.0 / 120.0)
+	t.assert_eq(mc_ok._phase, "PARK", "v13 1C: stalled < 0.4 s at front_tof=3.30 in does not confirm yet")
+	# Continue stalling past 0.40 s (accounting for _sensed_v_in_s 40 ms LPF settling from moving phase) -> confirms DONE
+	for i in range(48):
+		mc_ok.step({
+			"pose_in": stall_pose,
+			"encoder_delta": Vector2.ZERO,
+			"gyro_rad_s": 0.0,
+			"flag_up": true,
+			"sim_time_s": 81.30 + float(i) * (1.0 / 120.0),
+		}, 1.0 / 120.0)
+		if mc_ok._phase == "DONE":
+			break
+	t.assert_eq(mc_ok._phase, "DONE", "v13 1C: stalled >= 0.4 s at ~87% overlap (front_tof=3.30 in) confirms DONE")
+	t.assert_true(mc_ok._parked, "v13 1C: confirmed 87% park sets _parked = true")
+	t.assert_gt(mc_ok._park_overlap_frac, 0.85, "v13 1C: true overlap is > 85%")
+	t.assert_eq(mc_ok._oracle_reads_count, 0, "v13 1C: stalled park confirmation uses 0 oracle reads")
+
+	# 2. Shallow stall (< 75% overlap, x=10.7 in -> ~73% overlap, front_tof=4.7 in) MUST be strictly rejected
+	var mc_bad := MissionController.new()
+	mc_bad.reset(world, cfg, lay, {"controller_mode": "sensed_recovery", "pit_align_entry": true, "catalog": catalog})
+	mc_bad._resolved_box = world.assigned_box
+	mc_bad._box_source = "tag"
+	mc_bad._phase = "PARK"
+	mc_bad._set_route_for_phase("PARK")
+	mc_bad._laps = 3
+	mc_bad._pit_stage = "enter"
+	mc_bad._route_done = true
+	var shallow_pose := Vector3(10.70, box_cy, PI)
+	mc_bad._ekf.init_pose(shallow_pose, 0.05, 0.05, 0.005)
+	for i in range(120):
+		mc_bad.step({
+			"pose_in": shallow_pose,
+			"encoder_delta": Vector2.ZERO,
+			"gyro_rad_s": 0.0,
+			"flag_up": true,
+			"sim_time_s": 85.0 + float(i) * (1.0 / 120.0),
+		}, 1.0 / 120.0)
+	t.assert_eq(mc_bad._phase, "PARK", "v13 1C: shallow < 75% stall is strictly rejected (never false DONE)")
+	t.assert_false(mc_bad._parked, "v13 1C: shallow < 75% stall never sets _parked")
+
+
+func _test_v13_pocket_sensor_and_compact_scaling(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var cfg_base := RobotConfig.default_config(catalog)
+	t.assert_false(cfg_base.has_pocket_sensor, "v13 1D: has_pocket_sensor defaults to false")
+	t.assert_false(cfg_base.to_dict().has("has_pocket_sensor"), "v13 1D: false has_pocket_sensor omitted from to_dict for backward compatibility")
+	var base_mass := cfg_base.get_total_mass_kg()
+
+	var cfg_ps := cfg_base.clone()
+	var patch_res := cfg_ps.apply_patch({"has_pocket_sensor": true})
+	t.assert_true(bool(patch_res.get("ok", false)), "v13 1D: apply_patch accepts has_pocket_sensor=true")
+	t.assert_true(cfg_ps.has_pocket_sensor, "v13 1D: has_pocket_sensor set to true")
+	t.assert_near(cfg_ps.get_total_mass_kg() - base_mass, 0.008, 1e-4, "v13 1D: pocket sensor adds 8 g mass budget")
+	var ps_dict := cfg_ps.to_dict()
+	t.assert_true(bool(ps_dict.get("has_pocket_sensor", false)), "v13 1D: true has_pocket_sensor serialized in to_dict")
+	var rt_res := RobotConfig.from_dict(ps_dict, catalog)
+	t.assert_true(bool(rt_res.get("ok", false)), "v13 1D: from_dict succeeds with has_pocket_sensor=true")
+	var cfg_rt: RobotConfig = rt_res.get("config", null) as RobotConfig
+	t.assert_true(cfg_rt != null and cfg_rt.has_pocket_sensor, "v13 1D: has_pocket_sensor round-trips via from_dict")
+
+	# SensorSuite.sample_pocket_sensor (zero-oracle physical range at carriage height)
+	var pocket_x_m := 0.082
+	var r_seated := SensorSuite.sample_pocket_sensor([Vector3(pocket_x_m, 0.015, 0.0)], 0.004, pocket_x_m, null, 0.0, 0.0)
+	t.assert_true(bool(r_seated["detected"]), "v13 1D: seated tire detected by pocket sensor")
+	t.assert_true(bool(r_seated["seated"]), "v13 1D: seated tire within 14.5 mm marks seated=true")
+	t.assert_lt(float(r_seated["range_mm"]), SensorSuite.POCKET_SENSOR_SEATED_MM, "v13 1D: seated range_mm < 14.5 mm")
+
+	var r_approach := SensorSuite.sample_pocket_sensor([Vector3(pocket_x_m + 0.045, 0.015, 0.005)], 0.004, pocket_x_m, null, 0.0, 0.0)
+	t.assert_true(bool(r_approach["detected"]), "v13 1D: approaching tire at +45 mm detected in blind zone")
+	t.assert_false(bool(r_approach["seated"]), "v13 1D: approaching tire at +45 mm is not yet seated")
+
+	var r_missed := SensorSuite.sample_pocket_sensor([Vector3(pocket_x_m, 0.002, 0.0)], 0.040, pocket_x_m, null, 0.0, 0.0)
+	t.assert_false(bool(r_missed["detected"]), "v13 1D: floor tire under lifted carriage (40 mm) not detected by carriage-mounted pocket sensor")
+
+	var r_offaxis := SensorSuite.sample_pocket_sensor([Vector3(pocket_x_m, 0.015, 0.080)], 0.004, pocket_x_m, null, 0.0, 0.0)
+	t.assert_false(bool(r_offaxis["detected"]), "v13 1D: tire outside +/-52 mm fork throat not detected")
+
+	# MissionExchangeSm blind-zone creep + pocket_sensor_seated gate close + lift drop retry
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush")
+	var sm := MissionExchangeSm.new()
+	sm.configure(world, cfg_ps, {"physical_exchange": true, "pit_align_entry": true, "attempt_exchange": true, "resolved_box": 2})
+	sm.reset_state(Vector2(19.479, 39.0))
+	sm.exchange_started_s = 49.0
+	sm.exchange_subphase = "align_blue"
+	var cmd_blind := sm.exchange_subphase_command({
+		"sensed_pose_in": Vector3(11.0, 22.0, PI),
+		"cam_read": {"blue_tire_visible": false},
+		"has_pocket_sensor": true,
+		"pocket_sensor_detected": true,
+		"pocket_sensor_range_mm": 40.0,
+		"pocket_sensor_seated": false,
+		"oracle_free": true,
+		"live_physics": true,
+		"resolved_box": 2,
+	})
+	t.assert_gt(float(cmd_blind.get("v_cmd", 0.0)), 0.05, "v13 1D: pocket sensor creeps forward straight in camera blind zone")
+	t.assert_lt(absf(float(cmd_blind.get("w_cmd", 1.0))), 0.15, "v13 1D: blind-zone creep holds straight west heading")
+	sm.step_exchange_machine({
+		"state": {},
+		"sensed_pose_in": Vector3(10.0, 22.0, PI),
+		"lift_m": 0.004,
+		"gate_open": 1.0,
+		"t_s": 50.0,
+		"sim_v_in_s": 1.0,
+		"phase": "EXCHANGE",
+		"has_pocket_sensor": true,
+		"pocket_sensor_detected": true,
+		"pocket_sensor_range_mm": 10.5,
+		"pocket_sensor_seated": true,
+		"oracle_free": true,
+		"live_physics": true,
+	}, 0.05)
+	t.assert_eq(sm.exchange_subphase, "close_gate", "v13 1D: pocket_sensor_seated transitions align_blue -> close_gate")
+	t.assert_eq(sm.blue_close_reason, "pocket_sensor_seated", "v13 1D: close_reason recorded as pocket_sensor_seated")
+	sm.exchange_subphase = "lift_blue"
+	sm.subphase_t = 0.0
+	for _k in range(16):
+		sm.step_exchange_machine({
+			"state": {},
+			"sensed_pose_in": Vector3(10.0, 22.0, PI),
+			"lift_m": 0.042,
+			"gate_open": 0.0,
+			"t_s": 51.0,
+			"sim_v_in_s": 0.0,
+			"phase": "EXCHANGE",
+			"has_pocket_sensor": true,
+			"pocket_sensor_detected": false,
+			"pocket_sensor_range_mm": -1.0,
+			"pocket_sensor_seated": false,
+			"oracle_free": true,
+			"live_physics": true,
+		}, 0.05)
+	t.assert_ne(sm.exchange_result, "done", "v13 1D: lift_blue does not falsely declare done when pocket sensor sees no tire")
+	# Stalled lift (lift_m=0.004 < 0.030) with unlifted tire still in pocket MUST NOT falsely declare done
+	var sm_stall := MissionExchangeSm.new()
+	sm_stall.configure(world, cfg_ps, {"physical_exchange": true, "pit_align_entry": true, "attempt_exchange": true, "resolved_box": 2})
+	sm_stall.reset_state(Vector2(19.479, 39.0))
+	sm_stall.exchange_started_s = 49.0
+	sm_stall.exchange_subphase = "lift_blue"
+	sm_stall.subphase_t = 0.0
+	for _ks in range(16):
+		sm_stall.step_exchange_machine({
+			"state": {},
+			"sensed_pose_in": Vector3(10.0, 22.0, PI),
+			"lift_m": 0.004,
+			"gate_open": 0.0,
+			"t_s": 51.0,
+			"sim_v_in_s": 0.0,
+			"phase": "EXCHANGE",
+			"has_pocket_sensor": true,
+			"pocket_sensor_detected": true,
+			"pocket_sensor_range_mm": 10.5,
+			"pocket_sensor_seated": true,
+			"oracle_free": true,
+			"live_physics": true,
+		}, 0.05)
+	t.assert_ne(sm_stall.exchange_result, "done", "v13 1D: stalled lift_m=0.004 with pocket_detected=true does not falsely declare done")
+
+	# Compact round_8_5in sensor origin scaling vs unchanged 10x10 square
+	t.assert_near(SensorSuite.get_camera_forward_in(10.0), 4.5, 1e-6, "v13 1D: 10 in chassis keeps legacy camera forward=4.5 in")
+	t.assert_near(SensorSuite.get_camera_forward_in(8.5), 3.778, 1e-3, "v13 1D: 8.5 in chassis recesses camera forward to 3.778 in")
+	var rays_10 := SensorSuite.get_tof_rays("tof_5ray_plus_cam", 10.0, 10.0, "square")
+	for i in range(rays_10.size()):
+		t.assert_near(float(rays_10[i]["forward_in"]), float(SensorSuite.VEHICLE_RAYS_5[i]["forward_in"]), 1e-6, "v13 1D: 10 in square ToF ray %d unchanged" % i)
+	var rays_85 := SensorSuite.get_tof_rays("tof_5ray_plus_cam", 8.5, 8.5, "round")
+	for r85 in rays_85:
+		var rad := Vector2(float(r85["forward_in"]), float(r85["lateral_in"])).length()
+		t.assert_true(rad <= 4.25 + 1e-4, "v13 1D: round_8_5in ToF ray origin inside 4.25 in shell (r=%.3f)" % rad)
+	var wrays_85 := SensorSuite.get_ekf_wall_rays(8.5, 8.5, "round")
+	for w85 in wrays_85:
+		var wrad := Vector2(float(w85["forward_in"]), float(w85["lateral_in"])).length()
+		t.assert_true(wrad <= 4.25 + 1e-4, "v13 1D: round_8_5in EKF wall ray origin inside 4.25 in shell (r=%.3f)" % wrad)
+	var refl_85 := SensorSuite.get_reflectance_offsets(8.5, 8.5, "round")
+	for rp85 in refl_85:
+		t.assert_true(rp85.length() <= 4.25 + 1e-4, "v13 1D: round_8_5in reflectance sensor inside 4.25 in shell (r=%.3f)" % rp85.length())
+
+
+func _test_v13_track1e_pit_transfer_watchdog_and_park_alt(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var w_cw := RulesetWorld.build(catalog, "world-cw-line-sq-adv-align", "cad_1x1", 1.0, 116, "single_plush", {"apriltag_mount_variant": "west_wall"})
+	var cfg := RobotConfig.default_config(catalog)
+	w_cw.assigned_box = 3
+	var mc := MissionController.new()
+	mc.reset(w_cw, cfg, ArenaLayoutModel.from_world(w_cw), {
+		"controller_mode": "sensed_recovery",
+		"physical_exchange": true,
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"catalog": catalog,
+	})
+	mc._phase = "TO_PIT"
+	mc._box_source = "fallback"
+	mc._set_route_for_phase("TO_PIT")
+	# Robot is already on pit side of pit_divider (x=21.7, y=13.7) when west_wall resolves Box 3
+	var pit_pose := Vector3(21.7, 13.7, PI)
+	mc._ekf.init_pose(pit_pose, 0.1, 0.01, 0.01)
+	mc._tag_votes = {3: 4}
+	mc._resolve_box(pit_pose)
+	t.assert_eq(mc._resolved_box, 3, "v13 1E: _resolve_box updates resolved box to 3")
+	var xfer_r: MissionController.RoutePath = mc._routes["TO_PIT"]
+	var max_xfer_x := -INF
+	for p in xfer_r.pts:
+		max_xfer_x = maxf(max_xfer_x, p.x)
+	t.assert_true(max_xfer_x <= 24.5, "v13 1E: pit-side _resolve_box stays west of pit_divider (max_x=%.2f <= 24.5)" % max_xfer_x)
+	t.assert_near(xfer_r.pts[xfer_r.pts.size() - 1].y, 39.0, 1.0, "v13 1E: pit-side transfer terminates at Box 3 (y~39)")
+
+	# MissionWatchdog region stall oscillation tracker
+	var wd := MissionWatchdog.new()
+	wd.reset(Vector3(65.0, 8.5, 0.0), 0.0)
+	var r_wd1 := wd.update_stall_watchdog({
+		"odometry_pose_in": Vector3(65.0, 8.5, 0.0),
+		"pose_in": Vector3(65.0, 8.5, 0.0),
+		"phase": "LAP",
+		"t_s": 2.0,
+		"has_live_obs": true,
+		"active_obstacles": [],
+		"encoder_delta": Vector2.ZERO,
+		"tilt_deg": 0.0,
+		"target_pt": Vector2(75.0, 8.5),
+		"oracle_free": true,
+	}, {"v_cmd": 0.5, "w_cmd": 0.0}, 0.05)
+	t.assert_true(bool(r_wd1.get("triggered_stall", false)), "v13 1E: first stall triggers recovery")
+	t.assert_eq(wd.stall_spot_count, 1, "v13 1E: first stall sets stall_spot_count=1")
+	t.assert_eq(wd.region_stall_count, 1, "v13 1E: first stall sets region_stall_count=1")
+	# Second stall shifted 10 in away (> 6.0 in spot radius, < 18 in region radius)
+	wd.recovery_phase = ""
+	wd.reset_anchors(Vector3(75.0, 8.5, 0.0), 4.0)
+	var r_wd2 := wd.update_stall_watchdog({
+		"odometry_pose_in": Vector3(75.0, 8.5, 0.0),
+		"pose_in": Vector3(75.0, 8.5, 0.0),
+		"phase": "LAP",
+		"t_s": 6.0,
+		"has_live_obs": true,
+		"active_obstacles": [],
+		"encoder_delta": Vector2.ZERO,
+		"tilt_deg": 0.0,
+		"target_pt": Vector2(82.0, 8.5),
+		"oracle_free": true,
+	}, {"v_cmd": 0.5, "w_cmd": 0.0}, 0.05)
+	t.assert_true(bool(r_wd2.get("triggered_stall", false)), "v13 1E: second stall triggers recovery")
+	t.assert_eq(wd.stall_spot_count, 1, "v13 1E: 10-in shift resets tight stall_spot_count=1")
+	t.assert_eq(wd.region_stall_count, 2, "v13 1E: 10-in shift increments region_stall_count=2")
+
+	# MissionExchangeSm park_y_alt_offset cycling & deflection escape
+	var w_ccw := RulesetWorld.build(catalog, "world-ccw-line-sq-enf-align", "cad_1x1", 1.0, 110, "single_plush")
+	var sm_pk := MissionExchangeSm.new()
+	sm_pk.configure(w_ccw, cfg, {"physical_exchange": true, "pit_align_entry": true, "attempt_exchange": true, "resolved_box": 1})
+	sm_pk.reset_state(Vector2(19.479, 39.0))
+	var alt1 := sm_pk.advance_park_y_alt_offset()
+	t.assert_near(alt1, 4.4, 1e-6, "v13 1E: first park_y alt offset shifts north by +4.4 in")
+	var cg_alt := sm_pk.pit_corner_and_goal("PARK")
+	var alt_y := (cg_alt[1] as Vector2).y
+	t.assert_true(alt_y >= 11.3 and alt_y <= 11.5, "v13 1E: Box 1 park_y clamped safely within box_cy+2.45 (got %.2f)" % alt_y)
+	# Two lateral > 1.8 deflections during PARK enter advance park_y_alt_offset automatically
+	sm_pk.pit_entry_command(Vector3(12.0, alt_y + 2.1, PI), 0.045, 1.0, "PARK", "enter")
+	sm_pk.pit_entry_command(Vector3(12.0, alt_y + 2.1, PI), 0.045, 1.0, "PARK", "enter")
+	t.assert_near(sm_pk.park_y_alt_offset_in, 2.2, 1e-6, "v13 1E: repeated PARK enter lateral deflections advance park_y_alt_offset")

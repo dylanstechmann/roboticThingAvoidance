@@ -1053,11 +1053,14 @@ func recover_yaw_from_tof_rays(
 			"best_inliers": best_inliers,
 			"runner_up_inliers": ru_inliers,
 		}
-	var req_inliers := maxi(4, ray_samples.size() - 1) if is_large_flip else 4
-	var req_cost_drop := 1.50 if is_large_flip else 0.75
-	var req_ru_margin := 1.00 if is_large_flip else 0.45
+	var is_big_jump := yaw_shift_abs > deg_to_rad(40.0)
+	var majority_inliers := maxi(4, int(ceil(0.75 * float(ray_samples.size()))))
+	var req_inliers := maxi(4, ray_samples.size() - 1) if is_large_flip else (majority_inliers if is_big_jump else 4)
+	var req_cost_drop := 1.50 if is_large_flip else (1.20 if is_big_jump else 0.75)
+	var req_ru_margin := 1.00 if is_large_flip else (0.75 if is_big_jump else 0.45)
+	var min_inlier_gain := 2 if (is_big_jump and not unbounded_cov and cur_inliers >= 2) else 0
 
-	var improved := (best_inliers >= req_inliers) and (best_score < cur_cost - req_cost_drop) and (best_inliers >= cur_inliers)
+	var improved := (best_inliers >= req_inliers) and (best_score < cur_cost - req_cost_drop) and (best_inliers >= cur_inliers + min_inlier_gain)
 	var unique_margin := (ru_inliers < 0) or (best_score <= ru_score - req_ru_margin)
 	if not improved or not unique_margin:
 		return {
