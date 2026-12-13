@@ -1420,7 +1420,8 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 	if not _fast_eval_mode:
 		_telemetry_log.record_mission_log_tick(
 			step_dt, prev_phase_step, prev_laps_step, _phase, _laps, _exchange_result,
-			_t, _odometry_m, _last_white_bits, _sim_w_rad_s, ekf_pose, _band_rings, cur_pose, cam_read, state
+			_t, _odometry_m, _last_white_bits, _sim_w_rad_s, ekf_pose, _band_rings, cur_pose, cam_read, state,
+			_cfg_chassis_length_in(), _cfg_chassis_width_in(), _cfg_chassis_shape()
 		)
 	var ekf_errs: Dictionary = {} if _fast_eval_mode else _ekf.get_errors(cur_pose, false)
 	var planned_pts := PackedVector2Array()
@@ -2690,11 +2691,12 @@ func _update_supervisor_and_exchange(
 					_ekf.init_pose(Vector3(reloc_x, reloc_y, nav_pose.z), 0.25, 0.25, 0.03)
 					nav_pose = _ekf.get_pose_in()
 					nav_overlap = SensorSuite.overlap_fraction(_get_robot_footprint(nav_pose), box)
-			var eff_sensed_ov := SensorSuite.overlap_fraction(_get_robot_footprint(Vector3(eff_x, eff_y, nav_pose.z)), box) if (raw_has_xy and cos(nav_pose.z) <= -0.965) else 0.0
+			var eff_has_xy := raw_has_xy or (use_ema and _park_tof_ema_count >= 3 and bool(park_check.get("has_x", false)) and not bool(park_check.get("wrong_box", false)))
+			var eff_sensed_ov := SensorSuite.overlap_fraction(_get_robot_footprint(Vector3(eff_x, eff_y, nav_pose.z)), box) if (eff_has_xy and cos(nav_pose.z) <= -0.965) else 0.0
 			park_aligned_in_box = (_route_done or _pit_stage == "enter") and absf(nav_pose.y - box_cy_pchk) <= 2.65 and nav_pose.x <= 13.5 and cos(nav_pose.z) <= -0.965
-			eff_y_ok = bool(park_check.get("has_y", false)) and absf(eff_y - box_cy_pchk) <= 2.65
+			eff_y_ok = (bool(park_check.get("has_y", false)) or eff_has_xy) and absf(eff_y - box_cy_pchk) <= 2.65
 			eff_front_deep = cos(nav_pose.z) <= -0.965 and front_tof >= 0.1 and front_tof <= 2.65
-			eff_sensed_ov_ok = raw_has_xy and eff_sensed_ov >= 0.83
+			eff_sensed_ov_ok = eff_has_xy and eff_sensed_ov >= 0.83
 			var park_stall_cand := (
 				park_aligned_in_box
 				and eff_y_ok
@@ -2705,11 +2707,20 @@ func _update_supervisor_and_exchange(
 				and front_tof <= 3.35
 				and absf(_sensed_v_in_s) < 0.5
 			)
+			var noisy_drop_hold := (
+				tof_noisy
+				and (not eff_has_xy)
+				and (not bool(park_check.get("wrong_box", false)))
+				and park_aligned_in_box
+				and nav_overlap >= 0.83
+				and absf(_sensed_v_in_s) < 0.5
+				and _park_stalled_box_s > 0.0
+			)
 			if park_stall_cand:
 				_park_stalled_box_s += maxf(0.0, dt)
-			else:
+			elif not noisy_drop_hold:
 				_park_stalled_box_s = 0.0
-			eff_front_ok = eff_front_deep or (_park_stalled_box_s >= 0.4)
+			eff_front_ok = eff_front_deep or (_park_stalled_box_s >= 0.4 and front_tof >= 0.1 and front_tof <= 3.35)
 			var sample_confirmed := park_aligned_in_box and eff_front_ok and eff_y_ok and eff_sensed_ov_ok
 			var req_confirm := (4 if i2c_on_p else 8) if tof_noisy else 1
 			if fresh_sample:
@@ -3080,7 +3091,8 @@ func _update_stall_watchdog(state: Dictionary, pose_in: Vector3, cmd: Dictionary
 		var cg := _pit_corner_and_goal()
 		ctx["pit_corner_pt"] = cg[0] as Vector2
 	var res := _watchdog.update_stall_watchdog(ctx, cmd, dt)
-	_route_planner.stall_spot_count = maxi(_watchdog.stall_spot_count, _watchdog.region_stall_count)
+	var use_region_rp := (_world == null or _world.lane_rule != "enforced") and _phase == "LAP"
+	_route_planner.stall_spot_count = maxi(_watchdog.stall_spot_count, _watchdog.region_stall_count) if use_region_rp else _watchdog.stall_spot_count
 	var ev_key := str(res.get("event_key", ""))
 	if not ev_key.is_empty():
 		_events[ev_key] = float(res.get("event_t", _t))
@@ -3110,12 +3122,13 @@ func _handle_stall_replan(state: Dictionary, pose_in: Vector3, nearest_obs: Dict
 		has_live = true
 
 	if _phase == "LAP" and has_live:
-		_route_planner.stall_spot_count = maxi(_watchdog.stall_spot_count, _watchdog.region_stall_count)
+		var use_region_replan := _world == null or _world.lane_rule != "enforced"
+		_route_planner.stall_spot_count = maxi(_watchdog.stall_spot_count, _watchdog.region_stall_count) if use_region_replan else _watchdog.stall_spot_count
 		_route_planner.replan_lap_after_stall(pose_in, live_obs, nearest_obs, nearest_dist, _vmap, cov_tr)
 	elif _phase == "EXIT_PIT" and (contact_aware_lanes or pit_align_entry) and has_live:
 		_rebuild_exit_pit_route_for_live_obstacles(pose_in, live_obs)
 	elif (_phase in ["TO_PIT", "PARK"]) and (contact_aware_lanes or pit_align_entry) and has_live:
-		if _phase == "PARK" and pit_align_entry and pose_in.x <= 18.0 and (not nearest_obs.is_empty() or _sensed_vehicle_contact_tick or _watchdog.stall_spot_count >= 2):
+		if _phase == "PARK" and pit_align_entry and pose_in.x >= 10.2 and pose_in.x <= 18.0 and (_sensed_vehicle_contact_tick or (not nearest_obs.is_empty() and nearest_dist < 8.5) or _watchdog.stall_spot_count >= 2):
 			_exchange_sm.advance_park_y_alt_offset()
 			_pit_stage = "to_corner"
 			_route_done = false
@@ -4472,10 +4485,10 @@ func _is_ray_occluded_by_sensed_polys(
 	# When the sensor origin lies inside the 0.75 in padded sensed obstacle polygon,
 	# ray_cast_polygons hits the far exit face (> measured_r + 2.5). Check the measured
 	# hit point directly so close-range obstacle hits cannot leak into EKF wall updates.
-	if d_wall_ekf < 0.0 or measured_r < d_wall_ekf - 1.5:
+	if d_wall_ekf < 0.0 or measured_r < d_wall_ekf - 5.0:
 		var hit_pt := ro_w + measured_r * Vector2(cos(ra_w), sin(ra_w))
 		for sp in sensed_polys:
-			if SensorSuite.point_in_convex(hit_pt, sp):
+			if SensorSuite.point_in_convex(ro_w, sp) and SensorSuite.point_in_convex(hit_pt, sp):
 				return true
 	return false
 

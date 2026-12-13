@@ -631,7 +631,7 @@ func _update_camera_cone(
 	# AprilTag & start-flag sightlines
 	var cam_read: Dictionary = mission_out.get("camera_read", {})
 	if cam_read.is_empty() and world != null:
-		cam_read = SensorSuite.read_camera(pose_in, world.tag_pose_in, world.assigned_box, world.flag_pose_in, false)
+		cam_read = SensorSuite.read_camera(pose_in, world.tag_pose_in, world.assigned_box, world.flag_pose_in, false, cam_fwd_in)
 
 	if bool(cam_read.get("tag_visible", false)):
 		var tr := float(cam_read.get("tag_range_in", -1.0))

@@ -102,7 +102,10 @@ func record_mission_log_tick(
 	band_rings: Dictionary,
 	cur_pose: Vector3,
 	cam_read: Dictionary,
-	state: Dictionary
+	state: Dictionary,
+	chassis_length_in: float = 10.0,
+	chassis_width_in: float = 10.0,
+	chassis_shape: String = "square"
 ) -> void:
 	if step_dt <= 0.0 or mlog_records.size() >= MISSION_LOG_MAX_RECORDS:
 		return
@@ -137,7 +140,7 @@ func record_mission_log_tick(
 		var outer: PackedVector2Array = band_rings.get("outer", PackedVector2Array())
 		var inner: PackedVector2Array = band_rings.get("inner", PackedVector2Array())
 		if not outer.is_empty() and not inner.is_empty():
-			for wb in SensorSuite.reflectance_read(cur_pose, outer, inner):
+			for wb in SensorSuite.reflectance_read(cur_pose, outer, inner, chassis_length_in, chassis_width_in, chassis_shape):
 				white_bits.append(bool(wb))
 		else:
 			for _k in range(8):

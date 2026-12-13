@@ -6,6 +6,7 @@ const EXCHANGE_BUDGET_S := 20.0
 const EXCHANGE_TILT_ABORT_DEG := 12.0
 const BLUE_BACKOFF_S := 0.6
 const BLUE_ACQUIRE_HOLD_S := 0.25
+const POCKET_SEATED_DEBOUNCE_S := 0.035
 const FORK_POCKET_OFFSET_IN := 0.082 * RobotConfig.M_TO_IN
 const BLUE_STAGE_X_IN := 15.2
 const PIT_STAGE_BACKOFF_X_IN := 16.5
@@ -35,6 +36,7 @@ var exchange_result: String = ""
 var exchange_subphase: String = "none"
 var subphase_t: float = 0.0
 var align_tine_touch_s: float = 0.0
+var _pocket_seated_hold_s: float = 0.0
 var blue_close_reason: String = ""
 var blue_retry_reason: String = ""
 var park_y_alt_offset_in: float = 0.0
@@ -80,6 +82,7 @@ func reset_state(start_c: Vector2) -> void:
 	exchange_subphase = "none"
 	subphase_t = 0.0
 	align_tine_touch_s = 0.0
+	_pocket_seated_hold_s = 0.0
 	blue_close_reason = ""
 	blue_retry_reason = ""
 	park_y_alt_offset_in = 0.0
@@ -206,7 +209,7 @@ func pit_entry_command(pose_in: Vector3, lift: float, gate: float, phase_name: S
 	if pit_stage == "to_corner":
 		var d := pos.distance_to(c_pt)
 		var strict_park_alt := phase_name == "PARK" and absf(park_y_alt_offset_in) > 0.1
-		var corner_reached := (d < 1.5 and absf(pos.y - c_pt.y) < 0.6) if strict_park_alt else (d < 1.5 or (d < 3.0 and hv.dot(c_pt - pos) < 0.0))
+		var corner_reached := ((d < 1.5 and absf(pos.y - c_pt.y) < 0.75) or (d < 2.4 and absf(pos.y - c_pt.y) < 1.1 and hv.dot(c_pt - pos) < 0.0)) if strict_park_alt else (d < 1.5 or (d < 3.0 and hv.dot(c_pt - pos) < 0.0))
 		if corner_reached:
 			pit_stage = "align"
 		else:
@@ -239,7 +242,7 @@ func pit_entry_command(pose_in: Vector3, lift: float, gate: float, phase_name: S
 		var along := (pos - c_pt).dot(u)
 		var lateral := absf((pos - c_pt).cross(u))
 		if lateral > 1.8:
-			if phase_name == "PARK":
+			if phase_name == "PARK" and pos.x >= 10.2:
 				_park_enter_restarts += 1
 				if _park_enter_restarts >= 2:
 					_park_enter_restarts = 0
@@ -417,6 +420,7 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 		if staged or subphase_t >= stage_timeout_s:
 			exchange_subphase = "align_blue"
 			align_tine_touch_s = 0.0
+			_pocket_seated_hold_s = 0.0
 			subphase_t = 0.0
 	elif exchange_subphase == "align_blue":
 		var dist_to_blue := Vector2(pose_in.x, pose_in.y).distance_to(blue_target)
@@ -428,6 +432,10 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 					align_tine_touch_s += dt
 				else:
 					align_tine_touch_s = 0.0
+				if ps_close_zone and pocket_seated_sensor and (not gate_touch):
+					_pocket_seated_hold_s += dt
+				else:
+					_pocket_seated_hold_s = 0.0
 				var local_blue_s := SensorSuite.to_local(pose_in, blue_target)
 				var pocket_off_s := FORK_POCKET_OFFSET_IN if cfg == null else minf(FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * cfg.chassis_length_in - 1.732))
 				var settled_s := (subphase_t >= 2.15 and absf(local_blue_s.y) <= 0.30 and absf(sim_v_in_s) < 0.8)
@@ -441,17 +449,20 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 				var mandrel_pocket_breakbeam := is_mandrel and tine_touch and (not gate_touch) and absf(sim_v_in_s) < 2.0 and subphase_t >= 0.45
 				var wedge_pocket_breakbeam := (mech_id == "beveled_wedge_roller_scoop") and tine_touch and (not gate_touch) and (subphase_t >= 0.35 or (absf(local_blue_s.x - pocket_off_s) <= 0.45 and absf(local_blue_s.y) <= 1.35))
 				var sustained_tine_capture := (not ps_close_zone) and (align_tine_touch_s >= 0.25) and tine_touch and (not gate_touch) and ((not is_mandrel) or absf(sim_v_in_s) < 2.0)
-				var pocket_sensor_capture := ps_close_zone and (not gate_touch) and (pocket_seated_sensor or (align_tine_touch_s >= 0.20 and throat_touch_now and absf(sim_v_in_s) < 1.2))
+				var pocket_seated_debounced := (_pocket_seated_hold_s >= POCKET_SEATED_DEBOUNCE_S)
+				var pocket_sensor_capture := ps_close_zone and (not gate_touch) and (pocket_seated_debounced or (align_tine_touch_s >= 0.20 and throat_touch_now and absf(sim_v_in_s) < 1.2))
 				var legacy_tine_capture := (not ps_close_zone) and tine_touch and (not gate_touch) and (pocket_seated_s or settled_s or wedge_pocket_breakbeam)
 				var align_timeout_s := (3.4 if pico2_loop else 2.5) + (0.8 if (ps_close_zone and pocket_detected and not pocket_seated_sensor) else 0.0)
 				if pocket_sensor_capture or legacy_tine_capture or mandrel_aligned_s or mandrel_pocket_breakbeam or sustained_tine_capture:
 					blue_close_reason = "pocket_sensor_seated" if pocket_sensor_capture else ("pocket_contact" if pocket_seated_s else ("settled" if settled_s else "contact_without_pocket"))
 					exchange_subphase = "insert_mandrel" if is_mandrel else "close_gate"
 					align_tine_touch_s = 0.0
+					_pocket_seated_hold_s = 0.0
 					subphase_t = 0.0
 				elif subphase_t >= align_timeout_s:
 					blue_retry_reason = "align_timeout"
 					align_tine_touch_s = 0.0
+					_pocket_seated_hold_s = 0.0
 					if align_retries < 2:
 						align_retries += 1
 						exchange_subphase = "back_off_blue"
@@ -523,7 +534,9 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 			subphase_t = 0.0
 	elif exchange_subphase == "lift_blue":
 		if oracle_free:
-			if live_tire and not tine_touch and float(state.get("tilt_deg", 0.0)) > EXCHANGE_TILT_ABORT_DEG:
+			var ps_lift_mech := has_pocket_sensor and (not is_mandrel) and (mech_id != "beveled_wedge_roller_scoop")
+			var lift_has_tire := pocket_detected if ps_lift_mech else tine_touch
+			if live_tire and not lift_has_tire and float(state.get("tilt_deg", 0.0)) > EXCHANGE_TILT_ABORT_DEG:
 				exchange_result = "bailed out"
 				exchange_subphase = "back_off_blue_bail"
 				subphase_t = 0.0
@@ -532,7 +545,7 @@ func step_exchange_machine(ctx: Dictionary, dt: float) -> Dictionary:
 				var bare_blocked_s := bool(ctx.get("surrogate_bare_floor_blocked", false))
 				var surr_ok_s := exchange_success_sim and (not bare_blocked_s) and (pit_fx_on_s or bool(ctx.get("surrogate_intake_ok", false)))
 				var ps_lifted_ok := lift_m >= 0.030 and pocket_detected and pocket_range_mm >= 0.0 and pocket_range_mm <= 22.0
-				var sensed_acquired := (ps_lifted_ok if has_pocket_sensor else tine_touch) if (live_tire and (has_pocket_sensor or ctx.has("tine_touch"))) else surr_ok_s
+				var sensed_acquired := (ps_lifted_ok if ps_lift_mech else tine_touch) if (live_tire and (ps_lift_mech or ctx.has("tine_touch"))) else surr_ok_s
 				if sensed_acquired:
 					if not live_tire:
 						blue_acquired = true
@@ -713,7 +726,7 @@ func exchange_subphase_command(ctx: Dictionary) -> Dictionary:
 			var ps_rng_cmd := float(ctx.get("pocket_sensor_range_mm", -1.0))
 			var cam_read_cmd: Dictionary = ctx.get("cam_read", {}) as Dictionary
 			var cam_sees_blue := bool(cam_read_cmd.get("blue_tire_visible", false))
-			if oracle_free and has_ps_cmd and (not cam_sees_blue) and ps_det_cmd and (not ps_seat_cmd) and ps_rng_cmd >= 0.0 and ps_rng_cmd <= 75.0 and pose_in.x > 4.65:
+			if oracle_free and has_ps_cmd and (not is_wedge) and (not cam_sees_blue) and ps_det_cmd and (not ps_seat_cmd) and ps_rng_cmd >= 0.0 and ps_rng_cmd <= 75.0 and pose_in.x > 4.65:
 				# Tire inside the fork throat in the camera blind zone:
 				# hold straight west heading and creep gently until seated against backstop.
 				var err_pi_ps := SensorSuite.wrap_angle(PI - pose_in.z)
@@ -776,10 +789,12 @@ func update_physical_tires(
 		referee_reads_count += 1
 		var blue_now := bool(state["blue_tire_carried"])
 		var has_phase := not phase.is_empty()
+		var exch_lift_subphase := exchange_subphase in ["none", "", "close_gate", "insert_mandrel", "lift_blue", "complete"]
 		var can_acquire_blue := (
 			allow_teleop_acquire
 			or (not has_phase and exchange_result != "bailed out")
-			or ((phase == "EXCHANGE" or phase == "EXIT_PIT") and exchange_result != "bailed out")
+			or (phase == "EXCHANGE" and exch_lift_subphase and exchange_result != "bailed out")
+			or (phase == "EXIT_PIT" and exchange_result != "bailed out")
 		)
 		if blue_now and can_acquire_blue and not blue_acquired and not blue_revoked:
 			var acquired_now := false
@@ -807,12 +822,18 @@ func update_physical_tires(
 					blue_source_location = "other_area"
 		elif not blue_now:
 			_blue_carry_hold_s = 0.0
-			var revoke_active := (phase != "DONE") if has_phase else (laps < 3)
-			if blue_acquired and revoke_active:
-				blue_tire_carried = false
-				if not blue_revoked:
-					blue_revoked = true
-					events_out["blue_tire_dropped"] = t_s
+			if has_phase and phase == "EXCHANGE" and exchange_result != "bailed out":
+				if blue_acquired:
+					blue_acquired = false
+					blue_tire_carried = false
+					blue_source_location = "none"
+			else:
+				var revoke_active := (phase != "DONE") if has_phase else (laps < 3)
+				if blue_acquired and revoke_active:
+					blue_tire_carried = false
+					if not blue_revoked:
+						blue_revoked = true
+						events_out["blue_tire_dropped"] = t_s
 		elif not can_acquire_blue:
 			_blue_carry_hold_s = 0.0
 

@@ -674,6 +674,11 @@ func import_mission_log_jsonl(
 	var outer_ring: PackedVector2Array = rings.get("outer", PackedVector2Array()) as PackedVector2Array
 	var inner_ring: PackedVector2Array = rings.get("inner", PackedVector2Array()) as PackedVector2Array
 	var barriers: Array = world.barriers_in if world != null else []
+	var cfg_len_in := cfg.chassis_length_in if cfg != null else 10.0
+	var cfg_wid_in := cfg.chassis_width_in if cfg != null else 10.0
+	var cfg_shape := cfg.chassis_shape if cfg != null else "square"
+	var replay_refl_offsets := SensorSuite.get_reflectance_offsets(cfg_len_in, cfg_wid_in, cfg_shape)
+	var replay_ekf_wall_rays := SensorSuite.get_ekf_wall_rays(cfg_len_in, cfg_wid_in, cfg_shape)
 
 	var parsed_frames: Array[Dictionary] = []
 	var prev_t := -1.0
@@ -731,22 +736,22 @@ func import_mission_log_jsonl(
 				for ch in (changes_v as Array):
 					if ch is Array and (ch as Array).size() >= 2:
 						var ci := int((ch as Array)[0])
-						if ci >= 0 and ci < SensorSuite.REFLECTANCE_OFFSETS.size():
-							ekf.update_line_crossing(SensorSuite.REFLECTANCE_OFFSETS[ci], bool((ch as Array)[1]), outer_ring, inner_ring)
+						if ci >= 0 and ci < replay_refl_offsets.size():
+							ekf.update_line_crossing(replay_refl_offsets[ci], bool((ch as Array)[1]), outer_ring, inner_ring)
 			elif prev_white.size() == 8:
 				for ci in range(8):
 					if cur_white[ci] != prev_white[ci]:
-						ekf.update_line_crossing(SensorSuite.REFLECTANCE_OFFSETS[ci], cur_white[ci], outer_ring, inner_ring)
+						ekf.update_line_crossing(replay_refl_offsets[ci], cur_white[ci], outer_ring, inner_ring)
 		prev_white = cur_white
 
 		if not barriers.is_empty():
 			var tof_a: Array = tof_v as Array
-			for ri in range(mini(4, SensorSuite.EKF_WALL_RAYS.size())):
+			for ri in range(mini(4, replay_ekf_wall_rays.size())):
 				var rv: Variant = tof_a[ri]
 				if rv != null and (typeof(rv) == TYPE_FLOAT or typeof(rv) == TYPE_INT):
 					var d_in := float(rv)
 					if is_finite(d_in) and d_in >= 0.0:
-						var wr_spec: Dictionary = SensorSuite.EKF_WALL_RAYS[ri]
+						var wr_spec: Dictionary = replay_ekf_wall_rays[ri]
 						ekf.update_range_wall(
 							Vector2(float(wr_spec["forward_in"]), float(wr_spec["lateral_in"])),
 							float(wr_spec["angle_rad"]),

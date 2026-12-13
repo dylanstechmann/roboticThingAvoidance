@@ -2014,11 +2014,11 @@ static func format_pico2_field_tables_py(world: RulesetWorld, cfg: RobotConfig) 
 	var shallowest := EkfEstimator.SHALLOWEST_CROSSING
 
 	var refl_strs: PackedStringArray = PackedStringArray()
-	for off in SensorSuite.REFLECTANCE_OFFSETS:
+	for off in SensorSuite.get_reflectance_offsets(c.chassis_length_in, c.chassis_width_in, c.chassis_shape):
 		refl_strs.append("[%.15f, %.15f]" % [off.x, off.y])
 
 	var tof_strs: PackedStringArray = PackedStringArray()
-	for wr in SensorSuite.EKF_WALL_RAYS:
+	for wr in SensorSuite.get_ekf_wall_rays(c.chassis_length_in, c.chassis_width_in, c.chassis_shape):
 		tof_strs.append("[%.15f, %.15f, %.16f]" % [
 			float(wr["forward_in"]), float(wr["lateral_in"]), float(wr["angle_rad"])
 		])

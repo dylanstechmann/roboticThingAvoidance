@@ -1134,6 +1134,14 @@ func _test_v13_ekf_plush_occlusion_and_large_jump_consensus(t: TestHarness) -> v
 		mc._is_ray_occluded_by_sensed_polys(Vector2(61.3, 3.0), -0.5 * PI, 2.15, 2.13, sensed_polys),
 		"v13 1E: unobstructed south-wall ray is NOT falsely occluded"
 	)
+	t.assert_false(
+		mc._is_ray_occluded_by_sensed_polys(ro_inside, 0.075, 2.5, 4.7, sensed_polys),
+		"v13 1E: close drifted real-wall ray (< 5.0 in short of d_wall_ekf) is NOT falsely swallowed"
+	)
+	t.assert_false(
+		mc._is_ray_occluded_by_sensed_polys(Vector2(65.0, 8.35), 0.075, 2.5, 10.0, []),
+		"v13 1E: empty sensed_polys never occludes"
+	)
 
 	# 2. recover_yaw_from_tof_rays rejects a 78-deg wall-aliasing hallucination when bounded EKF pose
 	#    is accurate (cur_inliers >= 3) and only 5/9 rays (4 short plush hits + 1 wall) match the bogus heading.

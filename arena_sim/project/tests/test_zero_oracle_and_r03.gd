@@ -2121,6 +2121,42 @@ func _test_v13_referee_phantom_blue_pickup_guard(t: TestHarness) -> void:
 	t.assert_false(mc_done._exchange_sm.blue_revoked, "v13 1A: credit stays locked once phase == DONE")
 	t.assert_eq(int(mc_done.compute_score()["blue_pickup_pts"]), 40, "v13 1A: DONE preserves +40 blue_pickup_pts")
 
+	# 5. Pre-grasp align_blue accidental tire hop must NOT lock blue_acquired, and dropping during an EXCHANGE retry resets cleanly without permanently revoking retry #2
+	var mc_retry := MissionController.new()
+	mc_retry.reset(world, cfg, lay, {"controller_mode": "sensed_recovery", "pit_align_entry": true, "catalog": catalog})
+	mc_retry._phase = "EXCHANGE"
+	mc_retry._laps = 2
+	mc_retry._exchange_sm.exchange_result = ""
+	mc_retry._exchange_sm.exchange_subphase = "align_blue"
+	for i in range(40):
+		mc_retry._t = 50.0 + float(i) * (1.0 / 120.0)
+		mc_retry._update_physical_tires({
+			"blue_tire_carried": true,
+			"blue_tire_source_box": world.assigned_box,
+		}, Vector3(8.5, 9.0, PI), 1.0 / 120.0)
+	t.assert_false(mc_retry._exchange_sm.blue_acquired, "v13 1A: align_blue accidental hop does not lock blue_acquired")
+	t.assert_eq(int(mc_retry.compute_score()["blue_pickup_pts"]), 0, "v13 1A: align_blue hop awards 0 pts")
+	# Now acquire during lift_blue, drop during EXCHANGE retry -> must reset without permanently setting blue_revoked
+	mc_retry._exchange_sm.exchange_subphase = "lift_blue"
+	for i in range(32):
+		mc_retry._t = 51.0 + float(i) * (1.0 / 120.0)
+		mc_retry._update_physical_tires({
+			"blue_tire_carried": true,
+			"blue_tire_source_box": world.assigned_box,
+		}, Vector3(8.5, 9.0, PI), 1.0 / 120.0)
+	t.assert_true(mc_retry._exchange_sm.blue_acquired, "v13 1A: sustained carry in lift_blue locks blue_acquired")
+	mc_retry._update_physical_tires({"blue_tire_carried": false}, Vector3(8.5, 9.0, PI), 1.0 / 120.0)
+	t.assert_false(mc_retry._exchange_sm.blue_acquired, "v13 1A: drop during EXCHANGE retry resets blue_acquired")
+	t.assert_false(mc_retry._exchange_sm.blue_revoked, "v13 1A: drop during EXCHANGE retry does not permanently revoke retry #2")
+	for i in range(32):
+		mc_retry._t = 53.0 + float(i) * (1.0 / 120.0)
+		mc_retry._update_physical_tires({
+			"blue_tire_carried": true,
+			"blue_tire_source_box": world.assigned_box,
+		}, Vector3(8.5, 9.0, PI), 1.0 / 120.0)
+	t.assert_true(mc_retry._exchange_sm.blue_acquired, "v13 1A: retry #2 re-acquires blue tire cleanly")
+	t.assert_eq(int(mc_retry.compute_score()["blue_pickup_pts"]), 40, "v13 1A: retry #2 awards +40 pts")
+
 
 func _test_v13_park_86pct_abandoned_tire_fallback(t: TestHarness) -> void:
 	var catalog := ArenaCatalog.load_default()
@@ -2263,6 +2299,23 @@ func _test_v13_pocket_sensor_and_compact_scaling(t: TestHarness) -> void:
 	})
 	t.assert_gt(float(cmd_blind.get("v_cmd", 0.0)), 0.05, "v13 1D: pocket sensor creeps forward straight in camera blind zone")
 	t.assert_lt(absf(float(cmd_blind.get("w_cmd", 1.0))), 0.15, "v13 1D: blind-zone creep holds straight west heading")
+	# Single-tick 120 Hz noisy seated spike (8.3 ms < 35 ms debounce) must NOT close gate prematurely
+	sm.step_exchange_machine({
+		"state": {},
+		"sensed_pose_in": Vector3(10.0, 22.0, PI),
+		"lift_m": 0.004,
+		"gate_open": 1.0,
+		"t_s": 49.95,
+		"sim_v_in_s": 1.0,
+		"phase": "EXCHANGE",
+		"has_pocket_sensor": true,
+		"pocket_sensor_detected": true,
+		"pocket_sensor_range_mm": 13.8,
+		"pocket_sensor_seated": true,
+		"oracle_free": true,
+		"live_physics": true,
+	}, 1.0 / 120.0)
+	t.assert_eq(sm.exchange_subphase, "align_blue", "v13 1D: single 8.3 ms noisy pocket_sensor_seated spike does not prematurely close gate")
 	sm.step_exchange_machine({
 		"state": {},
 		"sensed_pose_in": Vector3(10.0, 22.0, PI),
@@ -2278,7 +2331,7 @@ func _test_v13_pocket_sensor_and_compact_scaling(t: TestHarness) -> void:
 		"oracle_free": true,
 		"live_physics": true,
 	}, 0.05)
-	t.assert_eq(sm.exchange_subphase, "close_gate", "v13 1D: pocket_sensor_seated transitions align_blue -> close_gate")
+	t.assert_eq(sm.exchange_subphase, "close_gate", "v13 1D: sustained pocket_sensor_seated transitions align_blue -> close_gate")
 	t.assert_eq(sm.blue_close_reason, "pocket_sensor_seated", "v13 1D: close_reason recorded as pocket_sensor_seated")
 	sm.exchange_subphase = "lift_blue"
 	sm.subphase_t = 0.0
@@ -2341,6 +2394,13 @@ func _test_v13_pocket_sensor_and_compact_scaling(t: TestHarness) -> void:
 	var refl_85 := SensorSuite.get_reflectance_offsets(8.5, 8.5, "round")
 	for rp85 in refl_85:
 		t.assert_true(rp85.length() <= 4.25 + 1e-4, "v13 1D: round_8_5in reflectance sensor inside 4.25 in shell (r=%.3f)" % rp85.length())
+	var cfg_r85_hb := cfg_base.clone()
+	cfg_r85_hb.apply_patch({"chassis_id": "round_8_5in", "track_mm": 202.0})
+	var ft_r85_py := HardwareBridge.format_pico2_field_tables_py(world, cfg_r85_hb)
+	var ft_sq10_py := HardwareBridge.format_pico2_field_tables_py(world, cfg_base)
+	t.assert_true(ft_sq10_py.contains("[5.000000000000000, 2.000000000000000"), "v13 1D: square_10in Pico 2 field_tables export preserves legacy EKF_WALL_RAYS")
+	t.assert_false(ft_r85_py.contains("[5.000000000000000, 2.000000000000000"), "v13 1D: round_8_5in Pico 2 field_tables export scales EKF_WALL_RAYS inside 8.5 in shell")
+	t.assert_false(ft_r85_py.contains("[4.500000000000000, -2.100000000000000]"), "v13 1D: round_8_5in Pico 2 field_tables export scales REFLECTANCE_OFFSETS inside 8.5 in shell")
 
 
 func _test_v13_track1e_pit_transfer_watchdog_and_park_alt(t: TestHarness) -> void:
@@ -2410,6 +2470,38 @@ func _test_v13_track1e_pit_transfer_watchdog_and_park_alt(t: TestHarness) -> voi
 	t.assert_true(bool(r_wd2.get("triggered_stall", false)), "v13 1E: second stall triggers recovery")
 	t.assert_eq(wd.stall_spot_count, 1, "v13 1E: 10-in shift resets tight stall_spot_count=1")
 	t.assert_eq(wd.region_stall_count, 2, "v13 1E: 10-in shift increments region_stall_count=2")
+	# Enforced lanes must NOT escalate recovery_v using region_stall_count when stall_spot_count == 1
+	var wd_enf := MissionWatchdog.new()
+	wd_enf.reset(Vector3(65.0, 8.5, 0.0), 0.0)
+	wd_enf.update_stall_watchdog({
+		"odometry_pose_in": Vector3(65.0, 8.5, 0.0),
+		"pose_in": Vector3(65.0, 8.5, 0.0),
+		"phase": "LAP",
+		"t_s": 2.0,
+		"has_live_obs": true,
+		"active_obstacles": [],
+		"encoder_delta": Vector2.ZERO,
+		"tilt_deg": 0.0,
+		"target_pt": Vector2(75.0, 8.5),
+		"enforced_lanes": true,
+		"oracle_free": true,
+	}, {"v_cmd": 0.5, "w_cmd": 0.0}, 0.05)
+	wd_enf.recovery_phase = ""
+	wd_enf.reset_anchors(Vector3(75.0, 8.5, 0.0), 4.0)
+	wd_enf.update_stall_watchdog({
+		"odometry_pose_in": Vector3(75.0, 8.5, 0.0),
+		"pose_in": Vector3(75.0, 8.5, 0.0),
+		"phase": "LAP",
+		"t_s": 6.0,
+		"has_live_obs": true,
+		"active_obstacles": [],
+		"encoder_delta": Vector2.ZERO,
+		"tilt_deg": 0.0,
+		"target_pt": Vector2(82.0, 8.5),
+		"enforced_lanes": true,
+		"oracle_free": true,
+	}, {"v_cmd": 0.5, "w_cmd": 0.0}, 0.05)
+	t.assert_near(wd_enf.recovery_v, -0.35, 1e-4, "v13 1E: enforced_lanes ignores region_stall_count escalation (keeps gentle -0.35 reverse)")
 
 	# MissionExchangeSm park_y_alt_offset cycling & deflection escape
 	var w_ccw := RulesetWorld.build(catalog, "world-ccw-line-sq-enf-align", "cad_1x1", 1.0, 110, "single_plush")

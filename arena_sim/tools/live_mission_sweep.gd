@@ -997,7 +997,7 @@ func _trace_exchange_tick(snap: Dictionary, true_pose: Vector3, previous_v_cmd: 
 	var pocket := minf(MissionExchangeSm.FORK_POCKET_OFFSET_IN, maxf(1.97, 0.5 * _robot_cfg.chassis_length_in - 1.732))
 	var sensed_v: float = _mission._sensed_v_in_s
 	var previous_v_in_s := previous_v_cmd * _mission._v_max_in_s
-	var tine_touch := bool(snap.get("pocket_sensor_seated", false)) if (_robot_cfg != null and _robot_cfg.has_pocket_sensor) else bool(snap.get("tine_touch", snap.get("blue_tire_in_intake", false)))
+	var tine_touch := bool(_mission._last_pocket_sensor_read.get("seated", snap.get("pocket_sensor_seated", false))) if (_robot_cfg != null and _robot_cfg.has_pocket_sensor) else bool(snap.get("tine_touch", snap.get("blue_tire_in_intake", false)))
 	var tine_touch_source := "pocket_sensor" if (_robot_cfg != null and _robot_cfg.has_pocket_sensor) else ("contact" if snap.has("tine_touch") else "legacy_intake_proxy")
 	var gate_touch := bool(snap.get("gate_touch", false))
 	var tire_height := float(snap.get("blue_tire_height_m", 0.0))

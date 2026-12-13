@@ -154,9 +154,10 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 					near_enforced_stripe = true
 				elif stall_anchor_pos.x < 43.8 and pos.x >= 42.4 and (absf(dy_stripe) < 2.2 or (absf(dy_stripe) < 4.0 and moving_to_stripe)):
 					near_enforced_stripe = true
-			var eff_spot_rev := maxi(stall_spot_count, region_stall_count)
+			var use_region_rev := (not enforced_lanes) and (phase == "LAP")
+			var eff_spot_rev := maxi(stall_spot_count, region_stall_count) if use_region_rev else stall_spot_count
 			var eff_rev_s := RECOVERY_REVERSE_S + (0.35 * float(mini(eff_spot_rev - 1, 2)) if eff_spot_rev >= 2 else 0.0)
-			if (phase == "PARK") and stall_anchor_pos.x < 14.5 and eff_spot_rev >= 1:
+			if (phase == "PARK") and stall_anchor_pos.x >= 10.2 and stall_anchor_pos.x < 15.0 and eff_spot_rev >= 1:
 				eff_rev_s = maxf(eff_rev_s, 1.15)
 			if near_enforced_stripe or recovery_t >= eff_rev_s:
 				if (not near_enforced_stripe) and has_live_obs and pos.distance_to(stall_anchor_pos) < 0.35:
@@ -276,7 +277,8 @@ func update_stall_watchdog(ctx: Dictionary, cmd: Dictionary, dt: float) -> Dicti
 			region_stall_pos = pos
 			region_stall_count = 1
 		region_stall_t = t_s
-		var eff_spot_level := maxi(stall_spot_count, region_stall_count)
+		var use_region_level := (not enforced_lanes) and (phase == "LAP")
+		var eff_spot_level := maxi(stall_spot_count, region_stall_count) if use_region_level else stall_spot_count
 
 		if stall_spot_count > MAX_RECOVERIES_PER_SPOT:
 			return {
