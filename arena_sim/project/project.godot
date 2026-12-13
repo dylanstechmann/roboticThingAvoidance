@@ -119,6 +119,10 @@ camera_4={
 common/physics_ticks_per_second=120
 3d/physics_engine="Jolt Physics"
 
+[threading]
+
+worker_pool/max_threads=1
+
 [rendering]
 
 renderer/rendering_method="forward_plus"
