@@ -2769,9 +2769,140 @@ def run_episode(
         "laps": float(laps),
         "progress_in": total_progress_in,
         "completed": 1.0 if phase == "DONE" else 0.0,
+        "finish_s": float(finish_s) if finish_s is not None else float(HARD_CAP_S),
         "wall_contacts": float(sum(wall_contacts)),
         "vehicle_contacts": float(sum(vehicle_contacts)),
     }
+
+
+def load_init_policy_weights(
+    path: pathlib.Path,
+    *,
+    arch: str,
+    hidden_dim: int,
+    ego_symmetric: bool,
+    primary_weight_idxs: set[int],
+) -> tuple[list[float], str, str]:
+    """Load and validate warm-start weights from an existing rl-policy/1 or rl-policy/2 JSON."""
+    if not path.is_file():
+        raise ValidationError(f"--init-policy file not found: {path}")
+    raw_bytes = path.read_bytes()
+    init_sha = hashlib.sha256(raw_bytes).hexdigest()
+    try:
+        payload = json.loads(raw_bytes.decode("utf-8"))
+    except Exception as exc:
+        raise ValidationError(f"Invalid JSON in --init-policy {path.name}: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValidationError(f"--init-policy {path.name} must be a JSON object")
+    schema = str(payload.get("schema", ""))
+    expected_n = mlp_weight_count(hidden_dim) if arch == "mlp" else POLICY_WEIGHT_COUNT
+    if arch == "mlp":
+        if schema != RL_POLICY_V2_SCHEMA or str(payload.get("arch", "")) != "mlp":
+            raise ValidationError(
+                f"--init-policy schema/arch mismatch for --arch mlp (got schema={schema!r}, arch={payload.get('arch')!r})"
+            )
+        if int(payload.get("hidden_dim", -1)) != hidden_dim:
+            raise ValidationError(
+                f"--init-policy hidden_dim={payload.get('hidden_dim')!r} does not match --hidden-dim {hidden_dim}"
+            )
+    else:
+        if schema not in (RL_POLICY_SCHEMA, RL_POLICY_V2_SCHEMA) or str(payload.get("arch", "linear")) != "linear":
+            raise ValidationError(
+                f"--init-policy schema/arch mismatch for --arch linear (got schema={schema!r}, arch={payload.get('arch', 'linear')!r})"
+            )
+    weights_raw = payload.get("weights")
+    if not isinstance(weights_raw, list) or len(weights_raw) != expected_n:
+        raise ValidationError(
+            f"--init-policy weights length mismatch: expected {expected_n}, got {len(weights_raw) if isinstance(weights_raw, list) else type(weights_raw).__name__}"
+        )
+    weights: list[float] = []
+    for idx, val in enumerate(weights_raw):
+        if not _is_finite_number(val):
+            raise ValidationError(f"--init-policy weight[{idx}] is not a finite number")
+        fv = float(val)
+        if ego_symmetric and idx not in primary_weight_idxs:
+            fv = 0.0
+        weights.append(fv)
+    policy_id = str(payload.get("policy_id", path.stem))
+    return weights, init_sha, policy_id
+
+
+def _build_regime_schedule(
+    sensed_mode: bool,
+    pico2_loop: bool,
+    g02_tolerance_in: float,
+    mix_regimes: bool,
+) -> list[tuple[str, bool, bool, float]]:
+    if not mix_regimes:
+        return [("single", sensed_mode, pico2_loop, g02_tolerance_in)]
+    schedule: list[tuple[str, bool, bool, float]] = [
+        ("sensed_nom", True, False, 0.0),
+        ("sensed_pico2", True, True, 0.0),
+    ]
+    if g02_tolerance_in > 0.0:
+        schedule.append(("sensed_pico2_g02", True, True, g02_tolerance_in))
+    return schedule
+
+
+def _score_candidate_regimes(
+    weights: list[float],
+    regime_specs: list[tuple[str, bool, bool, float, list[WorldInstance]]],
+    robot_cfg: dict[str, Any],
+    *,
+    max_steps: int,
+    master_seed: int,
+    rigid_walls: bool,
+    nuisance_weight_idxs: list[int],
+    arch: str,
+    hidden_dim: int,
+    mix_regimes: bool,
+) -> float:
+    is_mlp = (arch == "mlp")
+    reg_coeff = 0.015 if is_mlp else 0.25
+    if not mix_regimes:
+        _lbl, s_flag, p2_flag, _g02, worlds = regime_specs[0]
+        ep_sum = sum(
+            run_episode(
+                weights,
+                wi,
+                robot_cfg,
+                max_steps=max_steps,
+                noise_seed_offset=master_seed + idx,
+                rigid_walls=rigid_walls,
+                arch=arch,
+                hidden_dim=hidden_dim,
+                sensed_mode=s_flag,
+                pico2_loop=p2_flag,
+            )["reward"]
+            for idx, wi in enumerate(worlds)
+        )
+        reg = reg_coeff * len(worlds) * sum(weights[j] * weights[j] for j in nuisance_weight_idxs)
+        return ep_sum - reg
+
+    regime_means: list[float] = []
+    n_worlds_per_regime = max(1, len(regime_specs[0][4]))
+    for r_idx, (_lbl, s_flag, p2_flag, _g02, worlds) in enumerate(regime_specs):
+        r_sum = 0.0
+        for idx, wi in enumerate(worlds):
+            res = run_episode(
+                weights,
+                wi,
+                robot_cfg,
+                max_steps=max_steps,
+                noise_seed_offset=master_seed + r_idx * 131 + idx,
+                rigid_walls=rigid_walls,
+                arch=arch,
+                hidden_dim=hidden_dim,
+                sensed_mode=s_flag,
+                pico2_loop=p2_flag,
+            )
+            speed_bonus = 0.25 * max(0.0, 130.0 - res["finish_s"]) if res["completed"] > 0.5 else 0.0
+            r_sum += res["reward"] + speed_bonus
+        regime_means.append(r_sum / max(1, len(worlds)))
+    mean_all = sum(regime_means) / len(regime_means)
+    worst_reg = min(regime_means)
+    reg = reg_coeff * n_worlds_per_regime * sum(weights[j] * weights[j] for j in nuisance_weight_idxs)
+    return n_worlds_per_regime * (mean_all + 0.35 * worst_reg) - reg
 
 
 _WORKER_EVAL_CTX: dict[str, Any] = {}
@@ -2783,34 +2914,47 @@ def _init_eval_worker(ctx: dict[str, Any]) -> None:
 
 
 def _eval_candidate_worker(weights: list[float]) -> float:
-    train_worlds = _WORKER_EVAL_CTX["train_worlds"]
-    robot_cfg = _WORKER_EVAL_CTX["robot_cfg"]
-    max_steps = _WORKER_EVAL_CTX["max_steps"]
-    master_seed = _WORKER_EVAL_CTX["master_seed"]
-    rigid_walls = _WORKER_EVAL_CTX["rigid_walls"]
-    nuisance_weight_idxs = _WORKER_EVAL_CTX["nuisance_weight_idxs"]
-    arch = _WORKER_EVAL_CTX.get("arch", "linear")
-    hidden_dim = int(_WORKER_EVAL_CTX.get("hidden_dim", 0))
-    sensed_mode = bool(_WORKER_EVAL_CTX.get("sensed_mode", False))
-    pico2_loop = bool(_WORKER_EVAL_CTX.get("pico2_loop", False))
-    ep_sum = sum(
-        run_episode(
-            weights,
-            wi,
-            robot_cfg,
-            max_steps=max_steps,
-            noise_seed_offset=master_seed + idx,
-            rigid_walls=rigid_walls,
-            arch=arch,
-            hidden_dim=hidden_dim,
-            sensed_mode=sensed_mode,
-            pico2_loop=pico2_loop,
-        )["reward"]
-        for idx, wi in enumerate(train_worlds)
+    return _score_candidate_regimes(
+        weights,
+        _WORKER_EVAL_CTX["regime_specs"],
+        _WORKER_EVAL_CTX["robot_cfg"],
+        max_steps=_WORKER_EVAL_CTX["max_steps"],
+        master_seed=_WORKER_EVAL_CTX["master_seed"],
+        rigid_walls=_WORKER_EVAL_CTX["rigid_walls"],
+        nuisance_weight_idxs=_WORKER_EVAL_CTX["nuisance_weight_idxs"],
+        arch=_WORKER_EVAL_CTX.get("arch", "linear"),
+        hidden_dim=int(_WORKER_EVAL_CTX.get("hidden_dim", 0)),
+        mix_regimes=bool(_WORKER_EVAL_CTX.get("mix_regimes", False)),
     )
-    reg_coeff = 0.015 if arch == "mlp" else 0.25
-    reg = reg_coeff * len(train_worlds) * sum(weights[j] * weights[j] for j in nuisance_weight_idxs)
-    return ep_sum - reg
+
+
+def _policy_weight_groups(
+    arch: str,
+    hidden_dim: int,
+    ego_symmetric: bool,
+) -> tuple[int, set[int], list[int]]:
+    is_mlp = (arch == "mlp")
+    if is_mlp:
+        n = mlp_weight_count(hidden_dim)
+        w1_end = hidden_dim * OBS_LEN
+        b2_w_idx = n - 1
+        if ego_symmetric:
+            mlp_ego_feats = {4, 5, 6, 7, 8, 15, 17}
+            primary_weight_idxs: set[int] = {
+                j for j in range(n)
+                if (j < w1_end and (j % OBS_LEN) in mlp_ego_feats)
+                or (w1_end <= j < b2_w_idx)
+            }
+        else:
+            primary_weight_idxs = set(range(n))
+        nuisance_weight_idxs = list(primary_weight_idxs)
+        return n, primary_weight_idxs, nuisance_weight_idxs
+    n = POLICY_WEIGHT_COUNT
+    v_primary_idxs = {4, 6, 15, 17, OBS_LEN}
+    w_primary_idxs = {5, 7, 8}
+    primary_weight_idxs = set(v_primary_idxs) | {OBS_LEN + 1 + k for k in w_primary_idxs}
+    nuisance_weight_idxs = [j for j in range(POLICY_WEIGHT_COUNT) if j not in primary_weight_idxs]
+    return n, primary_weight_idxs, nuisance_weight_idxs
 
 
 def train_cem(
@@ -2835,111 +2979,111 @@ def train_cem(
     pico2_loop: bool = False,
     g02_tolerance_in: float = 0.0,
     pit_rail_height_mm: float = DEFAULT_PIT_RAIL_HEIGHT_MM,
+    init_weights: list[float] | None = None,
+    init_std: float | None = None,
+    mix_regimes: bool = False,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, float]]:
     """Run deterministic domain-randomized CEM over train_seeds, then evaluate on EVAL_SEEDS."""
     gates = evaluate_robot_gates(robot_cfg)
     all_world_ids = (world_id,) + tuple(w for w in extra_world_ids if w != world_id)
-    train_worlds = [
-        WorldInstance(
-            catalog,
-            wid,
-            robot_cfg,
-            gates,
-            seed=s,
-            master_seed=master_seed + w_idx * 997,
-            obstacle_preset=obstacle_preset,
-            g02_tolerance_in=g02_tolerance_in,
-            pit_rail_height_mm=pit_rail_height_mm,
-        )
-        for w_idx, wid in enumerate(all_world_ids)
-        for s in train_seeds
-    ]
-    eval_worlds = [
-        WorldInstance(
-            catalog,
-            wid,
-            robot_cfg,
-            gates,
-            seed=s,
-            master_seed=master_seed + w_idx * 997,
-            obstacle_preset=obstacle_preset,
-            g02_tolerance_in=g02_tolerance_in,
-            pit_rail_height_mm=pit_rail_height_mm,
-        )
-        for w_idx, wid in enumerate(all_world_ids)
-        for s in EVAL_SEEDS
-    ]
+    regime_schedule = _build_regime_schedule(sensed_mode, pico2_loop, g02_tolerance_in, mix_regimes)
+
+    train_worlds_cache: dict[float, list[WorldInstance]] = {}
+    eval_worlds_cache: dict[float, list[WorldInstance]] = {}
+    regime_specs: list[tuple[str, bool, bool, float, list[WorldInstance]]] = []
+    eval_regime_specs: list[tuple[str, bool, bool, float, list[WorldInstance]]] = []
+    for r_lbl, r_sensed, r_pico2, r_g02 in regime_schedule:
+        if r_g02 not in train_worlds_cache:
+            train_worlds_cache[r_g02] = [
+                WorldInstance(
+                    catalog,
+                    wid,
+                    robot_cfg,
+                    gates,
+                    seed=s,
+                    master_seed=master_seed + w_idx * 997,
+                    obstacle_preset=obstacle_preset,
+                    g02_tolerance_in=r_g02,
+                    pit_rail_height_mm=pit_rail_height_mm,
+                )
+                for w_idx, wid in enumerate(all_world_ids)
+                for s in train_seeds
+            ]
+            eval_worlds_cache[r_g02] = [
+                WorldInstance(
+                    catalog,
+                    wid,
+                    robot_cfg,
+                    gates,
+                    seed=s,
+                    master_seed=master_seed + w_idx * 997,
+                    obstacle_preset=obstacle_preset,
+                    g02_tolerance_in=r_g02,
+                    pit_rail_height_mm=pit_rail_height_mm,
+                )
+                for w_idx, wid in enumerate(all_world_ids)
+                for s in EVAL_SEEDS
+            ]
+        regime_specs.append((r_lbl, r_sensed, r_pico2, r_g02, train_worlds_cache[r_g02]))
+        eval_regime_specs.append((r_lbl, r_sensed, r_pico2, r_g02, eval_worlds_cache[r_g02]))
 
     is_mlp = (arch == "mlp")
     eff_hidden = int(hidden_dim) if is_mlp else 0
-    if is_mlp:
-        n = mlp_weight_count(eff_hidden)
-        w1_end = eff_hidden * OBS_LEN
-        b1_end = w1_end + eff_hidden
-        b2_w_idx = n - 1
-        if ego_symmetric:
-            mlp_ego_feats = {4, 5, 6, 7, 8, 15, 17}
-            primary_weight_idxs: set[int] = {
-                j for j in range(n)
-                if (j < w1_end and (j % OBS_LEN) in mlp_ego_feats)
-                or (w1_end <= j < b2_w_idx)
-            }
-        else:
-            primary_weight_idxs = set(range(n))
-        # Light L2 regularization on MLP weights keeps outputs smooth and prevents saturation.
-        nuisance_weight_idxs = list(primary_weight_idxs)
-    else:
-        # Zero-mean unbiased prior respecting differential-drive left/right symmetry:
-        # forward throttle explores even ego-frame features (v, lx, nearest_obs, cooldown, bias_v);
-        # yaw rate explores odd ego-frame tracking features (w, ly, heading_err) with bias_w = 0.0.
-        n = POLICY_WEIGHT_COUNT
-        v_primary_idxs = {4, 6, 15, 17, OBS_LEN}
-        w_primary_idxs = {5, 7, 8}
-        primary_weight_idxs = set(v_primary_idxs) | {OBS_LEN + 1 + k for k in w_primary_idxs}
-        nuisance_weight_idxs = [j for j in range(POLICY_WEIGHT_COUNT) if j not in primary_weight_idxs]
+    n, primary_weight_idxs, nuisance_weight_idxs = _policy_weight_groups(arch, eff_hidden, ego_symmetric)
 
     def _fitness(w: list[float]) -> float:
-        ep_sum = sum(
-            run_episode(
-                w,
-                wi,
-                robot_cfg,
-                max_steps=max_steps,
-                noise_seed_offset=master_seed + idx,
-                rigid_walls=rigid_walls,
-                arch=arch,
-                hidden_dim=eff_hidden,
-                sensed_mode=sensed_mode,
-                pico2_loop=pico2_loop,
-            )["reward"]
-            for idx, wi in enumerate(train_worlds)
+        return _score_candidate_regimes(
+            w,
+            regime_specs,
+            robot_cfg,
+            max_steps=max_steps,
+            master_seed=master_seed,
+            rigid_walls=rigid_walls,
+            nuisance_weight_idxs=nuisance_weight_idxs,
+            arch=arch,
+            hidden_dim=eff_hidden,
+            mix_regimes=mix_regimes,
         )
-        reg_coeff = 0.015 if is_mlp else 0.25
-        reg = reg_coeff * len(train_worlds) * sum(w[j] * w[j] for j in nuisance_weight_idxs)
-        return ep_sum - reg
 
     rng = random.Random(master_seed)
-    mean = [0.0] * n
-    if is_mlp:
-        w1_end = eff_hidden * OBS_LEN
-        b1_end = w1_end + eff_hidden
-        ego_feat_idxs = {4, 5, 6, 7, 8, 15, 17} if ego_symmetric else {4, 5, 6, 7, 8, 9, 15, 17}
-        std = []
-        for j in range(n):
-            if ego_symmetric and j not in primary_weight_idxs:
-                std.append(0.0)
-            elif j < w1_end:
-                feat = j % OBS_LEN
-                std.append(0.45 if feat in ego_feat_idxs else 0.08)
-            elif j < b1_end:
-                std.append(0.25)
-            else:
-                std.append(0.45)
+    if init_weights is not None:
+        if len(init_weights) != n:
+            raise ValidationError(f"init_weights length {len(init_weights)} != expected {n}")
+        mean = [float(init_weights[j]) if (not ego_symmetric or j in primary_weight_idxs) else 0.0 for j in range(n)]
+        warm_std = float(init_std) if init_std is not None else 0.35
+        if is_mlp:
+            std = [
+                (0.0 if (ego_symmetric and j not in primary_weight_idxs) else (warm_std if j in primary_weight_idxs else min(0.05, warm_std * 0.25)))
+                for j in range(n)
+            ]
+        else:
+            std = [
+                warm_std if j in primary_weight_idxs else (0.0 if ego_symmetric else min(0.02, warm_std * 0.1))
+                for j in range(n)
+            ]
     else:
-        std = [
-            0.90 if j in primary_weight_idxs else (0.0 if ego_symmetric else 0.03)
-            for j in range(n)
-        ]
+        mean = [0.0] * n
+        if is_mlp:
+            w1_end = eff_hidden * OBS_LEN
+            b1_end = w1_end + eff_hidden
+            ego_feat_idxs = {4, 5, 6, 7, 8, 15, 17} if ego_symmetric else {4, 5, 6, 7, 8, 9, 15, 17}
+            std = []
+            for j in range(n):
+                if ego_symmetric and j not in primary_weight_idxs:
+                    std.append(0.0)
+                elif j < w1_end:
+                    feat = j % OBS_LEN
+                    std.append((float(init_std) if init_std is not None else 0.45) if feat in ego_feat_idxs else 0.08)
+                elif j < b1_end:
+                    std.append(min(0.25, float(init_std)) if init_std is not None else 0.25)
+                else:
+                    std.append(float(init_std) if init_std is not None else 0.45)
+        else:
+            pri_std = float(init_std) if init_std is not None else 0.90
+            std = [
+                pri_std if j in primary_weight_idxs else (0.0 if ego_symmetric else 0.03)
+                for j in range(n)
+            ]
     best_weights = list(mean)
     best_fitness = _fitness(mean)
     curve: list[dict[str, float]] = []
@@ -2954,7 +3098,7 @@ def train_cem(
             max_workers=eff_workers,
             initializer=_init_eval_worker,
             initargs=({
-                "train_worlds": train_worlds,
+                "regime_specs": regime_specs,
                 "robot_cfg": robot_cfg,
                 "max_steps": max_steps,
                 "master_seed": master_seed,
@@ -2962,8 +3106,7 @@ def train_cem(
                 "nuisance_weight_idxs": nuisance_weight_idxs,
                 "arch": arch,
                 "hidden_dim": eff_hidden,
-                "sensed_mode": sensed_mode,
-                "pico2_loop": pico2_loop,
+                "mix_regimes": mix_regimes,
             },),
         )
     try:
@@ -3005,23 +3148,37 @@ def train_cem(
             pool.shutdown(wait=True)
 
     final_weights = [round(w, 6) for w in best_weights]
-    eval_runs = [
-        run_episode(
-            final_weights,
-            wi,
-            robot_cfg,
-            max_steps=max_steps,
-            noise_seed_offset=master_seed + 1000 + idx,
-            rigid_walls=rigid_walls,
-            arch=arch,
-            hidden_dim=eff_hidden,
-            sensed_mode=sensed_mode,
-            pico2_loop=pico2_loop,
-        )
-        for idx, wi in enumerate(eval_worlds)
-    ]
+    eval_runs: list[dict[str, float]] = []
+    eval_by_regime: dict[str, dict[str, float]] = {}
+    for r_idx, (r_lbl, r_sensed, r_pico2, _r_g02, e_worlds) in enumerate(eval_regime_specs):
+        r_runs = [
+            run_episode(
+                final_weights,
+                wi,
+                robot_cfg,
+                max_steps=max_steps,
+                noise_seed_offset=master_seed + 1000 + (r_idx * 131 if mix_regimes else 0) + idx,
+                rigid_walls=rigid_walls,
+                arch=arch,
+                hidden_dim=eff_hidden,
+                sensed_mode=r_sensed,
+                pico2_loop=r_pico2,
+            )
+            for idx, wi in enumerate(e_worlds)
+        ]
+        eval_runs.extend(r_runs)
+        if mix_regimes:
+            rm = len(r_runs)
+            eval_by_regime[r_lbl] = {
+                "episode_count": rm,
+                "mean_reward": round(sum(r["reward"] for r in r_runs) / rm, 4),
+                "mean_score": round(sum(r["score"] for r in r_runs) / rm, 4),
+                "mean_laps": round(sum(r["laps"] for r in r_runs) / rm, 4),
+                "completion_rate": round(sum(r["completed"] for r in r_runs) / rm, 4),
+                "mean_finish_s": round(sum(r["finish_s"] for r in r_runs) / rm, 3),
+            }
     m = len(eval_runs)
-    eval_summary = {
+    eval_summary: dict[str, Any] = {
         "episode_count": m,
         "mean_reward": round(sum(r["reward"] for r in eval_runs) / m, 4),
         "mean_score": round(sum(r["score"] for r in eval_runs) / m, 4),
@@ -3031,7 +3188,107 @@ def train_cem(
         "mean_wall_contacts": round(sum(r["wall_contacts"] for r in eval_runs) / m, 4),
         "mean_vehicle_contacts": round(sum(r["vehicle_contacts"] for r in eval_runs) / m, 4),
     }
+    if mix_regimes:
+        eval_summary["by_regime"] = eval_by_regime
     return final_weights, curve, eval_summary
+
+
+def train_curriculum(
+    catalog: dict[str, Any],
+    world_id: str,
+    robot_cfg: dict[str, Any],
+    *,
+    generations: int,
+    population: int,
+    master_seed: int,
+    obstacle_preset: str = "world_default",
+    max_steps: int = MAX_EPISODE_STEPS,
+    rigid_walls: bool = True,
+    train_seeds: tuple[int, ...] = TRAIN_SEEDS,
+    extra_world_ids: tuple[str, ...] = (),
+    ego_symmetric: bool = False,
+    antithetic: bool = True,
+    workers: int = 1,
+    arch: str = "linear",
+    hidden_dim: int = DEFAULT_MLP_HIDDEN_DIM,
+    g02_tolerance_in: float = 1.0,
+    pit_rail_height_mm: float = DEFAULT_PIT_RAIL_HEIGHT_MM,
+    init_weights: list[float] | None = None,
+    init_std: float | None = None,
+) -> tuple[list[float], list[dict[str, float]], dict[str, Any], list[dict[str, Any]]]:
+    """3-stage curriculum: Stage 1 (nominal sensed) -> Stage 2 (+pico2 mix) -> Stage 3 (+G02 full mix)."""
+    eff_g02 = g02_tolerance_in if g02_tolerance_in > 0.0 else 1.0
+    if generations >= 3:
+        g1 = max(1, int(round(generations * 0.25)))
+        g2 = max(1, int(round(generations * 0.35)))
+        g3 = max(1, generations - g1 - g2)
+        stages_def = [
+            ("stage1_sensed_nominal", g1, False, 0.0, False, init_std),
+            ("stage2_nom_pico2_mix", g2, True, 0.0, True, 0.35 if init_std is None else min(0.45, init_std)),
+            ("stage3_full_g02_mix", g3, True, eff_g02, True, 0.25 if init_std is None else min(0.30, init_std)),
+        ]
+    elif generations == 2:
+        stages_def = [
+            ("stage1_sensed_nominal", 1, False, 0.0, False, init_std),
+            ("stage3_full_g02_mix", 1, True, eff_g02, True, 0.30 if init_std is None else min(0.35, init_std)),
+        ]
+    else:
+        stages_def = [
+            ("stage3_full_g02_mix", 1, True, eff_g02, True, init_std),
+        ]
+
+    cur_weights = init_weights
+    all_curve: list[dict[str, float]] = []
+    stage_reports: list[dict[str, Any]] = []
+    last_eval: dict[str, Any] = {}
+    gen_offset = 0
+    for s_idx, (s_name, s_gens, s_pico2, s_g02, s_mix, s_std) in enumerate(stages_def):
+        w_out, s_curve, s_eval = train_cem(
+            catalog,
+            world_id,
+            robot_cfg,
+            generations=s_gens,
+            population=population,
+            master_seed=master_seed + s_idx * 4099,
+            obstacle_preset=obstacle_preset,
+            max_steps=max_steps,
+            rigid_walls=rigid_walls,
+            train_seeds=train_seeds,
+            extra_world_ids=extra_world_ids,
+            ego_symmetric=ego_symmetric,
+            antithetic=antithetic,
+            workers=workers,
+            arch=arch,
+            hidden_dim=hidden_dim,
+            sensed_mode=True,
+            pico2_loop=s_pico2,
+            g02_tolerance_in=s_g02,
+            pit_rail_height_mm=pit_rail_height_mm,
+            init_weights=cur_weights,
+            init_std=s_std,
+            mix_regimes=s_mix,
+        )
+        for pt in s_curve:
+            all_curve.append({
+                "generation": gen_offset + int(pt["generation"]),
+                "best_fitness": float(pt["best_fitness"]),
+                "mean_elite_fitness": float(pt["mean_elite_fitness"]),
+            })
+        gen_offset += len(s_curve)
+        cur_weights = w_out
+        last_eval = s_eval
+        stage_reports.append({
+            "stage": s_name,
+            "generations": s_gens,
+            "pico2_loop": s_pico2,
+            "g02_tolerance_in": round(s_g02, 4),
+            "mix_regimes": s_mix,
+            "eval_mean_reward": s_eval["mean_reward"],
+            "eval_mean_score": s_eval["mean_score"],
+            "eval_completion_rate": s_eval["completion_rate"],
+        })
+    assert cur_weights is not None
+    return cur_weights, all_curve, last_eval, stage_reports
 
 
 # ---------------------------------------------------------------------------
@@ -3417,6 +3674,27 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_PIT_RAIL_HEIGHT_MM,
         help="Pit-box rail height in mm [0.0, 25.0] (0.0 = bare plywood floor; default 14.0 = pit rails).",
     )
+    parser.add_argument(
+        "--init-policy",
+        default=None,
+        help="Optional existing rl-policy/1 or rl-policy/2 JSON path to warm-start CEM mean & incumbent.",
+    )
+    parser.add_argument(
+        "--init-std",
+        type=float,
+        default=None,
+        help="Optional initial CEM exploration std in (0.0, 2.0] (useful with --init-policy).",
+    )
+    parser.add_argument(
+        "--mix-regimes",
+        action="store_true",
+        help="Co-train across nominal sensed, 200 Hz pico2-loop, and (if >0) G02 tolerance regimes with speed + worst-regime Pareto shaping.",
+    )
+    parser.add_argument(
+        "--curriculum",
+        action="store_true",
+        help="Run a 3-stage warm-started curriculum (nominal sensed -> +pico2 mix -> +G02 full mix).",
+    )
     parser.add_argument("--seed", type=int, default=DEFAULT_MASTER_SEED, help="Deterministic master training seed.")
     parser.add_argument("--emit-mjcf", default=None, help="Optional output path for parametric MuJoCo 4.1.0 XML.")
     parser.add_argument("--catalog", default=str(DEFAULT_CATALOG_PATH), help="Optional path to arena-catalog.json.")
@@ -3498,31 +3776,81 @@ def main(argv: list[str] | None = None) -> int:
             )
         g02_tol_in = float(args.g02_tolerance_in)
         pit_rail_mm = float(args.pit_rail_height_mm)
-        sensed_mode = bool(args.sensed_mode)
-        pico2_loop = bool(args.pico2_loop)
+        mix_regimes = bool(args.mix_regimes)
+        curriculum = bool(args.curriculum)
+        sensed_mode = bool(args.sensed_mode) or mix_regimes or curriculum
+        pico2_loop = bool(args.pico2_loop) or mix_regimes or curriculum
+        if curriculum and g02_tol_in <= 0.0:
+            g02_tol_in = 1.0
+        init_std: float | None = None
+        if args.init_std is not None:
+            if not _is_finite_number(args.init_std) or not (0.0 < float(args.init_std) <= 2.0):
+                raise ValidationError(f"--init-std must be in (0.0, 2.0] (got {args.init_std!r})")
+            init_std = float(args.init_std)
+        init_weights: list[float] | None = None
+        init_policy_sha256: str | None = None
+        init_policy_id: str | None = None
+        if args.init_policy is not None:
+            eff_h = hidden_dim if arch == "mlp" else 0
+            _, pri_idxs, _ = _policy_weight_groups(arch, eff_h, bool(args.ego_symmetric))
+            init_weights, init_policy_sha256, init_policy_id = load_init_policy_weights(
+                pathlib.Path(args.init_policy),
+                arch=arch,
+                hidden_dim=eff_h,
+                ego_symmetric=bool(args.ego_symmetric),
+                primary_weight_idxs=pri_idxs,
+            )
         antithetic = not bool(args.no_antithetic)
-        weights, curve, eval_summary = train_cem(
-            catalog,
-            world_id,
-            robot_cfg,
-            generations=args.generations,
-            population=args.population,
-            master_seed=args.seed,
-            obstacle_preset=obstacle_preset,
-            max_steps=args.max_steps,
-            rigid_walls=rigid_walls,
-            train_seeds=train_seeds,
-            extra_world_ids=tuple(extra_world_ids),
-            ego_symmetric=bool(args.ego_symmetric),
-            antithetic=antithetic,
-            workers=int(args.workers),
-            arch=arch,
-            hidden_dim=hidden_dim if arch == "mlp" else DEFAULT_MLP_HIDDEN_DIM,
-            sensed_mode=sensed_mode,
-            pico2_loop=pico2_loop,
-            g02_tolerance_in=g02_tol_in,
-            pit_rail_height_mm=pit_rail_mm,
-        )
+        curriculum_stages: list[dict[str, Any]] | None = None
+        if curriculum:
+            weights, curve, eval_summary, curriculum_stages = train_curriculum(
+                catalog,
+                world_id,
+                robot_cfg,
+                generations=args.generations,
+                population=args.population,
+                master_seed=args.seed,
+                obstacle_preset=obstacle_preset,
+                max_steps=args.max_steps,
+                rigid_walls=rigid_walls,
+                train_seeds=train_seeds,
+                extra_world_ids=tuple(extra_world_ids),
+                ego_symmetric=bool(args.ego_symmetric),
+                antithetic=antithetic,
+                workers=int(args.workers),
+                arch=arch,
+                hidden_dim=hidden_dim if arch == "mlp" else DEFAULT_MLP_HIDDEN_DIM,
+                g02_tolerance_in=g02_tol_in,
+                pit_rail_height_mm=pit_rail_mm,
+                init_weights=init_weights,
+                init_std=init_std,
+            )
+        else:
+            weights, curve, eval_summary = train_cem(
+                catalog,
+                world_id,
+                robot_cfg,
+                generations=args.generations,
+                population=args.population,
+                master_seed=args.seed,
+                obstacle_preset=obstacle_preset,
+                max_steps=args.max_steps,
+                rigid_walls=rigid_walls,
+                train_seeds=train_seeds,
+                extra_world_ids=tuple(extra_world_ids),
+                ego_symmetric=bool(args.ego_symmetric),
+                antithetic=antithetic,
+                workers=int(args.workers),
+                arch=arch,
+                hidden_dim=hidden_dim if arch == "mlp" else DEFAULT_MLP_HIDDEN_DIM,
+                sensed_mode=sensed_mode,
+                pico2_loop=pico2_loop,
+                g02_tolerance_in=g02_tol_in,
+                pit_rail_height_mm=pit_rail_mm,
+                init_weights=init_weights,
+                init_std=init_std,
+                mix_regimes=mix_regimes,
+            )
 
         mjcf_xml = build_parametric_mjcf(robot_cfg) if args.emit_mjcf else None
 
@@ -3533,7 +3861,8 @@ def main(argv: list[str] | None = None) -> int:
         sense_tag = "_sensed" if sensed_mode else ""
         pico_tag = "_pico2" if pico2_loop else ""
         g02_tag = f"_g02_{int(round(g02_tol_in * 100)):03d}" if g02_tol_in > 0.0 else ""
-        policy_id = f"custom_cem_{robot_cfg['chassis_id']}_{robot_cfg['motor_id']}{preset_tag}{dir_tag}{sym_tag}{arch_tag}{sense_tag}{pico_tag}{g02_tag}_{robot_config_sha256[:8]}"
+        curr_tag = "_curr" if curriculum else ("_mix" if mix_regimes else "")
+        policy_id = f"custom_cem_{robot_cfg['chassis_id']}_{robot_cfg['motor_id']}{preset_tag}{dir_tag}{sym_tag}{arch_tag}{sense_tag}{pico_tag}{g02_tag}{curr_tag}_{robot_config_sha256[:8]}"
         if arch == "mlp":
             active_weight_count = (
                 hidden_dim * 7 + hidden_dim + 2 * hidden_dim + 1
@@ -3553,6 +3882,7 @@ def main(argv: list[str] | None = None) -> int:
                 + (", sensed" if sensed_mode else "")
                 + (", pico2" if pico2_loop else "")
                 + (f", G02+/-{g02_tol_in:.2f}in" if g02_tol_in > 0.0 else "")
+                + (", curriculum" if curriculum else (", mix-regimes" if mix_regimes else ""))
                 + ")"
             ),
             "world_id": world_id,
@@ -3563,6 +3893,8 @@ def main(argv: list[str] | None = None) -> int:
             "bidirectional": len(all_world_ids) >= 2,
             "sensed_mode": sensed_mode,
             "pico2_loop": pico2_loop,
+            "mix_regimes": mix_regimes or curriculum,
+            "curriculum": curriculum,
             "g02_tolerance_in": round(g02_tol_in, 4),
             "pit_rail_height_mm": round(pit_rail_mm, 3),
             "obstacle_preset": obstacle_preset,
@@ -3573,6 +3905,11 @@ def main(argv: list[str] | None = None) -> int:
             "active_weight_count": active_weight_count,
             "weights": weights,
         }
+        if init_policy_sha256 is not None:
+            policy_payload["init_policy_sha256"] = init_policy_sha256
+            policy_payload["init_policy_id"] = init_policy_id
+        if curriculum_stages is not None:
+            policy_payload["curriculum_stages"] = curriculum_stages
         if arch == "mlp":
             policy_payload["arch"] = "mlp"
             policy_payload["hidden_dim"] = hidden_dim
