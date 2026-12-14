@@ -1345,19 +1345,27 @@ def _ray_cast_poly_dist(
     return None if math.isinf(best) else best
 
 
-def _ray_cast_barriers_min_dist(
+def _ray_cast_phys_min_dist(
     ox: float,
     oy: float,
     ux: float,
     uy: float,
-    barriers: list[tuple[list[tuple[float, float]], tuple[float, float, float, float], list[tuple[float, float]]]],
+    phys_aabbs: list[tuple[float, float, float, float]],
+    phys_rot_polys: list[tuple[list[tuple[float, float]], tuple[float, float, float, float]]],
     max_range: float,
 ) -> float | None:
     best = math.inf
-    for poly, aabb, _axes in barriers:
-        d = _ray_cast_poly_dist(ox, oy, ux, uy, poly, aabb, min(max_range, best))
+    limit = max_range
+    for aabb in phys_aabbs:
+        hit = _ray_cast_aabb_normal(ox, oy, ux, uy, aabb, limit)
+        if hit is not None and hit[0] < best:
+            best = hit[0]
+            limit = best
+    for poly, aabb in phys_rot_polys:
+        d = _ray_cast_poly_dist(ox, oy, ux, uy, poly, aabb, limit)
         if d is not None and d < best:
             best = d
+            limit = best
     return None if math.isinf(best) else best
 
 
@@ -1575,6 +1583,7 @@ class SensedPipelineModel:
         self.sensed_contact_cooldown_s = 0.0
         self.wall_updates = 0
         self.wall_rejects = 0
+        self._sense_tick = 0
 
     def step_sense(
         self,
@@ -1587,11 +1596,13 @@ class SensedPipelineModel:
         in_contact: bool,
         dt: float,
         t_s: float,
-        phys_barriers: list[tuple[list[tuple[float, float]], tuple[float, float, float, float], list[tuple[float, float]]]],
+        phys_aabbs: list[tuple[float, float, float, float]],
+        phys_rot_polys: list[tuple[list[tuple[float, float]], tuple[float, float, float, float]]],
         nom_aabbs: list[tuple[float, float, float, float]],
         obs_colliders: list[tuple[list[tuple[float, float]], tuple[float, float, float, float], list[tuple[float, float]]]],
         rng: random.Random,
     ) -> float:
+        self._sense_tick += 1
         # 1. Quantized encoder + wheel-slip + noisy gyro dead-reckoning EKF predict
         slip = rng.gauss(0.0, 0.14 if in_contact else 0.015)
         ds_true = v_true_in_s * dt * (1.0 + slip)
@@ -1627,66 +1638,67 @@ class SensedPipelineModel:
             ct = math.cos(true_th)
             st = math.sin(true_th)
             r_var = TOF_NOISE_IN * TOF_NOISE_IN
-            for fx, fy, a_loc in self.wall_rays:
-                if rng.random() < TOF_DROPOUT:
-                    continue
-                wox = true_x + fx * ct - fy * st
-                woy = true_y + fx * st + fy * ct
-                wa = true_th + a_loc
-                ux = math.cos(wa)
-                uy = math.sin(wa)
-                d_wall = _ray_cast_barriers_min_dist(wox, woy, ux, uy, phys_barriers, TOF_MAX_RANGE_IN)
-                if d_wall is None:
-                    continue
-                d_meas = d_wall
-                for o_poly, o_aabb, _o_axes in obs_colliders:
-                    d_obs = _ray_cast_poly_dist(wox, woy, ux, uy, o_poly, o_aabb, d_meas)
-                    if d_obs is not None and d_obs < d_meas:
-                        d_meas = d_obs
-                d_noisy = max(0.0, d_meas + rng.gauss(0.0, TOF_NOISE_IN))
-                if abs(a_loc) < 0.7 and d_noisy < min_front_ray:
-                    min_front_ray = d_noisy
+            if (self._sense_tick & 1) == 1:
+                for fx, fy, a_loc in self.wall_rays:
+                    if rng.random() < TOF_DROPOUT:
+                        continue
+                    wox = true_x + fx * ct - fy * st
+                    woy = true_y + fx * st + fy * ct
+                    wa = true_th + a_loc
+                    ux = math.cos(wa)
+                    uy = math.sin(wa)
+                    d_wall = _ray_cast_phys_min_dist(wox, woy, ux, uy, phys_aabbs, phys_rot_polys, TOF_MAX_RANGE_IN)
+                    if d_wall is None:
+                        continue
+                    d_meas = d_wall
+                    for o_poly, o_aabb, _o_axes in obs_colliders:
+                        d_obs = _ray_cast_poly_dist(wox, woy, ux, uy, o_poly, o_aabb, d_meas)
+                        if d_obs is not None and d_obs < d_meas:
+                            d_meas = d_obs
+                    d_noisy = max(0.0, d_meas + rng.gauss(0.0, TOF_NOISE_IN))
+                    if abs(a_loc) < 0.7 and d_noisy < min_front_ray:
+                        min_front_ray = d_noisy
 
-                ch = math.cos(self.th_hat)
-                sh = math.sin(self.th_hat)
-                ehx = self.x_hat + fx * ch - fy * sh
-                ehy = self.y_hat + fx * sh + fy * ch
-                eha = self.th_hat + a_loc
-                eux = math.cos(eha)
-                euy = math.sin(eha)
-                pred_hit = _ray_cast_nominal_aabbs(ehx, ehy, eux, euy, nom_aabbs, TOF_MAX_RANGE_IN)
-                if pred_hit is None:
-                    self.wall_rejects += 1
-                    continue
-                h0, nx, ny = pred_hit
-                denom = nx * eux + ny * euy
-                if abs(denom) < 0.2 or denom >= 0.0:
-                    self.wall_rejects += 1
-                    continue
-                h0_j = -nx / denom
-                h1_j = -ny / denom
-                if abs(h0_j) > 10.0 or abs(h1_j) > 10.0:
-                    self.wall_rejects += 1
-                    continue
-                innov = d_noisy - h0
-                S = self.p_xy * (h0_j * h0_j + h1_j * h1_j) + r_var
-                if innov * innov > 9.0 * S:
-                    self.wall_rejects += 1
-                    continue
-                kx = (self.p_xy * h0_j) / S
-                ky = (self.p_xy * h1_j) / S
-                self.x_hat = _clamp(self.x_hat + kx * innov, 1.5, 94.5)
-                self.y_hat = _clamp(self.y_hat + ky * innov, 1.5, 46.5)
-                self.p_xy = max(0.02, self.p_xy * (1.0 - 0.5 * min(0.85, (kx * h0_j + ky * h1_j))))
-                if not suppress_heading:
-                    p_perp_x = -fy * ch - fx * sh
-                    p_perp_y = -fy * sh + fx * ch
-                    h2_j = (-(nx * p_perp_x + ny * p_perp_y) - h0 * (nx * (-euy) + ny * eux)) / denom
-                    if abs(h2_j) <= 40.0:
-                        kth = (self.p_th * h2_j) / (self.p_th * h2_j * h2_j + S)
-                        self.th_hat = _wrap_angle(self.th_hat + 0.5 * kth * innov)
-                        self.p_th = max(0.0002, self.p_th * (1.0 - min(0.5, 0.5 * kth * h2_j)))
-                self.wall_updates += 1
+                    ch = math.cos(self.th_hat)
+                    sh = math.sin(self.th_hat)
+                    ehx = self.x_hat + fx * ch - fy * sh
+                    ehy = self.y_hat + fx * sh + fy * ch
+                    eha = self.th_hat + a_loc
+                    eux = math.cos(eha)
+                    euy = math.sin(eha)
+                    pred_hit = _ray_cast_nominal_aabbs(ehx, ehy, eux, euy, nom_aabbs, TOF_MAX_RANGE_IN)
+                    if pred_hit is None:
+                        self.wall_rejects += 1
+                        continue
+                    h0, nx, ny = pred_hit
+                    denom = nx * eux + ny * euy
+                    if abs(denom) < 0.2 or denom >= 0.0:
+                        self.wall_rejects += 1
+                        continue
+                    h0_j = -nx / denom
+                    h1_j = -ny / denom
+                    if abs(h0_j) > 10.0 or abs(h1_j) > 10.0:
+                        self.wall_rejects += 1
+                        continue
+                    innov = d_noisy - h0
+                    S = self.p_xy * (h0_j * h0_j + h1_j * h1_j) + r_var
+                    if innov * innov > 9.0 * S:
+                        self.wall_rejects += 1
+                        continue
+                    kx = (self.p_xy * h0_j) / S
+                    ky = (self.p_xy * h1_j) / S
+                    self.x_hat = _clamp(self.x_hat + kx * innov, 1.5, 94.5)
+                    self.y_hat = _clamp(self.y_hat + ky * innov, 1.5, 46.5)
+                    self.p_xy = max(0.02, self.p_xy * (1.0 - 0.5 * min(0.85, (kx * h0_j + ky * h1_j))))
+                    if not suppress_heading:
+                        p_perp_x = -fy * ch - fx * sh
+                        p_perp_y = -fy * sh + fx * ch
+                        h2_j = (-(nx * p_perp_x + ny * p_perp_y) - h0 * (nx * (-euy) + ny * eux)) / denom
+                        if abs(h2_j) <= 40.0:
+                            kth = (self.p_th * h2_j) / (self.p_th * h2_j * h2_j + S)
+                            self.th_hat = _wrap_angle(self.th_hat + 0.5 * kth * innov)
+                            self.p_th = max(0.0002, self.p_th * (1.0 - min(0.5, 0.5 * kth * h2_j)))
+                    self.wall_updates += 1
 
             # 3. VehicleMap near-face obstacle detection with range limit, dropout & hit-count latency
             near_obs = [
@@ -1717,7 +1729,7 @@ class SensedPipelineModel:
                             d_obs_best = d_o
                     if math.isinf(d_obs_best):
                         continue
-                    d_w = _ray_cast_barriers_min_dist(rox, roy, ux, uy, phys_barriers, d_obs_best)
+                    d_w = _ray_cast_phys_min_dist(rox, roy, ux, uy, phys_aabbs, phys_rot_polys, d_obs_best)
                     if d_w is not None and d_w <= d_obs_best + 0.5:
                         continue
                     d_hit = max(0.2, d_obs_best + rng.gauss(0.0, TOF_NOISE_IN))
@@ -1833,6 +1845,8 @@ class WorldInstance:
             self.g02_tire_shift = (g02_rng.uniform(-tol, tol), g02_rng.uniform(-tol, tol))
 
             self.barriers = list(self.nominal_barriers[:4])
+            self.phys_aabbs: list[tuple[float, float, float, float]] = list(self.nominal_barrier_aabbs[:4])
+            self.phys_rot_polys: list[tuple[list[tuple[float, float]], tuple[float, float, float, float]]] = []
             for (rx0, ry0, rx1, ry1), (dx, dy, dyaw) in (
                 (barrier_rects[4], (cd_dx, cd_dy, cd_dyaw)),
                 (barrier_rects[5], (pd_dx, pd_dy, pd_dyaw)),
@@ -1840,9 +1854,13 @@ class WorldInstance:
                 cx_b = 0.5 * (rx0 + rx1) + dx
                 cy_b = 0.5 * (ry0 + ry1) + dy
                 poly_b = _rect_footprint(cx_b, cy_b, dyaw, rx1 - rx0, ry1 - ry0)
-                self.barriers.append((poly_b, _poly_aabb(poly_b), _poly_axes(poly_b)))
+                aabb_b = _poly_aabb(poly_b)
+                self.barriers.append((poly_b, aabb_b, _poly_axes(poly_b)))
+                self.phys_rot_polys.append((poly_b, aabb_b))
         else:
             self.barriers = list(self.nominal_barriers)
+            self.phys_aabbs = list(self.nominal_barrier_aabbs)
+            self.phys_rot_polys = []
 
         self.pit_boxes = {
             int(b["box"]): tuple(float(v) for v in b["rect"])
@@ -2365,6 +2383,8 @@ def run_episode(
     w_max_rad_s = world_inst.w_max_rad_s
     roll_weight_n = roll_coeff * eff_mass_kg * G_MPS2
     barriers = world_inst.barriers
+    phys_aabbs = world_inst.phys_aabbs
+    phys_rot_polys = world_inst.phys_rot_polys
     nom_aabbs = world_inst.nominal_barrier_aabbs
     obs_colliders = world_inst.obs_colliders
 
@@ -2401,7 +2421,8 @@ def run_episode(
                 prev_in_contact,
                 SIM_DT,
                 t,
-                barriers,
+                phys_aabbs,
+                phys_rot_polys,
                 nom_aabbs,
                 obs_colliders,
                 sense_rng,
@@ -2645,9 +2666,11 @@ def run_episode(
                         phase = "TO_PIT"
                     else:
                         route_idx = 0
+                        sensed_route_idx = 0
                         route_done = False
                 else:
                     route_idx = 0
+                    sensed_route_idx = 0
                     route_done = False
         elif phase == "TO_PIT" and route_done:
             if has_pickup:

@@ -977,10 +977,29 @@ class TrainModularRlTests(unittest.TestCase):
         d0 = pipe.step_sense(
             wi_g02.start_center[0], wi_g02.start_center[1], 0.0,
             0.0, 0.0, 0.0, False, tmr.SIM_DT, 0.70,
-            wi_g02.barriers, wi_g02.nominal_barrier_aabbs, wi_g02.obs_colliders,
+            wi_g02.phys_aabbs, wi_g02.phys_rot_polys, wi_g02.nominal_barrier_aabbs, wi_g02.obs_colliders,
             __import__("random").Random(42),
         )
         self.assertEqual(d0, 96.0, "At start box (x=8.6), out-of-range track obstacles (>28 in) must not leak into obs[15]")
+
+        # Verify sensed_route_idx resets properly across Lap 1 -> Lap 2 (reaching laps >= 2 with bundled policy)
+        bundled_c85 = json.loads((ARENA_SIM_ROOT / "project" / "data" / "rl_compact_8_5_cem.json").read_text(encoding="utf-8"))
+        r85_cfg = _make_full_robot_config(
+            self.catalog_sha256,
+            chassis_id="round_8_5in",
+            motor_id="pololu_4754_70to1",
+            wheel_id="80mm_rubber",
+            mechanism_id="compliant_roller_scoop",
+            track_mm=190.0,
+        )
+        wi_r85 = tmr.WorldInstance(
+            catalog, "world-ccw-line-sq-adv-align", r85_cfg, tmr.evaluate_robot_gates(r85_cfg),
+            seed=100, master_seed=20261206, obstacle_preset="single_plush",
+        )
+        ep_sensed = tmr.run_episode(
+            bundled_c85["weights"], wi_r85, r85_cfg, max_steps=2200, noise_seed_offset=20261206, sensed_mode=True
+        )
+        self.assertGreaterEqual(ep_sensed["laps"], 2.0, "Sensed mode must reset sensed_route_idx across Lap 1 -> Lap 2")
 
         # 4. End-to-end deterministic CLI training (--sensed-mode --pico2-loop --g02-tolerance-in 1.0 --pit-rail-height-mm 0.0)
         with tempfile.TemporaryDirectory() as tmp_dir:
