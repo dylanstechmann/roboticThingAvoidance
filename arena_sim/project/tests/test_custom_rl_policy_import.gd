@@ -721,6 +721,39 @@ func _run_roundtrip_tests(t: TestHarness, main: Node, tmp_dir: String) -> void:
 			t.assert_false("320.8/390" in hint_lbl.text, "Wave 4 v11: RlTrainerHintLabel drops stale 320.8/390 string")
 			t.assert_contains(hint_lbl.text, "WAIT_START", "Wave 4 v11: RlTrainerHintLabel explains legacy 2D WAIT_START stall")
 
+	# 10. Wave v15 Track 4B: opt-in BrowserCemTrainer sensed_pico2_g02 preset propagation
+	var p_spg := BrowserCemTrainer.get_preset("sensed_pico2_g02")
+	t.assert_false(p_spg.is_empty(), "v15 Track 4B: BrowserCemTrainer exposes sensed_pico2_g02 preset")
+	t.assert_true(bool(p_spg.get("sensed_rl_enabled", false)), "v15 Track 4B: sensed_pico2_g02 sets sensed_rl_enabled=true")
+	t.assert_true(bool(p_spg.get("pico2_firmware_loop_enabled", false)), "v15 Track 4B: sensed_pico2_g02 sets pico2_firmware_loop_enabled=true")
+	t.assert_near(float(p_spg.get("g02_tolerance_in", 0.0)), 1.0, 1e-4, "v15 Track 4B: sensed_pico2_g02 sets g02_tolerance_in=1.0")
+	var spg_trainer := BrowserCemTrainer.new()
+	var spg_start := spg_trainer.start(main._catalog, main._world, main._robot_cfg, {
+		"preset_id": "sensed_pico2_g02",
+		"generations": 1,
+		"pop_size": 3,
+		"train_seeds": [0],
+		"noise_profiles": ["nominal"],
+		"also_worlds": [],
+		"bidirectional": false,
+		"master_seed": 19,
+	})
+	t.assert_true(bool(spg_start.get("ok", false)), "v15 Track 4B: sensed_pico2_g02 starts cleanly")
+	var spg_st: Dictionary = spg_trainer.get_state()
+	t.assert_true(bool(spg_st.get("sensed_rl_enabled", false)), "v15 Track 4B: trainer state reports sensed_rl_enabled=true")
+	t.assert_true(bool(spg_st.get("pico2_firmware_loop_enabled", false)), "v15 Track 4B: trainer state reports pico2_firmware_loop_enabled=true")
+	t.assert_eq(int(spg_st.get("physics_hz", 0)), 200, "v15 Track 4B: sensed_pico2_g02 runs 200 Hz pico2 surrogate")
+	t.assert_near(float(spg_st.get("g02_tolerance_in", 0.0)), 1.0, 1e-4, "v15 Track 4B: trainer state propagates g02_tolerance_in=1.0")
+	var spg_iters := 0
+	while bool(spg_st.get("active", false)) and spg_iters < 300:
+		spg_st = spg_trainer.step_budget(400)["state"]
+		spg_iters += 1
+	t.assert_true(bool(spg_st.get("finished", false)), "v15 Track 4B: sensed_pico2_g02 finishes cleanly within step budget")
+	var spg_pol := spg_trainer.export_policy_dict()
+	t.assert_true(bool(spg_pol.get("sensed_mode", false)), "v15 Track 4B: exported policy records sensed_mode=true")
+	t.assert_true(bool(spg_pol.get("pico2_loop", false)), "v15 Track 4B: exported policy records pico2_loop=true")
+	t.assert_near(float(spg_pol.get("g02_tolerance_in", 0.0)), 1.0, 1e-4, "v15 Track 4B: exported policy records g02_tolerance_in=1.0")
+
 
 func _resolve_uv_command() -> String:
 	var out: Array = []

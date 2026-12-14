@@ -61,6 +61,9 @@ MIN_STD = 0.05
 MAX_EPISODE_STEPS = 720
 SIM_DT = 0.05
 PHYSICS_SUBSTEPS = 3
+PICO2_DT_S = 0.005
+PICO2_SUBSTEPS_PER_STEP = 10
+RAD_S_TO_RPM = 60.0 / math.tau
 
 TRACTION_MU_PCT = 20.0
 MOTOR_TORQUE_PCT = 15.0
@@ -68,8 +71,17 @@ MASS_PCT = 10.0
 OBSTACLE_YAW_JITTER_RAD = 0.25
 TOF_NOISE_IN = 0.3
 TOF_DROPOUT = 0.05
+TOF_MAX_RANGE_IN = 40.0
 GYRO_NOISE_RAD_S = 0.02
 GYRO_BIAS_SD_RAD_S = 0.01
+
+VEHICLE_MAP_MAX_RANGE_IN = 28.0
+VEHICLE_MAP_MIN_HITS = 2
+VEHICLE_MAP_CLUSTER_IN = 6.0
+VEHICLE_MAP_EXPIRY_S = 20.0
+G02_TOLERANCE_MAX_IN = 2.0
+DEFAULT_PIT_RAIL_HEIGHT_MM = 14.0
+PIT_RAIL_HEIGHT_MAX_MM = 25.0
 
 FORBIDDEN_PATH_TOKENS: tuple[str, ...] = (
     "/" + "workspace/",
@@ -1241,6 +1253,514 @@ def _center_range(
     return (min(cx0, cx1), max(cx0, cx1), min(cy0, cy1), max(cy0, cy1))
 
 
+def _ray_cast_aabb_normal(
+    ox: float,
+    oy: float,
+    ux: float,
+    uy: float,
+    aabb: tuple[float, float, float, float],
+    max_range: float,
+) -> tuple[float, float, float] | None:
+    ax0, ay0, ax1, ay1 = aabb
+    ux_small = abs(ux) < 1e-12
+    uy_small = abs(uy) < 1e-12
+    tx_min = -math.inf
+    tx_max = math.inf
+    nx_enter = 0.0
+    nx_exit = 0.0
+    if ux_small:
+        if ox < ax0 or ox > ax1:
+            return None
+    else:
+        inv_x = 1.0 / ux
+        t1 = (ax0 - ox) * inv_x
+        t2 = (ax1 - ox) * inv_x
+        if t1 <= t2:
+            tx_min, tx_max, nx_enter, nx_exit = t1, t2, -1.0, 1.0
+        else:
+            tx_min, tx_max, nx_enter, nx_exit = t2, t1, 1.0, -1.0
+
+    ty_min = -math.inf
+    ty_max = math.inf
+    ny_enter = 0.0
+    ny_exit = 0.0
+    if uy_small:
+        if oy < ay0 or oy > ay1:
+            return None
+    else:
+        inv_y = 1.0 / uy
+        t1y = (ay0 - oy) * inv_y
+        t2y = (ay1 - oy) * inv_y
+        if t1y <= t2y:
+            ty_min, ty_max, ny_enter, ny_exit = t1y, t2y, -1.0, 1.0
+        else:
+            ty_min, ty_max, ny_enter, ny_exit = t2y, t1y, 1.0, -1.0
+
+    t_enter = tx_min if tx_min > ty_min else ty_min
+    t_exit = tx_max if tx_max < ty_max else ty_max
+    if t_exit < 0.0 or t_enter > t_exit:
+        return None
+    t_hit = t_enter if t_enter >= 0.0 else t_exit
+    if t_hit < 0.0 or t_hit > max_range:
+        return None
+    if t_enter >= 0.0:
+        if tx_min >= ty_min:
+            return (t_hit, nx_enter, 0.0)
+        return (t_hit, 0.0, ny_enter)
+    if tx_max <= ty_max:
+        return (t_hit, -nx_exit, 0.0)
+    return (t_hit, 0.0, -ny_exit)
+
+
+def _ray_cast_poly_dist(
+    ox: float,
+    oy: float,
+    ux: float,
+    uy: float,
+    poly: list[tuple[float, float]],
+    aabb: tuple[float, float, float, float],
+    max_range: float,
+) -> float | None:
+    if _ray_cast_aabb_normal(ox, oy, ux, uy, aabb, max_range) is None:
+        return None
+    best = math.inf
+    n = len(poly)
+    for i in range(n):
+        ax, ay = poly[i]
+        bx, by = poly[(i + 1) % n]
+        ex = bx - ax
+        ey = by - ay
+        den = ux * ey - uy * ex
+        if abs(den) < 1e-12:
+            continue
+        inv_den = 1.0 / den
+        dx0 = ax - ox
+        dy0 = ay - oy
+        t = (dx0 * ey - dy0 * ex) * inv_den
+        if t < 0.0 or t > max_range or t >= best:
+            continue
+        u_seg = (dx0 * uy - dy0 * ux) * inv_den
+        if 0.0 <= u_seg <= 1.0:
+            best = t
+    return None if math.isinf(best) else best
+
+
+def _ray_cast_barriers_min_dist(
+    ox: float,
+    oy: float,
+    ux: float,
+    uy: float,
+    barriers: list[tuple[list[tuple[float, float]], tuple[float, float, float, float], list[tuple[float, float]]]],
+    max_range: float,
+) -> float | None:
+    best = math.inf
+    for poly, aabb, _axes in barriers:
+        d = _ray_cast_poly_dist(ox, oy, ux, uy, poly, aabb, min(max_range, best))
+        if d is not None and d < best:
+            best = d
+    return None if math.isinf(best) else best
+
+
+def _ray_cast_nominal_aabbs(
+    ox: float,
+    oy: float,
+    ux: float,
+    uy: float,
+    aabbs: list[tuple[float, float, float, float]],
+    max_range: float,
+) -> tuple[float, float, float] | None:
+    best: tuple[float, float, float] | None = None
+    limit = max_range
+    for aabb in aabbs:
+        hit = _ray_cast_aabb_normal(ox, oy, ux, uy, aabb, limit)
+        if hit is not None and (best is None or hit[0] < best[0]):
+            best = hit
+            limit = hit[0]
+    return best
+
+
+class Pico2LoopModel:
+    """200 Hz Pico 2 DriveShaper + quantized x1 encoder WheelSpeedController PI model.
+
+    Mirrors MissionController._step_pico2_firmware_loop() and firmware/pico2/runner_cal.py
+    so RL policies trained with --pico2-loop learn robustness to drive-shaper ramp lag,
+    turn-radius scaling, encoder quantization, asymmetric L/R deadband, and 16-bit PWM steps.
+    """
+
+    def __init__(self, robot_cfg: dict[str, Any], v_max_in_s: float, w_max_rad_s: float) -> None:
+        self.wheel_r_m = max(0.005, 0.5 * float(robot_cfg["wheel_diameter_mm"]) * 0.001)
+        self.half_track_m = max(0.02, 0.5 * float(robot_cfg["track_mm"]) * 0.001)
+        self.cpr_x1 = max(1.0, float(robot_cfg["motor_output_cpr"]) * 0.25)
+        self.v_max_m_s = v_max_in_s * IN_TO_M
+        self.w_max_rad_s = w_max_rad_s
+
+        src_v = max(1.0, float(robot_cfg["source_voltage_v"]))
+        rated_v = max(1.0, float(robot_cfg["motor_voltage_v"]))
+        no_load_rpm = max(10.0, float(robot_cfg["motor_no_load_rpm"]))
+        self.max_wheel_rpm = max(10.0, no_load_rpm * (src_v / rated_v) * 0.8)
+        self.max_wheel_speed_m_s = self.max_wheel_rpm / RAD_S_TO_RPM * self.wheel_r_m
+        self.max_accel = 0.6
+        self.max_brake = 1.0
+        self.max_yaw_accel = 4.5
+
+        k_l = float(robot_cfg.get("k_rpm_per_duty_l", 0.0))
+        k_r = float(robot_cfg.get("k_rpm_per_duty_r", 0.0))
+        self.kff_l = 1.0 / max(1.0, k_l if k_l > 0.0 else no_load_rpm)
+        self.kff_r = 1.0 / max(1.0, k_r if k_r > 0.0 else no_load_rpm)
+        self.static_l = _clamp(float(robot_cfg.get("deadband_duty_l", 0.0)), 0.0, 0.9)
+        self.static_r = _clamp(float(robot_cfg.get("deadband_duty_r", 0.0)), 0.0, 0.9)
+        self.kp = 0.004
+        self.ki = 0.03
+        self.max_slew = 4.0
+
+        self.shaper_v = 0.0
+        self.shaper_w = 0.0
+        self.pi_int_l = 0.0
+        self.pi_int_r = 0.0
+        self.pi_out_l = 0.0
+        self.pi_out_r = 0.0
+        self.enc_acc_l = 0.0
+        self.enc_acc_r = 0.0
+        self.enc_cnt_l = 0
+        self.enc_cnt_r = 0
+        self.last_duty_l = 0.0
+        self.last_duty_r = 0.0
+
+    def reset(self) -> None:
+        self.shaper_v = 0.0
+        self.shaper_w = 0.0
+        self.pi_int_l = 0.0
+        self.pi_int_r = 0.0
+        self.pi_out_l = 0.0
+        self.pi_out_r = 0.0
+        self.enc_acc_l = 0.0
+        self.enc_acc_r = 0.0
+        self.enc_cnt_l = 0
+        self.enc_cnt_r = 0
+        self.last_duty_l = 0.0
+        self.last_duty_r = 0.0
+
+    def step_tick(
+        self,
+        v_cmd: float,
+        w_cmd: float,
+        cur_v_m_s: float,
+        cur_w_rad_s: float,
+        dt_s: float = PICO2_DT_S,
+    ) -> tuple[float, float]:
+        req_v = _clamp(v_cmd, -1.0, 1.0) * self.v_max_m_s
+        req_w = _clamp(w_cmd, -1.0, 1.0) * self.w_max_rad_s
+
+        fastest_tgt = abs(req_v) + self.half_track_m * abs(req_w)
+        if fastest_tgt > self.max_wheel_speed_m_s and fastest_tgt > 1e-9:
+            sc = self.max_wheel_speed_m_s / fastest_tgt
+            req_v *= sc
+            req_w *= sc
+
+        slowing = (req_v * self.shaper_v < 0.0) or (abs(req_v) < abs(self.shaper_v))
+        speed_step = (self.max_brake if slowing else self.max_accel) * dt_s
+        yaw_step = self.max_yaw_accel * dt_s
+        dv = _clamp(req_v - self.shaper_v, -speed_step, speed_step)
+        dw = _clamp(req_w - self.shaper_w, -yaw_step, yaw_step)
+        load = abs(dv) / max(1e-9, speed_step) + abs(dw) / max(1e-9, yaw_step)
+        if load > 1.0:
+            dv /= load
+            dw /= load
+        nv = self.shaper_v + dv
+        nw = self.shaper_w + dw
+        fastest_n = abs(nv) + self.half_track_m * abs(nw)
+        if fastest_n > self.max_wheel_speed_m_s and fastest_n > 1e-9:
+            scn = self.max_wheel_speed_m_s / fastest_n
+            nv *= scn
+            nw *= scn
+        self.shaper_v = nv
+        self.shaper_w = nw
+
+        target_rpm_l = ((nv - self.half_track_m * nw) / self.wheel_r_m) * RAD_S_TO_RPM
+        target_rpm_r = ((nv + self.half_track_m * nw) / self.wheel_r_m) * RAD_S_TO_RPM
+
+        omega_l = (cur_v_m_s - self.half_track_m * cur_w_rad_s) / self.wheel_r_m
+        omega_r = (cur_v_m_s + self.half_track_m * cur_w_rad_s) / self.wheel_r_m
+        self.enc_acc_l += (omega_l * dt_s / math.tau) * self.cpr_x1
+        self.enc_acc_r += (omega_r * dt_s / math.tau) * self.cpr_x1
+        cl = math.floor(self.enc_acc_l)
+        cr = math.floor(self.enc_acc_r)
+        dc_l = float(cl - self.enc_cnt_l)
+        dc_r = float(cr - self.enc_cnt_r)
+        self.enc_cnt_l = cl
+        self.enc_cnt_r = cr
+        meas_rpm_l = (dc_l / self.cpr_x1 / dt_s) * 60.0
+        meas_rpm_r = (dc_r / self.cpr_x1 / dt_s) * 60.0
+
+        max_step_pwm = self.max_slew * dt_s
+        if abs(target_rpm_l) <= 1e-9:
+            self.pi_int_l = 0.0
+            des_l = 0.0
+        else:
+            err_l = target_rpm_l - meas_rpm_l
+            ff_l = self.kff_l * target_rpm_l + (self.static_l if target_rpm_l > 0.0 else -self.static_l)
+            cand_l = self.pi_int_l + self.ki * err_l * dt_s
+            unsat_l = ff_l + self.kp * err_l + cand_l
+            if (unsat_l > 1.0 and err_l > 0.0) or (unsat_l < -1.0 and err_l < 0.0):
+                cand_l = self.pi_int_l
+            self.pi_int_l = cand_l
+            des_l = _clamp(ff_l + self.kp * err_l + self.pi_int_l, -1.0, 1.0)
+        self.pi_out_l = _clamp(des_l, self.pi_out_l - max_step_pwm, self.pi_out_l + max_step_pwm)
+
+        if abs(target_rpm_r) <= 1e-9:
+            self.pi_int_r = 0.0
+            des_r = 0.0
+        else:
+            err_r = target_rpm_r - meas_rpm_r
+            ff_r = self.kff_r * target_rpm_r + (self.static_r if target_rpm_r > 0.0 else -self.static_r)
+            cand_r = self.pi_int_r + self.ki * err_r * dt_s
+            unsat_r = ff_r + self.kp * err_r + cand_r
+            if (unsat_r > 1.0 and err_r > 0.0) or (unsat_r < -1.0 and err_r < 0.0):
+                cand_r = self.pi_int_r
+            self.pi_int_r = cand_r
+            des_r = _clamp(ff_r + self.kp * err_r + self.pi_int_r, -1.0, 1.0)
+        self.pi_out_r = _clamp(des_r, self.pi_out_r - max_step_pwm, self.pi_out_r + max_step_pwm)
+
+        self.last_duty_l = round(self.pi_out_l * 65535.0) / 65535.0
+        self.last_duty_r = round(self.pi_out_r * 65535.0) / 65535.0
+        out_v = _clamp(0.5 * (self.last_duty_l + self.last_duty_r), -1.0, 1.0)
+        out_w = _clamp(0.5 * (self.last_duty_r - self.last_duty_l), -1.0, 1.0)
+        return out_v, out_w
+
+
+class SensedPipelineModel:
+    """Lightweight zero-oracle EKF + ToF VehicleMap + contact-proxy pipeline for RL training.
+
+    Models EKF pose drift with contact-heading immunity, VehicleMap near-face detection
+    range/latency (withholding unobserved obstacles at t=0), and sensed contact cooldown.
+    """
+
+    def __init__(
+        self,
+        start_pose: tuple[float, float, float],
+        robot_cfg: dict[str, Any],
+        gyro_bias: float,
+    ) -> None:
+        self.x_hat = start_pose[0]
+        self.y_hat = start_pose[1]
+        self.th_hat = start_pose[2]
+        self.b_hat = 0.0
+        self.p_xy = 0.25
+        self.p_th = 0.0009
+        self.gyro_bias = gyro_bias
+
+        length_in = float(robot_cfg["chassis_length_in"])
+        width_in = float(robot_cfg["chassis_width_in"])
+        scale_l = min(1.0, length_in / 10.0)
+        scale_w = min(1.0, width_in / 10.0)
+        self.wall_rays: tuple[tuple[float, float, float], ...] = (
+            (5.0 * scale_l, 2.0 * scale_w, 0.5235987755982988),
+            (5.0 * scale_l, -2.0 * scale_w, -0.5235987755982988),
+            (0.0, 5.0 * scale_w, 1.5707963267948966),
+            (0.0, -5.0 * scale_w, -1.5707963267948966),
+        )
+        self.front_x = 0.5 * length_in
+        self.veh_ray_angles: tuple[float, ...] = (
+            -1.04719755, -0.6981317, -0.34906585, 0.0, 0.34906585, 0.6981317, 1.04719755
+        )
+        self.wheel_r_in = 0.5 * float(robot_cfg["wheel_diameter_mm"]) * 0.001 * M_TO_IN
+        self.cpr_x1 = max(1.0, float(robot_cfg["motor_output_cpr"]) * 0.25)
+        self.per_count_in = math.tau * self.wheel_r_in / self.cpr_x1
+        self.enc_frac = 0.0
+        self.tof_rays = int(robot_cfg["tof_ray_count"])
+
+        self.clusters: list[dict[str, float]] = []
+        self.sensed_v_in_s = 0.0
+        self.sensed_w_rad_s = 0.0
+        self.sensed_contact_cooldown_s = 0.0
+        self.wall_updates = 0
+        self.wall_rejects = 0
+
+    def step_sense(
+        self,
+        true_x: float,
+        true_y: float,
+        true_th: float,
+        v_true_in_s: float,
+        w_true_rad_s: float,
+        v_cmd: float,
+        in_contact: bool,
+        dt: float,
+        t_s: float,
+        phys_barriers: list[tuple[list[tuple[float, float]], tuple[float, float, float, float], list[tuple[float, float]]]],
+        nom_aabbs: list[tuple[float, float, float, float]],
+        obs_colliders: list[tuple[list[tuple[float, float]], tuple[float, float, float, float], list[tuple[float, float]]]],
+        rng: random.Random,
+    ) -> float:
+        # 1. Quantized encoder + wheel-slip + noisy gyro dead-reckoning EKF predict
+        slip = rng.gauss(0.0, 0.14 if in_contact else 0.015)
+        ds_true = v_true_in_s * dt * (1.0 + slip)
+        self.enc_frac += ds_true / self.per_count_in
+        dc = math.floor(self.enc_frac + 0.5)
+        self.enc_frac -= dc
+        ds_meas = dc * self.per_count_in
+        self.sensed_v_in_s = ds_meas / max(1e-6, dt)
+
+        gyro_meas = w_true_rad_s + self.gyro_bias + rng.gauss(0.0, GYRO_NOISE_RAD_S)
+        self.sensed_w_rad_s = gyro_meas - self.b_hat
+        dth = self.sensed_w_rad_s * dt
+        mid = self.th_hat + 0.5 * dth
+        self.x_hat += ds_meas * math.cos(mid)
+        self.y_hat += ds_meas * math.sin(mid)
+        self.th_hat = _wrap_angle(self.th_hat + dth)
+
+        qs = (0.02 * abs(ds_meas) + self.per_count_in) ** 2
+        self.p_xy += qs + (0.04 * abs(ds_meas) * self.p_th)
+        self.p_th += (GYRO_NOISE_RAD_S * dt) ** 2 + (0.002 * abs(dth)) ** 2
+        if in_contact:
+            self.p_xy = min(12.0, self.p_xy + 6.0 * dt)
+            self.p_th = min(0.03, self.p_th + 0.02 * dt)
+        elif dc == 0:
+            # Stillness gyro bias correction
+            self.b_hat += 0.18 * (gyro_meas - self.b_hat)
+
+        # 2. EKF wall-ray update against nominal barriers (gated against unmapped obstacles & G02 shift)
+        self.sensed_contact_cooldown_s = max(0.0, self.sensed_contact_cooldown_s - dt)
+        suppress_heading = in_contact or self.sensed_contact_cooldown_s > 0.0
+        min_front_ray = 96.0
+        if self.tof_rays > 0:
+            ct = math.cos(true_th)
+            st = math.sin(true_th)
+            r_var = TOF_NOISE_IN * TOF_NOISE_IN
+            for fx, fy, a_loc in self.wall_rays:
+                if rng.random() < TOF_DROPOUT:
+                    continue
+                wox = true_x + fx * ct - fy * st
+                woy = true_y + fx * st + fy * ct
+                wa = true_th + a_loc
+                ux = math.cos(wa)
+                uy = math.sin(wa)
+                d_wall = _ray_cast_barriers_min_dist(wox, woy, ux, uy, phys_barriers, TOF_MAX_RANGE_IN)
+                if d_wall is None:
+                    continue
+                d_meas = d_wall
+                for o_poly, o_aabb, _o_axes in obs_colliders:
+                    d_obs = _ray_cast_poly_dist(wox, woy, ux, uy, o_poly, o_aabb, d_meas)
+                    if d_obs is not None and d_obs < d_meas:
+                        d_meas = d_obs
+                d_noisy = max(0.0, d_meas + rng.gauss(0.0, TOF_NOISE_IN))
+                if abs(a_loc) < 0.7 and d_noisy < min_front_ray:
+                    min_front_ray = d_noisy
+
+                ch = math.cos(self.th_hat)
+                sh = math.sin(self.th_hat)
+                ehx = self.x_hat + fx * ch - fy * sh
+                ehy = self.y_hat + fx * sh + fy * ch
+                eha = self.th_hat + a_loc
+                eux = math.cos(eha)
+                euy = math.sin(eha)
+                pred_hit = _ray_cast_nominal_aabbs(ehx, ehy, eux, euy, nom_aabbs, TOF_MAX_RANGE_IN)
+                if pred_hit is None:
+                    self.wall_rejects += 1
+                    continue
+                h0, nx, ny = pred_hit
+                denom = nx * eux + ny * euy
+                if abs(denom) < 0.2 or denom >= 0.0:
+                    self.wall_rejects += 1
+                    continue
+                h0_j = -nx / denom
+                h1_j = -ny / denom
+                if abs(h0_j) > 10.0 or abs(h1_j) > 10.0:
+                    self.wall_rejects += 1
+                    continue
+                innov = d_noisy - h0
+                S = self.p_xy * (h0_j * h0_j + h1_j * h1_j) + r_var
+                if innov * innov > 9.0 * S:
+                    self.wall_rejects += 1
+                    continue
+                kx = (self.p_xy * h0_j) / S
+                ky = (self.p_xy * h1_j) / S
+                self.x_hat = _clamp(self.x_hat + kx * innov, 1.5, 94.5)
+                self.y_hat = _clamp(self.y_hat + ky * innov, 1.5, 46.5)
+                self.p_xy = max(0.02, self.p_xy * (1.0 - 0.5 * min(0.85, (kx * h0_j + ky * h1_j))))
+                if not suppress_heading:
+                    p_perp_x = -fy * ch - fx * sh
+                    p_perp_y = -fy * sh + fx * ch
+                    h2_j = (-(nx * p_perp_x + ny * p_perp_y) - h0 * (nx * (-euy) + ny * eux)) / denom
+                    if abs(h2_j) <= 40.0:
+                        kth = (self.p_th * h2_j) / (self.p_th * h2_j * h2_j + S)
+                        self.th_hat = _wrap_angle(self.th_hat + 0.5 * kth * innov)
+                        self.p_th = max(0.0002, self.p_th * (1.0 - min(0.5, 0.5 * kth * h2_j)))
+                self.wall_updates += 1
+
+            # 3. VehicleMap near-face obstacle detection with range limit, dropout & hit-count latency
+            near_obs = [
+                (o_poly, o_aabb)
+                for o_poly, o_aabb, _o_axes in obs_colliders
+                if not (
+                    true_x + VEHICLE_MAP_MAX_RANGE_IN + self.front_x < o_aabb[0]
+                    or true_x - VEHICLE_MAP_MAX_RANGE_IN - self.front_x > o_aabb[2]
+                    or true_y + VEHICLE_MAP_MAX_RANGE_IN + self.front_x < o_aabb[1]
+                    or true_y - VEHICLE_MAP_MAX_RANGE_IN - self.front_x > o_aabb[3]
+                )
+            ]
+            if near_obs:
+                rox = true_x + self.front_x * ct
+                roy = true_y + self.front_x * st
+                eh_rox = self.x_hat + self.front_x * math.cos(self.th_hat)
+                eh_roy = self.y_hat + self.front_x * math.sin(self.th_hat)
+                for a_loc in self.veh_ray_angles:
+                    if rng.random() < TOF_DROPOUT:
+                        continue
+                    wa = true_th + a_loc
+                    ux = math.cos(wa)
+                    uy = math.sin(wa)
+                    d_obs_best = math.inf
+                    for o_poly, o_aabb in near_obs:
+                        d_o = _ray_cast_poly_dist(rox, roy, ux, uy, o_poly, o_aabb, min(VEHICLE_MAP_MAX_RANGE_IN, d_obs_best))
+                        if d_o is not None and d_o < d_obs_best:
+                            d_obs_best = d_o
+                    if math.isinf(d_obs_best):
+                        continue
+                    d_w = _ray_cast_barriers_min_dist(rox, roy, ux, uy, phys_barriers, d_obs_best)
+                    if d_w is not None and d_w <= d_obs_best + 0.5:
+                        continue
+                    d_hit = max(0.2, d_obs_best + rng.gauss(0.0, TOF_NOISE_IN))
+                    if abs(a_loc) <= 0.4 and d_hit < min_front_ray:
+                        min_front_ray = d_hit
+                    ea = self.th_hat + a_loc
+                    hx = eh_rox + d_hit * math.cos(ea)
+                    hy = eh_roy + d_hit * math.sin(ea)
+                    self._add_vmap_hit(hx, hy, t_s)
+
+        # Zero-oracle contact cooldown proxy (stall or imminent close-range hit)
+        if (abs(v_cmd) > 0.35 and abs(self.sensed_v_in_s) < 1.5) or min_front_ray < 1.8:
+            self.sensed_contact_cooldown_s = 1.5
+
+        return self.nearest_confirmed_obstacle_dist(t_s)
+
+    def _add_vmap_hit(self, hx: float, hy: float, t_s: float) -> None:
+        for cl in self.clusters:
+            if math.hypot(hx - cl["cx"], hy - cl["cy"]) <= VEHICLE_MAP_CLUSTER_IN:
+                w = min(12.0, cl["hits"] + 1.0)
+                cl["cx"] = (cl["cx"] * (w - 1.0) + hx) / w
+                cl["cy"] = (cl["cy"] * (w - 1.0) + hy) / w
+                cl["hits"] += 1.0
+                cl["last_t"] = t_s
+                return
+        if len(self.clusters) < 10:
+            self.clusters.append({"cx": hx, "cy": hy, "hits": 1.0, "last_t": t_s})
+
+    def nearest_confirmed_obstacle_dist(self, t_s: float) -> float:
+        best = 96.0
+        alive: list[dict[str, float]] = []
+        for cl in self.clusters:
+            if t_s - cl["last_t"] > VEHICLE_MAP_EXPIRY_S:
+                continue
+            alive.append(cl)
+            if cl["hits"] >= VEHICLE_MAP_MIN_HITS:
+                d = math.hypot(cl["cx"] - self.x_hat, cl["cy"] - self.y_hat)
+                if d < best:
+                    best = d
+        self.clusters = alive
+        return best
+
+
 class WorldInstance:
     """Domain-randomized world + routes built from arena-catalog.json."""
 
@@ -1253,6 +1773,8 @@ class WorldInstance:
         seed: int,
         master_seed: int,
         obstacle_preset: str = "world_default",
+        g02_tolerance_in: float = 0.0,
+        pit_rail_height_mm: float = DEFAULT_PIT_RAIL_HEIGHT_MM,
     ) -> None:
         world_spec = catalog["worlds"][world_id]
         field = catalog["field"]["features"]
@@ -1289,10 +1811,38 @@ class WorldInstance:
             (cd_x0, cd_y0, cd_x1, cd_y1),
             (pd_x0, pd_y0, pd_x1, pd_y1),
         ]
-        self.barriers = []
+        self.g02_tolerance_in: float = max(0.0, float(g02_tolerance_in))
+        self.pit_rail_height_mm: float = max(0.0, float(pit_rail_height_mm))
+        self.nominal_barrier_aabbs: list[tuple[float, float, float, float]] = list(barrier_rects)
+        self.nominal_barriers = []
         for rx0, ry0, rx1, ry1 in barrier_rects:
             poly = _axis_rect(rx0, ry0, rx1, ry1)
-            self.barriers.append((poly, _poly_aabb(poly), _poly_axes(poly)))
+            self.nominal_barriers.append((poly, _poly_aabb(poly), _poly_axes(poly)))
+
+        self.g02_tire_shift: tuple[float, float] = (0.0, 0.0)
+        if self.g02_tolerance_in > 0.0:
+            tol = self.g02_tolerance_in
+            g02_rng = random.Random((seed * 73856093) ^ 0x473032)
+            max_yaw = math.radians(2.5 * tol)
+            cd_dx = g02_rng.uniform(-tol, tol)
+            cd_dy = g02_rng.uniform(-tol, tol)
+            cd_dyaw = g02_rng.uniform(-max_yaw, max_yaw)
+            pd_dx = g02_rng.uniform(-tol, tol)
+            pd_dy = g02_rng.uniform(-tol, tol)
+            pd_dyaw = g02_rng.uniform(-max_yaw, max_yaw)
+            self.g02_tire_shift = (g02_rng.uniform(-tol, tol), g02_rng.uniform(-tol, tol))
+
+            self.barriers = list(self.nominal_barriers[:4])
+            for (rx0, ry0, rx1, ry1), (dx, dy, dyaw) in (
+                (barrier_rects[4], (cd_dx, cd_dy, cd_dyaw)),
+                (barrier_rects[5], (pd_dx, pd_dy, pd_dyaw)),
+            ):
+                cx_b = 0.5 * (rx0 + rx1) + dx
+                cy_b = 0.5 * (ry0 + ry1) + dy
+                poly_b = _rect_footprint(cx_b, cy_b, dyaw, rx1 - rx0, ry1 - ry0)
+                self.barriers.append((poly_b, _poly_aabb(poly_b), _poly_axes(poly_b)))
+        else:
+            self.barriers = list(self.nominal_barriers)
 
         self.pit_boxes = {
             int(b["box"]): tuple(float(v) for v in b["rect"])
@@ -1754,6 +2304,8 @@ def run_episode(
     rigid_walls: bool = True,
     arch: str = "linear",
     hidden_dim: int = 0,
+    sensed_mode: bool = False,
+    pico2_loop: bool = False,
 ) -> dict[str, float]:
     """Run one domain-randomized episode returning reward, score, progress, and stats."""
     rng = random.Random((noise_seed_offset * 1315423911 + int(world_inst.mu_scale * 1e6) + world_inst.assigned_box) & 0xFFFFFFFF)
@@ -1766,6 +2318,7 @@ def run_episode(
     route_name = "ENTER"
     route = world_inst.routes[route_name]
     route_idx = 0
+    sensed_route_idx = 0
     route_done = False
 
     t = 0.65
@@ -1812,7 +2365,22 @@ def run_episode(
     w_max_rad_s = world_inst.w_max_rad_s
     roll_weight_n = roll_coeff * eff_mass_kg * G_MPS2
     barriers = world_inst.barriers
+    nom_aabbs = world_inst.nominal_barrier_aabbs
     obs_colliders = world_inst.obs_colliders
+
+    sensed_pipe: SensedPipelineModel | None = (
+        SensedPipelineModel((x, y, th), robot_cfg, world_inst.gyro_bias) if sensed_mode else None
+    )
+    sense_rng = (
+        random.Random(((noise_seed_offset ^ 0x5E45ED) * 1315423911 + int(world_inst.mu_scale * 1e6) + world_inst.assigned_box) & 0xFFFFFFFF)
+        if sensed_mode
+        else None
+    )
+    pico2_model: Pico2LoopModel | None = (
+        Pico2LoopModel(robot_cfg, v_max_in_s, w_max_rad_s) if pico2_loop else None
+    )
+    prev_in_contact = False
+    prev_v_cmd = 0.0
 
     for _step in range(max_steps):
         if phase in ("DONE", "STOPPED"):
@@ -1822,38 +2390,76 @@ def run_episode(
             break
 
         # Build 18-float observation matching MissionController.build_observation()
-        s_cur = route.s[route_idx]
-        tx, ty = route.at(s_cur + 4.0)
-        remaining = max(0.0, route.length - s_cur)
-
-        # Apply deterministic gyro + ToF noise perturbations
-        th_obs = _wrap_angle(th + rng.gauss(0.0, 0.008))
-        c = math.cos(-th_obs)
-        s = math.sin(-th_obs)
-        rx = tx - x
-        ry = ty - y
-        lx = c * rx - s * ry
-        ly = s * rx + c * ry
-
-        if obs_centers:
-            true_nearest = min(math.hypot(ox - x, oy - y) for ox, oy in obs_centers)
+        if sensed_pipe is not None and sense_rng is not None:
+            nearest_obs = sensed_pipe.step_sense(
+                x,
+                y,
+                th,
+                v_in_s,
+                w_rad_s,
+                prev_v_cmd,
+                prev_in_contact,
+                SIM_DT,
+                t,
+                barriers,
+                nom_aabbs,
+                obs_colliders,
+                sense_rng,
+            )
+            obs_x = sensed_pipe.x_hat
+            obs_y = sensed_pipe.y_hat
+            th_obs = sensed_pipe.th_hat
+            sensed_route_idx = route.nearest(obs_x, obs_y, sensed_route_idx)
+            s_cur = route.s[sensed_route_idx]
+            tx, ty = route.at(s_cur + 4.0)
+            remaining = max(0.0, route.length - s_cur)
+            c = math.cos(-th_obs)
+            s = math.sin(-th_obs)
+            rx = tx - obs_x
+            ry = ty - obs_y
+            lx = c * rx - s * ry
+            ly = s * rx + c * ry
+            v_obs = sensed_pipe.sensed_v_in_s
+            w_obs = sensed_pipe.sensed_w_rad_s
+            cd_flag = 1.0 if sensed_pipe.sensed_contact_cooldown_s > 0.0 else 0.0
         else:
-            true_nearest = 96.0
-        if tof_rays > 0:
-            if rng.random() < TOF_DROPOUT:
-                nearest_obs = min(96.0, true_nearest + 2.5)
+            s_cur = route.s[route_idx]
+            tx, ty = route.at(s_cur + 4.0)
+            remaining = max(0.0, route.length - s_cur)
+
+            # Apply deterministic gyro + ToF noise perturbations
+            th_obs = _wrap_angle(th + rng.gauss(0.0, 0.008))
+            obs_x = x
+            obs_y = y
+            c = math.cos(-th_obs)
+            s = math.sin(-th_obs)
+            rx = tx - x
+            ry = ty - y
+            lx = c * rx - s * ry
+            ly = s * rx + c * ry
+
+            if obs_centers:
+                true_nearest = min(math.hypot(ox - x, oy - y) for ox, oy in obs_centers)
             else:
-                nearest_obs = max(0.0, true_nearest + rng.gauss(0.0, TOF_NOISE_IN))
-        else:
-            nearest_obs = 96.0
+                true_nearest = 96.0
+            if tof_rays > 0:
+                if rng.random() < TOF_DROPOUT:
+                    nearest_obs = min(96.0, true_nearest + 2.5)
+                else:
+                    nearest_obs = max(0.0, true_nearest + rng.gauss(0.0, TOF_NOISE_IN))
+            else:
+                nearest_obs = 96.0
 
-        w_obs = w_rad_s + world_inst.gyro_bias + rng.gauss(0.0, GYRO_NOISE_RAD_S)
+            v_obs = v_in_s
+            w_obs = w_rad_s + world_inst.gyro_bias + rng.gauss(0.0, GYRO_NOISE_RAD_S)
+            cd_flag = 1.0 if contact_cooldown_s > 0.0 else 0.0
+
         obs = [
-            x / 96.0,
-            y / 48.0,
+            obs_x / 96.0,
+            obs_y / 48.0,
             math.sin(th_obs),
             math.cos(th_obs),
-            v_in_s / max(1e-6, v_max_in_s),
+            v_obs / max(1e-6, v_max_in_s),
             w_obs / max(1e-6, w_max_rad_s),
             lx / 10.0,
             ly / 10.0,
@@ -1866,7 +2472,7 @@ def run_episode(
             t / 180.0,
             min(1.0, nearest_obs / 48.0),
             1.0,
-            1.0 if contact_cooldown_s > 0.0 else 0.0,
+            cd_flag,
         ]
 
         if phase == "EXCHANGE":
@@ -1875,14 +2481,30 @@ def run_episode(
             v_cmd, w_cmd = eval_mlp_policy(weights, obs, hidden_dim)
         else:
             v_cmd, w_cmd = eval_linear_policy(weights, obs)
+        prev_v_cmd = v_cmd
 
-        # Sub-step RobotDynamics physics (with domain-randomized mu, torque, mass)
+        # Sub-step RobotDynamics physics (with domain-randomized mu, torque, mass, and optional 200 Hz pico2 loop)
         v_m_s = v_in_s * IN_TO_M
         w_cur = w_rad_s
         prev_x, prev_y = x, y
         if phase == "EXCHANGE":
             v_m_s = 0.0
             w_cur = 0.0
+            if pico2_model is not None:
+                pico2_model.reset()
+        elif pico2_model is not None:
+            for _sub in range(PICO2_SUBSTEPS_PER_STEP):
+                eff_v_cmd, eff_w_cmd = pico2_model.step_tick(v_cmd, w_cmd, v_m_s, w_cur, PICO2_DT_S)
+                fwd_f, yaw_tau = _wheel_forces_cached(eff_v_cmd, eff_w_cmd, v_m_s, w_cur, dyn_cache)
+                roll_f = roll_weight_n * math.tanh(v_m_s / 0.03)
+                v_m_s = _clamp(v_m_s + ((fwd_f - roll_f) / eff_mass_kg) * PICO2_DT_S, -v_max_m_s, v_max_m_s)
+                w_cur = _clamp(w_cur + ((yaw_tau - 0.14 * w_cur) / eff_yaw_inertia) * PICO2_DT_S, -w_max_rad_s, w_max_rad_s)
+
+                th_mid = th + 0.5 * w_cur * PICO2_DT_S
+                v_step_in = v_m_s * M_TO_IN
+                x += v_step_in * math.cos(th_mid) * PICO2_DT_S
+                y += v_step_in * math.sin(th_mid) * PICO2_DT_S
+                th = _wrap_angle(th + w_cur * PICO2_DT_S)
         else:
             for _sub in range(PHYSICS_SUBSTEPS):
                 fwd_f, yaw_tau = _wheel_forces_cached(v_cmd, w_cmd, v_m_s, w_cur, dyn_cache)
@@ -1962,6 +2584,7 @@ def run_episode(
                 new_veh_lap = 1
             vehicle_contacts[lap_idx] += 1
             contact_cooldown_s = 1.5
+        prev_in_contact = bool(wall_hit or veh_hit)
 
         if world_inst.lane_rule == "enforced" and 44.0 <= x <= 80.0:
             now_white = _point_in_convex(x, y, world_inst.outer_ring) and not _point_in_convex(x, y, world_inst.inner_ring)
@@ -2030,6 +2653,12 @@ def run_episode(
             if has_pickup:
                 exchange_started_s = t
                 phase = "EXCHANGE"
+                if world_inst.g02_tolerance_in > 0.0 or world_inst.pit_rail_height_mm != DEFAULT_PIT_RAIL_HEIGHT_MM:
+                    gx = end_pt[0] + world_inst.g02_tire_shift[0]
+                    gy = end_pt[1] + world_inst.g02_tire_shift[1]
+                    align_err = math.hypot(x - gx, y - gy)
+                    rail_factor = 1.25 if world_inst.pit_rail_height_mm > 0.0 else 0.85
+                    mission_pts -= min(6.0, align_err * rail_factor)
             else:
                 phase = "EXIT_PIT"
         elif phase == "EXCHANGE":
@@ -2053,8 +2682,10 @@ def run_episode(
             route = world_inst.routes[route_name]
             if phase == "LAP" and prev_phase == "ENTER" and world_inst.direction == "cw":
                 route_idx = route.nearest(x, y, 0)
+                sensed_route_idx = route.nearest(sensed_pipe.x_hat, sensed_pipe.y_hat, 0) if sensed_pipe is not None else route_idx
             else:
                 route_idx = 0
+                sensed_route_idx = 0
             route_done = False
 
         if phase != "EXCHANGE":
@@ -2137,6 +2768,8 @@ def _eval_candidate_worker(weights: list[float]) -> float:
     nuisance_weight_idxs = _WORKER_EVAL_CTX["nuisance_weight_idxs"]
     arch = _WORKER_EVAL_CTX.get("arch", "linear")
     hidden_dim = int(_WORKER_EVAL_CTX.get("hidden_dim", 0))
+    sensed_mode = bool(_WORKER_EVAL_CTX.get("sensed_mode", False))
+    pico2_loop = bool(_WORKER_EVAL_CTX.get("pico2_loop", False))
     ep_sum = sum(
         run_episode(
             weights,
@@ -2147,6 +2780,8 @@ def _eval_candidate_worker(weights: list[float]) -> float:
             rigid_walls=rigid_walls,
             arch=arch,
             hidden_dim=hidden_dim,
+            sensed_mode=sensed_mode,
+            pico2_loop=pico2_loop,
         )["reward"]
         for idx, wi in enumerate(train_worlds)
     )
@@ -2173,17 +2808,41 @@ def train_cem(
     workers: int = 1,
     arch: str = "linear",
     hidden_dim: int = DEFAULT_MLP_HIDDEN_DIM,
+    sensed_mode: bool = False,
+    pico2_loop: bool = False,
+    g02_tolerance_in: float = 0.0,
+    pit_rail_height_mm: float = DEFAULT_PIT_RAIL_HEIGHT_MM,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, float]]:
     """Run deterministic domain-randomized CEM over train_seeds, then evaluate on EVAL_SEEDS."""
     gates = evaluate_robot_gates(robot_cfg)
     all_world_ids = (world_id,) + tuple(w for w in extra_world_ids if w != world_id)
     train_worlds = [
-        WorldInstance(catalog, wid, robot_cfg, gates, seed=s, master_seed=master_seed + w_idx * 997, obstacle_preset=obstacle_preset)
+        WorldInstance(
+            catalog,
+            wid,
+            robot_cfg,
+            gates,
+            seed=s,
+            master_seed=master_seed + w_idx * 997,
+            obstacle_preset=obstacle_preset,
+            g02_tolerance_in=g02_tolerance_in,
+            pit_rail_height_mm=pit_rail_height_mm,
+        )
         for w_idx, wid in enumerate(all_world_ids)
         for s in train_seeds
     ]
     eval_worlds = [
-        WorldInstance(catalog, wid, robot_cfg, gates, seed=s, master_seed=master_seed + w_idx * 997, obstacle_preset=obstacle_preset)
+        WorldInstance(
+            catalog,
+            wid,
+            robot_cfg,
+            gates,
+            seed=s,
+            master_seed=master_seed + w_idx * 997,
+            obstacle_preset=obstacle_preset,
+            g02_tolerance_in=g02_tolerance_in,
+            pit_rail_height_mm=pit_rail_height_mm,
+        )
         for w_idx, wid in enumerate(all_world_ids)
         for s in EVAL_SEEDS
     ]
@@ -2227,6 +2886,8 @@ def train_cem(
                 rigid_walls=rigid_walls,
                 arch=arch,
                 hidden_dim=eff_hidden,
+                sensed_mode=sensed_mode,
+                pico2_loop=pico2_loop,
             )["reward"]
             for idx, wi in enumerate(train_worlds)
         )
@@ -2278,6 +2939,8 @@ def train_cem(
                 "nuisance_weight_idxs": nuisance_weight_idxs,
                 "arch": arch,
                 "hidden_dim": eff_hidden,
+                "sensed_mode": sensed_mode,
+                "pico2_loop": pico2_loop,
             },),
         )
     try:
@@ -2329,6 +2992,8 @@ def train_cem(
             rigid_walls=rigid_walls,
             arch=arch,
             hidden_dim=eff_hidden,
+            sensed_mode=sensed_mode,
+            pico2_loop=pico2_loop,
         )
         for idx, wi in enumerate(eval_worlds)
     ]
@@ -2707,6 +3372,28 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_MLP_HIDDEN_DIM,
         help=f"Hidden layer width H for --arch mlp (default: {DEFAULT_MLP_HIDDEN_DIM} for 18->4->2 tanh; ignored for --arch linear).",
     )
+    parser.add_argument(
+        "--sensed-mode",
+        action="store_true",
+        help="Train with zero-oracle EKF pose-drift dynamics, ToF VehicleMap near-face latency, and sensed contact proxy.",
+    )
+    parser.add_argument(
+        "--pico2-loop",
+        action="store_true",
+        help="Train with 200 Hz Pico 2 DriveShaper + quantized x1 encoder WheelSpeedController PI loop in series.",
+    )
+    parser.add_argument(
+        "--g02-tolerance-in",
+        type=float,
+        default=0.0,
+        help="Domain-randomize physical divider & pit-goal G02 arena tolerances in inches [0.0, 2.0] while EKF uses nominal map.",
+    )
+    parser.add_argument(
+        "--pit-rail-height-mm",
+        type=float,
+        default=DEFAULT_PIT_RAIL_HEIGHT_MM,
+        help="Pit-box rail height in mm [0.0, 25.0] (0.0 = bare plywood floor; default 14.0 = pit rails).",
+    )
     parser.add_argument("--seed", type=int, default=DEFAULT_MASTER_SEED, help="Deterministic master training seed.")
     parser.add_argument("--emit-mjcf", default=None, help="Optional output path for parametric MuJoCo 4.1.0 XML.")
     parser.add_argument("--catalog", default=str(DEFAULT_CATALOG_PATH), help="Optional path to arena-catalog.json.")
@@ -2778,6 +3465,18 @@ def main(argv: list[str] | None = None) -> int:
         hidden_dim = int(args.hidden_dim) if arch == "mlp" else 0
         if arch == "mlp" and not (MLP_HIDDEN_MIN <= hidden_dim <= MLP_HIDDEN_MAX):
             raise ValidationError(f"--hidden-dim must be in [{MLP_HIDDEN_MIN}, {MLP_HIDDEN_MAX}] (got {hidden_dim})")
+        if not _is_finite_number(args.g02_tolerance_in) or not (0.0 <= float(args.g02_tolerance_in) <= G02_TOLERANCE_MAX_IN):
+            raise ValidationError(
+                f"--g02-tolerance-in must be in [0.0, {G02_TOLERANCE_MAX_IN}] (got {args.g02_tolerance_in!r})"
+            )
+        if not _is_finite_number(args.pit_rail_height_mm) or not (0.0 <= float(args.pit_rail_height_mm) <= PIT_RAIL_HEIGHT_MAX_MM):
+            raise ValidationError(
+                f"--pit-rail-height-mm must be in [0.0, {PIT_RAIL_HEIGHT_MAX_MM}] (got {args.pit_rail_height_mm!r})"
+            )
+        g02_tol_in = float(args.g02_tolerance_in)
+        pit_rail_mm = float(args.pit_rail_height_mm)
+        sensed_mode = bool(args.sensed_mode)
+        pico2_loop = bool(args.pico2_loop)
         antithetic = not bool(args.no_antithetic)
         weights, curve, eval_summary = train_cem(
             catalog,
@@ -2796,6 +3495,10 @@ def main(argv: list[str] | None = None) -> int:
             workers=int(args.workers),
             arch=arch,
             hidden_dim=hidden_dim if arch == "mlp" else DEFAULT_MLP_HIDDEN_DIM,
+            sensed_mode=sensed_mode,
+            pico2_loop=pico2_loop,
+            g02_tolerance_in=g02_tol_in,
+            pit_rail_height_mm=pit_rail_mm,
         )
 
         mjcf_xml = build_parametric_mjcf(robot_cfg) if args.emit_mjcf else None
@@ -2804,7 +3507,10 @@ def main(argv: list[str] | None = None) -> int:
         dir_tag = "_bidir" if extra_world_ids else ""
         sym_tag = "_sym" if args.ego_symmetric else ""
         arch_tag = f"_mlp{hidden_dim}" if arch == "mlp" else ""
-        policy_id = f"custom_cem_{robot_cfg['chassis_id']}_{robot_cfg['motor_id']}{preset_tag}{dir_tag}{sym_tag}{arch_tag}_{robot_config_sha256[:8]}"
+        sense_tag = "_sensed" if sensed_mode else ""
+        pico_tag = "_pico2" if pico2_loop else ""
+        g02_tag = f"_g02_{int(round(g02_tol_in * 100)):03d}" if g02_tol_in > 0.0 else ""
+        policy_id = f"custom_cem_{robot_cfg['chassis_id']}_{robot_cfg['motor_id']}{preset_tag}{dir_tag}{sym_tag}{arch_tag}{sense_tag}{pico_tag}{g02_tag}_{robot_config_sha256[:8]}"
         if arch == "mlp":
             active_weight_count = (
                 hidden_dim * 7 + hidden_dim + 2 * hidden_dim + 1
@@ -2821,6 +3527,9 @@ def main(argv: list[str] | None = None) -> int:
                 + (", CCW+CW" if extra_world_ids else "")
                 + (", ego-sym" if args.ego_symmetric else "")
                 + (f", MLP-{hidden_dim}" if arch == "mlp" else "")
+                + (", sensed" if sensed_mode else "")
+                + (", pico2" if pico2_loop else "")
+                + (f", G02+/-{g02_tol_in:.2f}in" if g02_tol_in > 0.0 else "")
                 + ")"
             ),
             "world_id": world_id,
@@ -2829,6 +3538,10 @@ def main(argv: list[str] | None = None) -> int:
             "ego_symmetric": bool(args.ego_symmetric),
             "antithetic": antithetic,
             "bidirectional": len(all_world_ids) >= 2,
+            "sensed_mode": sensed_mode,
+            "pico2_loop": pico2_loop,
+            "g02_tolerance_in": round(g02_tol_in, 4),
+            "pit_rail_height_mm": round(pit_rail_mm, 3),
             "obstacle_preset": obstacle_preset,
             "rigid_walls": rigid_walls,
             "max_steps": args.max_steps,
@@ -2860,6 +3573,10 @@ def main(argv: list[str] | None = None) -> int:
                 "tof_dropout": TOF_DROPOUT,
                 "gyro_noise_rad_s": GYRO_NOISE_RAD_S,
                 "gyro_bias_sd_rad_s": GYRO_BIAS_SD_RAD_S,
+                "sensed_mode": sensed_mode,
+                "pico2_loop": pico2_loop,
+                "g02_tolerance_in": round(g02_tol_in, 4),
+                "pit_rail_height_mm": round(pit_rail_mm, 3),
             },
             "eval_summary": eval_summary,
             "training_curve": curve,

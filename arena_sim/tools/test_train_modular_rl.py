@@ -938,6 +938,118 @@ class TrainModularRlTests(unittest.TestCase):
             if gname == "bare_floor_plinth_col" or (gname.startswith("spare_tire_seg_") and gname.endswith("_col")):
                 self.assertAlmostEqual(float(rt.model.geom_friction[g][0]), 0.85, places=4)
 
+    def test_sensed_pico2_g02_rl_training_determinism_and_models(self) -> None:
+        if str(TOOLS_DIR) not in sys.path:
+            sys.path.insert(0, str(TOOLS_DIR))
+        import train_modular_rl as tmr  # noqa: E402
+
+        cfg = _make_full_robot_config(
+            self.catalog_sha256,
+            chassis_id="square_10in",
+            motor_id="pololu_4754_70to1",
+            wheel_id="80mm_rubber",
+            track_mm=202.0,
+        )
+        # 1. Verify Pico2LoopModel slew-limits step commands & quantizes 16-bit PWM
+        gates = tmr.evaluate_robot_gates(cfg)
+        p2 = tmr.Pico2LoopModel(cfg, 24.0, 3.0)
+        ov0, ow0 = p2.step_tick(1.0, 0.0, 0.0, 0.0, tmr.PICO2_DT_S)
+        self.assertGreater(ov0, 0.0)
+        self.assertLess(ov0, 0.05, "200 Hz DriveShaper + 4/s slew limit must ramp step command gradually")
+        self.assertAlmostEqual(ow0, 0.0, places=6)
+        self.assertAlmostEqual(p2.last_duty_l * 65535.0, round(p2.last_duty_l * 65535.0), places=9)
+
+        # 2. Verify G02 shifts physical dividers while keeping nominal_barriers unshifted
+        catalog, _ = tmr.load_catalog(CATALOG_PATH)
+        wi_nom = tmr.WorldInstance(
+            catalog, "world-ccw-line-sq-adv-align", cfg, gates, seed=101, master_seed=20261214, obstacle_preset="single_plush", g02_tolerance_in=0.0
+        )
+        wi_g02 = tmr.WorldInstance(
+            catalog, "world-ccw-line-sq-adv-align", cfg, gates, seed=101, master_seed=20261214, obstacle_preset="single_plush", g02_tolerance_in=1.0, pit_rail_height_mm=0.0
+        )
+        self.assertEqual(wi_g02.nominal_barriers[4][0], wi_nom.nominal_barriers[4][0])
+        self.assertNotEqual(wi_g02.barriers[4][0], wi_g02.nominal_barriers[4][0], "G02 tol=1.0 must perturb physical center divider")
+        self.assertNotEqual(wi_g02.barriers[5][0], wi_g02.nominal_barriers[5][0], "G02 tol=1.0 must perturb physical pit divider")
+
+        # 3. Verify SensedPipelineModel VehicleMap withholds out-of-range obstacles at t=0
+        pipe = tmr.SensedPipelineModel((wi_g02.start_center[0], wi_g02.start_center[1], 0.0), cfg, 0.005)
+        self.assertEqual(pipe.nearest_confirmed_obstacle_dist(0.65), 96.0)
+        d0 = pipe.step_sense(
+            wi_g02.start_center[0], wi_g02.start_center[1], 0.0,
+            0.0, 0.0, 0.0, False, tmr.SIM_DT, 0.70,
+            wi_g02.barriers, wi_g02.nominal_barrier_aabbs, wi_g02.obs_colliders,
+            __import__("random").Random(42),
+        )
+        self.assertEqual(d0, 96.0, "At start box (x=8.6), out-of-range track obstacles (>28 in) must not leak into obs[15]")
+
+        # 4. End-to-end deterministic CLI training (--sensed-mode --pico2-loop --g02-tolerance-in 1.0 --pit-rail-height-mm 0.0)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg_path = tmp / "cfg.json"
+            cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+            out_a = tmp / "pol_a.json"
+            out_b = tmp / "pol_b.json"
+            out_w2 = tmp / "pol_w2.json"
+            out_mlp = tmp / "pol_mlp.json"
+
+            common = [
+                "--config", str(cfg_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0,1",
+                "--generations", "2",
+                "--population", "6",
+                "--max-steps", "240",
+                "--ego-symmetric",
+                "--bidirectional",
+                "--sensed-mode",
+                "--pico2-loop",
+                "--g02-tolerance-in", "1.0",
+                "--pit-rail-height-mm", "0.0",
+                "--seed", "20261214",
+            ]
+            r_a = _run_cli(common + ["--out", str(out_a), "--workers", "1"])
+            r_b = _run_cli(common + ["--out", str(out_b), "--workers", "1"])
+            r_w2 = _run_cli(common + ["--out", str(out_w2), "--workers", "2"])
+            self.assertEqual(r_a.returncode, 0, f"Track 4 linear CLI failed: {r_a.stderr}")
+            self.assertEqual(r_b.returncode, 0, f"Track 4 repeat CLI failed: {r_b.stderr}")
+            self.assertEqual(r_w2.returncode, 0, f"Track 4 workers=2 CLI failed: {r_w2.stderr}")
+
+            txt_a = out_a.read_text(encoding="utf-8")
+            self.assertEqual(txt_a, out_b.read_text(encoding="utf-8"), "Track 4 CLI training must be bit-for-bit deterministic")
+            self.assertEqual(txt_a, out_w2.read_text(encoding="utf-8"), "Track 4 workers=2 must match workers=1 bit-for-bit")
+            for tok in FORBIDDEN_PATH_TOKENS:
+                self.assertNotIn(tok, txt_a)
+            pol = json.loads(txt_a)
+            self.assertEqual(pol["schema"], "rl-policy/1")
+            self.assertTrue(pol["sensed_mode"])
+            self.assertTrue(pol["pico2_loop"])
+            self.assertAlmostEqual(float(pol["g02_tolerance_in"]), 1.0, places=4)
+            self.assertAlmostEqual(float(pol["pit_rail_height_mm"]), 0.0, places=3)
+            self.assertTrue(pol["domain_randomization"]["sensed_mode"])
+            self.assertTrue(pol["domain_randomization"]["pico2_loop"])
+            self.assertAlmostEqual(float(pol["domain_randomization"]["g02_tolerance_in"]), 1.0, places=4)
+
+            # MLP rl-policy/2 also trains cleanly under --sensed-mode --pico2-loop --g02-tolerance-in 1.0
+            r_mlp = _run_cli(common + ["--arch", "mlp", "--hidden-dim", "4", "--out", str(out_mlp)])
+            self.assertEqual(r_mlp.returncode, 0, f"Track 4 MLP CLI failed: {r_mlp.stderr}")
+            pol_mlp = json.loads(out_mlp.read_text(encoding="utf-8"))
+            self.assertEqual(pol_mlp["schema"], "rl-policy/2")
+            self.assertEqual(pol_mlp["arch"], "mlp")
+            self.assertEqual(len(pol_mlp["weights"]), tmr.mlp_weight_count(4))
+            self.assertTrue(pol_mlp["sensed_mode"])
+            self.assertTrue(pol_mlp["pico2_loop"])
+
+            # Invalid --g02-tolerance-in / --pit-rail-height-mm rejected without writing outputs
+            bad_g02_out = tmp / "bad_g02" / "pol.json"
+            r_bad_g02 = _run_cli(["--config", str(cfg_path), "--out", str(bad_g02_out), "--g02-tolerance-in", "3.5"])
+            self.assertNotEqual(r_bad_g02.returncode, 0)
+            self.assertFalse(bad_g02_out.exists())
+            bad_rail_out = tmp / "bad_rail" / "pol.json"
+            r_bad_rail = _run_cli(["--config", str(cfg_path), "--out", str(bad_rail_out), "--pit-rail-height-mm", "-1.0"])
+            self.assertNotEqual(r_bad_rail.returncode, 0)
+            self.assertFalse(bad_rail_out.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
