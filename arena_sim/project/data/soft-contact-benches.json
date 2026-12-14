@@ -741,6 +741,259 @@
       "workpiece_body_name": "spare_tire",
       "xml_path": "soft_contact/benches/flat_floor_tire_acquisition_bench/model.xml",
       "xml_sha256": "866f6f4aebf5ac95a213ae149f2df6709a828c14eaf5c16123767622aea6f2f0"
+    },
+    {
+      "actuator_names": [
+        "mandrel_lateral_servo",
+        "mandrel_lift_motor",
+        "shoe_0_clamp_motor",
+        "shoe_1_clamp_motor",
+        "shoe_2_clamp_motor"
+      ],
+      "contact_area_m2": 0.0006,
+      "default_command": {
+        "approach_speed_m_s": 0.22,
+        "curb_height_mm": 0.0,
+        "gate_force_n": 6.0,
+        "gate_stroke_mm": 54.0,
+        "lateral_offset_mm": 0.0,
+        "lift_force_n": 10.0,
+        "surface_mu": 0.65
+      },
+      "description": "Synthetic unmeasured bare-floor bench (0 mm rail height, zero pit rails): inverted overhead 34 mm tapered mandrel pin + 60 mm collar + 3 radial elastomer bore-catch shoes engaging the 40.30 mm hollow bore of a 0.078 kg TPU spare tire (68.18 mm OD x 27.60 mm) resting directly on plywood.",
+      "effective_damping_ns_per_m": 67.3711,
+      "effective_stiffness_n_per_m": 5673.5734,
+      "hazard_thresholds": {
+        "lift_stall_force_n": 4.2,
+        "max_lateral_offset_mm": 16.0,
+        "max_tire_tilt_deg": 18.0,
+        "min_insert_depth_mm": 20.0,
+        "min_lift_height_mm": 12.0,
+        "shoe_overclamp_force_n": 18.0
+      },
+      "hazards": [
+        {
+          "id": "mujoco_mandrel_bore_miss",
+          "label": "Mandrel Bore-Entry Miss / Rim Ride",
+          "severity": "red"
+        },
+        {
+          "id": "mujoco_shoe_overclamp_jam",
+          "label": "Radial Shoe Bore Over-Clamp Jam",
+          "severity": "red"
+        },
+        {
+          "id": "mujoco_lift_stall",
+          "label": "Underpowered Lift Stall",
+          "severity": "red"
+        },
+        {
+          "id": "mujoco_tire_drop",
+          "label": "Insufficient Bore Grip / Tire Drop",
+          "severity": "red"
+        }
+      ],
+      "id": "bore_mandrel_fork_bench",
+      "joint_names": [
+        "spare_tire_x",
+        "spare_tire_y",
+        "spare_tire_z",
+        "spare_tire_rot",
+        "mandrel_lateral_y",
+        "mandrel_lift_z",
+        "shoe_0_rad",
+        "shoe_1_rad",
+        "shoe_2_rad"
+      ],
+      "mandrel_collar_od_mm": 60.0,
+      "mandrel_pin_od_mm": 22.0,
+      "mjcf_xml": "<mujoco model=\"bore_mandrel_fork_bench\">\n  <compiler angle=\"radian\" autolimits=\"true\"/>\n  <option timestep=\"0.002\" gravity=\"0 0 -9.81\" integrator=\"implicitfast\" cone=\"elliptic\" impratio=\"10\"/>\n\n  <default>\n    <default class=\"bore_mandrel_fork_bench\">\n      <joint damping=\"12.0\" armature=\"0.25\" frictionloss=\"0.05\" solreflimit=\"0.005 1\"/>\n      <default class=\"visual\">\n        <geom group=\"2\" contype=\"0\" conaffinity=\"0\" density=\"0\" mass=\"0\"/>\n      </default>\n      <default class=\"collision\">\n        <geom group=\"3\" contype=\"1\" conaffinity=\"1\" condim=\"4\" margin=\"0\" gap=\"0\"\n              friction=\"0.65 0.02 0.005\" solref=\"0.015 1\" solimp=\"0.88 0.96 0.002\"\n              rgba=\"0.20 0.70 0.90 0.45\"/>\n      </default>\n      <default class=\"site_anchor\">\n        <site group=\"4\"/>\n      </default>\n    </default>\n  </default>\n\n  <asset>\n    <material name=\"mat_bare_plywood\" rgba=\"0.34 0.30 0.25 1.0\" metallic=\"0.0\" roughness=\"0.78\"/>\n    <material name=\"mat_mandrel_steel\" rgba=\"0.52 0.58 0.65 1.0\" metallic=\"0.68\" roughness=\"0.36\"/>\n    <material name=\"mat_mandrel_collar\" rgba=\"0.22 0.74 0.97 1.0\" metallic=\"0.62\" roughness=\"0.35\"/>\n    <material name=\"mat_mandrel_pin\" rgba=\"0.96 0.62 0.04 1.0\" metallic=\"0.68\" roughness=\"0.32\"/>\n    <material name=\"mat_shoe_elastomer\" rgba=\"0.06 0.73 0.51 1.0\" metallic=\"0.10\" roughness=\"0.65\"/>\n    <material name=\"mat_elastomer_hollow_tire\" rgba=\"0.16 0.46 0.86 1.0\" metallic=\"0.0\" roughness=\"0.70\"/>\n  </asset>\n\n  <worldbody>\n    <!-- Semantic root body at exact zero transform, static 0 mm bare-floor plywood bench frame -->\n    <body name=\"bore_mandrel_fork_bench_root\" pos=\"0 0 0\" quat=\"1 0 0 0\"\n          childclass=\"bore_mandrel_fork_bench\">\n      <!-- Bare-floor plywood plinth (bottom flush z=0.000, top z=0.020, zero pit rails) -->\n      <geom name=\"bare_floor_plinth_vis\" class=\"visual\" type=\"box\"\n            pos=\"0 0 0.010\" size=\"0.340 0.340 0.010\" material=\"mat_bare_plywood\"/>\n      <geom name=\"bare_floor_plinth_col\" class=\"collision\" type=\"box\"\n            pos=\"0 0 0.010\" size=\"0.340 0.340 0.010\" mass=\"8.00\"\n            friction=\"0.65 0.01 0.002\" rgba=\"0.20 0.75 0.35 0.50\"/>\n\n      <site name=\"bare_floor_spawn_site\" class=\"site_anchor\" type=\"box\"\n            pos=\"0 0 0.034\" size=\"0.036 0.036 0.015\" rgba=\"0.15 0.80 0.85 0.30\"/>\n\n      <!-- 0.078 kg hollow annulus TPU spare tire (OD 68.18 mm, ID 40.30 mm, H 27.60 mm; 0.25 mm above plinth at qpos0) -->\n      <body name=\"spare_tire\" pos=\"0 0 0.03405\">\n        <joint name=\"spare_tire_x\" type=\"slide\" axis=\"1 0 0\" limited=\"false\" damping=\"0.02\" armature=\"0.0005\" frictionloss=\"0\"/>\n        <joint name=\"spare_tire_y\" type=\"slide\" axis=\"0 1 0\" limited=\"false\" damping=\"0.02\" armature=\"0.0005\" frictionloss=\"0\"/>\n        <joint name=\"spare_tire_z\" type=\"slide\" axis=\"0 0 1\" limited=\"false\" damping=\"0.02\" armature=\"0.0005\" frictionloss=\"0\"/>\n        <joint name=\"spare_tire_rot\" type=\"ball\" limited=\"false\" damping=\"0.001\" armature=\"0.0001\" frictionloss=\"0\"/>\n\n        <!-- 12-segment compound vertical capsules forming true hollow annulus (R_mid=27.12 mm, r=6.97 mm, H=27.60 mm) -->\n        <geom name=\"spare_tire_seg_00_vis\" class=\"visual\" type=\"capsule\" pos=\"0.027120 0.000000 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_00_col\" class=\"collision\" type=\"capsule\" pos=\"0.027120 0.000000 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_01_vis\" class=\"visual\" type=\"capsule\" pos=\"0.023487 0.013560 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_01_col\" class=\"collision\" type=\"capsule\" pos=\"0.023487 0.013560 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_02_vis\" class=\"visual\" type=\"capsule\" pos=\"0.013560 0.023487 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_02_col\" class=\"collision\" type=\"capsule\" pos=\"0.013560 0.023487 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_03_vis\" class=\"visual\" type=\"capsule\" pos=\"0.000000 0.027120 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_03_col\" class=\"collision\" type=\"capsule\" pos=\"0.000000 0.027120 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_04_vis\" class=\"visual\" type=\"capsule\" pos=\"-0.013560 0.023487 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_04_col\" class=\"collision\" type=\"capsule\" pos=\"-0.013560 0.023487 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_05_vis\" class=\"visual\" type=\"capsule\" pos=\"-0.023487 0.013560 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_05_col\" class=\"collision\" type=\"capsule\" pos=\"-0.023487 0.013560 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_06_vis\" class=\"visual\" type=\"capsule\" pos=\"-0.027120 0.000000 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_06_col\" class=\"collision\" type=\"capsule\" pos=\"-0.027120 0.000000 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_07_vis\" class=\"visual\" type=\"capsule\" pos=\"-0.023487 -0.013560 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_07_col\" class=\"collision\" type=\"capsule\" pos=\"-0.023487 -0.013560 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_08_vis\" class=\"visual\" type=\"capsule\" pos=\"-0.013560 -0.023487 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_08_col\" class=\"collision\" type=\"capsule\" pos=\"-0.013560 -0.023487 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_09_vis\" class=\"visual\" type=\"capsule\" pos=\"0.000000 -0.027120 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_09_col\" class=\"collision\" type=\"capsule\" pos=\"0.000000 -0.027120 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_10_vis\" class=\"visual\" type=\"capsule\" pos=\"0.013560 -0.023487 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_10_col\" class=\"collision\" type=\"capsule\" pos=\"0.013560 -0.023487 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n        <geom name=\"spare_tire_seg_11_vis\" class=\"visual\" type=\"capsule\" pos=\"0.023487 -0.013560 0\" size=\"0.00697 0.00683\" material=\"mat_elastomer_hollow_tire\"/>\n        <geom name=\"spare_tire_seg_11_col\" class=\"collision\" type=\"capsule\" pos=\"0.023487 -0.013560 0\" size=\"0.00697 0.00683\" mass=\"0.0065\" friction=\"0.65 0.02 0.005\" rgba=\"0.90 0.80 0.15 0.55\"/>\n\n        <site name=\"tire_center_site\" class=\"site_anchor\" type=\"cylinder\"\n              pos=\"0 0 0\" size=\"0.0350 0.0145\" rgba=\"0.15 0.80 0.85 0.30\"/>\n      </body>\n\n      <!-- Overhead lateral alignment stage (positioned cleanly above tire top z=0.04785 at qpos0) -->\n      <body name=\"mandrel_lateral_stage\" pos=\"0 0 0.060\">\n        <joint name=\"mandrel_lateral_y\" type=\"slide\" axis=\"0 1 0\" range=\"-0.060 0.060\"\n               damping=\"18.0\" armature=\"0.4\" frictionloss=\"0.02\" solreflimit=\"0.005 1\"/>\n        <geom name=\"mandrel_gantry_rail_vis\" class=\"visual\" type=\"box\"\n              pos=\"-0.072 0 0.036\" size=\"0.008 0.055 0.008\" material=\"mat_mandrel_steel\"/>\n        <geom name=\"mandrel_gantry_rail_col\" class=\"collision\" type=\"box\"\n              pos=\"-0.072 0 0.036\" size=\"0.008 0.055 0.008\" mass=\"0.08\"\n              rgba=\"0.25 0.55 0.90 0.45\"/>\n\n        <!-- Inverted overhead mandrel lift carriage (leadscrew frictionloss holds at rest when ctrl=0) -->\n        <body name=\"mandrel_lift_carriage\" pos=\"0 0 0\">\n          <joint name=\"mandrel_lift_z\" type=\"slide\" axis=\"0 0 1\" range=\"-0.030 0.055\"\n                 damping=\"34.0\" armature=\"0.40\" frictionloss=\"2.4\" solreflimit=\"0.008 1\"/>\n\n          <!-- Overhead cantilever arm connecting mast to mandrel collar -->\n          <geom name=\"mandrel_arm_vis\" class=\"visual\" type=\"box\"\n                pos=\"-0.034 0 0.026\" size=\"0.034 0.013 0.003\" material=\"mat_mandrel_collar\"/>\n          <geom name=\"mandrel_arm_col\" class=\"collision\" type=\"box\"\n                pos=\"-0.034 0 0.026\" size=\"0.034 0.013 0.003\" mass=\"0.045\"\n                rgba=\"0.25 0.55 0.90 0.45\"/>\n\n          <!-- 60 mm diameter top alignment collar -->\n          <geom name=\"mandrel_collar_vis\" class=\"visual\" type=\"cylinder\"\n                pos=\"0 0 0.021\" size=\"0.030 0.002\" material=\"mat_mandrel_collar\"/>\n          <geom name=\"mandrel_collar_col\" class=\"collision\" type=\"cylinder\"\n                pos=\"0 0 0.021\" size=\"0.030 0.002\" mass=\"0.040\"\n                friction=\"0.15 0.005 0.001\" rgba=\"0.25 0.55 0.90 0.45\"/>\n\n          <!-- Tapered mandrel shaft + chamfered lead-in tip entering 40.30 mm hollow bore -->\n          <geom name=\"mandrel_pin_shaft_vis\" class=\"visual\" type=\"cylinder\"\n                pos=\"0 0 0.011\" size=\"0.011 0.007\" material=\"mat_mandrel_pin\"/>\n          <geom name=\"mandrel_pin_shaft_col\" class=\"collision\" type=\"cylinder\"\n                pos=\"0 0 0.011\" size=\"0.011 0.007\" mass=\"0.035\"\n                friction=\"0.10 0.005 0.001\" solref=\"0.012 1\" solimp=\"0.88 0.96 0.002\"\n                rgba=\"0.95 0.55 0.15 0.50\"/>\n\n          <geom name=\"mandrel_pin_tip_vis\" class=\"visual\" type=\"capsule\"\n                pos=\"0 0 0.002\" size=\"0.005 0.004\" material=\"mat_mandrel_pin\"/>\n          <geom name=\"mandrel_pin_tip_col\" class=\"collision\" type=\"capsule\"\n                pos=\"0 0 0.002\" size=\"0.005 0.004\" mass=\"0.015\"\n                friction=\"0.08 0.005 0.001\" solref=\"0.012 1\" solimp=\"0.88 0.96 0.002\"\n                rgba=\"0.95 0.55 0.15 0.50\"/>\n\n          <site name=\"mandrel_pin_touch_site\" class=\"site_anchor\" type=\"cylinder\"\n                pos=\"0 0 0.006\" size=\"0.013 0.010\" rgba=\"0.95 0.25 0.25 0.35\"/>\n\n          <!-- Three symmetric 120-deg radial bore-catch elastomer shoes (retracted r_out=14.0 mm, bore r_in=20.15 mm) -->\n          <body name=\"mandrel_shoe_0\" pos=\"0.011000 0.000000 0.005\">\n            <joint name=\"shoe_0_rad\" type=\"slide\" axis=\"1 0 0\" range=\"0.0 0.012\"\n                   stiffness=\"20.0\" springref=\"0.0\" damping=\"6.0\" armature=\"0.05\"\n                   frictionloss=\"0.01\" solreflimit=\"0.005 1\"/>\n            <geom name=\"mandrel_shoe_0_vis\" class=\"visual\" type=\"box\"\n                  pos=\"0 0 0\" size=\"0.003 0.005 0.005\" material=\"mat_shoe_elastomer\"/>\n            <geom name=\"mandrel_shoe_0_col\" class=\"collision\" type=\"box\"\n                  pos=\"0 0 0\" size=\"0.003 0.005 0.005\" mass=\"0.012\"\n                  friction=\"1.60 0.04 0.008\" solref=\"0.014 1\" solimp=\"0.88 0.96 0.002\"\n                  rgba=\"0.15 0.80 0.50 0.55\"/>\n            <site name=\"mandrel_shoe_0_touch_site\" class=\"site_anchor\" type=\"box\"\n                  pos=\"0.002 0 0\" size=\"0.002 0.005 0.005\" rgba=\"0.95 0.25 0.25 0.35\"/>\n          </body>\n\n          <body name=\"mandrel_shoe_1\" pos=\"-0.005500 0.009526 0.005\" euler=\"0 0 2.0943951\">\n            <joint name=\"shoe_1_rad\" type=\"slide\" axis=\"1 0 0\" range=\"0.0 0.012\"\n                   stiffness=\"20.0\" springref=\"0.0\" damping=\"6.0\" armature=\"0.05\"\n                   frictionloss=\"0.01\" solreflimit=\"0.005 1\"/>\n            <geom name=\"mandrel_shoe_1_vis\" class=\"visual\" type=\"box\"\n                  pos=\"0 0 0\" size=\"0.003 0.005 0.005\" material=\"mat_shoe_elastomer\"/>\n            <geom name=\"mandrel_shoe_1_col\" class=\"collision\" type=\"box\"\n                  pos=\"0 0 0\" size=\"0.003 0.005 0.005\" mass=\"0.012\"\n                  friction=\"1.60 0.04 0.008\" solref=\"0.014 1\" solimp=\"0.88 0.96 0.002\"\n                  rgba=\"0.15 0.80 0.50 0.55\"/>\n            <site name=\"mandrel_shoe_1_touch_site\" class=\"site_anchor\" type=\"box\"\n                  pos=\"0.002 0 0\" size=\"0.002 0.005 0.005\" rgba=\"0.95 0.25 0.25 0.35\"/>\n          </body>\n\n          <body name=\"mandrel_shoe_2\" pos=\"-0.005500 -0.009526 0.005\" euler=\"0 0 -2.0943951\">\n            <joint name=\"shoe_2_rad\" type=\"slide\" axis=\"1 0 0\" range=\"0.0 0.012\"\n                   stiffness=\"20.0\" springref=\"0.0\" damping=\"6.0\" armature=\"0.05\"\n                   frictionloss=\"0.01\" solreflimit=\"0.005 1\"/>\n            <geom name=\"mandrel_shoe_2_vis\" class=\"visual\" type=\"box\"\n                  pos=\"0 0 0\" size=\"0.003 0.005 0.005\" material=\"mat_shoe_elastomer\"/>\n            <geom name=\"mandrel_shoe_2_col\" class=\"collision\" type=\"box\"\n                  pos=\"0 0 0\" size=\"0.003 0.005 0.005\" mass=\"0.012\"\n                  friction=\"1.60 0.04 0.008\" solref=\"0.014 1\" solimp=\"0.88 0.96 0.002\"\n                  rgba=\"0.15 0.80 0.50 0.55\"/>\n            <site name=\"mandrel_shoe_2_touch_site\" class=\"site_anchor\" type=\"box\"\n                  pos=\"0.002 0 0\" size=\"0.002 0.005 0.005\" rgba=\"0.95 0.25 0.25 0.35\"/>\n          </body>\n        </body>\n      </body>\n    </body>\n  </worldbody>\n\n  <contact>\n    <exclude name=\"root_lateral_exclude\" body1=\"bore_mandrel_fork_bench_root\" body2=\"mandrel_lateral_stage\"/>\n    <exclude name=\"root_carriage_exclude\" body1=\"bore_mandrel_fork_bench_root\" body2=\"mandrel_lift_carriage\"/>\n    <exclude name=\"lateral_carriage_exclude\" body1=\"mandrel_lateral_stage\" body2=\"mandrel_lift_carriage\"/>\n    <exclude name=\"carriage_shoe0_exclude\" body1=\"mandrel_lift_carriage\" body2=\"mandrel_shoe_0\"/>\n    <exclude name=\"carriage_shoe1_exclude\" body1=\"mandrel_lift_carriage\" body2=\"mandrel_shoe_1\"/>\n    <exclude name=\"carriage_shoe2_exclude\" body1=\"mandrel_lift_carriage\" body2=\"mandrel_shoe_2\"/>\n    <exclude name=\"shoe0_shoe1_exclude\" body1=\"mandrel_shoe_0\" body2=\"mandrel_shoe_1\"/>\n    <exclude name=\"shoe1_shoe2_exclude\" body1=\"mandrel_shoe_1\" body2=\"mandrel_shoe_2\"/>\n    <exclude name=\"shoe2_shoe0_exclude\" body1=\"mandrel_shoe_2\" body2=\"mandrel_shoe_0\"/>\n  </contact>\n\n  <actuator>\n    <position name=\"mandrel_lateral_servo\" joint=\"mandrel_lateral_y\" kp=\"800.0\" kv=\"45.0\"\n              ctrllimited=\"true\" ctrlrange=\"-0.060 0.060\" forcelimited=\"true\" forcerange=\"-80 80\"/>\n    <motor name=\"mandrel_lift_motor\" joint=\"mandrel_lift_z\" gear=\"1.0\"\n           ctrllimited=\"true\" ctrlrange=\"-30 100\" forcelimited=\"true\" forcerange=\"-30 100\"/>\n    <motor name=\"shoe_0_clamp_motor\" joint=\"shoe_0_rad\" gear=\"1.0\"\n           ctrllimited=\"true\" ctrlrange=\"-10 40\" forcelimited=\"true\" forcerange=\"-10 40\"/>\n    <motor name=\"shoe_1_clamp_motor\" joint=\"shoe_1_rad\" gear=\"1.0\"\n           ctrllimited=\"true\" ctrlrange=\"-10 40\" forcelimited=\"true\" forcerange=\"-10 40\"/>\n    <motor name=\"shoe_2_clamp_motor\" joint=\"shoe_2_rad\" gear=\"1.0\"\n           ctrllimited=\"true\" ctrlrange=\"-10 40\" forcelimited=\"true\" forcerange=\"-10 40\"/>\n  </actuator>\n\n  <sensor>\n    <touch name=\"mandrel_pin_touch\" site=\"mandrel_pin_touch_site\"/>\n    <touch name=\"mandrel_shoe_0_touch\" site=\"mandrel_shoe_0_touch_site\"/>\n    <touch name=\"mandrel_shoe_1_touch\" site=\"mandrel_shoe_1_touch_site\"/>\n    <touch name=\"mandrel_shoe_2_touch\" site=\"mandrel_shoe_2_touch_site\"/>\n    <force name=\"tire_reaction_force\" site=\"tire_center_site\"/>\n  </sensor>\n</mujoco>\n",
+      "provenance": "synthetic_unmeasured_bare_floor_cad",
+      "rail_span_mm": 0.0,
+      "sensor_names": [
+        "mandrel_pin_touch",
+        "mandrel_shoe_0_touch",
+        "mandrel_shoe_1_touch",
+        "mandrel_shoe_2_touch",
+        "tire_reaction_force"
+      ],
+      "shoe_count": 3,
+      "specimen_mass_kg": 0.078,
+      "substeps_per_tick": 25,
+      "timestep_s": 0.002,
+      "tire_id_mm": 40.3,
+      "tire_od_mm": 68.18,
+      "tire_thickness_mm": 27.6,
+      "title": "0 mm Bare-Floor Overhead Bore-Mandrel Radial Shoe Bench",
+      "verified_reference": {
+        "lift_stall": {
+          "active_contacts": 18,
+          "active_hazards": [
+            "mujoco_lift_stall"
+          ],
+          "all_finite": true,
+          "carriage_lift_mm": 4.588,
+          "command": {
+            "approach_speed_m_s": 0.22,
+            "curb_height_mm": 0.0,
+            "gate_force_n": 6.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 0.0,
+            "lift_force_n": 0.4,
+            "surface_mu": 0.65
+          },
+          "compression_mm": 1.7857,
+          "contact_force_n": 7.4697,
+          "displacement_mm": -0.3136,
+          "hazard_triggered": true,
+          "insert_depth_mm": 23.2518,
+          "peak_force_n": 10.1313,
+          "shoe_clamp_force_n": 7.9643,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 0.0002,
+          "yaw_kick_deg": 0.0
+        },
+        "mandrel_bore_miss": {
+          "active_contacts": 12,
+          "active_hazards": [
+            "mujoco_mandrel_bore_miss"
+          ],
+          "all_finite": true,
+          "carriage_lift_mm": 83.1028,
+          "command": {
+            "approach_speed_m_s": 0.22,
+            "curb_height_mm": 0.0,
+            "gate_force_n": 6.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 24.0,
+            "lift_force_n": 10.0,
+            "surface_mu": 0.65
+          },
+          "compression_mm": 1.6292,
+          "contact_force_n": 0.7652,
+          "displacement_mm": -0.2761,
+          "hazard_triggered": true,
+          "insert_depth_mm": 14.5981,
+          "peak_force_n": 19.0494,
+          "shoe_clamp_force_n": 8.4144,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 0.0,
+          "yaw_kick_deg": 0.0
+        },
+        "nominal": {
+          "active_contacts": 6,
+          "active_hazards": [],
+          "all_finite": true,
+          "carriage_lift_mm": 83.3662,
+          "command": {
+            "approach_speed_m_s": 0.22,
+            "curb_height_mm": 0.0,
+            "gate_force_n": 6.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 0.0,
+            "lift_force_n": 10.0,
+            "surface_mu": 0.65
+          },
+          "compression_mm": 1.7857,
+          "contact_force_n": 5.6019,
+          "displacement_mm": 78.2042,
+          "hazard_triggered": false,
+          "insert_depth_mm": 23.2518,
+          "peak_force_n": 10.1313,
+          "shoe_clamp_force_n": 7.9643,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 0.0004,
+          "yaw_kick_deg": 0.0
+        },
+        "rest": {
+          "active_contacts": 12,
+          "active_hazards": [],
+          "all_finite": true,
+          "carriage_lift_mm": 25.4007,
+          "command": {
+            "approach_speed_m_s": 0.22,
+            "curb_height_mm": 0.0,
+            "gate_force_n": 0.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 0.0,
+            "lift_force_n": 0.0,
+            "surface_mu": 0.65
+          },
+          "compression_mm": 0.4292,
+          "contact_force_n": 0.7652,
+          "displacement_mm": -0.2761,
+          "hazard_triggered": false,
+          "insert_depth_mm": 1.0238,
+          "peak_force_n": 1.6407,
+          "shoe_clamp_force_n": 0.0,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 0.0,
+          "yaw_kick_deg": 0.0
+        },
+        "shoe_overclamp_jam": {
+          "active_contacts": 6,
+          "active_hazards": [
+            "mujoco_shoe_overclamp_jam"
+          ],
+          "all_finite": true,
+          "carriage_lift_mm": 83.4511,
+          "command": {
+            "approach_speed_m_s": 0.22,
+            "curb_height_mm": 0.0,
+            "gate_force_n": 30.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 0.0,
+            "lift_force_n": 10.0,
+            "surface_mu": 0.65
+          },
+          "compression_mm": 5.1242,
+          "contact_force_n": 29.5548,
+          "displacement_mm": 78.2488,
+          "hazard_triggered": true,
+          "insert_depth_mm": 23.1567,
+          "peak_force_n": 40.4292,
+          "shoe_clamp_force_n": 36.9253,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 0.0001,
+          "yaw_kick_deg": 0.0
+        },
+        "tire_drop": {
+          "active_contacts": 12,
+          "active_hazards": [
+            "mujoco_tire_drop"
+          ],
+          "all_finite": true,
+          "carriage_lift_mm": 83.1085,
+          "command": {
+            "approach_speed_m_s": 0.22,
+            "curb_height_mm": 0.0,
+            "gate_force_n": 0.4,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 0.0,
+            "lift_force_n": 10.0,
+            "surface_mu": 0.65
+          },
+          "compression_mm": 0.4292,
+          "contact_force_n": 0.7652,
+          "displacement_mm": -0.2761,
+          "hazard_triggered": true,
+          "insert_depth_mm": 23.4136,
+          "peak_force_n": 1.6407,
+          "shoe_clamp_force_n": 0.0,
+          "slip_ratio": 0.0,
+          "steps_run": 450,
+          "tip_deg": 0.0,
+          "yaw_kick_deg": 0.0
+        }
+      },
+      "workpiece_body_name": "spare_tire",
+      "xml_path": "soft_contact/benches/bore_mandrel_fork_bench/model.xml",
+      "xml_sha256": "4e0382630c19ce6b83c9616a5e56e5ecbd0eda850ff49c2317ea62c52406a43d"
     }
   ],
   "disclaimer": "AI-assisted personal hobby and learning simulation models verified with MuJoCo 4.1.0. Models are not physically measured or competition-qualified hardware; excessive operator commands are intentionally unclamped to expose honest simulated failure consequences.",

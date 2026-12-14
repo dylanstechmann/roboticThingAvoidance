@@ -6,7 +6,7 @@ Self-contained MuJoCo `4.1.0` MJCF focus benches, automated static + physics ver
 
 ## Verified MuJoCo `4.1.0` Benches
 
-All four models live under `arena_sim/soft_contact/benches/<bench_id>/model.xml` as 100% self-contained XML (zero external `.obj`, `.stl`, `.png`, or `<include/>` dependencies) so the exact verified XML string embedded in `arena_sim/project/data/soft-contact-benches.json` executes identically across Python `mujoco` `4.1.0` and the lazy browser `@mujoco/mujoco@4.1.0` WASM Web Worker.
+All five models live under `arena_sim/soft_contact/benches/<bench_id>/model.xml` as 100% self-contained XML (zero external `.obj`, `.stl`, `.png`, or `<include/>` dependencies) so the exact verified XML string embedded in `arena_sim/project/data/soft-contact-benches.json` executes identically across Python `mujoco` `4.1.0` and the lazy browser `@mujoco/mujoco@4.1.0` WASM Web Worker.
 
 | Bench ID | Mechanism & Physical Anchors | Nominal Behavior | Unclamped Overload Hazards |
 | --- | --- | --- | --- |
@@ -14,6 +14,7 @@ All four models live under `arena_sim/soft_contact/benches/<bench_id>/model.xml`
 | `plush_obstacle_contact_bench` | `10 in` (`0.254 m`) bumper contacting deformable multi-body `0.20 kg` plush obstacle in constrained `22.5 in` (`0.5715 m`) corridor | `0.25 m/s` gentle nudge deflects cushion smoothly (`~2.0 N` peak, `< 1 deg` yaw) | `1.0 m/s` off-center slam → `mujoco_plush_wedge_stall` (`~88 N` peak, `~49 mm` compression, `~23 deg` yaw kick) |
 | `drivetrain_traction_curb_bench` | 6-DOF 2-wheel + rear caster drivetrain anchored to Pololu `#4754` (`2.648 N·m` stall, `150 RPM`, `80 mm` wheels, `190 mm` track) + adjustable `1 in` divider curb | `0.30 m/s` at `mu = 0.35` tracks smoothly (`slip <= 0.10`, `tip < 2 deg`) | Max torque on `mu = 0.25` → `mujoco_wheel_slip_limit`; `0.95 m/s` into `25.4 mm` curb → `mujoco_chassis_tip_risk` |
 | `flat_floor_tire_acquisition_bench` | `0 mm` bare-floor spring-loaded `1.5 mm` beveled-wedge scoop + bore/gate acquiring `0.078 kg` (`68.18 mm` OD × `40.30 mm` ID) hollow annulus TPU tire | `0.22 m/s`, `8 N` lift, `4 N` gate, `mu = 0.65` acquires & lifts cleanly without rails | `mujoco_tire_push_away`, `mujoco_scoop_floor_bind`, `mujoco_lift_stall`, `mujoco_gate_pinch_jam` |
+| `bore_mandrel_fork_bench` | `0 mm` bare-floor inverted overhead tapered mandrel (`Ø60 mm` collar, `Ø34 mm` pin) + 3 symmetric `120°` radial elastomer bore-catch shoes engaging `0.078 kg` (`68.18 mm` OD × `40.30 mm` ID) hollow TPU tire | `10 N` lift, `6 N` radial shoe clamp, `0 mm` offset inserts & lifts `+78.2 mm` (`0.0 deg` tilt) cleanly without rails | `24 mm` offset → `mujoco_mandrel_bore_miss`; `30 N` clamp → `mujoco_shoe_overclamp_jam`; `0.4 N` lift → `mujoco_lift_stall`; `0.4 N` clamp → `mujoco_tire_drop` |
 
 ## 1. Re-Emit & Verify (`verify_mjcf.py`)
 

@@ -30,6 +30,7 @@ const SOFT_CONTACT_BENCHES: Array[String] = [
 	"plush_tire_drag_bench",
 	"gate_retention_sweep_bench",
 	"flat_floor_tire_acquisition_bench",
+	"bore_mandrel_fork_bench",
 ]
 const VALID_QUADRANT_MODES: Array[String] = ["offsets", "sixteen_from_wall", "sixteen_from_divider"]
 const VALID_APRILTAG_MOUNTS: Array[String] = ["pit_post", "east_divider", "west_wall"]
