@@ -338,10 +338,10 @@ func rebuild_lap_route(obs_list: Array, ekf_cov_xy_trace: float = 0.0) -> void:
 		var x_east := 82.0 if is_enf_cw else 80.0
 		var r_east_eff := minf(r_east, 6.75) if is_enf_cw else r_east
 		if needs_tight_east_exit(obs_list, robot_w, cov_inf) or stall_spot_count >= 2:
-			x_east = 81.0 if (is_enf_cw and stall_spot_count >= 2) else 81.5
+			x_east = 81.0 if ((is_enf_cw or r_east < 7.0) and stall_spot_count >= 2) else 81.5
 			if robot_w < 9.5:
 				r_east_eff = minf(r_east, 6.25)
-			elif is_enf_cw and stall_spot_count >= 2:
+			elif (is_enf_cw or r_east < 7.0) and stall_spot_count >= 2:
 				r_east_eff = clampf(r_east, 5.75, 6.75)
 			else:
 				r_east_eff = clampf(r_east, 7.25, maxf(7.25, 88.5 - x_east))
@@ -393,10 +393,10 @@ func rebuild_lap_route(obs_list: Array, ekf_cov_xy_trace: float = 0.0) -> void:
 		var x_east := 82.0 if is_enf_ccw else 80.0
 		var r_east_eff := minf(r_east, 6.75) if is_enf_ccw else r_east
 		if needs_tight_east_exit(obs_list, robot_w, cov_inf) or stall_spot_count >= 2:
-			x_east = 81.0 if (is_enf_ccw and stall_spot_count >= 2) else 81.5
+			x_east = 81.0 if ((is_enf_ccw or r_east < 7.0) and stall_spot_count >= 2) else 81.5
 			if robot_w < 9.5:
 				r_east_eff = minf(r_east, 6.25)
-			elif is_enf_ccw and stall_spot_count >= 2:
+			elif (is_enf_ccw or r_east < 7.0) and stall_spot_count >= 2:
 				r_east_eff = clampf(r_east, 5.75, 6.75)
 			else:
 				r_east_eff = clampf(r_east, 7.25, maxf(7.25, 88.5 - x_east))
@@ -814,6 +814,8 @@ func rebuild_to_pit_route(phase_name: String, pose_in: Vector3, live_obs: Array,
 	if to_pit_alt_entrance and pose_in.y > 24.0:
 		return
 	var south_probes: Array[Vector2] = [
+		Vector2(36.5, 18.0),
+		Vector2(36.5, 16.0),
 		Vector2(35.5, 14.0),
 		Vector2(33.5, 11.0),
 		Vector2(28.0, 9.0),
@@ -837,8 +839,8 @@ func rebuild_to_pit_route(phase_name: String, pose_in: Vector3, live_obs: Array,
 		return
 
 	var north_door_probes: Array[Vector2] = [
-		Vector2(28.0, 39.25),
-		Vector2(24.0, 39.25),
+		Vector2(26.5, 39.25),
+		Vector2(23.0, 39.25),
 	]
 	for obs_v in live_obs:
 		if not (obs_v is Dictionary):
@@ -847,7 +849,7 @@ func rebuild_to_pit_route(phase_name: String, pose_in: Vector3, live_obs: Array,
 		if poly.size() < 3:
 			continue
 		for np in north_door_probes:
-			if SensorSuite.circle_polygon_distance(np.x, np.y, 0.0, poly) < 5.5 + cov_inf:
+			if SensorSuite.circle_polygon_distance(np.x, np.y, 0.0, poly) < 4.0 + cov_inf:
 				return
 
 	var north_merge_probes: Array[Vector2] = [

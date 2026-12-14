@@ -2,7 +2,7 @@ class_name SoftContactSolverAdapter
 extends RefCounted
 
 ## Calibrated Kelvin-Voigt analytical fallback, JSON bench loader, loopback URL
-## validator, and state contract for the 4 verified MuJoCo 4.1.0 focus benches.
+## validator, and state contract for the 5 verified MuJoCo 4.1.0 focus benches.
 
 const DEFAULT_BENCHES_PATH := "res://data/soft-contact-benches.json"
 const DEFAULT_SIDECAR_URL := "http://127.0.0.1:8765"
@@ -18,6 +18,7 @@ const BENCH_ORDER: Array[String] = [
 	"plush_obstacle_contact_bench",
 	"drivetrain_traction_curb_bench",
 	"flat_floor_tire_acquisition_bench",
+	"bore_mandrel_fork_bench",
 ]
 
 const MIN_STEPS := 1
@@ -73,6 +74,7 @@ var _curb_hit_done: bool = false
 var _approach_x_m: float = 0.0
 var _tire_push_mm: float = 0.0
 var _peak_scoop_floor_n: float = 0.0
+var _mandrel_insert_mm: float = 0.0
 
 
 func _init(p_benches_path: String = DEFAULT_BENCHES_PATH) -> void:
@@ -232,6 +234,33 @@ func _seed_fallback_benches() -> void:
 			},
 			"mjcf_xml": "",
 		},
+		{
+			"id": "bore_mandrel_fork_bench",
+			"title": "0 mm Bare-Floor Overhead Bore-Mandrel Radial Shoe Bench",
+			"specimen_mass_kg": 0.078,
+			"effective_stiffness_n_per_m": 5673.6,
+			"effective_damping_ns_per_m": 67.37,
+			"timestep_s": 0.002,
+			"substeps_per_tick": 25,
+			"hazard_thresholds": {
+				"min_lift_height_mm": 12.0,
+				"lift_stall_force_n": 4.2,
+				"shoe_overclamp_force_n": 18.0,
+				"max_lateral_offset_mm": 16.0,
+				"min_insert_depth_mm": 20.0,
+				"max_tire_tilt_deg": 18.0,
+			},
+			"default_command": {
+				"lift_force_n": 10.0,
+				"gate_force_n": 6.0,
+				"gate_stroke_mm": 54.0,
+				"lateral_offset_mm": 0.0,
+				"approach_speed_m_s": 0.22,
+				"surface_mu": 0.65,
+				"curb_height_mm": 0.0,
+			},
+			"mjcf_xml": "",
+		},
 	]
 	for spec in defaults:
 		var bid := str(spec["id"])
@@ -282,7 +311,7 @@ func _default_cmd_for(bench_id: String) -> Dictionary:
 				base[k] = (dc as Dictionary)[k]
 	if robot_params.has("surface_mu") and bench_id == "drivetrain_traction_curb_bench":
 		base["surface_mu"] = float(robot_params["surface_mu"])
-	elif bench_id == "flat_floor_tire_acquisition_bench" and (robot_params.has("tire_ground_mu") or robot_params.has("surface_mu")):
+	elif (bench_id == "flat_floor_tire_acquisition_bench" or bench_id == "bore_mandrel_fork_bench") and (robot_params.has("tire_ground_mu") or robot_params.has("surface_mu")):
 		base["surface_mu"] = float(robot_params.get("tire_ground_mu", robot_params.get("surface_mu", 0.65)))
 	elif bench_id == "tire_acquisition_bench" and robot_params.has("tire_ground_mu"):
 		base["surface_mu"] = float(robot_params.get("tire_ground_mu", 0.65))
@@ -300,7 +329,7 @@ func update_robot_params(p_params: Dictionary) -> void:
 			robot_params["tire_ground_mu"] = prev_mu
 		if active_bench_id == "drivetrain_traction_curb_bench" and robot_params.has("surface_mu"):
 			current_cmd["surface_mu"] = float(robot_params["surface_mu"])
-		elif (active_bench_id == "flat_floor_tire_acquisition_bench" or active_bench_id == "tire_acquisition_bench") and robot_params.has("tire_ground_mu"):
+		elif (active_bench_id == "flat_floor_tire_acquisition_bench" or active_bench_id == "bore_mandrel_fork_bench" or active_bench_id == "tire_acquisition_bench") and robot_params.has("tire_ground_mu"):
 			current_cmd["surface_mu"] = float(robot_params["tire_ground_mu"])
 
 
@@ -309,7 +338,7 @@ func update_tire_overrides(tire_mass_g: float, tire_ground_mu: float) -> void:
 		robot_params["tire_mass_g"] = clampf(tire_mass_g, 60.0, 160.0)
 	if is_finite(tire_ground_mu):
 		robot_params["tire_ground_mu"] = clampf(tire_ground_mu, 0.35, 0.90)
-		if active_bench_id == "flat_floor_tire_acquisition_bench" or active_bench_id == "tire_acquisition_bench":
+		if active_bench_id == "flat_floor_tire_acquisition_bench" or active_bench_id == "bore_mandrel_fork_bench" or active_bench_id == "tire_acquisition_bench":
 			current_cmd["surface_mu"] = float(robot_params["tire_ground_mu"])
 
 
@@ -378,6 +407,7 @@ func _reset_state_fields() -> void:
 	_approach_x_m = 0.0
 	_tire_push_mm = 0.0
 	_peak_scoop_floor_n = 0.0
+	_mandrel_insert_mm = 0.0
 
 
 static func normalize_backend_name(mode: String) -> String:
@@ -550,6 +580,8 @@ func step_analytical(cmd: Dictionary = {}, substeps: int = 25, reset_first: bool
 			_step_analytical_drivetrain(spec, current_cmd, n_steps, dt)
 		"flat_floor_tire_acquisition_bench":
 			_step_analytical_flat_floor_tire(spec, current_cmd, n_steps, dt)
+		"bore_mandrel_fork_bench":
+			_step_analytical_bore_mandrel_fork(spec, current_cmd, n_steps, dt)
 
 	var out := get_state_summary()
 	out["ok"] = true
@@ -904,6 +936,94 @@ func _step_analytical_flat_floor_tire(spec: Dictionary, cmd: Dictionary, n_steps
 		hazards.append("mujoco_gate_pinch_jam")
 	if (not floor_bound) and (lift_f < resist_f or (step_count >= 310 and absf(lat_mm) <= max_lat and fork_lift_mm < min_lift)):
 		hazards.append("mujoco_lift_stall")
+	active_hazards = hazards
+	all_finite = _check_scalars_finite()
+
+
+func _step_analytical_bore_mandrel_fork(spec: Dictionary, cmd: Dictionary, n_steps: int, dt: float) -> void:
+	var thr: Dictionary = spec.get("hazard_thresholds", {})
+	var k_eff := maxf(500.0, float(spec.get("effective_stiffness_n_per_m", 5673.6)))
+	var c_eff := maxf(10.0, float(spec.get("effective_damping_ns_per_m", 67.37)))
+
+	var lift_f := maxf(0.0, float(cmd.get("lift_force_n", 10.0)))
+	var gate_f := maxf(0.0, float(cmd.get("gate_force_n", 6.0)))
+	var gate_stroke := maxf(0.0, float(cmd.get("gate_stroke_mm", 54.0)))
+	var lat_mm := float(cmd.get("lateral_offset_mm", 0.0))
+
+	var gate_frac := clampf(gate_stroke / 54.0, 0.0, 1.0)
+	var total_shoe_drive := gate_f * gate_frac
+	var resist_f := float(thr.get("lift_stall_force_n", 4.2))
+	var max_lat := float(thr.get("max_lateral_offset_mm", 16.0))
+	var min_insert := float(thr.get("min_insert_depth_mm", 20.0))
+	var overclamp_lim := float(thr.get("shoe_overclamp_force_n", 18.0))
+	var min_lift := float(thr.get("min_lift_height_mm", 12.0))
+	var max_tilt := float(thr.get("max_tire_tilt_deg", 18.0))
+
+	var tire_kg_bm := clampf(float(robot_params.get("tire_mass_g", 78.0)) * 0.001, 0.04, 0.25)
+	var m_car := 0.171 + tire_kg_bm
+	var c_lift := 34.0
+	var sub_dt := dt / float(ANALYTICAL_MICROSTEPS)
+	var m_pinch := maxf(0.02, k_eff / (180.0 * 180.0))
+	var bore_missed := absf(lat_mm) > max_lat
+	var grip_enough := (not bore_missed) and (total_shoe_drive >= 1.2)
+
+	for _s in range(n_steps):
+		var s_idx := step_count
+		for _m in range(ANALYTICAL_MICROSTEPS):
+			if s_idx >= 25 and s_idx < 125:
+				var target_ins := 6.0 if bore_missed else 28.0
+				_mandrel_insert_mm = minf(target_ins, _mandrel_insert_mm + 280.0 * sub_dt)
+			if s_idx >= 125 and not bore_missed:
+				var net_clamp := maxf(0.0, total_shoe_drive - 0.37)
+				var denom_p := m_pinch + c_eff * sub_dt + k_eff * sub_dt * sub_dt
+				var vp_next := (m_pinch * _pinch_v_m_s + sub_dt * (net_clamp - k_eff * _pinch_comp_m)) / denom_p
+				_pinch_comp_m = maxf(0.0, _pinch_comp_m + sub_dt * vp_next)
+				_pinch_v_m_s = vp_next
+			if s_idx >= 180 and not bore_missed:
+				var net_lift := maxf(0.0, lift_f - resist_f) if lift_f >= resist_f else 0.0
+				var accel_z := (net_lift - c_lift * _lift_vz_m_s) / m_car
+				_lift_vz_m_s = _lift_vz_m_s + accel_z * sub_dt
+				_lift_z_m = clampf(_lift_z_m + _lift_vz_m_s * sub_dt, 0.0, 0.083)
+
+		sim_time_s += dt
+		step_count += 1
+
+		var f_shoe := maxf(0.0, k_eff * _pinch_comp_m + c_eff * _pinch_v_m_s) * 1.35
+		var f_total := tire_kg_bm * 9.81
+		if bore_missed and s_idx >= 40 and s_idx < 160:
+			f_total = 16.0 + minf(6.0, absf(lat_mm) * 0.15)
+		elif s_idx >= 125 and not bore_missed:
+			f_total = tire_kg_bm * 9.81 + f_shoe
+			_peak_pinch_force_n = maxf(_peak_pinch_force_n, f_shoe)
+		contact_force_n = f_total
+		peak_force_n = maxf(peak_force_n, f_total)
+		compression_mm = maxf(compression_mm, _pinch_comp_m * 1000.0 + (0.43 if s_idx >= 10 else 0.0))
+
+	var carriage_lift_mm := _lift_z_m * 1000.0
+	if bore_missed or (not grip_enough) or lift_f < resist_f:
+		_tire_z_rel_m = -0.00028
+	else:
+		_tire_z_rel_m = _lift_z_m * 0.94
+	_tire_tilt_deg = 0.0 if (not bore_missed and grip_enough) else 0.5
+
+	displacement_mm = _tire_z_rel_m * 1000.0
+	tip_deg = _tire_tilt_deg
+	yaw_kick_deg = 0.0
+	slip_ratio = 0.0
+	active_contacts = 6 if (not bore_missed and grip_enough) else 3
+	_gate_pos_m = clampf(gate_stroke * 0.001, 0.0, 0.054)
+	qpos = [lat_mm * 0.001, (_lift_z_m - _mandrel_insert_mm * 0.001), _gate_pos_m, 0.0]
+
+	var missed_now := bore_missed or (step_count >= 125 and _mandrel_insert_mm < min_insert)
+	var hazards: Array[String] = []
+	if missed_now:
+		hazards.append("mujoco_mandrel_bore_miss")
+	if _peak_pinch_force_n > overclamp_lim or total_shoe_drive > overclamp_lim or ((not missed_now) and peak_force_n > overclamp_lim * 1.5):
+		hazards.append("mujoco_shoe_overclamp_jam")
+	if (not missed_now) and (lift_f < resist_f or (step_count >= 250 and carriage_lift_mm < min_lift)):
+		hazards.append("mujoco_lift_stall")
+	if (not missed_now) and carriage_lift_mm >= min_lift and (displacement_mm < 5.0 or tip_deg > max_tilt):
+		hazards.append("mujoco_tire_drop")
 	active_hazards = hazards
 	all_finite = _check_scalars_finite()
 

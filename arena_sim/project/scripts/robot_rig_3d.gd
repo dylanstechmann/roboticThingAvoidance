@@ -87,6 +87,9 @@ var _tire_cache_blue_in_intake: bool = false
 var _tire_cache_gate_touch: bool = false
 var _tire_cache_blue_source_box: int = 0
 var _tire_cache_carried_mass_kg: float = 0.0
+var _tire_cache_pocket_detected: bool = false
+var _tire_cache_pocket_range_mm: float = -1.0
+var _tire_cache_pocket_seated: bool = false
 
 var _carriage: AnimatableBody3D = null
 var _gate: AnimatableBody3D = null
@@ -552,7 +555,7 @@ func _guard_tire_wall_pinch() -> void:
 				var cnode := cb as Node
 				var akind := str(cnode.get_meta("arena_kind", ""))
 				var nrm := tds.get_contact_local_normal(tk)
-				if akind == "wall" or akind == "divider" or absf(nrm.y) < 0.45:
+				if akind != "pit_rail" and (akind == "wall" or akind == "divider" or absf(nrm.y) < 0.45):
 					touching_wall_static = true
 		var rel_spd := (tire.linear_velocity - linear_velocity).length()
 		var chassis_jolt := (
@@ -730,25 +733,57 @@ func _ensure_tire_contact_cache(
 			var local_bp := global_transform.affine_inverse() * blue_wpos
 			var px := _pocket_x_m()
 			var mech_id_b := _resolve_pickup_mechanism()
+			var lifted_y_ok := (
+				blue_carried
+				or (
+					blue_contact
+					and blue_height_m >= _current_lift_m - 0.004
+					and blue_height_m <= _current_lift_m + 0.024
+				)
+			)
+			var low_y_ok := blue_height_m <= _current_lift_m + 0.026 and local_bp.y <= _current_lift_m + 0.045
+			var vertical_ok := lifted_y_ok if _current_lift_m > 0.015 else low_y_ok
 			if mech_id_b == "bore_mandrel_fork":
+				var mandrel_y_ok := (absf(local_bp.y - _current_lift_m) <= 0.065) if (_current_gate_open > 0.35 or _current_lift_m <= 0.015) else lifted_y_ok
 				blue_in_intake = blue_carried or (
 					Vector2(local_bp.x - px, local_bp.z).length() <= 0.0195
-					and absf(local_bp.y - _current_lift_m) <= 0.065
+					and mandrel_y_ok
 				)
 			elif mech_id_b == "beveled_wedge_roller_scoop":
 				blue_in_intake = blue_carried or (
 					local_bp.x >= px - 0.027
 					and local_bp.x <= px + 0.025
 					and absf(local_bp.z) <= 0.045
-					and absf(local_bp.y - _current_lift_m) <= 0.065
+					and vertical_ok
 				)
 			else:
 				blue_in_intake = (
 					local_bp.x >= px - 0.027
 					and local_bp.x <= px + 0.013
 					and absf(local_bp.z) <= 0.045
-					and absf(local_bp.y - _current_lift_m) <= 0.065
+					and vertical_ok
 				)
+
+	var pocket_detected := false
+	var pocket_range_mm := -1.0
+	var pocket_seated := false
+	if is_inside_tree() and _cfg != null and _cfg.has_pickup and _cfg.has_pocket_sensor:
+		var inv_xf_ps := global_transform.affine_inverse()
+		var tire_locals: Array[Vector3] = []
+		if red_tire != null and is_instance_valid(red_tire) and red_tire.is_inside_tree():
+			var rdx_ps := red_wpos.x - r_wpos.x
+			var rdz_ps := red_wpos.z - r_wpos.z
+			if rdx_ps * rdx_ps + rdz_ps * rdz_ps <= 0.09:
+				tire_locals.append(inv_xf_ps * red_wpos)
+		if blue_tire != null and is_instance_valid(blue_tire) and blue_tire.is_inside_tree():
+			var bdx_ps := blue_wpos.x - r_wpos.x
+			var bdz_ps := blue_wpos.z - r_wpos.z
+			if bdx_ps * bdx_ps + bdz_ps * bdz_ps <= 0.09:
+				tire_locals.append(inv_xf_ps * blue_wpos)
+		var ps_raw := SensorSuite.sample_pocket_sensor(tire_locals, _current_lift_m, _pocket_x_m())
+		pocket_detected = bool(ps_raw.get("detected", false))
+		pocket_range_mm = float(ps_raw.get("range_mm", -1.0))
+		pocket_seated = bool(ps_raw.get("seated", false))
 
 	_tire_cache_red_contact = red_contact
 	_tire_cache_red_height_m = red_height_m
@@ -762,6 +797,9 @@ func _ensure_tire_contact_cache(
 	_tire_cache_gate_touch = gate_touch
 	_tire_cache_blue_source_box = blue_source_box
 	_tire_cache_carried_mass_kg = carried_mass
+	_tire_cache_pocket_detected = pocket_detected
+	_tire_cache_pocket_range_mm = pocket_range_mm
+	_tire_cache_pocket_seated = pocket_seated
 
 
 func _refresh_carried_tire_com() -> void:
@@ -1129,6 +1167,10 @@ func get_state_snapshot() -> Dictionary:
 		"blue_tire_carried": blue_carried,
 		"blue_tire_in_intake": blue_in_intake,
 		"gate_touch": _tire_cache_gate_touch,
+		"pocket_sensor_detected": _tire_cache_pocket_detected,
+		"pocket_sensor_range_mm": _tire_cache_pocket_range_mm,
+		"pocket_sensor_seated": _tire_cache_pocket_seated,
+		"chassis_length_in": _cfg.chassis_length_in if _cfg != null else 10.0,
 		"blue_tire_source_box": blue_source_box,
 		"wheel_angles_rad": _wheel_angles_rad,
 		"encoder_angles_rad": _encoder_angles_rad,
@@ -1644,12 +1686,13 @@ func _build_mechanism() -> void:
 		_carriage.add_child(wcs)
 		_mech_colliders.append(wcs)
 
+		var cradle_thick := 0.006
 		var ccs_w := CollisionShape3D.new()
 		ccs_w.name = "Col_WedgeCradle"
 		var cwbox := BoxShape3D.new()
-		cwbox.size = Vector3(0.042, wedge_thick, wedge_w)
+		cwbox.size = Vector3(0.044, cradle_thick, wedge_w)
 		ccs_w.shape = cwbox
-		ccs_w.position = Vector3(pocket_x - 0.023, wedge_crest_top_y - 0.5 * wedge_thick, 0.0)
+		ccs_w.position = Vector3(pocket_x - 0.022, wedge_crest_top_y - 0.5 * cradle_thick, 0.0)
 		_carriage.add_child(ccs_w)
 		_mech_colliders.append(ccs_w)
 
@@ -1673,29 +1716,43 @@ func _build_mechanism() -> void:
 			_mech_colliders.append(scs)
 
 		if not physics_only:
-			var wedge_wrap := Node3D.new()
-			wedge_wrap.name = "BeveledWedgeVisualRoot"
-			var wmat := StandardMaterial3D.new()
-			wmat.albedo_color = Color.html("#f59e0b")
-			wmat.roughness = 0.38
-			wmat.metallic = 0.55
-			var wedge_vis := MeshInstance3D.new()
-			wedge_vis.name = "BeveledWedgeVisual"
-			var wmesh := BoxMesh.new()
-			wmesh.size = Vector3(wedge_len, wedge_thick, wedge_w)
-			wedge_vis.mesh = wmesh
-			wedge_vis.rotation = Vector3(0.0, 0.0, -bevel_rad)
-			wedge_vis.material_override = wmat
-			wedge_wrap.add_child(wedge_vis)
-			var cradle_vis := MeshInstance3D.new()
-			cradle_vis.name = "WedgeCradleVisual"
-			var crmesh := BoxMesh.new()
-			crmesh.size = Vector3(0.042, wedge_thick, wedge_w)
-			cradle_vis.mesh = crmesh
-			cradle_vis.position = Vector3(-0.041, (wedge_crest_top_y - 0.5 * wedge_thick) - wedge_local_y, 0.0)
-			cradle_vis.material_override = wmat
-			wedge_wrap.add_child(cradle_vis)
-			_register_part(_carriage, "wedge_scoop", wedge_wrap, Vector3(pocket_x + 0.018, wedge_local_y, 0.0), Vector3(0.14, 0.04, 0.0))
+			if _asset_library != null and _asset_library.get_visual_tier() == "tier1" and _asset_library.has_tier1_asset("beveled_wedge_scoop"):
+				var wedge_vis := _asset_library.instantiate_visual(
+					"beveled_wedge_scoop",
+					Vector3(0.088, 0.042, side_z * 2.0 + 0.006),
+					Color.html("#f59e0b"),
+					"medium",
+					"box",
+					0.38,
+					0.55
+				)
+				_register_part(_carriage, "wedge_scoop", wedge_vis, Vector3(pocket_x + 0.002, 0.002, 0.0), Vector3(0.14, 0.04, 0.0))
+			else:
+				var wedge_wrap := Node3D.new()
+				wedge_wrap.name = "BeveledWedgeVisualRoot"
+				wedge_wrap.set_meta("asset_id", "beveled_wedge_scoop")
+				wedge_wrap.set_meta("visual_tier", "tier0")
+				var wmat := StandardMaterial3D.new()
+				wmat.albedo_color = Color.html("#f59e0b")
+				wmat.roughness = 0.38
+				wmat.metallic = 0.55
+				var wedge_vis := MeshInstance3D.new()
+				wedge_vis.name = "BeveledWedgeVisual"
+				var wmesh := BoxMesh.new()
+				wmesh.size = Vector3(wedge_len, wedge_thick, wedge_w)
+				wedge_vis.mesh = wmesh
+				wedge_vis.rotation = Vector3(0.0, 0.0, -bevel_rad)
+				wedge_vis.material_override = wmat
+				wedge_wrap.add_child(wedge_vis)
+				var cradle_vis := MeshInstance3D.new()
+				cradle_vis.name = "WedgeCradleVisual"
+				var crmesh := BoxMesh.new()
+				crmesh.size = Vector3(0.044, cradle_thick, wedge_w)
+				cradle_vis.mesh = crmesh
+				cradle_vis.position = Vector3(-0.040, (wedge_crest_top_y - 0.5 * cradle_thick) - wedge_local_y, 0.0)
+				cradle_vis.material_override = wmat
+				wedge_wrap.add_child(cradle_vis)
+				_register_part(_carriage, "wedge_scoop", wedge_wrap, Vector3(pocket_x + 0.018, wedge_local_y, 0.0), Vector3(0.14, 0.04, 0.0))
 		add_child(_carriage)
 
 		_gate = AnimatableBody3D.new()
@@ -1813,43 +1870,71 @@ func _build_mechanism() -> void:
 		_mech_colliders.append(tcs)
 
 		if not physics_only:
-			var collar_vis := MeshInstance3D.new()
-			collar_vis.name = "MandrelCollarVisual"
-			var cmesh := CylinderMesh.new()
-			cmesh.top_radius = collar_r
-			cmesh.bottom_radius = collar_r
-			cmesh.height = collar_h
-			cmesh.radial_segments = 24
-			collar_vis.mesh = cmesh
-			var mmat := StandardMaterial3D.new()
-			mmat.albedo_color = Color.html("#38bdf8")
-			mmat.roughness = 0.35
-			mmat.metallic = 0.65
-			collar_vis.material_override = mmat
-			_register_part(_carriage, "mandrel_collar", collar_vis, Vector3(pocket_x, 0.034, 0.0), Vector3(0.12, 0.08, 0.0))
+			if _asset_library != null and _asset_library.get_visual_tier() == "tier1" and _asset_library.has_tier1_asset("bore_mandrel_assembly"):
+				var mandrel_vis := _asset_library.instantiate_visual(
+					"bore_mandrel_assembly",
+					Vector3(0.100, 0.0393, MANDREL_COLLAR_DIAMETER_M),
+					Color.html("#38bdf8"),
+					"medium",
+					"cylinder",
+					0.32,
+					0.68
+				)
+				_register_part(_carriage, "forks", mandrel_vis, Vector3(pocket_x - 0.020, 0.004, 0.0), Vector3(0.12, 0.08, 0.0))
+				var collar_anchor := Node3D.new()
+				collar_anchor.name = "MandrelCollarAnchor"
+				collar_anchor.set_meta("asset_id", "bore_mandrel_assembly")
+				collar_anchor.set_meta("visual_tier", "tier1")
+				_register_part(_carriage, "mandrel_collar", collar_anchor, Vector3(pocket_x, 0.034, 0.0), Vector3(0.12, 0.08, 0.0))
+				var pin_anchor := Node3D.new()
+				pin_anchor.name = "MandrelPinAnchor"
+				pin_anchor.set_meta("asset_id", "bore_mandrel_assembly")
+				pin_anchor.set_meta("visual_tier", "tier1")
+				_register_part(_carriage, "mandrel_pin", pin_anchor, Vector3(pocket_x, 0.018, 0.0), Vector3(0.12, 0.05, 0.0))
+			else:
+				var collar_vis := MeshInstance3D.new()
+				collar_vis.name = "MandrelCollarVisual"
+				collar_vis.set_meta("asset_id", "bore_mandrel_assembly")
+				collar_vis.set_meta("visual_tier", "tier0")
+				var cmesh := CylinderMesh.new()
+				cmesh.top_radius = collar_r
+				cmesh.bottom_radius = collar_r
+				cmesh.height = collar_h
+				cmesh.radial_segments = 24
+				collar_vis.mesh = cmesh
+				var mmat := StandardMaterial3D.new()
+				mmat.albedo_color = Color.html("#38bdf8")
+				mmat.roughness = 0.35
+				mmat.metallic = 0.65
+				collar_vis.material_override = mmat
+				_register_part(_carriage, "mandrel_collar", collar_vis, Vector3(pocket_x, 0.034, 0.0), Vector3(0.12, 0.08, 0.0))
 
-			var pin_vis := MeshInstance3D.new()
-			pin_vis.name = "MandrelPinVisual"
-			var pmesh := CylinderMesh.new()
-			pmesh.top_radius = pin_r
-			pmesh.bottom_radius = 0.0095
-			pmesh.height = pin_base_h + pin_tip_h
-			pmesh.radial_segments = 24
-			pin_vis.mesh = pmesh
-			var pmat := StandardMaterial3D.new()
-			pmat.albedo_color = Color.html("#f59e0b")
-			pmat.roughness = 0.30
-			pmat.metallic = 0.70
-			pin_vis.material_override = pmat
-			_register_part(_carriage, "mandrel_pin", pin_vis, Vector3(pocket_x, 0.018, 0.0), Vector3(0.12, 0.05, 0.0))
+				var pin_vis := MeshInstance3D.new()
+				pin_vis.name = "MandrelPinVisual"
+				pin_vis.set_meta("asset_id", "bore_mandrel_assembly")
+				pin_vis.set_meta("visual_tier", "tier0")
+				var pmesh := CylinderMesh.new()
+				pmesh.top_radius = pin_r
+				pmesh.bottom_radius = 0.0095
+				pmesh.height = pin_base_h + pin_tip_h
+				pmesh.radial_segments = 24
+				pin_vis.mesh = pmesh
+				var pmat := StandardMaterial3D.new()
+				pmat.albedo_color = Color.html("#f59e0b")
+				pmat.roughness = 0.30
+				pmat.metallic = 0.70
+				pin_vis.material_override = pmat
+				_register_part(_carriage, "mandrel_pin", pin_vis, Vector3(pocket_x, 0.018, 0.0), Vector3(0.12, 0.05, 0.0))
 
-			var arm_vis := MeshInstance3D.new()
-			arm_vis.name = "MandrelArmVisual"
-			var amesh := BoxMesh.new()
-			amesh.size = Vector3(0.068, 0.005, 0.026)
-			arm_vis.mesh = amesh
-			arm_vis.material_override = mmat
-			_register_part(_carriage, "forks", arm_vis, Vector3(pocket_x - 0.022, 0.0385, 0.0), Vector3(0.10, 0.09, 0.0))
+				var arm_vis := MeshInstance3D.new()
+				arm_vis.name = "MandrelArmVisual"
+				arm_vis.set_meta("asset_id", "bore_mandrel_assembly")
+				arm_vis.set_meta("visual_tier", "tier0")
+				var amesh := BoxMesh.new()
+				amesh.size = Vector3(0.068, 0.005, 0.026)
+				arm_vis.mesh = amesh
+				arm_vis.material_override = mmat
+				_register_part(_carriage, "forks", arm_vis, Vector3(pocket_x - 0.022, 0.0385, 0.0), Vector3(0.10, 0.09, 0.0))
 
 		add_child(_carriage)
 

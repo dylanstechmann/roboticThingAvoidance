@@ -601,7 +601,8 @@ func _update_camera_cone(
 
 	var pose_in: Vector3 = _resolve_pose(robot_state, mission_out)
 	var sensor_z_in := float(robot_state.get("sensor_height_in", 4.5))
-	var cam_orig_in := SensorSuite.to_world(pose_in, Vector2(SensorSuite.CAMERA_FORWARD_IN, 0.0))
+	var cam_fwd_in := SensorSuite.get_camera_forward_in(float(robot_state.get("chassis_length_in", 10.0)))
+	var cam_orig_in := SensorSuite.to_world(pose_in, Vector2(cam_fwd_in, 0.0))
 	var orig_w := inv_self * ArenaBuilder.arena_in_to_world(cam_orig_in.x, cam_orig_in.y, sensor_z_in, surf_y)
 	var segs: Array[Array] = []
 
@@ -630,7 +631,7 @@ func _update_camera_cone(
 	# AprilTag & start-flag sightlines
 	var cam_read: Dictionary = mission_out.get("camera_read", {})
 	if cam_read.is_empty() and world != null:
-		cam_read = SensorSuite.read_camera(pose_in, world.tag_pose_in, world.assigned_box, world.flag_pose_in, false)
+		cam_read = SensorSuite.read_camera(pose_in, world.tag_pose_in, world.assigned_box, world.flag_pose_in, false, cam_fwd_in)
 
 	if bool(cam_read.get("tag_visible", false)):
 		var tr := float(cam_read.get("tag_range_in", -1.0))

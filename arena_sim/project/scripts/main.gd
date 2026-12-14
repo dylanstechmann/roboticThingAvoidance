@@ -30,6 +30,7 @@ const SOFT_CONTACT_BENCHES: Array[String] = [
 	"plush_tire_drag_bench",
 	"gate_retention_sweep_bench",
 	"flat_floor_tire_acquisition_bench",
+	"bore_mandrel_fork_bench",
 ]
 const VALID_QUADRANT_MODES: Array[String] = ["offsets", "sixteen_from_wall", "sixteen_from_divider"]
 const VALID_APRILTAG_MOUNTS: Array[String] = ["pit_post", "east_divider", "west_wall"]
@@ -2088,6 +2089,9 @@ func _step_live_physics_tick(dt: float) -> void:
 		"blue_tire_pos_in": snap.get("blue_tire_pos_in", Vector2.ZERO),
 		"blue_tire_in_intake": bool(snap.get("blue_tire_in_intake", false)),
 		"gate_touch": bool(snap.get("gate_touch", false)),
+		"pocket_sensor_detected": bool(snap.get("pocket_sensor_detected", false)),
+		"pocket_sensor_range_mm": float(snap.get("pocket_sensor_range_mm", -1.0)),
+		"pocket_sensor_seated": bool(snap.get("pocket_sensor_seated", false)),
 		"blue_tire_source_box": int(snap.get("blue_tire_source_box", 0)),
 		"encoder_delta": snap.get("encoder_delta", Vector2.ZERO),
 		"sim_time_s": _sim_time_s,

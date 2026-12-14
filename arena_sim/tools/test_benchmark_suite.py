@@ -84,6 +84,44 @@ class BenchmarkSuiteTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bs.parse_sweep_output("no result here\n")
 
+    def test_exchange_trace_groups_by_seed_and_preserves_legacy_results(self) -> None:
+        frame = {"seed": 101, "event": "align_entry", "heading_error_deg": 1.25}
+        result = {"seed": 101, "event": "result", "rail_support": "both_rails"}
+        traced_lines = "".join(f"EXCH_JSON {json.dumps(row)}\n" for row in (frame, result))
+        traced, legacy = bs.parse_multi_seed_sweep_output(
+            traced_lines + SAMPLE_OUTPUT_WITH_HOTSPOTS + SAMPLE_LEGACY_OUTPUT
+        )
+        self.assertEqual(traced.exchange_trace, [frame, result])
+        self.assertEqual(len(traced.hotspots), 3)
+        self.assertEqual(legacy.exchange_trace, [])
+        with self.assertRaisesRegex(ValueError, "without RESULT"):
+            bs.parse_multi_seed_sweep_output(SAMPLE_LEGACY_OUTPUT + traced_lines)
+
+    def test_aggregate_exchange_trace_uses_physical_pickup_and_support(self) -> None:
+        traced = bs.parse_sweep_output(SAMPLE_OUTPUT_WITH_HOTSPOTS)
+        traced.exchange_trace = [
+            {"event": "premature_close"},
+            {
+                "event": "result",
+                "rail_support": "one_rail",
+                "physical_pickup": False,
+                "failure_class": "premature_close",
+                "false_park": False,
+                "tipped": False,
+            },
+        ]
+        spec = bs.SuiteSpec("fork", "world", "single_plush", (101,), trace_exchange=True)
+        report = bs.aggregate_suite(spec, [traced])
+        self.assertEqual(report["exch_done"], 1)
+        diagnostics = report["exchange_diagnostics"]
+        self.assertEqual(diagnostics["physical_pickup"], 0)
+        self.assertEqual(diagnostics["by_rail_support"], {"one_rail": {"n": 1, "done": 1, "physical_pickup": 0}})
+        self.assertEqual(diagnostics["failed_seeds_by_class"], {"premature_close": [101]})
+        self.assertEqual(diagnostics["events"]["premature_close"], 1)
+        traced.exchange_trace.pop()
+        with self.assertRaisesRegex(ValueError, "Invalid exchange trace result for seed 101"):
+            bs.aggregate_suite(spec, [traced])
+
     def test_build_sweep_cmd_and_presets(self) -> None:
         spec = bs.SuiteSpec(
             label="custom",
@@ -101,6 +139,7 @@ class BenchmarkSuiteTests(unittest.TestCase):
             wall_thickness_in=0.75,
             noise_profile="bench_conservative",
             trace_contacts=True,
+            trace_exchange=True,
         )
         cmd = bs.build_sweep_cmd("/usr/bin/godot", spec, 101)
         self.assertIn("--seed=101", cmd)
@@ -111,6 +150,7 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertIn("--noise-profile=bench_conservative", cmd)
         self.assertIn("--sensor-suite=tof_9ray_wide_plus_cam", cmd)
         self.assertIn("--trace-contacts", cmd)
+        self.assertIn("--trace-exchange", cmd)
 
         self.assertEqual(len(bs.build_preset_suites("quick")), 2)
         self.assertEqual(len(bs.build_preset_suites("core")), 5)
@@ -327,6 +367,15 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertEqual(unwrapped, ["/usr/bin/godot", "--headless"])
         parsed_args = bs.build_arg_parser().parse_args(["--pin-cores=auto"])
         self.assertEqual(parsed_args.pin_cores, "auto")
+        default_args = bs.build_arg_parser().parse_args([])
+        self.assertEqual(default_args.pin_cores, "single")
+        self.assertEqual(bs.resolve_worker_core_slices(1, "single", list(range(16))), [(0,)])
+        self.assertEqual(bs.resolve_worker_core_slices(4, "single", list(range(16))), [(0,), (1,), (2,), (3,)])
+        self.assertEqual(bs.resolve_worker_core_slices(4, "1-per-worker", list(range(16))), [(0,), (1,), (2,), (3,)])
+        self.assertEqual(bs.resolve_worker_core_slices(3, "single:2,4,6,8"), [(2,), (4,), (6,)])
+        self.assertEqual(bs.resolve_worker_core_slices(4, "single", [0, 1]), [(0,), (1,)])
+        wrapped_single = bs.wrap_cmd_with_core_affinity(["/usr/bin/godot", "--headless"], (3,), taskset_bin="/usr/bin/taskset")
+        self.assertEqual(wrapped_single, ["/usr/bin/taskset", "-c", "3", "/usr/bin/godot", "--headless"])
 
     def test_wave3_cli_flags_and_cmd_propagation(self) -> None:
         parser = bs.build_arg_parser()
@@ -344,6 +393,7 @@ class BenchmarkSuiteTests(unittest.TestCase):
             "--sensed-rl",
             "--start-trigger", "flag_lower",
             "--pico2-loop",
+            "--pocket-sensor",
         ])
         self.assertEqual(args.pit_fixture, "false")
         self.assertAlmostEqual(args.tire_mass_g, 95.0, places=3)
@@ -356,6 +406,7 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertTrue(args.sensed_rl)
         self.assertEqual(args.start_trigger, "flag_lower")
         self.assertTrue(args.pico2_loop)
+        self.assertTrue(args.pocket_sensor)
 
         spec = bs.SuiteSpec(
             label="wave3_parity",
@@ -374,6 +425,7 @@ class BenchmarkSuiteTests(unittest.TestCase):
             sensed_rl=True,
             start_trigger_mode="flag_lower",
             pico2_loop=True,
+            pocket_sensor=True,
         )
         cmd = bs.build_multi_seed_sweep_cmd("/usr/bin/godot", spec, (100, 101))
         self.assertIn("--pit-fixture=false", cmd)
@@ -387,6 +439,7 @@ class BenchmarkSuiteTests(unittest.TestCase):
         self.assertIn("--sensed-rl=true", cmd)
         self.assertIn("--start-trigger=flag_lower", cmd)
         self.assertIn("--pico2-loop=true", cmd)
+        self.assertIn("--pocket-sensor=true", cmd)
 
     def test_wave0_multiseed_subviewport_isolation_and_worker_equivalence(self) -> None:
         sweep_src = (Path(__file__).resolve().parent / "live_mission_sweep.gd").read_text(encoding="utf-8")

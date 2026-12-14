@@ -41,6 +41,9 @@ sys.dont_write_bytecode = True
 IN_TO_MM = 25.4
 MM_TO_IN = 1.0 / 25.4
 SIZING_BOX_LIMIT_IN = 10.0
+R01_MAX_START_CUBE_IN = 12.0
+PRELOAD_TIRE_FRONT_OVERHANG_IN = 1.34
+HISTORICAL_STEP_SHAFT_L_MM = 22.0
 MOTOR_GAP_MIN_MM = 8.0
 LIGAMENT_MIN_MM = 4.0
 
@@ -71,6 +74,7 @@ DEFAULT_COMPACT_CONFIG: dict[str, Any] = {
     "motor_id": "pololu_4754_70to1",
     "motor_l_mm": 70.0,
     "motor_d_mm": 37.0,
+    "motor_shaft_l_mm": 16.0,
     "wheel_id": "80mm_rubber",
     "wheel_diameter_mm": 80.0,
     "wheel_width_mm": 13.5,
@@ -78,15 +82,37 @@ DEFAULT_COMPACT_CONFIG: dict[str, Any] = {
     "track_mm": 202.0,
     "mechanism_id": "compliant_roller_scoop",
     "has_pickup": True,
+    "gate_travel_mm": 0.0,
+    "mechanism_length_extra_in": 0.0,
     "intake_width_mm": 152.0,
     "mechanism_height_in": 6.5,
     "sensor_height_in": 4.5,
 }
 
+PRESET_CONFIGS: dict[str, dict[str, Any]] = {
+    "compact_round_8_5in": dict(DEFAULT_COMPACT_CONFIG),
+    "square_10in_bare_floor": {
+        **DEFAULT_COMPACT_CONFIG,
+        "chassis_id": "square_10in",
+        "chassis_shape": "square",
+        "chassis_width_in": 10.0,
+        "chassis_length_in": 10.0,
+        "track_mm": 202.0,
+        "mechanism_id": "bore_mandrel_fork",
+        "has_pickup": True,
+        "gate_travel_mm": 54.0,
+        "intake_width_mm": 126.0,
+        "mechanism_height_in": 8.2,
+    },
+}
 
-def load_deck_config(config_path: pathlib.Path | None) -> dict[str, Any]:
-    """Load optional robot-config/1 JSON overlaid onto compact round_8_5in defaults."""
-    cfg = dict(DEFAULT_COMPACT_CONFIG)
+
+def load_deck_config(config_path: pathlib.Path | None, preset: str | None = None) -> dict[str, Any]:
+    """Load optional robot-config/1 JSON overlaid onto a named preset (default round_8_5in)."""
+    preset_key = (preset or "compact_round_8_5in").strip()
+    if preset_key not in PRESET_CONFIGS:
+        raise ValueError(f"Unsupported preset {preset_key!r} (expected one of {sorted(PRESET_CONFIGS)})")
+    cfg = dict(PRESET_CONFIGS[preset_key])
     if config_path is None:
         return cfg
     raw = json.loads(config_path.read_text(encoding="utf-8"))
@@ -108,15 +134,15 @@ def load_deck_config(config_path: pathlib.Path | None) -> dict[str, Any]:
 
     mech_id = str(raw.get("mechanism_id", cfg["mechanism_id"]))
     if mech_id == "none_race_only":
-        cfg.update({"has_pickup": False, "intake_width_mm": 0.0, "mechanism_height_in": 3.5})
+        cfg.update({"has_pickup": False, "gate_travel_mm": 0.0, "intake_width_mm": 0.0, "mechanism_height_in": 3.5})
     elif mech_id == "fork_and_54mm_gate":
-        cfg.update({"has_pickup": True, "intake_width_mm": 126.0, "mechanism_height_in": 8.2})
+        cfg.update({"has_pickup": True, "gate_travel_mm": 54.0, "intake_width_mm": 126.0, "mechanism_height_in": 8.2})
     elif mech_id == "compliant_roller_scoop":
-        cfg.update({"has_pickup": True, "intake_width_mm": 152.0, "mechanism_height_in": 6.5})
+        cfg.update({"has_pickup": True, "gate_travel_mm": 0.0, "intake_width_mm": 152.0, "mechanism_height_in": 6.5})
     elif mech_id == "beveled_wedge_roller_scoop":
-        cfg.update({"has_pickup": True, "intake_width_mm": 152.0, "mechanism_height_in": 6.4})
+        cfg.update({"has_pickup": True, "gate_travel_mm": 54.0, "intake_width_mm": 152.0, "mechanism_height_in": 6.4})
     elif mech_id == "bore_mandrel_fork":
-        cfg.update({"has_pickup": True, "intake_width_mm": 126.0, "mechanism_height_in": 8.2})
+        cfg.update({"has_pickup": True, "gate_travel_mm": 54.0, "intake_width_mm": 126.0, "mechanism_height_in": 8.2})
 
     for key in (
         "chassis_id",
@@ -127,6 +153,7 @@ def load_deck_config(config_path: pathlib.Path | None) -> dict[str, Any]:
         "motor_id",
         "motor_l_mm",
         "motor_d_mm",
+        "motor_shaft_l_mm",
         "wheel_id",
         "wheel_diameter_mm",
         "wheel_width_mm",
@@ -134,6 +161,8 @@ def load_deck_config(config_path: pathlib.Path | None) -> dict[str, Any]:
         "track_mm",
         "mechanism_id",
         "has_pickup",
+        "gate_travel_mm",
+        "mechanism_length_extra_in",
         "intake_width_mm",
         "mechanism_height_in",
         "sensor_height_in",
@@ -287,11 +316,17 @@ def build_deck_spec(cfg: dict[str, Any]) -> dict[str, Any]:
         validated_holes.append(h)
 
     # Fit & rules checks (mirrors RobotConfig.evaluate_gates())
+    chassis_w_in = float(cfg["chassis_width_in"])
+    chassis_l_in = float(cfg["chassis_length_in"])
+    deck_h_cfg_mm = float(cfg.get("deck_height_mm", 28.6))
+    mech_len_extra_in = float(cfg.get("mechanism_length_extra_in", 0.0))
+    gate_travel_mm = float(cfg.get("gate_travel_mm", 0.0))
+    motor_shaft_l_mm = float(cfg.get("motor_shaft_l_mm", 16.0))
+
     overall_w_mm = max(width_mm, track_mm + wheel_w)
-    overall_l_mm = length_mm
-    overall_h_in = max(float(cfg.get("mechanism_height_in", 6.5)), float(cfg.get("sensor_height_in", 4.5)))
     overall_w_in = overall_w_mm * MM_TO_IN
-    overall_l_in = overall_l_mm * MM_TO_IN
+    overall_l_in = chassis_l_in + mech_len_extra_in
+    overall_h_in = max(float(cfg.get("mechanism_height_in", 6.5)), float(cfg.get("sensor_height_in", 4.5))) + (deck_h_cfg_mm - 28.6) * MM_TO_IN
     sizing_box_pass = (
         overall_w_in <= SIZING_BOX_LIMIT_IN + 1e-6
         and overall_l_in <= SIZING_BOX_LIMIT_IN + 1e-6
@@ -302,8 +337,38 @@ def build_deck_spec(cfg: dict[str, Any]) -> dict[str, Any]:
     riser_pass = caster_riser_mm > 0.0
     ligament_pass = min_ligament_mm >= LIGAMENT_MIN_MM - 1e-6
 
+    # GM1 V3 R01 dual gates + 16 mm vs 22 mm D-shaft hub check (mirrors RobotConfig.evaluate_gates())
+    preload_tire_overhang_in = PRELOAD_TIRE_FRONT_OVERHANG_IN if has_pickup else 0.0
+    gate_protrusion_in = 0.25 if (has_pickup and gate_travel_mm > 0.0) else 0.0
+    stowed_flag_height_in = (deck_h_cfg_mm + 96.0) * MM_TO_IN
+    start_cube_width_in = overall_w_in
+    start_cube_length_in = overall_l_in + preload_tire_overhang_in + gate_protrusion_in
+    start_cube_height_in = max(overall_h_in, stowed_flag_height_in)
+    r01_max_start_cube_12in_pass = (
+        start_cube_width_in <= R01_MAX_START_CUBE_IN + 1e-6
+        and start_cube_length_in <= R01_MAX_START_CUBE_IN + 1e-6
+        and start_cube_height_in <= R01_MAX_START_CUBE_IN + 1e-6
+    )
+
+    r01_min_base_10x10x3_status = "QA01_COMPACT_STUDY"
+    if shape == "square" and chassis_w_in >= 10.0 - 1e-6 and chassis_l_in >= 10.0 - 1e-6 and overall_h_in >= 3.0 - 1e-6:
+        r01_min_base_10x10x3_status = "PASS"
+    elif shape == "round" and chassis_w_in >= 10.0 - 1e-6 and chassis_l_in >= 10.0 - 1e-6:
+        r01_min_base_10x10x3_status = "QA01_ROUND_10IN"
+
+    shaft_short_for_hub = motor_shaft_l_mm < hub_offset - 0.5
+    shaft_protrudes_wheel = motor_shaft_l_mm > hub_offset + 0.5 * wheel_w
+    compact_track_conflict = track_mm < 202.0 and motor_l >= 68.0
+    motor_hub_conflict = shaft_short_for_hub or shaft_protrudes_wheel or compact_track_conflict
+    conflict_tag = "CONFLICT" if motor_hub_conflict else "CLEARED"
+    d_shaft_conflict_note = (
+        f"{conflict_tag}: Pololu #4754 D-shaft 16 mm (published) vs {HISTORICAL_STEP_SHAFT_L_MM:.0f} mm (historical STEP); "
+        f"shaft={motor_shaft_l_mm:.1f} mm, hub_offset={hub_offset:.1f} mm, track={track_mm:.1f} mm, gap={motor_gap_mm:.1f} mm."
+    )
+
     checks = [
         {"id": "sizing-box-10in", "value_in": round(max(overall_w_in, overall_l_in, overall_h_in), 3), "limit": "<= 10.0 in", "pass": sizing_box_pass},
+        {"id": "r01-max-start-cube-12in", "value_in": round(max(start_cube_width_in, start_cube_length_in, start_cube_height_in), 3), "limit": "<= 12.0 in", "pass": r01_max_start_cube_12in_pass},
         {"id": "motor-body-gap", "value_mm": round(motor_gap_mm, 2), "limit": ">= 8.0 mm", "pass": motor_gap_pass},
         {"id": "caster-riser-positive", "value_mm": round(caster_riser_mm, 2), "limit": "> 0.0 mm", "pass": riser_pass},
         {"id": "hole-ligament-min", "value_mm": round(min_ligament_mm, 2), "limit": ">= 4.0 mm", "pass": ligament_pass},
@@ -340,6 +405,20 @@ def build_deck_spec(cfg: dict[str, Any]) -> dict[str, Any]:
             "overall_width_in": round(overall_w_in, 3),
             "overall_length_in": round(overall_l_in, 3),
             "motor_gap_mm": round(motor_gap_mm, 2),
+        },
+        "r01": {
+            "max_start_cube_12in_pass": r01_max_start_cube_12in_pass,
+            "start_cube_width_in": round(start_cube_width_in, 3),
+            "start_cube_length_in": round(start_cube_length_in, 3),
+            "start_cube_height_in": round(start_cube_height_in, 3),
+            "min_base_10x10x3_status": r01_min_base_10x10x3_status,
+        },
+        "d_shaft": {
+            "motor_shaft_l_mm": round(motor_shaft_l_mm, 2),
+            "historical_step_shaft_l_mm": round(HISTORICAL_STEP_SHAFT_L_MM, 2),
+            "hub_offset_mm": round(hub_offset, 2),
+            "motor_hub_conflict": motor_hub_conflict,
+            "d_shaft_conflict_note": d_shaft_conflict_note,
         },
         "hole_count": len(validated_holes),
         "holes": validated_holes,
@@ -1068,11 +1147,15 @@ def format_bench_checklist_md(
         "",
         "### Automated Checks",
         checks_md,
+        f"- **GM1 V3 R01 Start Cube (`<= 12.0 x 12.0 x 12.0 in`):** `{rep['r01']['start_cube_width_in']} x {rep['r01']['start_cube_length_in']} x {rep['r01']['start_cube_height_in']} in` (`pass={rep['r01']['max_start_cube_12in_pass']}`)",
+        f"- **GM1 V3 R01 Minimum Base (`>= 10.0 x 10.0 x 3.0 in`):** `{rep['r01']['min_base_10x10x3_status']}`",
+        f"- **Pololu #4754 D-Shaft Hub Check:** `{rep['d_shaft']['d_shaft_conflict_note']}`",
         "",
         "## 2. Print & Caliper Pre-Drill Checks (Before Cutting Hardware)",
         "- [ ] Print `compact_deck_drill_template.svg` at **100% / Actual Size** and confirm the `100.0 mm` check bar measures `99.5–100.5 mm` with calipers.",
         "- [ ] Verify actual Pololu 37D motor length, `#1995` bracket hole pitch (`14.8 mm` nominal), wheel OD (`80.0 mm` nominal), and rear ball caster height (`rear_caster_riser.stl`).",
-        "- [ ] Test-fit motors, wheels, scoop saddle (`scoop_mount_bracket.stl`), and E-stop inside a physical `10.0 x 10.0 x 10.0 in` sizing box.",
+        "- [ ] Measure physical Pololu #4754 D-shaft protrusion (`16.0 mm` published vs `22.0 mm` historical STEP) against actual wheel hub offset before locking `track_mm`.",
+        f"- [ ] Test-fit motors, wheels, preloaded spare tire, stowed flag, scoop/mandrel saddle (`scoop_mount_bracket.stl`), and E-stop inside the GM1 V3 `R01` `12.0 x 12.0 x 12.0 in` Start Cube (and confirm `10.0 x 10.0 x 3.0 in` min-base status `{rep['r01']['min_base_10x10x3_status']}` against organizer `QA01`).",
         "",
         "## 3. E02 / E03 Pico 2 Bring-Up & Simulator Feedback Loop",
         "- [ ] Review `pico2_wiring_pinout.svg` against your motor driver datasheet and verify 5V -> 3.3V level shifting on encoder lines (`GP6–GP9`) before energizing.",
@@ -1088,9 +1171,10 @@ def export_bundle(
     out_dir: pathlib.Path,
     config_path: pathlib.Path | None = None,
     emit_step: bool = False,
+    preset: str | None = None,
 ) -> dict[str, Any]:
     """Generate the complete printable deck bundle and return verification metadata."""
-    cfg = load_deck_config(config_path)
+    cfg = load_deck_config(config_path, preset=preset)
     spec = build_deck_spec(cfg)
     tris = build_deck_triangles(spec)
     mesh_stats = verify_manifold_stl_mesh(tris)
@@ -1171,12 +1255,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Export watertight STL, 1:1 SVG drill template, R12 DXF, fit report, and Pico 2 bench checklist for the compact 8.5 in deck."
     )
-    parser.add_argument("--config", type=pathlib.Path, default=None, help="Optional robot-config/1 JSON path (defaults to round_8_5in @ 202 mm track).")
+    parser.add_argument("--config", type=pathlib.Path, default=None, help="Optional robot-config/1 JSON path (overlays selected --preset).")
+    parser.add_argument(
+        "--preset",
+        choices=tuple(sorted(PRESET_CONFIGS.keys())),
+        default="compact_round_8_5in",
+        help="Built-in starting preset ('compact_round_8_5in' [default] or 'square_10in_bare_floor').",
+    )
     parser.add_argument("--out-dir", type=pathlib.Path, required=True, help="Output directory for generated fabrication files.")
     parser.add_argument("--step", action="store_true", help="Optionally also emit compact_deck_8_5in.step via CadQuery (if installed).")
     args = parser.parse_args(argv)
 
-    res = export_bundle(args.out_dir, config_path=args.config, emit_step=args.step)
+    res = export_bundle(args.out_dir, config_path=args.config, emit_step=args.step, preset=args.preset)
     mv = res["mesh_verification"]
     print(
         f"EXPORTED: dir={args.out_dir} tris={mv['triangle_count']} watertight={mv['watertight_manifold']} "

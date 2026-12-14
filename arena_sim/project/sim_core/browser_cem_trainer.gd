@@ -97,6 +97,21 @@ const PRESETS: Array[Dictionary] = [
 		"bidirectional": true,
 		"noise_dr": true,
 	},
+	{
+		"id": "sensed_pico2_g02",
+		"label": "Sensed + Pico2 + G02 ±1\" (4 Gen x 8 · CCW+CW)",
+		"short_label": "Sensed+P2+G02",
+		"generations": 4,
+		"pop_size": 8,
+		"train_seeds": [0, 1],
+		"arch": "linear",
+		"hidden_dim": 0,
+		"bidirectional": true,
+		"noise_dr": true,
+		"sensed_rl_enabled": true,
+		"pico2_firmware_loop_enabled": true,
+		"g02_tolerance_in": 1.0,
+	},
 ]
 
 # Bilateral mirror-symmetric ego-centric subspace matching train_modular_rl.py:
@@ -319,11 +334,13 @@ func start(
 	_cfg_snapshot = cfg.clone()
 	_world_id = world.world_id
 	_train_world_ids = train_worlds
+	var preset_g02 := float(preset_def.get("g02_tolerance_in", 0.0)) if not preset_def.is_empty() else 0.0
+	var req_g02 := clampf(float(options.get("g02_tolerance_in", maxf(world.g02_tolerance_in, preset_g02))), 0.0, 1.0)
 	_world_options = {
 		"pit_fixture_enabled": world.pit_fixture_enabled,
 		"tire_mass_g": world.tire_mass_g,
 		"tire_ground_mu": world.tire_ground_mu,
-		"g02_tolerance_in": world.g02_tolerance_in,
+		"g02_tolerance_in": req_g02,
 		"quadrant_reading_mode": world.quadrant_reading_mode,
 		"apriltag_mount_variant": world.apriltag_mount_variant,
 	}
@@ -333,8 +350,10 @@ func start(
 	_physical_exchange = bool(options.get("physical_exchange", true))
 	var req_trig := str(options.get("start_trigger_mode", "flag_raise")).strip_edges().to_lower()
 	_start_trigger_mode = req_trig if req_trig in MissionController.VALID_START_TRIGGER_MODES else "flag_raise"
-	_sensed_rl_enabled = bool(options.get("sensed_rl_enabled", false))
-	_pico2_firmware_loop_enabled = bool(options.get("pico2_firmware_loop_enabled", false))
+	var preset_sensed := bool(preset_def.get("sensed_rl_enabled", false)) if not preset_def.is_empty() else false
+	var preset_pico2 := bool(preset_def.get("pico2_firmware_loop_enabled", false)) if not preset_def.is_empty() else false
+	_sensed_rl_enabled = bool(options.get("sensed_rl_enabled", false)) or preset_sensed
+	_pico2_firmware_loop_enabled = bool(options.get("pico2_firmware_loop_enabled", false)) or preset_pico2
 	var raw_nov: Variant = options.get("noise_overrides", {})
 	_noise_overrides = (raw_nov as Dictionary).duplicate(true) if (raw_nov is Dictionary) else {}
 	_robot_config_sha256 = str(options.get("robot_config_sha256", ""))
@@ -490,6 +509,9 @@ func get_state() -> Dictionary:
 		"physics_desc": phys_desc,
 		"physics_label": physics_label_for(phys_hz),
 		"control_hz": 20,
+		"sensed_rl_enabled": _sensed_rl_enabled,
+		"pico2_firmware_loop_enabled": _pico2_firmware_loop_enabled,
+		"g02_tolerance_in": snappedf(float(_world_options.get("g02_tolerance_in", 0.0)), 0.001),
 		"provenance": "SYNTHETIC %s BROWSER CEM — disjoint train seeds (0-99), not physical hardware or competition qualification." % phys_desc,
 	}
 
@@ -528,6 +550,9 @@ func export_policy_dict() -> Dictionary:
 		],
 		"world_id": _world_id,
 		"training_world_id": _world_id,
+		"sensed_mode": _sensed_rl_enabled,
+		"pico2_loop": _pico2_firmware_loop_enabled,
+		"g02_tolerance_in": snappedf(float(_world_options.get("g02_tolerance_in", 0.0)), 0.001),
 		"training_world_ids": _train_world_ids.duplicate(),
 		"obstacle_preset": _obstacle_preset,
 		"catalog_sha256": _catalog_sha256,

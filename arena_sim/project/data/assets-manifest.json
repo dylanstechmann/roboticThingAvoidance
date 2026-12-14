@@ -22,7 +22,7 @@
       "tag_id": 3
     }
   },
-  "asset_count": 24,
+  "asset_count": 26,
   "assets": {
     "apriltag_flag_post": {
       "aabb_m": [
@@ -89,6 +89,72 @@
       "tier1_bytes": 47792,
       "tier1_glb": "res://assets/tier1/ball_caster.glb",
       "tier1_sha256": "42ea1f330fb3980f8896a6ea67428d640be12904404d3e20ba9cefe0097a7130"
+    },
+    "beveled_wedge_scoop": {
+      "aabb_m": [
+        0.088,
+        0.042,
+        0.104
+      ],
+      "lod_distances_m": [
+        0.0,
+        10.0,
+        22.0
+      ],
+      "lod_tris": {
+        "lod0": 508,
+        "lod1": 132,
+        "lod2": 72
+      },
+      "provenance": "open_source_procedural_blender",
+      "source_inputs": [
+        "arena_sim/project/data/arena-catalog.json",
+        "arena_sim/assets_pipeline/build_assets.py"
+      ],
+      "tier0_procedural": {
+        "shape_hint": "box",
+        "size_m": [
+          0.088,
+          0.042,
+          0.104
+        ]
+      },
+      "tier1_bytes": 61916,
+      "tier1_glb": "res://assets/tier1/beveled_wedge_scoop.glb",
+      "tier1_sha256": "da4b8a781f507607c97088a8856ad479c7afbcd2059f330976bba91b97023fe3"
+    },
+    "bore_mandrel_assembly": {
+      "aabb_m": [
+        0.1,
+        0.0393,
+        0.06
+      ],
+      "lod_distances_m": [
+        0.0,
+        10.0,
+        22.0
+      ],
+      "lod_tris": {
+        "lod0": 672,
+        "lod1": 292,
+        "lod2": 168
+      },
+      "provenance": "open_source_procedural_blender",
+      "source_inputs": [
+        "arena_sim/project/data/arena-catalog.json",
+        "arena_sim/assets_pipeline/build_assets.py"
+      ],
+      "tier0_procedural": {
+        "shape_hint": "cylinder",
+        "size_m": [
+          0.1,
+          0.0393,
+          0.06
+        ]
+      },
+      "tier1_bytes": 88264,
+      "tier1_glb": "res://assets/tier1/bore_mandrel_assembly.glb",
+      "tier1_sha256": "3ecc266f666dcced62ea3c052d9d01789e12c590e259671a940b5af7c6f9d57d"
     },
     "camera_module": {
       "aabb_m": [
@@ -828,5 +894,5 @@
   ],
   "provenance": "open_source_procedural_blender",
   "schema": "arena-sim/assets-manifest/1",
-  "total_bytes": 1769212
+  "total_bytes": 1919392
 }

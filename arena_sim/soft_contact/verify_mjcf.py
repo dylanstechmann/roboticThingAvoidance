@@ -277,6 +277,68 @@ BENCH_SPECS: tuple[BenchSpec, ...] = (
             "gate_travel_mm": 54.0,
         },
     ),
+    BenchSpec(
+        id="bore_mandrel_fork_bench",
+        title="0 mm Bare-Floor Overhead Bore-Mandrel Radial Shoe Bench",
+        description=(
+            "Synthetic unmeasured bare-floor bench (0 mm rail height, zero pit rails): "
+            "inverted overhead 34 mm tapered mandrel pin + 60 mm collar + 3 radial elastomer "
+            "bore-catch shoes engaging the 40.30 mm hollow bore of a 0.078 kg TPU spare tire "
+            "(68.18 mm OD x 27.60 mm) resting directly on plywood."
+        ),
+        provenance="synthetic_unmeasured_bare_floor_cad",
+        workpiece_body_name="spare_tire",
+        specimen_mass_kg=0.078,
+        contact_area_m2=0.0006,
+        hazards=(
+            {
+                "id": "mujoco_mandrel_bore_miss",
+                "label": "Mandrel Bore-Entry Miss / Rim Ride",
+                "severity": "red",
+            },
+            {
+                "id": "mujoco_shoe_overclamp_jam",
+                "label": "Radial Shoe Bore Over-Clamp Jam",
+                "severity": "red",
+            },
+            {
+                "id": "mujoco_lift_stall",
+                "label": "Underpowered Lift Stall",
+                "severity": "red",
+            },
+            {
+                "id": "mujoco_tire_drop",
+                "label": "Insufficient Bore Grip / Tire Drop",
+                "severity": "red",
+            },
+        ),
+        hazard_thresholds={
+            "min_lift_height_mm": 12.0,
+            "lift_stall_force_n": 4.2,
+            "shoe_overclamp_force_n": 18.0,
+            "max_lateral_offset_mm": 16.0,
+            "min_insert_depth_mm": 20.0,
+            "max_tire_tilt_deg": 18.0,
+        },
+        default_command={
+            "lift_force_n": 10.0,
+            "gate_force_n": 6.0,
+            "gate_stroke_mm": 54.0,
+            "lateral_offset_mm": 0.0,
+            "approach_speed_m_s": 0.22,
+            "surface_mu": 0.65,
+            "curb_height_mm": 0.0,
+        },
+        extra_metadata={
+            "tire_od_mm": 68.18,
+            "tire_id_mm": 40.30,
+            "tire_thickness_mm": 27.6,
+            "rail_span_mm": 0.0,
+            "mandrel_pin_od_mm": 22.0,
+            "mandrel_collar_od_mm": 60.0,
+            "shoe_count": 3,
+        },
+    ),
 )
 
 
@@ -1037,6 +1099,174 @@ def run_flat_floor_tire_sweep(
     }
 
 
+def run_bore_mandrel_fork_sweep(
+    model: mujoco.MjModel,
+    spec: BenchSpec,
+    lift_force_n: float = 10.0,
+    gate_force_n: float = 6.0,
+    gate_stroke_mm: float = 54.0,
+    lateral_offset_mm: float = 0.0,
+    approach_speed_m_s: float = 0.22,
+    surface_mu: float = 0.65,
+    curb_height_mm: float = 0.0,
+    steps: int = 450,
+    active_mode: bool = True,
+) -> dict[str, Any]:
+    m = mujoco.MjModel.from_xml_path(str(BENCHES_DIR / spec.id / "model.xml"))
+    mu = max(0.05, float(surface_mu))
+    for g in range(int(m.ngeom)):
+        gname = m.geom(g).name
+        if gname == "bare_floor_plinth_col" or gname.startswith("spare_tire_seg_"):
+            m.geom_friction[g][0] = mu
+    data = mujoco.MjData(m)
+    mujoco.mj_forward(m, data)
+
+    tire_bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "spare_tire")
+    shoe_bids = {
+        mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, f"mandrel_shoe_{k}")
+        for k in range(3)
+    }
+
+    tire_pos0 = data.body("spare_tire").xpos.copy()
+    tire_z0 = float(tire_pos0[2])
+    c_vec = np.zeros(6, dtype=np.float64)
+
+    peak_force_n = 0.0
+    peak_shoe_clamp_n = 0.0
+    steady_force_n = 0.0
+    max_comp_mm = 0.0
+    max_insert_depth_mm = 0.0
+    active_contacts = 0
+    all_finite = True
+
+    lat_m = max(-0.055, min(0.055, float(lateral_offset_mm) * 0.001))
+    gate_frac = max(0.0, min(1.0, float(gate_stroke_mm) / 54.0))
+    shoe_ctrl_each = (float(gate_force_n) * gate_frac) / 3.0
+
+    for step_idx in range(steps):
+        if not active_mode:
+            data.actuator("mandrel_lateral_servo").ctrl = 0.0
+            data.actuator("mandrel_lift_motor").ctrl = 0.0
+            data.actuator("shoe_0_clamp_motor").ctrl = 0.0
+            data.actuator("shoe_1_clamp_motor").ctrl = 0.0
+            data.actuator("shoe_2_clamp_motor").ctrl = 0.0
+        else:
+            data.actuator("mandrel_lateral_servo").ctrl = lat_m
+            q_z = float(data.joint("mandrel_lift_z").qpos[0])
+            qv_z = float(data.joint("mandrel_lift_z").qvel[0])
+            if step_idx < 25:
+                # Hold overhead while lateral stage settles
+                data.actuator("mandrel_lift_motor").ctrl = 0.0
+                for k in range(3):
+                    data.actuator(f"shoe_{k}_clamp_motor").ctrl = -2.0
+            elif step_idx < 125:
+                # Force-capped PD descent into the 40.30 mm hollow tire bore
+                pd_f = 650.0 * (-0.028 - q_z) - 35.0 * qv_z
+                data.actuator("mandrel_lift_motor").ctrl = max(-8.0, min(8.0, pd_f))
+                for k in range(3):
+                    data.actuator(f"shoe_{k}_clamp_motor").ctrl = -2.0
+            elif step_idx < 180:
+                # Hold depth and expand radial elastomer shoes against inner bore wall
+                data.actuator("mandrel_lift_motor").ctrl = 0.0
+                for k in range(3):
+                    data.actuator(f"shoe_{k}_clamp_motor").ctrl = shoe_ctrl_each
+            else:
+                # Unclamped operator lift force with active radial shoe clamping
+                data.actuator("mandrel_lift_motor").ctrl = float(lift_force_n)
+                for k in range(3):
+                    data.actuator(f"shoe_{k}_clamp_motor").ctrl = shoe_ctrl_each
+
+        mujoco.mj_step(m, data)
+        if not (np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel))):
+            all_finite = False
+            break
+
+        cur_z_mm = float(data.joint("mandrel_lift_z").qpos[0]) * 1000.0
+        if step_idx < 180:
+            max_insert_depth_mm = max(max_insert_depth_mm, -cur_z_mm)
+
+        total_fn = 0.0
+        shoe_fn = 0.0
+        pen_m = 0.0
+        ncon_t = 0
+        for i in range(int(data.ncon)):
+            c = data.contact[i]
+            b1 = int(m.geom_bodyid[c.geom1])
+            b2 = int(m.geom_bodyid[c.geom2])
+            if b1 != tire_bid and b2 != tire_bid:
+                continue
+            other_b = b2 if b1 == tire_bid else b1
+            mujoco.mj_contactForce(m, data, i, c_vec)
+            fn = abs(float(c_vec[0]))
+            total_fn += fn
+            if other_b in shoe_bids:
+                shoe_fn += fn
+            pen_m = max(pen_m, max(0.0, -float(c.dist)))
+            ncon_t += 1
+
+        steady_force_n = total_fn
+        peak_force_n = max(peak_force_n, total_fn)
+        peak_shoe_clamp_n = max(peak_shoe_clamp_n, shoe_fn)
+        max_comp_mm = max(max_comp_mm, pen_m * 1000.0)
+        active_contacts = ncon_t
+
+    tire_pos = data.body("spare_tire").xpos.copy()
+    tire_quat = data.body("spare_tire").xquat.copy()
+    tire_lift_mm = (float(tire_pos[2]) - tire_z0) * 1000.0
+    carriage_lift_mm = (float(data.joint("mandrel_lift_z").qpos[0]) + 0.028) * 1000.0
+    tire_tilt_deg = _quat_tilt_deg(tire_quat)
+
+    hazards: list[str] = []
+    if active_mode:
+        thr = spec.hazard_thresholds
+        bore_missed = (
+            abs(lateral_offset_mm) > thr["max_lateral_offset_mm"]
+            or max_insert_depth_mm < thr["min_insert_depth_mm"]
+        )
+        if bore_missed:
+            hazards.append("mujoco_mandrel_bore_miss")
+        if peak_shoe_clamp_n > thr["shoe_overclamp_force_n"] or (
+            not bore_missed and peak_force_n > thr["shoe_overclamp_force_n"] * 1.5
+        ):
+            hazards.append("mujoco_shoe_overclamp_jam")
+        if not bore_missed and (
+            lift_force_n < thr["lift_stall_force_n"]
+            or carriage_lift_mm < thr["min_lift_height_mm"]
+        ):
+            hazards.append("mujoco_lift_stall")
+        if not bore_missed and carriage_lift_mm >= thr["min_lift_height_mm"] and (
+            tire_lift_mm < 5.0 or tire_tilt_deg > thr["max_tire_tilt_deg"]
+        ):
+            hazards.append("mujoco_tire_drop")
+
+    return {
+        "command": {
+            "lift_force_n": round(float(lift_force_n), 4),
+            "gate_force_n": round(float(gate_force_n), 4),
+            "gate_stroke_mm": round(float(gate_stroke_mm), 4),
+            "lateral_offset_mm": round(float(lateral_offset_mm), 4),
+            "approach_speed_m_s": round(float(approach_speed_m_s), 4),
+            "surface_mu": round(float(mu), 4),
+            "curb_height_mm": round(float(curb_height_mm), 4),
+        },
+        "contact_force_n": round(float(steady_force_n), 4),
+        "peak_force_n": round(float(peak_force_n), 4),
+        "shoe_clamp_force_n": round(float(peak_shoe_clamp_n), 4),
+        "insert_depth_mm": round(float(max_insert_depth_mm), 4),
+        "carriage_lift_mm": round(float(carriage_lift_mm), 4),
+        "compression_mm": round(float(max_comp_mm), 4),
+        "displacement_mm": round(float(tire_lift_mm), 4),
+        "tip_deg": round(float(tire_tilt_deg), 4),
+        "yaw_kick_deg": 0.0,
+        "slip_ratio": 0.0,
+        "active_contacts": int(active_contacts),
+        "active_hazards": hazards,
+        "hazard_triggered": len(hazards) > 0,
+        "steps_run": int(steps),
+        "all_finite": bool(all_finite),
+    }
+
+
 def verify_and_build_payload() -> dict[str, Any]:
     benches_out: list[dict[str, Any]] = []
 
@@ -1152,6 +1382,49 @@ def verify_and_build_payload() -> dict[str, Any]:
                 "scoop_floor_bind": floor_bind,
                 "lift_stall": stall,
                 "gate_pinch_jam": pinch,
+            }
+            comp_m = max(1e-4, nominal["compression_mm"] * 1e-3)
+            eff_stiffness = max(1200.0, nominal["peak_force_n"] / comp_m)
+            eff_damping = 2.0 * math.sqrt(eff_stiffness * max(spec.specimen_mass_kg, 0.20))
+
+        elif spec.id == "bore_mandrel_fork_bench":
+            rest = run_bore_mandrel_fork_sweep(model, spec, lift_force_n=0.0, gate_force_n=0.0, active_mode=False)
+            nominal = run_bore_mandrel_fork_sweep(
+                model, spec, lift_force_n=10.0, gate_force_n=6.0, gate_stroke_mm=54.0,
+                lateral_offset_mm=0.0, surface_mu=0.65
+            )
+            bore_miss = run_bore_mandrel_fork_sweep(
+                model, spec, lift_force_n=10.0, gate_force_n=6.0, gate_stroke_mm=54.0,
+                lateral_offset_mm=24.0, surface_mu=0.65
+            )
+            overclamp = run_bore_mandrel_fork_sweep(
+                model, spec, lift_force_n=10.0, gate_force_n=30.0, gate_stroke_mm=54.0,
+                lateral_offset_mm=0.0, surface_mu=0.65
+            )
+            stall = run_bore_mandrel_fork_sweep(
+                model, spec, lift_force_n=0.4, gate_force_n=6.0, gate_stroke_mm=54.0,
+                lateral_offset_mm=0.0, surface_mu=0.65
+            )
+            drop = run_bore_mandrel_fork_sweep(
+                model, spec, lift_force_n=10.0, gate_force_n=0.4, gate_stroke_mm=54.0,
+                lateral_offset_mm=0.0, surface_mu=0.65
+            )
+
+            assert rest["all_finite"] and not rest["hazard_triggered"], f"mandrel rest failed: {rest}"
+            assert nominal["all_finite"] and not nominal["hazard_triggered"], f"mandrel nominal failed: {nominal}"
+            assert nominal["displacement_mm"] >= 12.0, f"mandrel nominal did not lift: {nominal}"
+            assert bore_miss["all_finite"] and "mujoco_mandrel_bore_miss" in bore_miss["active_hazards"], f"mandrel bore_miss failed: {bore_miss}"
+            assert overclamp["all_finite"] and "mujoco_shoe_overclamp_jam" in overclamp["active_hazards"], f"mandrel overclamp failed: {overclamp}"
+            assert stall["all_finite"] and "mujoco_lift_stall" in stall["active_hazards"], f"mandrel stall failed: {stall}"
+            assert drop["all_finite"] and "mujoco_tire_drop" in drop["active_hazards"], f"mandrel drop failed: {drop}"
+
+            sweeps = {
+                "rest": rest,
+                "nominal": nominal,
+                "mandrel_bore_miss": bore_miss,
+                "shoe_overclamp_jam": overclamp,
+                "lift_stall": stall,
+                "tire_drop": drop,
             }
             comp_m = max(1e-4, nominal["compression_mm"] * 1e-3)
             eff_stiffness = max(1200.0, nominal["peak_force_n"] / comp_m)

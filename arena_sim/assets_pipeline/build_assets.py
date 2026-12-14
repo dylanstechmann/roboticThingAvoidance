@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """100% Open-Source Headless Blender 4.0.2 Procedural PBR .glb Pipeline for arena_sim.
 
-Generates all 18 Tier-1 PBR .glb assets purely procedurally in Blender `bmesh`
+Generates all 26 Tier-1 PBR .glb assets purely procedurally in Blender `bmesh`
 from published/open-source dimensions in `arena_sim/project/data/arena-catalog.json`
 (zero vendor CAD imports):
   - Metric bottom-center normalization (Godot Y-up: min_y == 0, centered X/Z)
@@ -12,7 +12,7 @@ from published/open-source dimensions in `arena_sim/project/data/arena-catalog.j
   - Deterministic manifest `arena_sim/project/data/assets-manifest.json`
     (`schema: "arena-sim/assets-manifest/1"`, SHA-256, byte size, LOD tris,
     normalized metric bounds, provenance, zero host paths)
-  - Strict < 5 MB total pack cap across all 18 .glb files
+  - Strict < 5 MB total pack cap across all 26 .glb files
 
 Usage:
   blender --background --factory-startup --python-exit-code 1 \
@@ -73,6 +73,8 @@ TIER1_ASSET_IDS: list[str] = [
     "camera_module",
     "flag_servo",
     "gate_54mm_bar",
+    "beveled_wedge_scoop",
+    "bore_mandrel_assembly",
 ]
 
 # Verified 9x9 tagStandard41h12 bit matrices (1 = black, 0 = white) for IDs 1-3.
@@ -2033,6 +2035,80 @@ def build_gate_54mm_bar(_specs: dict[str, Any], _tex_paths: dict[int, Path]) -> 
     return lods, "open_source_procedural_blender"
 
 
+def build_beveled_wedge_scoop(_specs: dict[str, Any], _tex_paths: dict[int, Path]) -> tuple[list[bpy.types.Object], str]:
+    """Bare-floor 10 deg tapered beveled-wedge scoop, rear pocket cradle, side cheeks & backstop."""
+    lods: list[bpy.types.Object] = []
+    bevel_rad = math.radians(10.0)
+    for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
+        mb = MeshBuilder(f"beveled_wedge_scoop_{lname}")
+        bev = 0.0006 if detail == 0 else 0.0
+        segs = (12, 8, 6)[detail]
+        # Rear carriage backstop plate (-X) & twin side containment cheeks (define consistent outer AABB across all LODs)
+        mb.add_box((-0.041, 0.0, 0.021), (0.006, 0.104, 0.042), "chassis_slate", bevel=bev)
+        for sy in (-1.0, 1.0):
+            mb.add_box((0.0, sy * 0.049, 0.021), (0.088, 0.006, 0.042), "anodized_aluminum", bevel=bev)
+        # 10 deg front tapered spring-steel wedge blade (+X) + honed chrome leading toe
+        mb.add_box((0.021, 0.0, 0.0052), (0.044, 0.088, 0.0022), "fork_amber", rot_euler=(0.0, bevel_rad, 0.0), bevel=bev * 0.4)
+        mb.add_box((0.041, 0.0, 0.0014), (0.006, 0.088, 0.0016), "chrome_steel")
+        # Flat rear tire pocket cradle tray
+        mb.add_box((-0.017, 0.0, 0.0075), (0.042, 0.088, 0.0055), "fork_amber", bevel=bev * 0.5)
+        if detail <= 1:
+            # Side cheek upper stiffener rails & angled intake funnel lips
+            for sy in (-1.0, 1.0):
+                mb.add_box((-0.002, sy * 0.045, 0.038), (0.076, 0.004, 0.004), "dark_steel")
+                mb.add_box((0.036, sy * 0.045, 0.020), (0.010, 0.004, 0.028), "fork_amber", rot_euler=(0.0, 0.0, -sy * 0.18))
+            mb.add_box((-0.036, 0.0, 0.012), (0.006, 0.078, 0.008), "dark_steel")
+        if detail == 0:
+            # Recessed cradle socket bolts & brass rear mounting bosses
+            for by in (-0.034, 0.0, 0.034):
+                mb.add_cylinder((-0.039, by, 0.026), 0.0020, 0.004, segs, "brass_gold", axis="X")
+                mb.add_cylinder((-0.018, by, 0.0104), 0.0016, 0.0014, 6, "chrome_steel")
+            for sy in (-0.024, 0.024):
+                mb.add_box((0.012, sy, 0.0022), (0.036, 0.006, 0.0012), "brushed_steel")
+        lods.append(mb.to_object(lname))
+    return lods, "open_source_procedural_blender"
+
+
+def build_bore_mandrel_assembly(_specs: dict[str, Any], _tex_paths: dict[int, Path]) -> tuple[list[bpy.types.Object], str]:
+    """Bare-floor inverted overhead bore-mandrel arm, 60 mm alignment collar, tapered 34 mm pin & 3 shoe pockets."""
+    lods: list[bpy.types.Object] = []
+    for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
+        mb = MeshBuilder(f"bore_mandrel_assembly_{lname}")
+        bev = 0.0006 if detail == 0 else 0.0
+        segs = (24, 16, 10)[detail]
+        pin_x = 0.016
+        # Overhead cantilever support arm + rear mast clamp block (sets outer X/Z envelope across all LODs)
+        mb.add_box((-0.016, 0.0, 0.0365), (0.072, 0.028, 0.0055), "anodized_aluminum", bevel=bev)
+        mb.add_box((-0.048, 0.0, 0.0315), (0.012, 0.032, 0.0155), "chassis_slate", bevel=bev)
+        # 60 mm top alignment collar (z = 0.0295..0.0340)
+        mb.add_cylinder((pin_x, 0.0, 0.0318), 0.030, 0.0046, segs, "servo_teal")
+        # Upper tapered 34 mm mandrel shaft (z = 0.0135..0.0295)
+        mb.add_cylinder((pin_x, 0.0, 0.0215), 0.0140, 0.0160, segs, "fork_amber", r_top=0.0168)
+        # Lower chamfered lead-in cone + guide tip (bottom flush at z = 0.000)
+        mb.add_cylinder((pin_x, 0.0, 0.00675), 0.0048, 0.0135, segs, "chrome_steel", r_top=0.0132)
+        # 3 symmetric 120-deg radial elastomer bore-catch shoe guide slots
+        for si in range(3):
+            ang = (2.0 * math.pi * si) / 3.0
+            sx = pin_x + math.cos(ang) * 0.0145
+            sy = math.sin(ang) * 0.0145
+            mb.add_box((sx, sy, 0.0165), (0.0055, 0.0085, 0.0095), "scoop_emerald", rot_euler=(0.0, 0.0, ang))
+        if detail <= 1:
+            # Top actuator boss on collar + cantilever side gussets
+            mb.add_cylinder((pin_x, 0.0, 0.0378), 0.0105, 0.0030, max(8, segs // 2), "dark_steel")
+            for sy in (-0.011, 0.011):
+                mb.add_box((-0.018, sy, 0.0332), (0.046, 0.0030, 0.0035), "chassis_slate")
+        if detail == 0:
+            # 6 perimeter collar socket bolts + 3 brass shoe pivot pins
+            for bi in range(6):
+                ang = (2.0 * math.pi * bi) / 6.0
+                mb.add_cylinder((pin_x + math.cos(ang) * 0.023, math.sin(ang) * 0.023, 0.0345), 0.0016, 0.0014, 6, "chrome_steel")
+            for si in range(3):
+                ang = (2.0 * math.pi * si) / 3.0
+                mb.add_cylinder((pin_x + math.cos(ang) * 0.0115, math.sin(ang) * 0.0115, 0.0235), 0.0014, 0.0060, 8, "brass_gold")
+        lods.append(mb.to_object(lname))
+    return lods, "open_source_procedural_blender"
+
+
 BUILDERS: dict[str, Callable[[dict[str, Any], dict[int, Path]], tuple[list[bpy.types.Object], str]]] = {
     "workshop_table_4x8": build_workshop_table_4x8,
     "robot_chassis_square10": build_robot_chassis_square10,
@@ -2058,6 +2134,8 @@ BUILDERS: dict[str, Callable[[dict[str, Any], dict[int, Path]], tuple[list[bpy.t
     "camera_module": build_camera_module,
     "flag_servo": build_flag_servo,
     "gate_54mm_bar": build_gate_54mm_bar,
+    "beveled_wedge_scoop": build_beveled_wedge_scoop,
+    "bore_mandrel_assembly": build_bore_mandrel_assembly,
 }
 
 
@@ -2086,6 +2164,8 @@ SHAPE_HINTS: dict[str, str] = {
     "camera_module": "box",
     "flag_servo": "box",
     "gate_54mm_bar": "box",
+    "beveled_wedge_scoop": "box",
+    "bore_mandrel_assembly": "cylinder",
 }
 
 
@@ -2102,7 +2182,13 @@ def export_asset(
     preserve_xy = asset_id == "robot_chassis_round10"
     aabb_m = normalize_lods_bottom_center(lods, preserve_xy_origin=preserve_xy)
 
-    use_floor_ao = asset_id not in ("apriltag_flag_post", "sensor_bar_tof_cam", "fork_and_gate_54mm")
+    use_floor_ao = asset_id not in (
+        "apriltag_flag_post",
+        "sensor_bar_tof_cam",
+        "fork_and_gate_54mm",
+        "beveled_wedge_scoop",
+        "bore_mandrel_assembly",
+    )
     for obj in lods:
         bake_vertex_ao(obj, floor_contact=use_floor_ao)
 
@@ -2182,7 +2268,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         argv = argv[argv.index("--") + 1 :]
     else:
         argv = []
-    parser = argparse.ArgumentParser(description="Build 18 procedural Tier-1 PBR .glb assets via Blender 4.0.2.")
+    parser = argparse.ArgumentParser(description="Build 26 procedural Tier-1 PBR .glb assets via Blender 4.0.2.")
     parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG_PATH)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--texture-dir", type=Path, default=DEFAULT_TEXTURE_DIR)

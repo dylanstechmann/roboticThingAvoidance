@@ -7,6 +7,7 @@ func run(t: TestHarness) -> void:
 	_test_plush_obstacle_nominal_and_wedge_stall(t)
 	_test_drivetrain_nominal_slip_and_tip_hazards(t)
 	_test_flat_floor_tire_acquisition_nominal_and_hazards(t)
+	_test_bore_mandrel_fork_nominal_and_hazards(t)
 	_test_loopback_sidecar_url_guard(t)
 	_test_mujoco_bridge_robot_config_propagation_and_snapshots(t)
 	await _test_main_and_hud_soft_contact_integration(t)
@@ -15,11 +16,12 @@ func run(t: TestHarness) -> void:
 func _test_catalog_loading_and_mjcf_hashes(t: TestHarness) -> void:
 	var adapter := SoftContactSolverAdapter.new()
 	var ids := adapter.get_bench_ids()
-	t.assert_eq(ids.size(), 4, "soft-contact-benches.json provides 4 verified benches")
+	t.assert_eq(ids.size(), 5, "soft-contact-benches.json provides 5 verified benches")
 	t.assert_contains(ids, "tire_acquisition_bench", "tire_acquisition_bench present")
 	t.assert_contains(ids, "plush_obstacle_contact_bench", "plush_obstacle_contact_bench present")
 	t.assert_contains(ids, "drivetrain_traction_curb_bench", "drivetrain_traction_curb_bench present")
 	t.assert_contains(ids, "flat_floor_tire_acquisition_bench", "flat_floor_tire_acquisition_bench present")
+	t.assert_contains(ids, "bore_mandrel_fork_bench", "bore_mandrel_fork_bench present")
 	t.assert_eq(adapter.get_mujoco_version(), "4.1.0", "MuJoCo version == 4.1.0")
 
 	for bid in ids:
@@ -282,6 +284,83 @@ func _test_flat_floor_tire_acquisition_nominal_and_hazards(t: TestHarness) -> vo
 
 	var rst := adapter.reset_bench()
 	t.assert_eq((rst.get("active_hazards", ["x"]) as Array).size(), 0, "reset_bench clears flat_floor hazards")
+
+
+func _test_bore_mandrel_fork_nominal_and_hazards(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	var cfg := RobotConfig.default_config(catalog)
+	var adapter := SoftContactSolverAdapter.new()
+	adapter.load_bench("bore_mandrel_fork_bench", cfg.to_mujoco_params())
+
+	var spec := adapter.get_bench_spec("bore_mandrel_fork_bench")
+	t.assert_near(float(spec.get("rail_span_mm", -1.0)), 0.0, 1e-6, "bore_mandrel bench has 0 mm pit rails")
+	t.assert_near(float(spec.get("tire_id_mm", 0.0)), 40.30, 1e-2, "bore_mandrel bench models 40.30 mm hollow bore")
+	t.assert_eq(int(spec.get("shoe_count", 0)), 3, "bore_mandrel bench models 3 radial shoes")
+
+	# 1. Nominal bare-floor overhead bore-mandrel acquisition (10 N lift, 6 N radial clamp, 0 mm offset)
+	var nom := adapter.step_analytical({
+		"lift_force_n": 10.0,
+		"gate_force_n": 6.0,
+		"gate_stroke_mm": 54.0,
+		"lateral_offset_mm": 0.0,
+		"surface_mu": 0.65,
+	}, 450)
+	t.assert_true(bool(nom.get("all_finite", false)), "bore_mandrel nominal all_finite == true")
+	t.assert_gt(float(nom.get("displacement_mm", 0.0)), 12.0, "bore_mandrel nominal lifts > 12 mm")
+	t.assert_gt(float(nom.get("contact_force_n", 0.0)), 0.5, "bore_mandrel nominal produces positive contact force")
+	t.assert_gt(float(nom.get("compression_mm", 0.0)), 0.0, "bore_mandrel nominal produces elastomer compression")
+	t.assert_eq((nom.get("active_hazards", []) as Array).size(), 0, "bore_mandrel nominal raises zero hazards")
+
+	# 2. Extreme lateral offset (24 mm) -> mujoco_mandrel_bore_miss
+	var miss := adapter.step_analytical({
+		"lift_force_n": 10.0,
+		"gate_force_n": 6.0,
+		"gate_stroke_mm": 54.0,
+		"lateral_offset_mm": 24.0,
+		"surface_mu": 0.65,
+	}, 450, true)
+	t.assert_true(bool(miss.get("all_finite", false)), "bore_mandrel miss all_finite == true")
+	t.assert_contains(miss.get("active_hazards", []), "mujoco_mandrel_bore_miss", "24 mm offset triggers mujoco_mandrel_bore_miss")
+	t.assert_lt(float(miss.get("displacement_mm", 99.0)), 5.0, "bore miss fails to lift tire")
+
+	# 3. Excessive radial shoe clamp (30 N) -> mujoco_shoe_overclamp_jam
+	var overclamp := adapter.step_analytical({
+		"lift_force_n": 10.0,
+		"gate_force_n": 30.0,
+		"gate_stroke_mm": 54.0,
+		"lateral_offset_mm": 0.0,
+		"surface_mu": 0.65,
+	}, 450, true)
+	t.assert_true(bool(overclamp.get("all_finite", false)), "bore_mandrel overclamp all_finite == true")
+	t.assert_contains(overclamp.get("active_hazards", []), "mujoco_shoe_overclamp_jam", "30 N clamp triggers mujoco_shoe_overclamp_jam")
+	t.assert_gt(float(overclamp.get("peak_force_n", 0.0)), 18.0, "30 N overclamp peak_force_n > 18 N")
+
+	# 4. Underpowered lift (0.4 N) -> mujoco_lift_stall
+	var stall := adapter.step_analytical({
+		"lift_force_n": 0.4,
+		"gate_force_n": 6.0,
+		"gate_stroke_mm": 54.0,
+		"lateral_offset_mm": 0.0,
+		"surface_mu": 0.65,
+	}, 450, true)
+	t.assert_true(bool(stall.get("all_finite", false)), "bore_mandrel stall all_finite == true")
+	t.assert_contains(stall.get("active_hazards", []), "mujoco_lift_stall", "0.4 N lift triggers mujoco_lift_stall")
+	t.assert_lt(float(stall.get("displacement_mm", 99.0)), 5.0, "0.4 N lift stall fails to lift tire")
+
+	# 5. Insufficient radial clamp (0.4 N) -> mujoco_tire_drop
+	var drop := adapter.step_analytical({
+		"lift_force_n": 10.0,
+		"gate_force_n": 0.4,
+		"gate_stroke_mm": 54.0,
+		"lateral_offset_mm": 0.0,
+		"surface_mu": 0.65,
+	}, 450, true)
+	t.assert_true(bool(drop.get("all_finite", false)), "bore_mandrel drop all_finite == true")
+	t.assert_contains(drop.get("active_hazards", []), "mujoco_tire_drop", "0.4 N clamp triggers mujoco_tire_drop")
+	t.assert_lt(float(drop.get("displacement_mm", 99.0)), 5.0, "0.4 N clamp drops tire")
+
+	var rst := adapter.reset_bench()
+	t.assert_eq((rst.get("active_hazards", ["x"]) as Array).size(), 0, "reset_bench clears bore_mandrel hazards")
 
 
 func _test_loopback_sidecar_url_guard(t: TestHarness) -> void:
@@ -620,7 +699,7 @@ func _test_main_and_hud_soft_contact_integration(t: TestHarness) -> void:
 		t.assert_near(blue_tb.mass, 0.125, 1e-4, "Wave 4: set_tire_mass_g updates live Jolt BlueSpareTire mass immediately")
 		t.assert_near(red_tb.physics_material_override.friction, 0.42, 1e-4, "Wave 4: set_tire_ground_mu updates live Jolt RedSpareTire friction immediately")
 		t.assert_near(blue_tb.physics_material_override.friction, 0.42, 1e-4, "Wave 4: set_tire_ground_mu updates live Jolt BlueSpareTire friction immediately")
-	for tbid in ["tire_acquisition_bench", "flat_floor_tire_acquisition_bench"]:
+	for tbid in ["tire_acquisition_bench", "flat_floor_tire_acquisition_bench", "bore_mandrel_fork_bench"]:
 		var ob: Dictionary = main.open_soft_contact_bench(tbid)
 		var rp_ob: Dictionary = ob.get("robot_params", {}) as Dictionary
 		t.assert_near(float(rp_ob.get("tire_mass_g", 0.0)), 125.0, 0.1, "Wave 4: %s receives tire_mass_g=125" % tbid)

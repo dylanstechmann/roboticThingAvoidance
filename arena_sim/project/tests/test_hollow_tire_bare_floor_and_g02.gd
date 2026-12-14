@@ -10,6 +10,7 @@ func run(t: TestHarness) -> void:
 	await _test_wave2_bare_floor_spawn_and_120hz_pickup(t)
 	_test_wave2_surrogate_bare_floor_gating_and_hud_labels(t)
 	await _test_main_option_rebuild_preserves_layout_and_undo(t)
+	await _test_v13_intake_proxy_vertical_coupling(t)
 
 
 func _test_12_seg_hollow_annulus_tire_and_bore_clearance(t: TestHarness) -> void:
@@ -741,3 +742,59 @@ func _test_main_option_rebuild_preserves_layout_and_undo(t: TestHarness) -> void
 
 	t.tree.root.remove_child(m)
 	m.free()
+
+
+func _test_v13_intake_proxy_vertical_coupling(t: TestHarness) -> void:
+	var catalog := ArenaCatalog.load_default()
+	if catalog == null:
+		return
+	var base_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+	var world := RulesetWorld.build(catalog, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 121, "single_plush", {
+		"pit_fixture_enabled": true,
+		"g02_tolerance_in": 1.0,
+	})
+	var layout := ArenaLayoutModel.from_world(world)
+	var arena := ArenaBuilder.new()
+	t.tree.root.add_child(arena)
+	arena.rebuild_arena(world, layout, true, true)
+
+	var cfg := RobotConfig.default_config(catalog)
+	cfg.apply_patch({"mechanism_id": "beveled_wedge_roller_scoop", "track_mm": 202.0})
+	var rig := RobotRig3D.new()
+	rig.physics_only = true
+	t.tree.root.add_child(rig)
+	rig.set_arena_refs(arena)
+
+	var blue := arena.get_blue_tire()
+	t.assert_not_null(blue, "v13 1B: blue tire exists")
+	if blue != null:
+		var blue_in := ArenaBuilder.world_to_arena_in(blue.global_position, arena.get_arena_surface_y())
+		# Place robot so pocket sits directly over the rail-seated blue tire (h = 14 mm) while lift is RAISED to 45 mm
+		var pocket_off_in := rig._pocket_x_m() * RobotConfig.M_TO_IN
+		rig.rebuild_from_config(cfg, Vector3(blue_in.x + pocket_off_in, blue_in.y, PI), arena.get_arena_surface_y())
+		rig.apply_drive_command(0.0, 0.0, 0.045, 0.0, false)
+		await t.tree.physics_frame
+		await t.tree.physics_frame
+		var st_lifted_empty := rig.get_state_snapshot()
+		t.assert_false(bool(st_lifted_empty.get("blue_tire_carried", true)), "v13 1B: rail-level tire is not carried when lift=45 mm")
+		t.assert_false(bool(st_lifted_empty.get("blue_tire_in_intake", true)), "v13 1B: lifted carriage at 45 mm rejects unlifted tire at 14 mm rails")
+
+		# Now place tire on the floor (h = 0 mm) under the raised carriage at 45 mm -> must ALSO be false
+		var floor_y := arena.get_arena_surface_y() + 0.5 * ArenaBuilder.TIRE_THICKNESS_M + 0.0002
+		blue.global_position = Vector3(blue.global_position.x, floor_y, blue.global_position.z)
+		await t.tree.physics_frame
+		var st_floor_empty := rig.get_state_snapshot()
+		t.assert_false(bool(st_floor_empty.get("blue_tire_in_intake", true)), "v13 1B: lifted carriage at 45 mm rejects dropped floor tire at 0 mm")
+
+		# Place tire cleanly at carriage pocket height while lifted -> must report true
+		blue.global_transform = rig.get_tire_pocket_transform()
+		await t.tree.physics_frame
+		await t.tree.physics_frame
+		var st_carried := rig.get_state_snapshot()
+		t.assert_true(bool(st_carried.get("blue_tire_in_intake", false)), "v13 1B: carried tire at lifted pocket height reports blue_tire_in_intake=true")
+
+	t.tree.root.remove_child(rig)
+	rig.free()
+	t.tree.root.remove_child(arena)
+	arena.free()
+	t.assert_eq(int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)), int(base_orphans), "v13 1B: zero orphan nodes leaked")

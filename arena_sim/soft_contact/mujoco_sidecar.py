@@ -162,7 +162,7 @@ class BenchRuntime:
                 for g in range(int(self.model.ngeom)):
                     if self.model.geom(g).name in ("arena_floor_slab_col", "left_wheel_col", "right_wheel_col"):
                         self.model.geom_friction[g][0] = float(raw_mu)
-        elif self.bench_id in ("tire_acquisition_bench", "flat_floor_tire_acquisition_bench"):
+        elif self.bench_id in ("tire_acquisition_bench", "flat_floor_tire_acquisition_bench", "bore_mandrel_fork_bench"):
             raw_tm = robot_params.get("tire_mass_g")
             if not isinstance(raw_tm, bool) and isinstance(raw_tm, (int, float)) and math.isfinite(float(raw_tm)):
                 tire_kg = max(0.04, min(0.25, float(raw_tm) * 0.001))
@@ -173,13 +173,13 @@ class BenchRuntime:
                     self.model.body_inertia[tire_bid] = self._base_body_inertia[tire_bid] * scale
                     mass_changed = True
             raw_mu = robot_params.get("tire_ground_mu")
-            if raw_mu is None and self.bench_id == "flat_floor_tire_acquisition_bench":
+            if raw_mu is None and self.bench_id in ("flat_floor_tire_acquisition_bench", "bore_mandrel_fork_bench"):
                 raw_mu = robot_params.get("surface_mu", 0.65)
             if not isinstance(raw_mu, bool) and isinstance(raw_mu, (int, float)) and math.isfinite(float(raw_mu)) and float(raw_mu) > 0.01:
                 mu_clamped = max(0.10, min(1.50, float(raw_mu)))
                 for g in range(int(self.model.ngeom)):
                     gname = self.model.geom(g).name
-                    if self.bench_id == "flat_floor_tire_acquisition_bench":
+                    if self.bench_id in ("flat_floor_tire_acquisition_bench", "bore_mandrel_fork_bench"):
                         if gname == "bare_floor_plinth_col" or (gname.startswith("spare_tire_seg_") and gname.endswith("_col")):
                             self.model.geom_friction[g][0] = mu_clamped
                     else:
@@ -205,6 +205,7 @@ class BenchRuntime:
         self.peak_gate_pinch_n = 0.0
         self.peak_scoop_floor_n = 0.0
         self.peak_curb_force_n = 0.0
+        self.max_insert_depth_mm = 0.0
         self.contact_force_n = 0.0
         self.compression_mm = 0.0
         self.displacement_mm = 0.0
@@ -217,12 +218,12 @@ class BenchRuntime:
         self.all_finite = True
         self._tire_z0 = (
             float(self.data.body("spare_tire").xpos[2])
-            if self.bench_id in ("tire_acquisition_bench", "flat_floor_tire_acquisition_bench")
+            if self.bench_id in ("tire_acquisition_bench", "flat_floor_tire_acquisition_bench", "bore_mandrel_fork_bench")
             else 0.0
         )
         self._tire_x0 = (
             float(self.data.body("spare_tire").xpos[0])
-            if self.bench_id == "flat_floor_tire_acquisition_bench"
+            if self.bench_id in ("flat_floor_tire_acquisition_bench", "bore_mandrel_fork_bench")
             else 0.0
         )
         self._plush_pos0 = (
@@ -263,7 +264,7 @@ class BenchRuntime:
             self._apply_robot_params(robot_params)
 
         if (
-            self.bench_id == "flat_floor_tire_acquisition_bench"
+            self.bench_id in ("flat_floor_tire_acquisition_bench", "bore_mandrel_fork_bench")
             and "surface_mu" not in cmd
             and isinstance(self.robot_params.get("tire_ground_mu"), (int, float))
             and not isinstance(self.robot_params.get("tire_ground_mu"), bool)
@@ -281,6 +282,8 @@ class BenchRuntime:
             self._step_drivetrain(merged, steps)
         elif self.bench_id == "flat_floor_tire_acquisition_bench":
             self._step_flat_floor_tire(merged, steps)
+        elif self.bench_id == "bore_mandrel_fork_bench":
+            self._step_bore_mandrel_fork(merged, steps)
         return self.snapshot()
 
     def _step_tire(self, cmd: dict[str, Any], steps: int) -> None:
@@ -639,6 +642,114 @@ class BenchRuntime:
             )
         ):
             hazards.append("mujoco_lift_stall")
+        self.active_hazards = hazards
+
+    def _step_bore_mandrel_fork(self, cmd: dict[str, Any], steps: int) -> None:
+        lift_n = float(cmd.get("lift_force_n", 10.0))
+        gate_n = float(cmd.get("gate_force_n", 6.0))
+        gate_stroke = float(cmd.get("gate_stroke_mm", 54.0))
+        lat_mm = float(cmd.get("lateral_offset_mm", 0.0))
+        default_mu = self.robot_params.get("tire_ground_mu", self.robot_params.get("surface_mu", 0.65))
+        mu = max(0.05, float(cmd.get("surface_mu", default_mu)))
+        for g in range(int(self.model.ngeom)):
+            gname = self.model.geom(g).name
+            if gname == "bare_floor_plinth_col" or (gname.startswith("spare_tire_seg_") and gname.endswith("_col")):
+                self.model.geom_friction[g][0] = mu
+
+        lat_m = max(-0.055, min(0.055, lat_mm * 0.001))
+        gate_frac = max(0.0, min(1.0, gate_stroke / 54.0))
+        shoe_ctrl_each = (gate_n * gate_frac) / 3.0
+
+        tire_bid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "spare_tire")
+        shoe_bids = {
+            mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, f"mandrel_shoe_{k}")
+            for k in range(3)
+        }
+
+        for _ in range(steps):
+            s_idx = self.step_count
+            self.data.actuator("mandrel_lateral_servo").ctrl = lat_m
+            q_z = float(self.data.joint("mandrel_lift_z").qpos[0])
+            qv_z = float(self.data.joint("mandrel_lift_z").qvel[0])
+            if s_idx < 25:
+                self.data.actuator("mandrel_lift_motor").ctrl = 0.0
+                for k in range(3):
+                    self.data.actuator(f"shoe_{k}_clamp_motor").ctrl = -2.0
+            elif s_idx < 125:
+                pd_f = 650.0 * (-0.028 - q_z) - 35.0 * qv_z
+                self.data.actuator("mandrel_lift_motor").ctrl = max(-8.0, min(8.0, pd_f))
+                for k in range(3):
+                    self.data.actuator(f"shoe_{k}_clamp_motor").ctrl = -2.0
+            elif s_idx < 180:
+                self.data.actuator("mandrel_lift_motor").ctrl = 0.0
+                for k in range(3):
+                    self.data.actuator(f"shoe_{k}_clamp_motor").ctrl = shoe_ctrl_each
+            else:
+                self.data.actuator("mandrel_lift_motor").ctrl = lift_n
+                for k in range(3):
+                    self.data.actuator(f"shoe_{k}_clamp_motor").ctrl = shoe_ctrl_each
+
+            mujoco.mj_step(self.model, self.data)
+            self.step_count += 1
+            if not (np.all(np.isfinite(self.data.qpos)) and np.all(np.isfinite(self.data.qvel))):
+                self.all_finite = False
+                break
+
+            cur_z_mm = float(self.data.joint("mandrel_lift_z").qpos[0]) * 1000.0
+            if s_idx < 180:
+                self.max_insert_depth_mm = max(self.max_insert_depth_mm, -cur_z_mm)
+
+            total_fn = 0.0
+            shoe_fn = 0.0
+            pen_m = 0.0
+            ncon_t = 0
+            for i in range(int(self.data.ncon)):
+                c = self.data.contact[i]
+                b1 = int(self.model.geom_bodyid[c.geom1])
+                b2 = int(self.model.geom_bodyid[c.geom2])
+                if b1 != tire_bid and b2 != tire_bid:
+                    continue
+                other_b = b2 if b1 == tire_bid else b1
+                mujoco.mj_contactForce(self.model, self.data, i, self._c_vec)
+                fn = abs(float(self._c_vec[0]))
+                total_fn += fn
+                if other_b in shoe_bids:
+                    shoe_fn += fn
+                pen_m = max(pen_m, max(0.0, -float(c.dist)))
+                ncon_t += 1
+
+            self.contact_force_n = total_fn
+            self.peak_force_n = max(self.peak_force_n, total_fn)
+            self.peak_gate_pinch_n = max(self.peak_gate_pinch_n, shoe_fn)
+            self.compression_mm = max(self.compression_mm, pen_m * 1000.0)
+            self.active_contacts = ncon_t
+
+        tire_pos = self.data.body("spare_tire").xpos.copy()
+        self.displacement_mm = (float(tire_pos[2]) - self._tire_z0) * 1000.0
+        self.tip_deg = _quat_tilt_deg(self.data.body("spare_tire").xquat)
+        carriage_lift_mm = (float(self.data.joint("mandrel_lift_z").qpos[0]) + 0.028) * 1000.0
+
+        thr = self.thresholds
+        hazards: list[str] = []
+        bore_missed = (
+            abs(lat_mm) > thr.get("max_lateral_offset_mm", 16.0)
+            or (self.step_count >= 125 and self.max_insert_depth_mm < thr.get("min_insert_depth_mm", 20.0))
+        )
+        if bore_missed:
+            hazards.append("mujoco_mandrel_bore_miss")
+        if self.peak_gate_pinch_n > thr.get("shoe_overclamp_force_n", 18.0) or (
+            not bore_missed and self.peak_force_n > thr.get("shoe_overclamp_force_n", 18.0) * 1.5
+        ):
+            hazards.append("mujoco_shoe_overclamp_jam")
+        if not bore_missed and (
+            lift_n < thr.get("lift_stall_force_n", 4.2)
+            or (self.step_count >= 250 and carriage_lift_mm < thr.get("min_lift_height_mm", 12.0))
+        ):
+            hazards.append("mujoco_lift_stall")
+        if not bore_missed and carriage_lift_mm >= thr.get("min_lift_height_mm", 12.0) and (
+            self.displacement_mm < 5.0 or self.tip_deg > thr.get("max_tire_tilt_deg", 18.0)
+        ):
+            hazards.append("mujoco_tire_drop")
         self.active_hazards = hazards
 
     def snapshot(self) -> dict[str, Any]:

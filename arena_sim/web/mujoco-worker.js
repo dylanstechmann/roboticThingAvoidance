@@ -44,6 +44,7 @@ let peakForceN = 0.0;
 let peakGatePinchN = 0.0;
 let peakScoopFloorN = 0.0;
 let peakCurbForceN = 0.0;
+let maxInsertDepthMm = 0.0;
 let contactForceN = 0.0;
 let compressionMm = 0.0;
 let displacementMm = 0.0;
@@ -215,17 +216,26 @@ function parseSpec(specInput, benchId) {
       min_approach_mm: 45.0,
       max_tire_tilt_deg: 18.0,
     },
+    bore_mandrel_fork_bench: {
+      min_lift_height_mm: 12.0,
+      lift_stall_force_n: 4.2,
+      shoe_overclamp_force_n: 18.0,
+      max_lateral_offset_mm: 16.0,
+      min_insert_depth_mm: 20.0,
+      max_tire_tilt_deg: 18.0,
+    },
   };
   const fallbackDefaultCmd = {
-    lift_force_n: 8.0,
-    gate_force_n: 4.0,
+    lift_force_n: benchId === 'bore_mandrel_fork_bench' ? 10.0 : 8.0,
+    gate_force_n: benchId === 'bore_mandrel_fork_bench' ? 6.0 : 4.0,
     gate_stroke_mm: 54.0,
     lateral_offset_mm: benchId === 'plush_obstacle_contact_bench' ? 15.0 : 0.0,
     approach_speed_m_s:
       benchId === 'plush_obstacle_contact_bench'
         ? 0.25
-        : (benchId === 'flat_floor_tire_acquisition_bench' ? 0.22 : 0.30),
-    surface_mu: benchId === 'flat_floor_tire_acquisition_bench' ? 0.65 : 0.35,
+        : (benchId === 'flat_floor_tire_acquisition_bench' || benchId === 'bore_mandrel_fork_bench' ? 0.22 : 0.30),
+    surface_mu:
+      benchId === 'flat_floor_tire_acquisition_bench' || benchId === 'bore_mandrel_fork_bench' ? 0.65 : 0.35,
     curb_height_mm: 0.0,
     max_torque_mode: false,
   };
@@ -396,6 +406,38 @@ function cacheBenchIds(mod, compiledModel, benchId) {
       actSeamHeight: actId('seam_height_servo'),
     };
   }
+  if (benchId === 'bore_mandrel_fork_bench') {
+    const tireFrictionGids = [];
+    const plinthGid = geomId('bare_floor_plinth_col');
+    if (plinthGid >= 0) {
+      tireFrictionGids.push(plinthGid);
+    }
+    for (let i = 0; i < 12; i += 1) {
+      const segName = `spare_tire_seg_${String(i).padStart(2, '0')}_col`;
+      const sgid = geomId(segName);
+      if (sgid >= 0) {
+        tireFrictionGids.push(sgid);
+      }
+    }
+    const shoeBids = new Set([
+      bodyId('mandrel_shoe_0'),
+      bodyId('mandrel_shoe_1'),
+      bodyId('mandrel_shoe_2'),
+    ]);
+    return {
+      spareTireBid: bodyId('spare_tire'),
+      shoeBids,
+      tireFrictionGids,
+      mandrelLateralQadr: jntQposAdr('mandrel_lateral_y'),
+      mandrelLiftQadr: jntQposAdr('mandrel_lift_z'),
+      mandrelLiftDadr: jntDofAdr('mandrel_lift_z'),
+      actMandrelLateral: actId('mandrel_lateral_servo'),
+      actMandrelLift: actId('mandrel_lift_motor'),
+      actShoe0: actId('shoe_0_clamp_motor'),
+      actShoe1: actId('shoe_1_clamp_motor'),
+      actShoe2: actId('shoe_2_clamp_motor'),
+    };
+  }
   return {};
 }
 
@@ -455,7 +497,8 @@ function applyRobotParams(nextParams) {
     }
   } else if (
     activeBenchId === 'tire_acquisition_bench' ||
-    activeBenchId === 'flat_floor_tire_acquisition_bench'
+    activeBenchId === 'flat_floor_tire_acquisition_bench' ||
+    activeBenchId === 'bore_mandrel_fork_bench'
   ) {
     const rawTm = robotParams.tire_mass_g;
     if (
@@ -479,7 +522,9 @@ function applyRobotParams(nextParams) {
     const rawMu =
       robotParams.tire_ground_mu !== undefined
         ? robotParams.tire_ground_mu
-        : (activeBenchId === 'flat_floor_tire_acquisition_bench' ? robotParams.surface_mu : undefined);
+        : (activeBenchId === 'flat_floor_tire_acquisition_bench' || activeBenchId === 'bore_mandrel_fork_bench'
+            ? robotParams.surface_mu
+            : undefined);
     if (typeof rawMu === 'number' && Number.isFinite(rawMu) && rawMu > 0.01 && Array.isArray(ids.tireFrictionGids)) {
       const muClamped = clamp(rawMu, 0.10, 1.50);
       for (const gid of ids.tireFrictionGids) {
@@ -509,6 +554,7 @@ function resetBenchState(nextParams) {
   peakGatePinchN = 0.0;
   peakScoopFloorN = 0.0;
   peakCurbForceN = 0.0;
+  maxInsertDepthMm = 0.0;
   contactForceN = 0.0;
   compressionMm = 0.0;
   displacementMm = 0.0;
@@ -521,7 +567,9 @@ function resetBenchState(nextParams) {
   allFinite = true;
 
   if (
-    (activeBenchId === 'tire_acquisition_bench' || activeBenchId === 'flat_floor_tire_acquisition_bench') &&
+    (activeBenchId === 'tire_acquisition_bench' ||
+      activeBenchId === 'flat_floor_tire_acquisition_bench' ||
+      activeBenchId === 'bore_mandrel_fork_bench') &&
     ids.spareTireBid >= 0
   ) {
     tireZ0 = Number(data.xpos[ids.spareTireBid * 3 + 2] || 0.0);
@@ -1056,6 +1104,160 @@ function stepFlatFloorTire(cmd, steps) {
   activeHazards = hazards;
 }
 
+function stepBoreMandrelFork(cmd, steps) {
+  const liftN = Number(cmd.lift_force_n ?? 10.0);
+  const gateN = Number(cmd.gate_force_n ?? 6.0);
+  const gateStroke = Number(cmd.gate_stroke_mm ?? 54.0);
+  const latMm = Number(cmd.lateral_offset_mm ?? 0.0);
+  const defaultMu = finiteOr(
+    robotParams.tire_ground_mu !== undefined ? robotParams.tire_ground_mu : robotParams.surface_mu,
+    0.65
+  );
+  const mu = Math.max(0.05, Number(cmd.surface_mu ?? defaultMu));
+
+  if (Array.isArray(ids.tireFrictionGids)) {
+    for (const gid of ids.tireFrictionGids) {
+      if (gid >= 0) {
+        model.geom_friction[gid * 3] = mu;
+      }
+    }
+  }
+
+  const latM = clamp(latMm * 0.001, -0.055, 0.055);
+  const gateFrac = clamp(gateStroke / 54.0, 0.0, 1.0);
+  const shoeCtrlEach = (gateN * gateFrac) / 3.0;
+
+  const tireBid = ids.spareTireBid;
+  const shoeBids = ids.shoeBids || new Set();
+  const geomBodyId = model.geom_bodyid;
+  const ctrl = data.ctrl;
+  const getFn = readContactForceNormal();
+
+  for (let s = 0; s < steps; s += 1) {
+    const sIdx = stepCount;
+    ctrl[ids.actMandrelLateral] = latM;
+    const qZ = Number(data.qpos[ids.mandrelLiftQadr] || 0.0);
+    const qvZ = Number(data.qvel[ids.mandrelLiftDadr] || 0.0);
+    if (sIdx < 25) {
+      ctrl[ids.actMandrelLift] = 0.0;
+      ctrl[ids.actShoe0] = -2.0;
+      ctrl[ids.actShoe1] = -2.0;
+      ctrl[ids.actShoe2] = -2.0;
+    } else if (sIdx < 125) {
+      const pdF = 650.0 * (-0.028 - qZ) - 35.0 * qvZ;
+      ctrl[ids.actMandrelLift] = clamp(pdF, -8.0, 8.0);
+      ctrl[ids.actShoe0] = -2.0;
+      ctrl[ids.actShoe1] = -2.0;
+      ctrl[ids.actShoe2] = -2.0;
+    } else if (sIdx < 180) {
+      ctrl[ids.actMandrelLift] = 0.0;
+      ctrl[ids.actShoe0] = shoeCtrlEach;
+      ctrl[ids.actShoe1] = shoeCtrlEach;
+      ctrl[ids.actShoe2] = shoeCtrlEach;
+    } else {
+      ctrl[ids.actMandrelLift] = liftN;
+      ctrl[ids.actShoe0] = shoeCtrlEach;
+      ctrl[ids.actShoe1] = shoeCtrlEach;
+      ctrl[ids.actShoe2] = shoeCtrlEach;
+    }
+
+    mujoco.mj_step(model, data);
+    stepCount += 1;
+    if (!checkStepFiniteness()) {
+      break;
+    }
+
+    const curZMm = Number(data.qpos[ids.mandrelLiftQadr] || 0.0) * 1000.0;
+    if (sIdx < 180) {
+      maxInsertDepthMm = Math.max(maxInsertDepthMm, -curZMm);
+    }
+
+    let totalFn = 0.0;
+    let shoeFn = 0.0;
+    let penM = 0.0;
+    let nconT = 0;
+    const ncon = Number(data.ncon || 0);
+    if (ncon > 0) {
+      const contacts = data.contact;
+      try {
+        for (let i = 0; i < ncon; i += 1) {
+          const c = contacts.get(i);
+          if (!c) continue;
+          let b1 = -1;
+          let b2 = -1;
+          let dist = 0.0;
+          try {
+            b1 = Number(geomBodyId[c.geom1]);
+            b2 = Number(geomBodyId[c.geom2]);
+            dist = Number(c.dist || 0.0);
+          } finally {
+            c.delete();
+          }
+          if (b1 !== tireBid && b2 !== tireBid) {
+            continue;
+          }
+          const otherB = b1 === tireBid ? b2 : b1;
+          const fn = getFn(i);
+          totalFn += fn;
+          if (shoeBids.has(otherB)) {
+            shoeFn += fn;
+          }
+          penM = Math.max(penM, Math.max(0.0, -dist));
+          nconT += 1;
+        }
+      } finally {
+        contacts.delete();
+      }
+    }
+
+    contactForceN = totalFn;
+    peakForceN = Math.max(peakForceN, totalFn);
+    peakGatePinchN = Math.max(peakGatePinchN, shoeFn);
+    compressionMm = Math.max(compressionMm, penM * 1000.0);
+    activeContacts = nconT;
+  }
+
+  const tireZ = Number(data.xpos[tireBid * 3 + 2] || 0.0);
+  displacementMm = (tireZ - tireZ0) * 1000.0;
+  tipDeg = quatTiltDeg(data.xquat, tireBid * 4);
+  const carriageLiftMm = (Number(data.qpos[ids.mandrelLiftQadr] || 0.0) + 0.028) * 1000.0;
+
+  const thr = activeSpec.hazard_thresholds || {};
+  const maxLat = Number(thr.max_lateral_offset_mm ?? 16.0);
+  const minInsertMm = Number(thr.min_insert_depth_mm ?? 20.0);
+  const overclampLim = Number(thr.shoe_overclamp_force_n ?? 18.0);
+  const liftStallF = Number(thr.lift_stall_force_n ?? 4.2);
+  const minLiftMm = Number(thr.min_lift_height_mm ?? 12.0);
+  const maxTilt = Number(thr.max_tire_tilt_deg ?? 18.0);
+
+  const boreMissed =
+    Math.abs(latMm) > maxLat || (stepCount >= 125 && maxInsertDepthMm < minInsertMm);
+  const hazards = [];
+  if (boreMissed) {
+    hazards.push('mujoco_mandrel_bore_miss');
+  }
+  if (
+    peakGatePinchN > overclampLim ||
+    (!boreMissed && peakForceN > overclampLim * 1.5)
+  ) {
+    hazards.push('mujoco_shoe_overclamp_jam');
+  }
+  if (
+    !boreMissed &&
+    (liftN < liftStallF || (stepCount >= 250 && carriageLiftMm < minLiftMm))
+  ) {
+    hazards.push('mujoco_lift_stall');
+  }
+  if (
+    !boreMissed &&
+    carriageLiftMm >= minLiftMm &&
+    (displacementMm < 5.0 || tipDeg > maxTilt)
+  ) {
+    hazards.push('mujoco_tire_drop');
+  }
+  activeHazards = hazards;
+}
+
 function buildSnapshot(isReset) {
   const qposArr = [];
   if (data && data.qpos) {
@@ -1213,7 +1415,7 @@ async function handleStepBench(msg) {
     applyRobotParams(effRobotParams);
   }
   if (
-    activeBenchId === 'flat_floor_tire_acquisition_bench' &&
+    (activeBenchId === 'flat_floor_tire_acquisition_bench' || activeBenchId === 'bore_mandrel_fork_bench') &&
     !explicitSurfaceMu &&
     typeof robotParams.tire_ground_mu === 'number' &&
     Number.isFinite(robotParams.tire_ground_mu)
@@ -1237,6 +1439,8 @@ async function handleStepBench(msg) {
     stepDrivetrain(mergedCmd, substeps);
   } else if (activeBenchId === 'flat_floor_tire_acquisition_bench') {
     stepFlatFloorTire(mergedCmd, substeps);
+  } else if (activeBenchId === 'bore_mandrel_fork_bench') {
+    stepBoreMandrelFork(mergedCmd, substeps);
   } else {
     throw new Error(`Unsupported benchId: ${activeBenchId}`);
   }

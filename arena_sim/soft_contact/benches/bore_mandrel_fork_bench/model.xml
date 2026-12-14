@@ -1,0 +1,208 @@
+<mujoco model="bore_mandrel_fork_bench">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast" cone="elliptic" impratio="10"/>
+
+  <default>
+    <default class="bore_mandrel_fork_bench">
+      <joint damping="12.0" armature="0.25" frictionloss="0.05" solreflimit="0.005 1"/>
+      <default class="visual">
+        <geom group="2" contype="0" conaffinity="0" density="0" mass="0"/>
+      </default>
+      <default class="collision">
+        <geom group="3" contype="1" conaffinity="1" condim="4" margin="0" gap="0"
+              friction="0.65 0.02 0.005" solref="0.015 1" solimp="0.88 0.96 0.002"
+              rgba="0.20 0.70 0.90 0.45"/>
+      </default>
+      <default class="site_anchor">
+        <site group="4"/>
+      </default>
+    </default>
+  </default>
+
+  <asset>
+    <material name="mat_bare_plywood" rgba="0.34 0.30 0.25 1.0" metallic="0.0" roughness="0.78"/>
+    <material name="mat_mandrel_steel" rgba="0.52 0.58 0.65 1.0" metallic="0.68" roughness="0.36"/>
+    <material name="mat_mandrel_collar" rgba="0.22 0.74 0.97 1.0" metallic="0.62" roughness="0.35"/>
+    <material name="mat_mandrel_pin" rgba="0.96 0.62 0.04 1.0" metallic="0.68" roughness="0.32"/>
+    <material name="mat_shoe_elastomer" rgba="0.06 0.73 0.51 1.0" metallic="0.10" roughness="0.65"/>
+    <material name="mat_elastomer_hollow_tire" rgba="0.16 0.46 0.86 1.0" metallic="0.0" roughness="0.70"/>
+  </asset>
+
+  <worldbody>
+    <!-- Semantic root body at exact zero transform, static 0 mm bare-floor plywood bench frame -->
+    <body name="bore_mandrel_fork_bench_root" pos="0 0 0" quat="1 0 0 0"
+          childclass="bore_mandrel_fork_bench">
+      <!-- Bare-floor plywood plinth (bottom flush z=0.000, top z=0.020, zero pit rails) -->
+      <geom name="bare_floor_plinth_vis" class="visual" type="box"
+            pos="0 0 0.010" size="0.340 0.340 0.010" material="mat_bare_plywood"/>
+      <geom name="bare_floor_plinth_col" class="collision" type="box"
+            pos="0 0 0.010" size="0.340 0.340 0.010" mass="8.00"
+            friction="0.65 0.01 0.002" rgba="0.20 0.75 0.35 0.50"/>
+
+      <site name="bare_floor_spawn_site" class="site_anchor" type="box"
+            pos="0 0 0.034" size="0.036 0.036 0.015" rgba="0.15 0.80 0.85 0.30"/>
+
+      <!-- 0.078 kg hollow annulus TPU spare tire (OD 68.18 mm, ID 40.30 mm, H 27.60 mm; 0.25 mm above plinth at qpos0) -->
+      <body name="spare_tire" pos="0 0 0.03405">
+        <joint name="spare_tire_x" type="slide" axis="1 0 0" limited="false" damping="0.02" armature="0.0005" frictionloss="0"/>
+        <joint name="spare_tire_y" type="slide" axis="0 1 0" limited="false" damping="0.02" armature="0.0005" frictionloss="0"/>
+        <joint name="spare_tire_z" type="slide" axis="0 0 1" limited="false" damping="0.02" armature="0.0005" frictionloss="0"/>
+        <joint name="spare_tire_rot" type="ball" limited="false" damping="0.001" armature="0.0001" frictionloss="0"/>
+
+        <!-- 12-segment compound vertical capsules forming true hollow annulus (R_mid=27.12 mm, r=6.97 mm, H=27.60 mm) -->
+        <geom name="spare_tire_seg_00_vis" class="visual" type="capsule" pos="0.027120 0.000000 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_00_col" class="collision" type="capsule" pos="0.027120 0.000000 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_01_vis" class="visual" type="capsule" pos="0.023487 0.013560 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_01_col" class="collision" type="capsule" pos="0.023487 0.013560 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_02_vis" class="visual" type="capsule" pos="0.013560 0.023487 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_02_col" class="collision" type="capsule" pos="0.013560 0.023487 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_03_vis" class="visual" type="capsule" pos="0.000000 0.027120 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_03_col" class="collision" type="capsule" pos="0.000000 0.027120 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_04_vis" class="visual" type="capsule" pos="-0.013560 0.023487 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_04_col" class="collision" type="capsule" pos="-0.013560 0.023487 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_05_vis" class="visual" type="capsule" pos="-0.023487 0.013560 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_05_col" class="collision" type="capsule" pos="-0.023487 0.013560 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_06_vis" class="visual" type="capsule" pos="-0.027120 0.000000 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_06_col" class="collision" type="capsule" pos="-0.027120 0.000000 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_07_vis" class="visual" type="capsule" pos="-0.023487 -0.013560 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_07_col" class="collision" type="capsule" pos="-0.023487 -0.013560 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_08_vis" class="visual" type="capsule" pos="-0.013560 -0.023487 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_08_col" class="collision" type="capsule" pos="-0.013560 -0.023487 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_09_vis" class="visual" type="capsule" pos="0.000000 -0.027120 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_09_col" class="collision" type="capsule" pos="0.000000 -0.027120 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_10_vis" class="visual" type="capsule" pos="0.013560 -0.023487 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_10_col" class="collision" type="capsule" pos="0.013560 -0.023487 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+        <geom name="spare_tire_seg_11_vis" class="visual" type="capsule" pos="0.023487 -0.013560 0" size="0.00697 0.00683" material="mat_elastomer_hollow_tire"/>
+        <geom name="spare_tire_seg_11_col" class="collision" type="capsule" pos="0.023487 -0.013560 0" size="0.00697 0.00683" mass="0.0065" friction="0.65 0.02 0.005" rgba="0.90 0.80 0.15 0.55"/>
+
+        <site name="tire_center_site" class="site_anchor" type="cylinder"
+              pos="0 0 0" size="0.0350 0.0145" rgba="0.15 0.80 0.85 0.30"/>
+      </body>
+
+      <!-- Overhead lateral alignment stage (positioned cleanly above tire top z=0.04785 at qpos0) -->
+      <body name="mandrel_lateral_stage" pos="0 0 0.060">
+        <joint name="mandrel_lateral_y" type="slide" axis="0 1 0" range="-0.060 0.060"
+               damping="18.0" armature="0.4" frictionloss="0.02" solreflimit="0.005 1"/>
+        <geom name="mandrel_gantry_rail_vis" class="visual" type="box"
+              pos="-0.072 0 0.036" size="0.008 0.055 0.008" material="mat_mandrel_steel"/>
+        <geom name="mandrel_gantry_rail_col" class="collision" type="box"
+              pos="-0.072 0 0.036" size="0.008 0.055 0.008" mass="0.08"
+              rgba="0.25 0.55 0.90 0.45"/>
+
+        <!-- Inverted overhead mandrel lift carriage (leadscrew frictionloss holds at rest when ctrl=0) -->
+        <body name="mandrel_lift_carriage" pos="0 0 0">
+          <joint name="mandrel_lift_z" type="slide" axis="0 0 1" range="-0.030 0.055"
+                 damping="34.0" armature="0.40" frictionloss="2.4" solreflimit="0.008 1"/>
+
+          <!-- Overhead cantilever arm connecting mast to mandrel collar -->
+          <geom name="mandrel_arm_vis" class="visual" type="box"
+                pos="-0.034 0 0.026" size="0.034 0.013 0.003" material="mat_mandrel_collar"/>
+          <geom name="mandrel_arm_col" class="collision" type="box"
+                pos="-0.034 0 0.026" size="0.034 0.013 0.003" mass="0.045"
+                rgba="0.25 0.55 0.90 0.45"/>
+
+          <!-- 60 mm diameter top alignment collar -->
+          <geom name="mandrel_collar_vis" class="visual" type="cylinder"
+                pos="0 0 0.021" size="0.030 0.002" material="mat_mandrel_collar"/>
+          <geom name="mandrel_collar_col" class="collision" type="cylinder"
+                pos="0 0 0.021" size="0.030 0.002" mass="0.040"
+                friction="0.15 0.005 0.001" rgba="0.25 0.55 0.90 0.45"/>
+
+          <!-- Tapered mandrel shaft + chamfered lead-in tip entering 40.30 mm hollow bore -->
+          <geom name="mandrel_pin_shaft_vis" class="visual" type="cylinder"
+                pos="0 0 0.011" size="0.011 0.007" material="mat_mandrel_pin"/>
+          <geom name="mandrel_pin_shaft_col" class="collision" type="cylinder"
+                pos="0 0 0.011" size="0.011 0.007" mass="0.035"
+                friction="0.10 0.005 0.001" solref="0.012 1" solimp="0.88 0.96 0.002"
+                rgba="0.95 0.55 0.15 0.50"/>
+
+          <geom name="mandrel_pin_tip_vis" class="visual" type="capsule"
+                pos="0 0 0.002" size="0.005 0.004" material="mat_mandrel_pin"/>
+          <geom name="mandrel_pin_tip_col" class="collision" type="capsule"
+                pos="0 0 0.002" size="0.005 0.004" mass="0.015"
+                friction="0.08 0.005 0.001" solref="0.012 1" solimp="0.88 0.96 0.002"
+                rgba="0.95 0.55 0.15 0.50"/>
+
+          <site name="mandrel_pin_touch_site" class="site_anchor" type="cylinder"
+                pos="0 0 0.006" size="0.013 0.010" rgba="0.95 0.25 0.25 0.35"/>
+
+          <!-- Three symmetric 120-deg radial bore-catch elastomer shoes (retracted r_out=14.0 mm, bore r_in=20.15 mm) -->
+          <body name="mandrel_shoe_0" pos="0.011000 0.000000 0.005">
+            <joint name="shoe_0_rad" type="slide" axis="1 0 0" range="0.0 0.012"
+                   stiffness="20.0" springref="0.0" damping="6.0" armature="0.05"
+                   frictionloss="0.01" solreflimit="0.005 1"/>
+            <geom name="mandrel_shoe_0_vis" class="visual" type="box"
+                  pos="0 0 0" size="0.003 0.005 0.005" material="mat_shoe_elastomer"/>
+            <geom name="mandrel_shoe_0_col" class="collision" type="box"
+                  pos="0 0 0" size="0.003 0.005 0.005" mass="0.012"
+                  friction="1.60 0.04 0.008" solref="0.014 1" solimp="0.88 0.96 0.002"
+                  rgba="0.15 0.80 0.50 0.55"/>
+            <site name="mandrel_shoe_0_touch_site" class="site_anchor" type="box"
+                  pos="0.002 0 0" size="0.002 0.005 0.005" rgba="0.95 0.25 0.25 0.35"/>
+          </body>
+
+          <body name="mandrel_shoe_1" pos="-0.005500 0.009526 0.005" euler="0 0 2.0943951">
+            <joint name="shoe_1_rad" type="slide" axis="1 0 0" range="0.0 0.012"
+                   stiffness="20.0" springref="0.0" damping="6.0" armature="0.05"
+                   frictionloss="0.01" solreflimit="0.005 1"/>
+            <geom name="mandrel_shoe_1_vis" class="visual" type="box"
+                  pos="0 0 0" size="0.003 0.005 0.005" material="mat_shoe_elastomer"/>
+            <geom name="mandrel_shoe_1_col" class="collision" type="box"
+                  pos="0 0 0" size="0.003 0.005 0.005" mass="0.012"
+                  friction="1.60 0.04 0.008" solref="0.014 1" solimp="0.88 0.96 0.002"
+                  rgba="0.15 0.80 0.50 0.55"/>
+            <site name="mandrel_shoe_1_touch_site" class="site_anchor" type="box"
+                  pos="0.002 0 0" size="0.002 0.005 0.005" rgba="0.95 0.25 0.25 0.35"/>
+          </body>
+
+          <body name="mandrel_shoe_2" pos="-0.005500 -0.009526 0.005" euler="0 0 -2.0943951">
+            <joint name="shoe_2_rad" type="slide" axis="1 0 0" range="0.0 0.012"
+                   stiffness="20.0" springref="0.0" damping="6.0" armature="0.05"
+                   frictionloss="0.01" solreflimit="0.005 1"/>
+            <geom name="mandrel_shoe_2_vis" class="visual" type="box"
+                  pos="0 0 0" size="0.003 0.005 0.005" material="mat_shoe_elastomer"/>
+            <geom name="mandrel_shoe_2_col" class="collision" type="box"
+                  pos="0 0 0" size="0.003 0.005 0.005" mass="0.012"
+                  friction="1.60 0.04 0.008" solref="0.014 1" solimp="0.88 0.96 0.002"
+                  rgba="0.15 0.80 0.50 0.55"/>
+            <site name="mandrel_shoe_2_touch_site" class="site_anchor" type="box"
+                  pos="0.002 0 0" size="0.002 0.005 0.005" rgba="0.95 0.25 0.25 0.35"/>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <contact>
+    <exclude name="root_lateral_exclude" body1="bore_mandrel_fork_bench_root" body2="mandrel_lateral_stage"/>
+    <exclude name="root_carriage_exclude" body1="bore_mandrel_fork_bench_root" body2="mandrel_lift_carriage"/>
+    <exclude name="lateral_carriage_exclude" body1="mandrel_lateral_stage" body2="mandrel_lift_carriage"/>
+    <exclude name="carriage_shoe0_exclude" body1="mandrel_lift_carriage" body2="mandrel_shoe_0"/>
+    <exclude name="carriage_shoe1_exclude" body1="mandrel_lift_carriage" body2="mandrel_shoe_1"/>
+    <exclude name="carriage_shoe2_exclude" body1="mandrel_lift_carriage" body2="mandrel_shoe_2"/>
+    <exclude name="shoe0_shoe1_exclude" body1="mandrel_shoe_0" body2="mandrel_shoe_1"/>
+    <exclude name="shoe1_shoe2_exclude" body1="mandrel_shoe_1" body2="mandrel_shoe_2"/>
+    <exclude name="shoe2_shoe0_exclude" body1="mandrel_shoe_2" body2="mandrel_shoe_0"/>
+  </contact>
+
+  <actuator>
+    <position name="mandrel_lateral_servo" joint="mandrel_lateral_y" kp="800.0" kv="45.0"
+              ctrllimited="true" ctrlrange="-0.060 0.060" forcelimited="true" forcerange="-80 80"/>
+    <motor name="mandrel_lift_motor" joint="mandrel_lift_z" gear="1.0"
+           ctrllimited="true" ctrlrange="-30 100" forcelimited="true" forcerange="-30 100"/>
+    <motor name="shoe_0_clamp_motor" joint="shoe_0_rad" gear="1.0"
+           ctrllimited="true" ctrlrange="-10 40" forcelimited="true" forcerange="-10 40"/>
+    <motor name="shoe_1_clamp_motor" joint="shoe_1_rad" gear="1.0"
+           ctrllimited="true" ctrlrange="-10 40" forcelimited="true" forcerange="-10 40"/>
+    <motor name="shoe_2_clamp_motor" joint="shoe_2_rad" gear="1.0"
+           ctrllimited="true" ctrlrange="-10 40" forcelimited="true" forcerange="-10 40"/>
+  </actuator>
+
+  <sensor>
+    <touch name="mandrel_pin_touch" site="mandrel_pin_touch_site"/>
+    <touch name="mandrel_shoe_0_touch" site="mandrel_shoe_0_touch_site"/>
+    <touch name="mandrel_shoe_1_touch" site="mandrel_shoe_1_touch_site"/>
+    <touch name="mandrel_shoe_2_touch" site="mandrel_shoe_2_touch_site"/>
+    <force name="tire_reaction_force" site="tire_center_site"/>
+  </sensor>
+</mujoco>

@@ -8,6 +8,7 @@ const SOFT_BENCH_DEFS: Array[Dictionary] = [
 	{"id": "plush_obstacle_contact_bench", "label": "Plush Obstacle Corridor Contact"},
 	{"id": "drivetrain_traction_curb_bench", "label": "Pololu #4754 Drivetrain & Curb"},
 	{"id": "flat_floor_tire_acquisition_bench", "label": "Flat-Floor Tire Acquisition (Bare Floor)"},
+	{"id": "bore_mandrel_fork_bench", "label": "Bore-Mandrel Radial Shoes (Bare Floor)"},
 ]
 
 const SOFT_BACKEND_DEFS: Array[Dictionary] = [
@@ -467,6 +468,8 @@ func _on_soft_nominal_pressed(refs: Dictionary) -> void:
 			cmd = {"approach_speed_m_s": 0.30, "surface_mu": 0.35, "curb_height_mm": 0.0, "max_torque_mode": false}
 		"flat_floor_tire_acquisition_bench":
 			cmd = {"lift_force_n": 10.0, "gate_force_n": 6.0, "gate_stroke_mm": 54.0, "lateral_offset_mm": 0.0}
+		"bore_mandrel_fork_bench":
+			cmd = {"lift_force_n": 10.0, "gate_force_n": 6.0, "gate_stroke_mm": 54.0, "lateral_offset_mm": 0.0}
 	_apply_soft_cmd_to_controls(cmd, refs)
 	if main.has_method("step_soft_contact_bench"):
 		main.call("step_soft_contact_bench", cmd, 200, true)
@@ -493,6 +496,9 @@ func _on_soft_overload_pressed(refs: Dictionary) -> void:
 		"flat_floor_tire_acquisition_bench":
 			cmd = {"lift_force_n": 6.0, "gate_force_n": 24.0, "gate_stroke_mm": 54.0, "lateral_offset_mm": 12.0}
 			substeps = 350
+		"bore_mandrel_fork_bench":
+			cmd = {"lift_force_n": 10.0, "gate_force_n": 30.0, "gate_stroke_mm": 54.0, "lateral_offset_mm": 0.0}
+			substeps = 450
 	_apply_soft_cmd_to_controls(cmd, refs)
 	if main.has_method("step_soft_contact_bench"):
 		main.call("step_soft_contact_bench", cmd, substeps, true)

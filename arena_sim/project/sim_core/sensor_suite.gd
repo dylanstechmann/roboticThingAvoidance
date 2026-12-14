@@ -14,6 +14,10 @@ const TAG_INNER_QUAD_MM := 37.8
 const TAG_INNER_QUAD_IN := 37.8 / 25.4
 const TAG_OBLIQUE_COS_MIN := 0.25
 const CAMERA_MOTION_BLUR_W_RAD_S := 2.2
+const POCKET_SENSOR_MAX_RANGE_MM := 150.0
+const POCKET_SENSOR_SEATED_MM := 14.5
+const POCKET_SENSOR_NOISE_MM := 2.0
+const POCKET_SENSOR_DROPOUT := 0.01
 
 const VEHICLE_RAYS_5 := [
 	{"index": 0, "forward_in": 5.0, "lateral_in": 0.0, "angle_rad": 0.0},
@@ -1286,14 +1290,18 @@ static func band_rings_from_catalog(catalog: ArenaCatalog) -> Dictionary:
 static func reflectance_read(
 	pose_in: Vector3,
 	outer_ring: PackedVector2Array,
-	inner_ring: PackedVector2Array
+	inner_ring: PackedVector2Array,
+	chassis_length_in: float = 10.0,
+	chassis_width_in: float = 10.0,
+	chassis_shape: String = "square"
 ) -> Array[bool]:
 	var out: Array[bool] = []
 	var c := cos(pose_in.z)
 	var s := sin(pose_in.z)
 	var px := pose_in.x
 	var py := pose_in.y
-	for offset in REFLECTANCE_OFFSETS:
+	var offsets := get_reflectance_offsets(chassis_length_in, chassis_width_in, chassis_shape)
+	for offset in offsets:
 		var wp := Vector2(px + offset.x * c - offset.y * s, py + offset.x * s + offset.y * c)
 		out.append(band_white(wp, outer_ring, inner_ring))
 	return out
@@ -1448,14 +1456,123 @@ static func _poly_area_arr(pts: Array[Vector2]) -> float:
 	return absf(acc) * 0.5
 
 
-static func get_tof_rays(suite_id: String) -> Array[Dictionary]:
+static func _scale_sensor_origin(
+	fwd_in: float,
+	lat_in: float,
+	chassis_length_in: float,
+	chassis_width_in: float,
+	chassis_shape: String,
+	round_margin_in: float = 0.0
+) -> Vector2:
+	var eff_l := chassis_length_in if (is_finite(chassis_length_in) and chassis_length_in > 0.0) else 10.0
+	var eff_w := chassis_width_in if (is_finite(chassis_width_in) and chassis_width_in > 0.0) else 10.0
+	if eff_l >= 9.95 and eff_w >= 9.95:
+		return Vector2(fwd_in, lat_in)
+	var sx := clampf(eff_l / 10.0, 0.4, 1.0)
+	var sy := clampf(eff_w / 10.0, 0.4, 1.0)
+	var x_out := fwd_in * sx
+	var y_out := lat_in * sy
+	if chassis_shape == "round":
+		var r_max := maxf(0.5, 0.5 * minf(eff_l, eff_w) - round_margin_in)
+		var r_cur := hypot(x_out, y_out)
+		if r_cur > r_max and r_cur > 1e-9:
+			var k := r_max / r_cur
+			x_out *= k
+			y_out *= k
+	return Vector2(x_out, y_out)
+
+
+static func get_camera_forward_in(chassis_length_in: float = 10.0) -> float:
+	var eff_len := chassis_length_in if (is_finite(chassis_length_in) and chassis_length_in > 0.0) else 10.0
+	if eff_len >= 9.95:
+		return CAMERA_FORWARD_IN
+	return clampf(0.5 * eff_len - (0.012 / RobotConfig.IN_TO_M), 1.5, CAMERA_FORWARD_IN)
+
+
+static func get_tof_rays(
+	suite_id: String,
+	chassis_length_in: float = 10.0,
+	chassis_width_in: float = 10.0,
+	chassis_shape: String = "square"
+) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	if suite_id == "reflectance_and_cam_only":
 		return out
 	var source: Array = VEHICLE_RAYS_9 if suite_id == "tof_9ray_wide_plus_cam" else VEHICLE_RAYS_5
 	for item in source:
-		out.append((item as Dictionary).duplicate())
+		var d: Dictionary = (item as Dictionary).duplicate()
+		var sc := _scale_sensor_origin(float(d["forward_in"]), float(d["lateral_in"]), chassis_length_in, chassis_width_in, chassis_shape)
+		d["forward_in"] = sc.x
+		d["lateral_in"] = sc.y
+		out.append(d)
 	return out
+
+
+static func get_ekf_wall_rays(
+	chassis_length_in: float = 10.0,
+	chassis_width_in: float = 10.0,
+	chassis_shape: String = "square"
+) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for item in EKF_WALL_RAYS:
+		var d: Dictionary = (item as Dictionary).duplicate()
+		var sc := _scale_sensor_origin(float(d["forward_in"]), float(d["lateral_in"]), chassis_length_in, chassis_width_in, chassis_shape)
+		d["forward_in"] = sc.x
+		d["lateral_in"] = sc.y
+		out.append(d)
+	return out
+
+
+static func get_reflectance_offsets(
+	chassis_length_in: float = 10.0,
+	chassis_width_in: float = 10.0,
+	chassis_shape: String = "square"
+) -> Array[Vector2]:
+	var eff_l := chassis_length_in if (is_finite(chassis_length_in) and chassis_length_in > 0.0) else 10.0
+	var eff_w := chassis_width_in if (is_finite(chassis_width_in) and chassis_width_in > 0.0) else 10.0
+	if eff_l >= 9.95 and eff_w >= 9.95:
+		return REFLECTANCE_OFFSETS.duplicate()
+	var out: Array[Vector2] = []
+	for offset in REFLECTANCE_OFFSETS:
+		out.append(_scale_sensor_origin(offset.x, offset.y, eff_l, eff_w, chassis_shape, 0.05))
+	return out
+
+
+static func sample_pocket_sensor(
+	tire_locals_m: Array[Vector3],
+	lift_m: float,
+	pocket_x_m: float,
+	rng: RandomNumberGenerator = null,
+	noise_mm: float = 0.0,
+	dropout: float = 0.0
+) -> Dictionary:
+	# Physical VL53L4CD short-range ToF + cross-throat break-beam mounted on LiftCarriage backstop.
+	# Zero color/identity oracle: senses ANY tire intersecting the fork throat at carriage height.
+	var backstop_x := pocket_x_m - 0.044
+	var sensor_y := lift_m + 0.002 + 0.018
+	var best_mm := INF
+	for lp in tire_locals_m:
+		if absf(lp.y - sensor_y) > 0.0175:
+			continue
+		if absf(lp.z) > 0.044:
+			continue
+		var raw_mm := ((lp.x - ArenaBuilder.TIRE_RADIUS_M) - backstop_x) * 1000.0
+		if raw_mm < -8.0 or raw_mm > POCKET_SENSOR_MAX_RANGE_MM:
+			continue
+		best_mm = minf(best_mm, maxf(0.0, raw_mm))
+	if is_inf(best_mm):
+		return {"detected": false, "range_mm": -1.0, "seated": false, "dropped": false}
+	if rng != null and dropout > 0.0 and rng.randf() < dropout:
+		return {"detected": false, "range_mm": -1.0, "seated": false, "dropped": true}
+	var meas_mm := best_mm
+	if rng != null and noise_mm > 0.0:
+		meas_mm = clampf(best_mm + rng.randfn(0.0, noise_mm), 0.0, POCKET_SENSOR_MAX_RANGE_MM)
+	return {
+		"detected": true,
+		"range_mm": snappedf(meas_mm, 0.1),
+		"seated": meas_mm <= POCKET_SENSOR_SEATED_MM,
+		"dropped": false,
+	}
 
 
 static func classify_tof_hit(reading_in: float, expected_in: float, gate_in: float = VEHICLE_GATE_IN) -> bool:
@@ -1477,9 +1594,12 @@ static func scan_tof(
 	max_range_in: float = MAX_RANGE_IN,
 	gate_in: float = VEHICLE_GATE_IN,
 	precomputed_obs_polys: Array[PackedVector2Array] = [],
-	use_precomputed_obs_polys: bool = false
+	use_precomputed_obs_polys: bool = false,
+	chassis_length_in: float = 10.0,
+	chassis_width_in: float = 10.0,
+	chassis_shape: String = "square"
 ) -> Array[Dictionary]:
-	var rays := get_tof_rays(suite_id)
+	var rays := get_tof_rays(suite_id, chassis_length_in, chassis_width_in, chassis_shape)
 	var results: Array[Dictionary] = []
 	if rays.is_empty():
 		return results
