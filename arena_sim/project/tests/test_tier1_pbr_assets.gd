@@ -28,6 +28,8 @@ const REQUIRED_TIER1_IDS: Array[String] = [
 	"camera_module",
 	"flag_servo",
 	"gate_54mm_bar",
+	"beveled_wedge_scoop",
+	"bore_mandrel_assembly",
 ]
 
 
@@ -156,8 +158,8 @@ func _test_asset_library_loads_all_18_glbs_lods_and_ao(t: TestHarness) -> void:
 	t.assert_eq(lib.get_visual_tier(), "tier1", "AssetLibrary defaults to tier1")
 
 	var loaded_count := lib.preload_tier1_assets()
-	t.assert_true(loaded_count >= 24, "AssetLibrary preloads >= 24 Tier-1 .glb scenes (got %d)" % loaded_count)
-	t.assert_true(lib.get_tier1_loaded_count() >= 24, "get_tier1_loaded_count() >= 24")
+	t.assert_true(loaded_count >= 26, "AssetLibrary preloads >= 26 Tier-1 .glb scenes (got %d)" % loaded_count)
+	t.assert_true(lib.get_tier1_loaded_count() >= 26, "get_tier1_loaded_count() >= 26")
 
 	for aid in REQUIRED_TIER1_IDS:
 		t.assert_true(lib.has_tier1_asset(aid), "has_tier1_asset(%s) == true" % aid)
@@ -411,6 +413,27 @@ func _test_tier_toggle_preserves_jolt_colliders_and_zero_leaks(t: TestHarness) -
 	t.assert_eq(_snapshot_colliders(robot), alt_sig_t1, "round_10in + roller_scoop Jolt colliders invariant in tier0")
 	robot.set_visual_tier("tier1")
 	t.assert_eq(_snapshot_colliders(robot), alt_sig_t1, "round_10in + roller_scoop Jolt colliders invariant after tier1 restore")
+
+	# Verify beveled_wedge_roller_scoop & bore_mandrel_fork dedicated Tier-1 PBR visuals preserve Jolt colliders on tier toggle
+	for mech_check in [
+		{"mech": "beveled_wedge_roller_scoop", "part": "wedge_scoop", "asset": "beveled_wedge_scoop"},
+		{"mech": "bore_mandrel_fork", "part": "forks", "asset": "bore_mandrel_assembly"},
+	]:
+		var cfg_bf := RobotConfig.default_config(catalog)
+		cfg_bf.apply_patch({"chassis_id": "square_10in", "track_mm": 202.0, "mechanism_id": str(mech_check["mech"])})
+		robot.rebuild_from_config(cfg_bf, Vector3(19.479, 39.0, 0.0), arena.get_arena_surface_y())
+		var bf_sig_t1 := _snapshot_colliders(robot)
+		var bf_parts := robot.get_part_nodes()
+		var pkey := str(mech_check["part"])
+		t.assert_true(bf_parts.has(pkey), "%s registers part '%s'" % [mech_check["mech"], pkey])
+		if bf_parts.has(pkey):
+			var pnode := bf_parts[pkey] as Node3D
+			t.assert_eq(str(pnode.get_meta("asset_id", "")), str(mech_check["asset"]), "%s uses dedicated Tier-1 asset '%s'" % [mech_check["mech"], mech_check["asset"]])
+			t.assert_eq(str(pnode.get_meta("visual_tier", "")), "tier1", "%s starts in tier1" % mech_check["mech"])
+		robot.set_visual_tier("tier0")
+		t.assert_eq(_snapshot_colliders(robot), bf_sig_t1, "%s Jolt colliders invariant in tier0" % mech_check["mech"])
+		robot.set_visual_tier("tier1")
+		t.assert_eq(_snapshot_colliders(robot), bf_sig_t1, "%s Jolt colliders invariant after tier1 restore" % mech_check["mech"])
 
 	t.tree.root.remove_child(robot)
 	robot.free()

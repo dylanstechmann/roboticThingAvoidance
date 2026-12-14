@@ -10,7 +10,7 @@ if [[ ! -x "${BLENDER_BIN}" ]]; then
   exit 1
 fi
 
-echo "==> Building 18 procedural Tier-1 PBR .glb assets via ${BLENDER_BIN}..."
+echo "==> Building 26 procedural Tier-1 PBR .glb assets via ${BLENDER_BIN}..."
 # Prefer /usr/bin on PATH so system Blender resolves its bundled Python runtime cleanly.
 PATH="/usr/bin:/bin:${PATH}" "${BLENDER_BIN}" \
   --background \

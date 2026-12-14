@@ -1716,29 +1716,43 @@ func _build_mechanism() -> void:
 			_mech_colliders.append(scs)
 
 		if not physics_only:
-			var wedge_wrap := Node3D.new()
-			wedge_wrap.name = "BeveledWedgeVisualRoot"
-			var wmat := StandardMaterial3D.new()
-			wmat.albedo_color = Color.html("#f59e0b")
-			wmat.roughness = 0.38
-			wmat.metallic = 0.55
-			var wedge_vis := MeshInstance3D.new()
-			wedge_vis.name = "BeveledWedgeVisual"
-			var wmesh := BoxMesh.new()
-			wmesh.size = Vector3(wedge_len, wedge_thick, wedge_w)
-			wedge_vis.mesh = wmesh
-			wedge_vis.rotation = Vector3(0.0, 0.0, -bevel_rad)
-			wedge_vis.material_override = wmat
-			wedge_wrap.add_child(wedge_vis)
-			var cradle_vis := MeshInstance3D.new()
-			cradle_vis.name = "WedgeCradleVisual"
-			var crmesh := BoxMesh.new()
-			crmesh.size = Vector3(0.044, cradle_thick, wedge_w)
-			cradle_vis.mesh = crmesh
-			cradle_vis.position = Vector3(-0.040, (wedge_crest_top_y - 0.5 * cradle_thick) - wedge_local_y, 0.0)
-			cradle_vis.material_override = wmat
-			wedge_wrap.add_child(cradle_vis)
-			_register_part(_carriage, "wedge_scoop", wedge_wrap, Vector3(pocket_x + 0.018, wedge_local_y, 0.0), Vector3(0.14, 0.04, 0.0))
+			if _asset_library != null and _asset_library.get_visual_tier() == "tier1" and _asset_library.has_tier1_asset("beveled_wedge_scoop"):
+				var wedge_vis := _asset_library.instantiate_visual(
+					"beveled_wedge_scoop",
+					Vector3(0.088, 0.042, side_z * 2.0 + 0.006),
+					Color.html("#f59e0b"),
+					"medium",
+					"box",
+					0.38,
+					0.55
+				)
+				_register_part(_carriage, "wedge_scoop", wedge_vis, Vector3(pocket_x + 0.002, 0.002, 0.0), Vector3(0.14, 0.04, 0.0))
+			else:
+				var wedge_wrap := Node3D.new()
+				wedge_wrap.name = "BeveledWedgeVisualRoot"
+				wedge_wrap.set_meta("asset_id", "beveled_wedge_scoop")
+				wedge_wrap.set_meta("visual_tier", "tier0")
+				var wmat := StandardMaterial3D.new()
+				wmat.albedo_color = Color.html("#f59e0b")
+				wmat.roughness = 0.38
+				wmat.metallic = 0.55
+				var wedge_vis := MeshInstance3D.new()
+				wedge_vis.name = "BeveledWedgeVisual"
+				var wmesh := BoxMesh.new()
+				wmesh.size = Vector3(wedge_len, wedge_thick, wedge_w)
+				wedge_vis.mesh = wmesh
+				wedge_vis.rotation = Vector3(0.0, 0.0, -bevel_rad)
+				wedge_vis.material_override = wmat
+				wedge_wrap.add_child(wedge_vis)
+				var cradle_vis := MeshInstance3D.new()
+				cradle_vis.name = "WedgeCradleVisual"
+				var crmesh := BoxMesh.new()
+				crmesh.size = Vector3(0.044, cradle_thick, wedge_w)
+				cradle_vis.mesh = crmesh
+				cradle_vis.position = Vector3(-0.040, (wedge_crest_top_y - 0.5 * cradle_thick) - wedge_local_y, 0.0)
+				cradle_vis.material_override = wmat
+				wedge_wrap.add_child(cradle_vis)
+				_register_part(_carriage, "wedge_scoop", wedge_wrap, Vector3(pocket_x + 0.018, wedge_local_y, 0.0), Vector3(0.14, 0.04, 0.0))
 		add_child(_carriage)
 
 		_gate = AnimatableBody3D.new()
@@ -1856,43 +1870,71 @@ func _build_mechanism() -> void:
 		_mech_colliders.append(tcs)
 
 		if not physics_only:
-			var collar_vis := MeshInstance3D.new()
-			collar_vis.name = "MandrelCollarVisual"
-			var cmesh := CylinderMesh.new()
-			cmesh.top_radius = collar_r
-			cmesh.bottom_radius = collar_r
-			cmesh.height = collar_h
-			cmesh.radial_segments = 24
-			collar_vis.mesh = cmesh
-			var mmat := StandardMaterial3D.new()
-			mmat.albedo_color = Color.html("#38bdf8")
-			mmat.roughness = 0.35
-			mmat.metallic = 0.65
-			collar_vis.material_override = mmat
-			_register_part(_carriage, "mandrel_collar", collar_vis, Vector3(pocket_x, 0.034, 0.0), Vector3(0.12, 0.08, 0.0))
+			if _asset_library != null and _asset_library.get_visual_tier() == "tier1" and _asset_library.has_tier1_asset("bore_mandrel_assembly"):
+				var mandrel_vis := _asset_library.instantiate_visual(
+					"bore_mandrel_assembly",
+					Vector3(0.100, 0.0393, MANDREL_COLLAR_DIAMETER_M),
+					Color.html("#38bdf8"),
+					"medium",
+					"cylinder",
+					0.32,
+					0.68
+				)
+				_register_part(_carriage, "forks", mandrel_vis, Vector3(pocket_x - 0.020, 0.004, 0.0), Vector3(0.12, 0.08, 0.0))
+				var collar_anchor := Node3D.new()
+				collar_anchor.name = "MandrelCollarAnchor"
+				collar_anchor.set_meta("asset_id", "bore_mandrel_assembly")
+				collar_anchor.set_meta("visual_tier", "tier1")
+				_register_part(_carriage, "mandrel_collar", collar_anchor, Vector3(pocket_x, 0.034, 0.0), Vector3(0.12, 0.08, 0.0))
+				var pin_anchor := Node3D.new()
+				pin_anchor.name = "MandrelPinAnchor"
+				pin_anchor.set_meta("asset_id", "bore_mandrel_assembly")
+				pin_anchor.set_meta("visual_tier", "tier1")
+				_register_part(_carriage, "mandrel_pin", pin_anchor, Vector3(pocket_x, 0.018, 0.0), Vector3(0.12, 0.05, 0.0))
+			else:
+				var collar_vis := MeshInstance3D.new()
+				collar_vis.name = "MandrelCollarVisual"
+				collar_vis.set_meta("asset_id", "bore_mandrel_assembly")
+				collar_vis.set_meta("visual_tier", "tier0")
+				var cmesh := CylinderMesh.new()
+				cmesh.top_radius = collar_r
+				cmesh.bottom_radius = collar_r
+				cmesh.height = collar_h
+				cmesh.radial_segments = 24
+				collar_vis.mesh = cmesh
+				var mmat := StandardMaterial3D.new()
+				mmat.albedo_color = Color.html("#38bdf8")
+				mmat.roughness = 0.35
+				mmat.metallic = 0.65
+				collar_vis.material_override = mmat
+				_register_part(_carriage, "mandrel_collar", collar_vis, Vector3(pocket_x, 0.034, 0.0), Vector3(0.12, 0.08, 0.0))
 
-			var pin_vis := MeshInstance3D.new()
-			pin_vis.name = "MandrelPinVisual"
-			var pmesh := CylinderMesh.new()
-			pmesh.top_radius = pin_r
-			pmesh.bottom_radius = 0.0095
-			pmesh.height = pin_base_h + pin_tip_h
-			pmesh.radial_segments = 24
-			pin_vis.mesh = pmesh
-			var pmat := StandardMaterial3D.new()
-			pmat.albedo_color = Color.html("#f59e0b")
-			pmat.roughness = 0.30
-			pmat.metallic = 0.70
-			pin_vis.material_override = pmat
-			_register_part(_carriage, "mandrel_pin", pin_vis, Vector3(pocket_x, 0.018, 0.0), Vector3(0.12, 0.05, 0.0))
+				var pin_vis := MeshInstance3D.new()
+				pin_vis.name = "MandrelPinVisual"
+				pin_vis.set_meta("asset_id", "bore_mandrel_assembly")
+				pin_vis.set_meta("visual_tier", "tier0")
+				var pmesh := CylinderMesh.new()
+				pmesh.top_radius = pin_r
+				pmesh.bottom_radius = 0.0095
+				pmesh.height = pin_base_h + pin_tip_h
+				pmesh.radial_segments = 24
+				pin_vis.mesh = pmesh
+				var pmat := StandardMaterial3D.new()
+				pmat.albedo_color = Color.html("#f59e0b")
+				pmat.roughness = 0.30
+				pmat.metallic = 0.70
+				pin_vis.material_override = pmat
+				_register_part(_carriage, "mandrel_pin", pin_vis, Vector3(pocket_x, 0.018, 0.0), Vector3(0.12, 0.05, 0.0))
 
-			var arm_vis := MeshInstance3D.new()
-			arm_vis.name = "MandrelArmVisual"
-			var amesh := BoxMesh.new()
-			amesh.size = Vector3(0.068, 0.005, 0.026)
-			arm_vis.mesh = amesh
-			arm_vis.material_override = mmat
-			_register_part(_carriage, "forks", arm_vis, Vector3(pocket_x - 0.022, 0.0385, 0.0), Vector3(0.10, 0.09, 0.0))
+				var arm_vis := MeshInstance3D.new()
+				arm_vis.name = "MandrelArmVisual"
+				arm_vis.set_meta("asset_id", "bore_mandrel_assembly")
+				arm_vis.set_meta("visual_tier", "tier0")
+				var amesh := BoxMesh.new()
+				amesh.size = Vector3(0.068, 0.005, 0.026)
+				arm_vis.mesh = amesh
+				arm_vis.material_override = mmat
+				_register_part(_carriage, "forks", arm_vis, Vector3(pocket_x - 0.022, 0.0385, 0.0), Vector3(0.10, 0.09, 0.0))
 
 		add_child(_carriage)
 
