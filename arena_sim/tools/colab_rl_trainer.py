@@ -73,6 +73,9 @@ def _select_backend(requested: str, device_req: str) -> tuple[str, Any, Any]:
     return "numpy", None, "cpu"
 
 
+_TORCH_COMPILED_CACHE: dict[str, Any] = {}
+
+
 class _ArrayOps:
     """Minimal unified array abstraction over PyTorch (CUDA/CPU) and NumPy (CPU)."""
 
@@ -82,14 +85,40 @@ class _ArrayOps:
         self.device = device
         self.dtype_name = dtype_name
         self.is_torch = (backend == "torch")
+        self._scalar_cache: dict[tuple[Any, Any], Any] = {}
         if self.is_torch:
             self.fdtype = torch_mod.float64 if dtype_name == "float64" else torch_mod.float32
             self.idtype = torch_mod.int64
             self.bdtype = torch_mod.bool
+            self.use_compile = str(device).startswith("cuda") and hasattr(torch_mod, "compile")
         else:
             self.fdtype = np.float64 if dtype_name == "float64" else np.float32
             self.idtype = np.int64
             self.bdtype = np.bool_
+            self.use_compile = False
+
+    def get_compiled(self, key: str, fn: Any) -> Any:
+        if not self.use_compile:
+            return fn
+        cache_key = f"{key}:{self.dtype_name}"
+        cached = _TORCH_COMPILED_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        try:
+            compiled = self.torch.compile(fn, mode="default", dynamic=True)
+            _TORCH_COMPILED_CACHE[cache_key] = compiled
+            return compiled
+        except Exception:
+            _TORCH_COMPILED_CACHE[cache_key] = fn
+            return fn
+
+    def _scalar(self, val: Any, dtype: Any) -> Any:
+        key = (val, dtype)
+        t = self._scalar_cache.get(key)
+        if t is None:
+            t = self.torch.tensor(val, dtype=dtype, device=self.device)
+            self._scalar_cache[key] = t
+        return t
 
     def f(self, arr: Any) -> Any:
         if self.is_torch:
@@ -157,17 +186,44 @@ class _ArrayOps:
 
     def clamp(self, x: Any, lo: Any, hi: Any) -> Any:
         if self.is_torch:
+            if self.torch.is_tensor(lo) or self.torch.is_tensor(hi):
+                return self.minimum(self.maximum(x, lo), hi)
             return self.torch.clamp(x, min=lo, max=hi)
         return np.clip(x, lo, hi)
 
     def minimum(self, a: Any, b: Any) -> Any:
-        return self.torch.minimum(a, b) if self.is_torch else np.minimum(a, b)
+        if self.is_torch:
+            if not self.torch.is_tensor(b):
+                return self.torch.clamp(a, max=b)
+            if not self.torch.is_tensor(a):
+                return self.torch.clamp(b, max=a)
+            return self.torch.minimum(a, b)
+        return np.minimum(a, b)
 
     def maximum(self, a: Any, b: Any) -> Any:
-        return self.torch.maximum(a, b) if self.is_torch else np.maximum(a, b)
+        if self.is_torch:
+            if not self.torch.is_tensor(b):
+                return self.torch.clamp(a, min=b)
+            if not self.torch.is_tensor(a):
+                return self.torch.clamp(b, min=a)
+            return self.torch.maximum(a, b)
+        return np.maximum(a, b)
 
     def where(self, cond: Any, a: Any, b: Any) -> Any:
-        return self.torch.where(cond, a, b) if self.is_torch else np.where(cond, a, b)
+        if self.is_torch:
+            ta = self.torch.is_tensor(a)
+            tb = self.torch.is_tensor(b)
+            if not ta and not tb:
+                dt = self.fdtype if (isinstance(a, float) or isinstance(b, float)) else self.idtype
+                return self.torch.where(cond, self._scalar(a, dt), self._scalar(b, dt))
+            if ta and not tb:
+                return self.torch.where(cond, a, self._scalar(b, a.dtype))
+            if tb and not ta:
+                return self.torch.where(cond, self._scalar(a, b.dtype), b)
+            if a.dtype != b.dtype:
+                b = b.to(dtype=a.dtype)
+            return self.torch.where(cond, a, b)
+        return np.where(cond, a, b)
 
     def any_axis(self, x: Any, axis: int) -> Any:
         return self.torch.any(x, dim=axis) if self.is_torch else np.any(x, axis=axis)
@@ -289,6 +345,7 @@ class PackedWorlds:
         assigned_box = np.zeros((w_count,), dtype=np.float64)
         lap_length = np.zeros((w_count,), dtype=np.float64)
         is_cw = np.zeros((w_count,), dtype=np.bool_)
+        cw_lap_start_idx = np.zeros((w_count,), dtype=np.int64)
         is_enforced = np.zeros((w_count,), dtype=np.bool_)
         sensed_flag = np.zeros((w_count,), dtype=np.bool_)
         pico2_flag = np.zeros((w_count,), dtype=np.bool_)
@@ -343,6 +400,9 @@ class PackedWorlds:
             assigned_box[w_i] = float(wi.assigned_box)
             lap_length[w_i] = float(wi.lap_length_in)
             is_cw[w_i] = (wi.direction == "cw")
+            if wi.direction == "cw":
+                ex, ey = wi.routes["ENTER"].pts[-1]
+                cw_lap_start_idx[w_i] = wi.routes["LAP"].nearest(ex, ey, 0, window=len(wi.routes["LAP"].pts))
             is_enforced[w_i] = (wi.lane_rule == "enforced")
             sensed_flag[w_i] = bool(s_flag)
             pico2_flag[w_i] = bool(p2_flag)
@@ -386,6 +446,7 @@ class PackedWorlds:
         self.assigned_box = xp.f(assigned_box)
         self.lap_length = xp.f(lap_length)
         self.is_cw = xp.b(is_cw)
+        self.cw_lap_start_idx = xp.i(cw_lap_start_idx)
         self.is_enforced = xp.b(is_enforced)
         self.sensed_flag = xp.b(sensed_flag)
         self.pico2_flag = xp.b(pico2_flag)
@@ -441,13 +502,280 @@ class PackedWorlds:
         # Sensed sensor geometry matching train_modular_rl.SensedPipelineModel
         scale_l = min(1.0, self.length_in / 10.0)
         scale_w = min(1.0, self.width_in / 10.0)
-        self.wall_ray_fx = xp.f([5.0 * scale_l, 5.0 * scale_l, 0.0, 0.0])
-        self.wall_ray_fy = xp.f([2.0 * scale_w, -2.0 * scale_w, 5.0 * scale_w, -5.0 * scale_w])
+        self.wall_ray_fx_py = (5.0 * scale_l, 5.0 * scale_l, 0.0, 0.0)
+        self.wall_ray_fy_py = (2.0 * scale_w, -2.0 * scale_w, 5.0 * scale_w, -5.0 * scale_w)
+        self.wall_ray_fx = xp.f(list(self.wall_ray_fx_py))
+        self.wall_ray_fy = xp.f(list(self.wall_ray_fy_py))
         self.wall_ray_ang = xp.f([0.5235987755982988, -0.5235987755982988, 1.5707963267948966, -1.5707963267948966])
         self.veh_ray_ang = xp.f([-1.04719755, -0.6981317, -0.34906585, 0.0, 0.34906585, 0.6981317, 1.04719755])
+        self.any_cw = bool(np.any(is_cw))
         self.front_x = 0.5 * self.length_in
         wheel_r_in = 0.5 * float(robot_cfg["wheel_diameter_mm"]) * 0.001 * tmr.M_TO_IN
         self.per_count_in = math.tau * wheel_r_in / self.p2_cpr_x1
+
+
+def _torch_wheel_forces_fn(
+    v_cmd_norm: Any,
+    w_cmd_norm: Any,
+    cur_v_m_s: Any,
+    cur_w_rad_s: Any,
+    dyn: Any,
+) -> tuple[Any, Any]:
+    import torch  # type: ignore[import-not-found]
+
+    wheel_r = dyn[:, 0]
+    half_t = dyn[:, 1]
+    inv_rated = 1.0 / dyn[:, 2]
+    source_v = dyn[:, 3]
+    r_source = dyn[:, 4]
+    limit_a = dyn[:, 5]
+    stall_a = dyn[:, 6]
+    no_load_a = dyn[:, 7]
+    inv_ideal = 1.0 / dyn[:, 8]
+    kt = dyn[:, 9]
+    traction_cap = dyn[:, 10]
+
+    omega_l = (cur_v_m_s - half_t * cur_w_rad_s) / wheel_r
+    omega_r = (cur_v_m_s + half_t * cur_w_rad_s) / wheel_r
+
+    v_n = torch.clamp(v_cmd_norm, -1.0, 1.0)
+    w_n = torch.clamp(w_cmd_norm, -1.0, 1.0)
+    duty_l = torch.clamp(v_n - w_n, -1.0, 1.0)
+    duty_r = torch.clamp(v_n + w_n, -1.0, 1.0)
+
+    bus_v = source_v
+    for _ in range(6):
+        i_l = torch.clamp(stall_a * (duty_l * bus_v * inv_rated - omega_l * inv_ideal), -limit_a, limit_a)
+        i_r = torch.clamp(stall_a * (duty_r * bus_v * inv_rated - omega_r * inv_ideal), -limit_a, limit_a)
+        supply_a = torch.clamp(duty_l * i_l, min=0.0) + torch.clamp(duty_r * i_r, min=0.0)
+        bus_v = torch.clamp(source_v - r_source * supply_a, min=0.0)
+
+    i_l = torch.clamp(stall_a * (duty_l * bus_v * inv_rated - omega_l * inv_ideal), -limit_a, limit_a)
+    i_r = torch.clamp(stall_a * (duty_r * bus_v * inv_rated - omega_r * inv_ideal), -limit_a, limit_a)
+
+    tau_nl = kt * no_load_a
+    sb_l = torch.tanh(omega_l * 2.0)
+    tk_l = kt * i_l - tau_nl * sb_l
+    sc_l = tau_nl * (1.0 - torch.abs(sb_l))
+    tau_l = torch.where(torch.abs(tk_l) <= sc_l, 0.0, tk_l - torch.sign(tk_l) * sc_l)
+
+    sb_r = torch.tanh(omega_r * 2.0)
+    tk_r = kt * i_r - tau_nl * sb_r
+    sc_r = tau_nl * (1.0 - torch.abs(sb_r))
+    tau_r = torch.where(torch.abs(tk_r) <= sc_r, 0.0, tk_r - torch.sign(tk_r) * sc_r)
+
+    fl = torch.clamp(tau_l / wheel_r, -traction_cap, traction_cap)
+    fr = torch.clamp(tau_r / wheel_r, -traction_cap, traction_cap)
+    return fl + fr, half_t * (fr - fl)
+
+
+def _torch_nom_substeps_fn(
+    v_cmd: Any, w_cmd: Any, v_m_s: Any, w_cur: Any, x: Any, y: Any, th: Any,
+    dyn: Any, roll_weight_n: Any, eff_mass_kg: Any, eff_yaw_inertia: Any,
+    v_max_m_s: Any, w_max_rad_s: Any, sub_dt: float,
+) -> tuple[Any, Any, Any, Any, Any]:
+    import torch  # type: ignore[import-not-found]
+
+    for _ in range(tmr.PHYSICS_SUBSTEPS):
+        ff, yt = _torch_wheel_forces_fn(v_cmd, w_cmd, v_m_s, w_cur, dyn)
+        rf = roll_weight_n * torch.tanh(v_m_s / 0.03)
+        v_m_s = torch.clamp(v_m_s + ((ff - rf) / eff_mass_kg) * sub_dt, -v_max_m_s, v_max_m_s)
+        w_cur = torch.clamp(w_cur + ((yt - 0.14 * w_cur) / eff_yaw_inertia) * sub_dt, -w_max_rad_s, w_max_rad_s)
+        th_m = th + 0.5 * w_cur * sub_dt
+        v_st_in = v_m_s * tmr.M_TO_IN
+        x = x + v_st_in * torch.cos(th_m) * sub_dt
+        y = y + v_st_in * torch.sin(th_m) * sub_dt
+        th = ((th + w_cur * sub_dt + math.pi) % math.tau) - math.pi
+    return v_m_s, w_cur, x, y, th
+
+
+def _torch_pico2_substeps_fn(
+    v_cmd: Any, w_cmd: Any, v_m_s: Any, w_cur: Any, x: Any, y: Any, th: Any,
+    sv: Any, sw: Any, enc_acc_l: Any, enc_acc_r: Any, enc_cnt_l: Any, enc_cnt_r: Any,
+    pi_int_l: Any, pi_int_r: Any, pi_out_l: Any, pi_out_r: Any,
+    dyn: Any, roll_weight_n: Any, eff_mass_kg: Any, eff_yaw_inertia: Any,
+    v_max_m_s: Any, w_max_rad_s: Any,
+    ht: float, max_ws: float, max_accel: float, max_brake: float, max_yaw_accel: float,
+    inv_wr: float, scale_enc: float, rpm_scale: float, max_step_pwm: float,
+    kp: float, ki: float, kff_l: float, kff_r: float, static_l: float, static_r: float,
+) -> tuple[Any, ...]:
+    import torch  # type: ignore[import-not-found]
+
+    dt_s = tmr.PICO2_DT_S
+    req_v_base = torch.clamp(v_cmd, -1.0, 1.0) * v_max_m_s
+    req_w_base = torch.clamp(w_cmd, -1.0, 1.0) * w_max_rad_s
+    fastest0 = torch.abs(req_v_base) + ht * torch.abs(req_w_base)
+    sc0 = torch.where(fastest0 > max_ws, max_ws / torch.clamp(fastest0, min=1e-9), 1.0)
+    req_v = req_v_base * sc0
+    req_w = req_w_base * sc0
+    yaw_step = max_yaw_accel * dt_s
+
+    for _ in range(tmr.PICO2_SUBSTEPS_PER_STEP):
+        slowing = (req_v * sv < 0.0) | (torch.abs(req_v) < torch.abs(sv))
+        speed_step = torch.where(slowing, max_brake * dt_s, max_accel * dt_s)
+        dv = torch.clamp(req_v - sv, -speed_step, speed_step)
+        dw = torch.clamp(req_w - sw, -yaw_step, yaw_step)
+        load = torch.abs(dv) / torch.clamp(speed_step, min=1e-9) + torch.abs(dw) / max(1e-9, yaw_step)
+        inv_load = torch.where(load > 1.0, 1.0 / torch.clamp(load, min=1e-9), 1.0)
+        nv = sv + dv * inv_load
+        nw = sw + dw * inv_load
+        fastest_n = torch.abs(nv) + ht * torch.abs(nw)
+        scn = torch.where(fastest_n > max_ws, max_ws / torch.clamp(fastest_n, min=1e-9), 1.0)
+        sv = nv * scn
+        sw = nw * scn
+
+        target_rpm_l = ((sv - ht * sw) * inv_wr) * tmr.RAD_S_TO_RPM
+        target_rpm_r = ((sv + ht * sw) * inv_wr) * tmr.RAD_S_TO_RPM
+
+        omega_l = (v_m_s - ht * w_cur) * inv_wr
+        omega_r = (v_m_s + ht * w_cur) * inv_wr
+        enc_acc_l = enc_acc_l + omega_l * scale_enc
+        enc_acc_r = enc_acc_r + omega_r * scale_enc
+        cl = torch.floor(enc_acc_l)
+        cr = torch.floor(enc_acc_r)
+        meas_rpm_l = (cl - enc_cnt_l) * rpm_scale
+        meas_rpm_r = (cr - enc_cnt_r) * rpm_scale
+        enc_cnt_l = cl
+        enc_cnt_r = cr
+
+        zero_l = torch.abs(target_rpm_l) <= 1e-9
+        err_l = target_rpm_l - meas_rpm_l
+        ff_l = kff_l * target_rpm_l + torch.where(target_rpm_l > 0.0, static_l, -static_l)
+        cand_l = pi_int_l + ki * err_l * dt_s
+        unsat_l = ff_l + kp * err_l + cand_l
+        windup_l = ((unsat_l > 1.0) & (err_l > 0.0)) | ((unsat_l < -1.0) & (err_l < 0.0))
+        pi_int_l = torch.where(zero_l, 0.0, torch.where(windup_l, pi_int_l, cand_l))
+        des_l = torch.where(zero_l, 0.0, torch.clamp(ff_l + kp * err_l + pi_int_l, -1.0, 1.0))
+        pi_out_l = torch.clamp(des_l, pi_out_l - max_step_pwm, pi_out_l + max_step_pwm)
+
+        zero_r = torch.abs(target_rpm_r) <= 1e-9
+        err_r = target_rpm_r - meas_rpm_r
+        ff_r = kff_r * target_rpm_r + torch.where(target_rpm_r > 0.0, static_r, -static_r)
+        cand_r = pi_int_r + ki * err_r * dt_s
+        unsat_r = ff_r + kp * err_r + cand_r
+        windup_r = ((unsat_r > 1.0) & (err_r > 0.0)) | ((unsat_r < -1.0) & (err_r < 0.0))
+        pi_int_r = torch.where(zero_r, 0.0, torch.where(windup_r, pi_int_r, cand_r))
+        des_r = torch.where(zero_r, 0.0, torch.clamp(ff_r + kp * err_r + pi_int_r, -1.0, 1.0))
+        pi_out_r = torch.clamp(des_r, pi_out_r - max_step_pwm, pi_out_r + max_step_pwm)
+
+        duty_l = torch.round(pi_out_l * 65535.0) / 65535.0
+        duty_r = torch.round(pi_out_r * 65535.0) / 65535.0
+        ev = torch.clamp(0.5 * (duty_l + duty_r), -1.0, 1.0)
+        ew = torch.clamp(0.5 * (duty_r - duty_l), -1.0, 1.0)
+
+        ff, yt = _torch_wheel_forces_fn(ev, ew, v_m_s, w_cur, dyn)
+        rf = roll_weight_n * torch.tanh(v_m_s / 0.03)
+        v_m_s = torch.clamp(v_m_s + ((ff - rf) / eff_mass_kg) * dt_s, -v_max_m_s, v_max_m_s)
+        w_cur = torch.clamp(w_cur + ((yt - 0.14 * w_cur) / eff_yaw_inertia) * dt_s, -w_max_rad_s, w_max_rad_s)
+        th_m = th + 0.5 * w_cur * dt_s
+        v_st_in = v_m_s * tmr.M_TO_IN
+        x = x + v_st_in * torch.cos(th_m) * dt_s
+        y = y + v_st_in * torch.sin(th_m) * dt_s
+        th = ((th + w_cur * dt_s + math.pi) % math.tau) - math.pi
+
+    return v_m_s, w_cur, x, y, th, sv, sw, enc_acc_l, enc_acc_r, enc_cnt_l, enc_cnt_r, pi_int_l, pi_int_r, pi_out_l, pi_out_r
+
+
+def _torch_obb_overlaps_fn(
+    rx: Any, ry: Any, rth: Any, is_round: bool, half_l: float, half_w: float, r_sq: float,
+    obbs: Any, valid: Any,
+) -> Any:
+    import torch  # type: ignore[import-not-found]
+
+    dx = rx[:, None] - obbs[:, :, 0]
+    dy = ry[:, None] - obbs[:, :, 1]
+    hx = obbs[:, :, 2]
+    hy = obbs[:, :, 3]
+    bux = obbs[:, :, 4]
+    buy = obbs[:, :, 5]
+    bvx = -buy
+    bvy = bux
+
+    if is_round:
+        lx = dx * bux + dy * buy
+        ly = dx * bvx + dy * bvy
+        qx = torch.clamp(torch.abs(lx) - hx, min=0.0)
+        qy = torch.clamp(torch.abs(ly) - hy, min=0.0)
+        return torch.any((qx * qx + qy * qy <= r_sq) & valid, dim=1)
+
+    rc = torch.cos(rth)[:, None]
+    rs = torch.sin(rth)[:, None]
+    rvx = -rs
+    rvy = rc
+    c00 = torch.abs(rc * bux + rs * buy)
+    c01 = torch.abs(rc * bvx + rs * bvy)
+    c10 = torch.abs(rvx * bux + rvy * buy)
+    c11 = torch.abs(rvx * bvx + rvy * bvy)
+    sep0 = torch.abs(dx * rc + dy * rs) > (half_l + hx * c00 + hy * c01)
+    sep1 = torch.abs(dx * rvx + dy * rvy) > (half_w + hx * c10 + hy * c11)
+    sep2 = torch.abs(dx * bux + dy * buy) > (hx + half_l * c00 + half_w * c10)
+    sep3 = torch.abs(dx * bvx + dy * bvy) > (hy + half_l * c01 + half_w * c11)
+    return torch.any((~(sep0 | sep1 | sep2 | sep3)) & valid, dim=1)
+
+
+def _torch_ray_cast_obbs_fn(
+    ox: Any, oy: Any, ux: Any, uy: Any, obbs: Any, valid: Any, max_range: float, want_normal: bool,
+) -> tuple[Any, Any, Any]:
+    import torch  # type: ignore[import-not-found]
+
+    inf_val = max_range + 100.0
+    dx = ox[:, :, None] - obbs[:, None, :, 0]
+    dy = oy[:, :, None] - obbs[:, None, :, 1]
+    hx = obbs[:, None, :, 2]
+    hy = obbs[:, None, :, 3]
+    bux = obbs[:, None, :, 4]
+    buy = obbs[:, None, :, 5]
+    bvx = -buy
+    bvy = bux
+
+    lox = dx * bux + dy * buy
+    loy = dx * bvx + dy * bvy
+    lux = ux[:, :, None] * bux + uy[:, :, None] * buy
+    luy = ux[:, :, None] * bvx + uy[:, :, None] * bvy
+
+    eps = 1e-9
+    sx = torch.where(lux >= 0.0, 1.0, -1.0)
+    sy = torch.where(luy >= 0.0, 1.0, -1.0)
+    inv_x = 1.0 / torch.where(torch.abs(lux) > eps, lux, sx * eps)
+    inv_y = 1.0 / torch.where(torch.abs(luy) > eps, luy, sy * eps)
+
+    tx1 = (-hx - lox) * inv_x
+    tx2 = (hx - lox) * inv_x
+    tx_min = torch.minimum(tx1, tx2)
+    tx_max = torch.maximum(tx1, tx2)
+    x_par_miss = (torch.abs(lux) <= eps) & (torch.abs(lox) > hx)
+    tx_min = torch.where(torch.abs(lux) <= eps, -inf_val, tx_min)
+    tx_max = torch.where(torch.abs(lux) <= eps, inf_val, tx_max)
+
+    ty1 = (-hy - loy) * inv_y
+    ty2 = (hy - loy) * inv_y
+    ty_min = torch.minimum(ty1, ty2)
+    ty_max = torch.maximum(ty1, ty2)
+    y_par_miss = (torch.abs(luy) <= eps) & (torch.abs(loy) > hy)
+    ty_min = torch.where(torch.abs(luy) <= eps, -inf_val, ty_min)
+    ty_max = torch.where(torch.abs(luy) <= eps, inf_val, ty_max)
+
+    t_enter = torch.maximum(tx_min, ty_min)
+    t_exit = torch.minimum(tx_max, ty_max)
+    hit_ok = valid[:, None, :] & (~x_par_miss) & (~y_par_miss) & (t_exit >= 0.0) & (t_enter <= t_exit)
+    t_hit = torch.where(t_enter >= 0.0, t_enter, t_exit)
+    hit_ok = hit_ok & (t_hit >= 0.0) & (t_hit <= max_range)
+    t_eff = torch.where(hit_ok, t_hit, inf_val)
+
+    min_vals, min_idx = torch.min(t_eff, dim=2)
+    if not want_normal:
+        return min_vals, min_vals, min_vals
+
+    ent_x = tx_min >= ty_min
+    ex_x = tx_max <= ty_max
+    nx_enter_loc = torch.where(lux >= 0.0, -1.0, 1.0)
+    ny_enter_loc = torch.where(luy >= 0.0, -1.0, 1.0)
+    lnx = torch.where(t_enter >= 0.0, torch.where(ent_x, nx_enter_loc, 0.0), torch.where(ex_x, nx_enter_loc, 0.0))
+    lny = torch.where(t_enter >= 0.0, torch.where(ent_x, 0.0, ny_enter_loc), torch.where(ex_x, 0.0, ny_enter_loc))
+    wnx = lnx * bux + lny * bvx
+    wny = lnx * buy + lny * bvy
+    gather_idx = min_idx.unsqueeze(-1)
+    return min_vals, torch.gather(wnx, 2, gather_idx).squeeze(-1), torch.gather(wny, 2, gather_idx).squeeze(-1)
 
 
 def _batched_obb_overlaps(
@@ -462,13 +790,10 @@ def _batched_obb_overlaps(
     obbs: Any,
     valid: Any,
 ) -> Any:
-    """Exact batched 2D circle-vs-OBB or 4-axis SAT OBB-vs-OBB overlap test.
-
-    rx, ry, rth: [N]
-    obbs: [N, K, 6] = (cx, cy, hx, hy, ux, uy)
-    valid: [N, K] bool
-    Returns: [N] bool (True if overlapping any valid OBB)
-    """
+    """Exact batched 2D circle-vs-OBB or 4-axis SAT OBB-vs-OBB overlap test."""
+    if xp.is_torch:
+        fn = xp.get_compiled("obb_overlaps", _torch_obb_overlaps_fn)
+        return fn(rx, ry, rth, is_round, half_l, half_w, r_sq, obbs, valid)
     dx = rx[:, None] - obbs[:, :, 0]
     dy = ry[:, None] - obbs[:, :, 1]
     hx = obbs[:, :, 2]
@@ -521,13 +846,11 @@ def _batched_ray_cast_obbs(
     max_range: float,
     want_normal: bool = False,
 ) -> tuple[Any, Any | None, Any | None]:
-    """Exact batched ray-vs-OBB slab intersection.
-
-    ox, oy, ux, uy: [N, R]
-    obbs: [N, K, 6] = (cx, cy, hx, hy, bux, buy)
-    valid: [N, K] bool
-    Returns (min_dist [N, R], nx [N, R] or None, ny [N, R] or None) with inf on miss.
-    """
+    """Exact batched ray-vs-OBB slab intersection."""
+    if xp.is_torch:
+        fn = xp.get_compiled("ray_cast_obbs", _torch_ray_cast_obbs_fn)
+        d, nx, ny = fn(ox, oy, ux, uy, obbs, valid, max_range, want_normal)
+        return (d, nx, ny) if want_normal else (d, None, None)
     inf_val = max_range + 100.0
     dx = ox[:, :, None] - obbs[:, None, :, 0]
     dy = oy[:, :, None] - obbs[:, None, :, 1]
@@ -811,6 +1134,29 @@ def run_batched_rollout(
     progress_in, wall_contacts, vehicle_contacts.
     """
     xp = pw.xp
+    if xp.is_torch:
+        with xp.torch.inference_mode():
+            return _run_batched_rollout_impl(
+                weights_batch, pw, max_steps=max_steps, noise_seed=noise_seed,
+                rigid_walls=rigid_walls, arch=arch, hidden_dim=hidden_dim,
+            )
+    return _run_batched_rollout_impl(
+        weights_batch, pw, max_steps=max_steps, noise_seed=noise_seed,
+        rigid_walls=rigid_walls, arch=arch, hidden_dim=hidden_dim,
+    )
+
+
+def _run_batched_rollout_impl(
+    weights_batch: np.ndarray,
+    pw: PackedWorlds,
+    *,
+    max_steps: int,
+    noise_seed: int,
+    rigid_walls: bool = True,
+    arch: str = "linear",
+    hidden_dim: int = 0,
+) -> dict[str, np.ndarray]:
+    xp = pw.xp
     c_sz = int(weights_batch.shape[0])
     w_sz = pw.count
     n_sz = c_sz * w_sz
@@ -837,6 +1183,7 @@ def run_batched_rollout(
     assigned_box = pw.assigned_box[w_idx]
     lap_length = pw.lap_length[w_idx]
     is_cw = pw.is_cw[w_idx]
+    cw_lap_start_idx = pw.cw_lap_start_idx[w_idx]
     is_enforced = pw.is_enforced[w_idx]
     sensed_flag = pw.sensed_flag[w_idx]
     pico2_flag = pw.pico2_flag[w_idx]
@@ -927,16 +1274,17 @@ def run_batched_rollout(
     sub_dt = tmr.SIM_DT / tmr.PHYSICS_SUBSTEPS
     rng_state = xp.make_rng(noise_seed)
     n_ar_full = xp.arange_i(n_sz)
+    ones_n = xp.full((n_sz,), 1.0)
+    ones7 = xp.full((1, 7), 1.0)
+    full96 = xp.full((n_sz,), 96.0)
 
     for step_i in range(max_steps):
         active = phase < PHASE_DONE
-        if not xp.any_scalar(active):
+        if (step_i & 63) == 63 and not xp.any_scalar(active):
             break
         timed_out = active & ((t - t0) >= tmr.AUTO_STOP_S)
         phase = xp.where(timed_out, PHASE_STOPPED, phase)
         active = phase < PHASE_DONE
-        if not xp.any_scalar(active):
-            break
 
         # ---- 1. Observation & Sensed EKF/VehicleMap ----
         if pw.any_sensed:
@@ -970,7 +1318,7 @@ def run_batched_rollout(
 
             sensed_cd = xp.where(active & sensed_flag, xp.maximum(sensed_cd - tmr.SIM_DT, 0.0), sensed_cd)
             suppress_heading = prev_in_contact | (sensed_cd > 0.0)
-            min_front_ray = xp.full((n_sz,), 96.0)
+            min_front_ray = full96
 
             if pw.tof_rays > 0:
                 ct = xp.cos(th)
@@ -1041,8 +1389,8 @@ def run_batched_rollout(
                         gain_xy = xp.minimum(kx * h0_j + ky * h1_j, 0.85)
                         p_xy = xp.where(ok_k, xp.maximum(p_xy * (1.0 - 0.5 * gain_xy), 0.02), p_xy)
 
-                        fx_k = float(pw.wall_ray_fx[r_k]) if not xp.is_torch else float(pw.wall_ray_fx[r_k].item())
-                        fy_k = float(pw.wall_ray_fy[r_k]) if not xp.is_torch else float(pw.wall_ray_fy[r_k].item())
+                        fx_k = pw.wall_ray_fx_py[r_k]
+                        fy_k = pw.wall_ray_fy_py[r_k]
                         p_perp_x = -fy_k * ch - fx_k * sh
                         p_perp_y = -fy_k * sh + fx_k * ch
                         h2_j = (-(nx * p_perp_x + ny * p_perp_y) - h0 * (nx * (-euy_k) + ny * eux_k)) / safe_den
@@ -1051,62 +1399,60 @@ def run_batched_rollout(
                         th_hat = xp.where(ok_th, xp.wrap_angle(th_hat + 0.5 * kth * innov), th_hat)
                         p_th = xp.where(ok_th, xp.maximum(p_th * (1.0 - xp.minimum(0.5 * kth * h2_j, 0.5)), 0.0002), p_th)
 
-                # 7-ray forward VehicleMap near-face detection (latency >= 2 hits, <= 28 in, wall-occlusion gated)
-                rox = (x + pw.front_x * ct)[:, None]
-                roy = (y + pw.front_x * st)[:, None]
-                # Broadcast rox/roy to [N, 7]
-                ones7 = xp.full((1, 7), 1.0)
-                rox7 = rox * ones7
-                roy7 = roy * ones7
-                va = th[:, None] + pw.veh_ray_ang[None, :]
-                vux = xp.cos(va)
-                vuy = xp.sin(va)
-                d_w7, _, _ = _batched_ray_cast_obbs(
-                    xp, rox7, roy7, vux, vuy, phys_bar, phys_bar_valid, tmr.VEHICLE_MAP_MAX_RANGE_IN, want_normal=False
-                )
-                # Cast against each obstacle slot individually to attribute hit & project into EKF frame
-                eh_rox = x_hat + pw.front_x * xp.cos(th_hat)
-                eh_roy = y_hat + pw.front_x * xp.sin(th_hat)
-                ea7 = th_hat[:, None] + pw.veh_ray_ang[None, :]
-                drop7 = xp.rand_uniform(rng_state, (n_sz, 7)) < tmr.TOF_DROPOUT
-                noise7 = xp.rand_normal(rng_state, (n_sz, 7)) * tmr.TOF_NOISE_IN
-
-                for o_i in range(pw.o_max):
-                    o_slice = obs_obb[:, o_i:o_i + 1, :]
-                    ov_slice = obs_valid[:, o_i:o_i + 1]
-                    d_o7, _, _ = _batched_ray_cast_obbs(
-                        xp, rox7, roy7, vux, vuy, o_slice, ov_slice, tmr.VEHICLE_MAP_MAX_RANGE_IN, want_normal=False
+                # 7-ray forward VehicleMap near-face detection at 10 Hz (alternating with EKF wall rays)
+                if (step_i & 1) == 1:
+                    rox = (x + pw.front_x * ct)[:, None]
+                    roy = (y + pw.front_x * st)[:, None]
+                    # Broadcast rox/roy to [N, 7]
+                    rox7 = rox * ones7
+                    roy7 = roy * ones7
+                    va = th[:, None] + pw.veh_ray_ang[None, :]
+                    vux = xp.cos(va)
+                    vuy = xp.sin(va)
+                    d_w7, _, _ = _batched_ray_cast_obbs(
+                        xp, rox7, roy7, vux, vuy, phys_bar, phys_bar_valid, tmr.VEHICLE_MAP_MAX_RANGE_IN, want_normal=False
                     )
-                    hit_o7 = (d_o7 <= tmr.VEHICLE_MAP_MAX_RANGE_IN) & (d_o7 + 0.5 < d_w7) & (~drop7) & active[:, None] & sensed_flag[:, None]
-                    d_hit7 = xp.maximum(d_o7 + noise7, 0.2)
-                    # Closest ray hit on obstacle o_i
-                    d_masked = xp.where(hit_o7, d_hit7, 999.0)
-                    best_r = xp.argmin(d_masked, axis=1)
-                    best_d = d_masked[n_ar_full, best_r]
-                    any_hit_o = best_d < 900.0
-                    # Update front ray contact proxy if center 3 rays hit
-                    center_hit = hit_o7[:, 2] | hit_o7[:, 3] | hit_o7[:, 4]
-                    center_d = xp.minimum(
-                        xp.where(hit_o7[:, 2], d_hit7[:, 2], 96.0),
-                        xp.minimum(
-                            xp.where(hit_o7[:, 3], d_hit7[:, 3], 96.0),
-                            xp.where(hit_o7[:, 4], d_hit7[:, 4], 96.0),
-                        ),
-                    )
-                    min_front_ray = xp.where(center_hit, xp.minimum(min_front_ray, center_d), min_front_ray)
+                    # Cast against each obstacle slot individually to attribute hit & project into EKF frame
+                    eh_rox = x_hat + pw.front_x * xp.cos(th_hat)
+                    eh_roy = y_hat + pw.front_x * xp.sin(th_hat)
+                    ea7 = th_hat[:, None] + pw.veh_ray_ang[None, :]
+                    drop7 = xp.rand_uniform(rng_state, (n_sz, 7)) < tmr.TOF_DROPOUT
+                    noise7 = xp.rand_normal(rng_state, (n_sz, 7)) * tmr.TOF_NOISE_IN
 
-                    best_ea = ea7[n_ar_full, best_r]
-                    hx_o = eh_rox + best_d * xp.cos(best_ea)
-                    hy_o = eh_roy + best_d * xp.sin(best_ea)
-                    old_hits = vmap_hits[:, o_i]
-                    new_hits = old_hits + 1.0
-                    w_avg = xp.minimum(new_hits, 12.0)
-                    new_cx = xp.where(old_hits <= 0.5, hx_o, (vmap_cx[:, o_i] * (w_avg - 1.0) + hx_o) / w_avg)
-                    new_cy = xp.where(old_hits <= 0.5, hy_o, (vmap_cy[:, o_i] * (w_avg - 1.0) + hy_o) / w_avg)
-                    vmap_cx[:, o_i] = xp.where(any_hit_o, new_cx, vmap_cx[:, o_i])
-                    vmap_cy[:, o_i] = xp.where(any_hit_o, new_cy, vmap_cy[:, o_i])
-                    vmap_hits[:, o_i] = xp.where(any_hit_o, new_hits, old_hits)
-                    vmap_last_t[:, o_i] = xp.where(any_hit_o, t, vmap_last_t[:, o_i])
+                    for o_i in range(pw.o_max):
+                        o_slice = obs_obb[:, o_i:o_i + 1, :]
+                        ov_slice = obs_valid[:, o_i:o_i + 1]
+                        d_o7, _, _ = _batched_ray_cast_obbs(
+                            xp, rox7, roy7, vux, vuy, o_slice, ov_slice, tmr.VEHICLE_MAP_MAX_RANGE_IN, want_normal=False
+                        )
+                        hit_o7 = (d_o7 <= tmr.VEHICLE_MAP_MAX_RANGE_IN) & (d_o7 + 0.5 < d_w7) & (~drop7) & active[:, None] & sensed_flag[:, None]
+                        d_hit7 = xp.maximum(d_o7 + noise7, 0.2)
+                        d_masked = xp.where(hit_o7, d_hit7, 999.0)
+                        best_r = xp.argmin(d_masked, axis=1)
+                        best_d = d_masked[n_ar_full, best_r]
+                        any_hit_o = best_d < 900.0
+                        center_hit = hit_o7[:, 2] | hit_o7[:, 3] | hit_o7[:, 4]
+                        center_d = xp.minimum(
+                            xp.where(hit_o7[:, 2], d_hit7[:, 2], 96.0),
+                            xp.minimum(
+                                xp.where(hit_o7[:, 3], d_hit7[:, 3], 96.0),
+                                xp.where(hit_o7[:, 4], d_hit7[:, 4], 96.0),
+                            ),
+                        )
+                        min_front_ray = xp.where(center_hit, xp.minimum(min_front_ray, center_d), min_front_ray)
+
+                        best_ea = ea7[n_ar_full, best_r]
+                        hx_o = eh_rox + best_d * xp.cos(best_ea)
+                        hy_o = eh_roy + best_d * xp.sin(best_ea)
+                        old_hits = vmap_hits[:, o_i]
+                        new_hits = old_hits + 1.0
+                        w_avg = xp.minimum(new_hits, 12.0)
+                        new_cx = xp.where(old_hits <= 0.5, hx_o, (vmap_cx[:, o_i] * (w_avg - 1.0) + hx_o) / w_avg)
+                        new_cy = xp.where(old_hits <= 0.5, hy_o, (vmap_cy[:, o_i] * (w_avg - 1.0) + hy_o) / w_avg)
+                        vmap_cx[:, o_i] = xp.where(any_hit_o, new_cx, vmap_cx[:, o_i])
+                        vmap_cy[:, o_i] = xp.where(any_hit_o, new_cy, vmap_cy[:, o_i])
+                        vmap_hits[:, o_i] = xp.where(any_hit_o, new_hits, old_hits)
+                        vmap_last_t[:, o_i] = xp.where(any_hit_o, t, vmap_last_t[:, o_i])
 
             # Sensed contact cooldown proxy
             stall_proxy = ((xp.abs(prev_v_cmd) > 0.35) & (xp.abs(sensed_v) < 1.5)) | (min_front_ray < 1.8)
@@ -1125,7 +1471,7 @@ def run_batched_rollout(
             best_sw_off = xp.argmin(dsq_sw, axis=1)
             sensed_route_idx = xp.where(active & sensed_flag, cand_s_idx[n_ar_full, best_sw_off], sensed_route_idx)
         else:
-            nearest_sensed = xp.full((n_sz,), 96.0)
+            nearest_sensed = full96
 
         # Non-sensed observation components (used for non-sensed worlds)
         r_len_cur = pw.route_len[w_idx, route_slot]
@@ -1188,7 +1534,7 @@ def run_batched_rollout(
             xp.where(flag_up, 1.0, 0.0),
             t / 180.0,
             xp.minimum(nearest_obs / 48.0, 1.0),
-            xp.full((n_sz,), 1.0),
+            ones_n,
             cd_flag,
         ])
         v_cmd, w_cmd = _eval_policies_batched(xp, w_mat, obs_n.reshape(c_sz, w_sz, tmr.OBS_LEN), arch, hidden_dim)
@@ -1203,17 +1549,47 @@ def run_batched_rollout(
         v_m_s = v_in_s * tmr.IN_TO_M
         w_cur = w_rad_s
 
-        # Reset pico2 state during EXCHANGE
+        # Reset pico2 state during EXCHANGE (branchless, zero GPU sync)
         if pw.any_pico2:
             reset_p2 = active & in_exch
-            if xp.any_scalar(reset_p2):
-                for k_st in p2_state:
-                    p2_state[k_st] = xp.where(reset_p2, 0.0, p2_state[k_st])
+            for k_st in p2_state:
+                p2_state[k_st] = xp.where(reset_p2, 0.0, p2_state[k_st])
 
         drive_mask = active & (~in_exch)
         if pw.any_pico2:
             drive_p2 = drive_mask & pico2_flag
-            if xp.any_scalar(drive_p2):
+            if xp.is_torch:
+                p2_fn = xp.get_compiled("pico2_substeps", _torch_pico2_substeps_fn)
+                inv_wr = 1.0 / pw.p2_wheel_r_m
+                scale_enc = (tmr.PICO2_DT_S / math.tau) * pw.p2_cpr_x1
+                rpm_scale = 60.0 / (pw.p2_cpr_x1 * tmr.PICO2_DT_S)
+                max_step_pwm = pw.p2_max_slew * tmr.PICO2_DT_S
+                (
+                    vx_p2, wx_p2, x_p2, y_p2, th_p2,
+                    sv2, sw2, ea_l, ea_r, ec_l, ec_r, pi_l, pi_r, po_l, po_r,
+                ) = p2_fn(
+                    v_cmd, w_cmd, v_m_s, w_cur, x, y, th,
+                    p2_state["shaper_v"], p2_state["shaper_w"],
+                    p2_state["enc_acc_l"], p2_state["enc_acc_r"],
+                    p2_state["enc_cnt_l"], p2_state["enc_cnt_r"],
+                    p2_state["pi_int_l"], p2_state["pi_int_r"],
+                    p2_state["pi_out_l"], p2_state["pi_out_r"],
+                    dyn, roll_weight_n, eff_mass_kg, eff_yaw_inertia, v_max_m_s, w_max_rad_s,
+                    pw.p2_half_track_m, pw.p2_max_wheel_speed_m_s, pw.p2_max_accel, pw.p2_max_brake,
+                    pw.p2_max_yaw_accel, inv_wr, scale_enc, rpm_scale, max_step_pwm,
+                    pw.p2_kp, pw.p2_ki, pw.p2_kff_l, pw.p2_kff_r, pw.p2_static_l, pw.p2_static_r,
+                )
+                p2_state["shaper_v"] = xp.where(drive_p2, sv2, p2_state["shaper_v"])
+                p2_state["shaper_w"] = xp.where(drive_p2, sw2, p2_state["shaper_w"])
+                p2_state["enc_acc_l"] = xp.where(drive_p2, ea_l, p2_state["enc_acc_l"])
+                p2_state["enc_acc_r"] = xp.where(drive_p2, ea_r, p2_state["enc_acc_r"])
+                p2_state["enc_cnt_l"] = xp.where(drive_p2, ec_l, p2_state["enc_cnt_l"])
+                p2_state["enc_cnt_r"] = xp.where(drive_p2, ec_r, p2_state["enc_cnt_r"])
+                p2_state["pi_int_l"] = xp.where(drive_p2, pi_l, p2_state["pi_int_l"])
+                p2_state["pi_int_r"] = xp.where(drive_p2, pi_r, p2_state["pi_int_r"])
+                p2_state["pi_out_l"] = xp.where(drive_p2, po_l, p2_state["pi_out_l"])
+                p2_state["pi_out_r"] = xp.where(drive_p2, po_r, p2_state["pi_out_r"])
+            else:
                 vx_p2, wx_p2, x_p2, y_p2, th_p2 = v_m_s, w_cur, x, y, th
                 for _sub in range(tmr.PICO2_SUBSTEPS_PER_STEP):
                     ev, ew = _batched_pico2_tick(
@@ -1228,15 +1604,21 @@ def run_batched_rollout(
                     x_p2 = x_p2 + v_st_in * xp.cos(th_m) * tmr.PICO2_DT_S
                     y_p2 = y_p2 + v_st_in * xp.sin(th_m) * tmr.PICO2_DT_S
                     th_p2 = xp.wrap_angle(th_p2 + wx_p2 * tmr.PICO2_DT_S)
-                v_m_s = xp.where(drive_p2, vx_p2, v_m_s)
-                w_cur = xp.where(drive_p2, wx_p2, w_cur)
-                x = xp.where(drive_p2, x_p2, x)
-                y = xp.where(drive_p2, y_p2, y)
-                th = xp.where(drive_p2, th_p2, th)
+            v_m_s = xp.where(drive_p2, vx_p2, v_m_s)
+            w_cur = xp.where(drive_p2, wx_p2, w_cur)
+            x = xp.where(drive_p2, x_p2, x)
+            y = xp.where(drive_p2, y_p2, y)
+            th = xp.where(drive_p2, th_p2, th)
 
         if not pw.all_pico2:
             drive_nom = drive_mask & (~pico2_flag)
-            if xp.any_scalar(drive_nom):
+            if xp.is_torch:
+                nom_fn = xp.get_compiled("nom_substeps", _torch_nom_substeps_fn)
+                vx_n, wx_n, x_n, y_n, th_n = nom_fn(
+                    v_cmd, w_cmd, v_m_s, w_cur, x, y, th,
+                    dyn, roll_weight_n, eff_mass_kg, eff_yaw_inertia, v_max_m_s, w_max_rad_s, sub_dt,
+                )
+            else:
                 vx_n, wx_n, x_n, y_n, th_n = v_m_s, w_cur, x, y, th
                 for _sub in range(tmr.PHYSICS_SUBSTEPS):
                     ff, yt = _batched_wheel_forces(xp, v_cmd, w_cmd, vx_n, wx_n, dyn)
@@ -1248,11 +1630,11 @@ def run_batched_rollout(
                     x_n = x_n + v_st_in * xp.cos(th_m) * sub_dt
                     y_n = y_n + v_st_in * xp.sin(th_m) * sub_dt
                     th_n = xp.wrap_angle(th_n + wx_n * sub_dt)
-                v_m_s = xp.where(drive_nom, vx_n, v_m_s)
-                w_cur = xp.where(drive_nom, wx_n, w_cur)
-                x = xp.where(drive_nom, x_n, x)
-                y = xp.where(drive_nom, y_n, y)
-                th = xp.where(drive_nom, th_n, th)
+            v_m_s = xp.where(drive_nom, vx_n, v_m_s)
+            w_cur = xp.where(drive_nom, wx_n, w_cur)
+            x = xp.where(drive_nom, x_n, x)
+            y = xp.where(drive_nom, y_n, y)
+            th = xp.where(drive_nom, th_n, th)
 
         v_in_s = xp.where(active, xp.where(in_exch, 0.0, v_m_s * tmr.M_TO_IN), v_in_s)
         w_rad_s = xp.where(active, xp.where(in_exch, 0.0, w_cur), w_rad_s)
@@ -1264,7 +1646,7 @@ def run_batched_rollout(
             xp, x, y, th, pw.is_round, pw.half_l, pw.half_w, pw.r_sq, phys_bar, phys_bar_valid
         ) & active
         gray_wall_hit = wall_hit & (((x + pw.half_l) > 28.0) | (((x + pw.half_l) >= 26.0) & (y >= 15.5) & (y <= 32.5)))
-        if rigid_walls and xp.any_scalar(wall_hit):
+        if rigid_walls:
             slide_x_ok = (~_batched_obb_overlaps(
                 xp, x, prev_y, th, pw.is_round, pw.half_l, pw.half_w, pw.r_sq, phys_bar, phys_bar_valid
             )) & wall_hit
@@ -1275,7 +1657,7 @@ def run_batched_rollout(
             y = xp.where(slide_x_ok | block_both, prev_y, y)
             x = xp.where(slide_y_ok | block_both, prev_x, x)
             v_in_s = xp.where(slide_x_ok | slide_y_ok, v_in_s * 0.65, xp.where(block_both, 0.0, v_in_s))
-        elif not rigid_walls:
+        else:
             v_in_s = xp.where(wall_hit, v_in_s * 0.85, v_in_s)
 
         step_odo = xp.sqrt((x - prev_x) ** 2 + (y - prev_y) ** 2)
@@ -1417,18 +1799,10 @@ def run_batched_rollout(
         # Route switch on phase change
         phase_changed = (phase != prev_phase) & (phase < PHASE_DONE)
         route_slot = xp.where(phase_changed, route_slot_lut[phase], route_slot)
-        # On CW ENTER -> LAP, start at nearest point along LAP route
+        # On CW ENTER -> LAP, start at precomputed nearest LAP point to ENTER end
         cw_enter_lap = phase_changed & (prev_phase == PHASE_ENTER) & (phase == PHASE_LAP) & is_cw
-        route_idx = xp.where(phase_changed & (~cw_enter_lap), 0, route_idx)
-        sensed_route_idx = xp.where(phase_changed & (~cw_enter_lap), 0, sensed_route_idx)
-        if xp.any_scalar(cw_enter_lap):
-            lap_pts = pw.route_pts[w_idx, 1]  # [N, L_max, 2]
-            dsq_all = (lap_pts[:, :, 0] - x[:, None]) ** 2 + (lap_pts[:, :, 1] - y[:, None]) ** 2
-            near_cw = xp.argmin(dsq_all, axis=1)
-            route_idx = xp.where(cw_enter_lap, near_cw, route_idx)
-            dsq_all_s = (lap_pts[:, :, 0] - x_hat[:, None]) ** 2 + (lap_pts[:, :, 1] - y_hat[:, None]) ** 2
-            near_cw_s = xp.argmin(dsq_all_s, axis=1)
-            sensed_route_idx = xp.where(cw_enter_lap, xp.where(sensed_flag, near_cw_s, near_cw), sensed_route_idx)
+        route_idx = xp.where(cw_enter_lap, cw_lap_start_idx, xp.where(phase_changed, 0, route_idx))
+        sensed_route_idx = xp.where(cw_enter_lap, cw_lap_start_idx, xp.where(phase_changed, 0, sensed_route_idx))
 
         # ---- 5. GM2 V3.1 Point-Aligned Step Reward ----
         l_dist = xp.maximum(xp.sqrt(lx * lx + ly * ly), 1.0)
@@ -1705,7 +2079,7 @@ def train_batched_stage(
             "best_fitness": round(best_fitness, 4),
             "mean_elite_fitness": round(float(np.mean(elite_fits)), 4),
         })
-        if verbose and (gen == 0 or (gen + 1) % max(1, generations // 5) == 0 or gen == generations - 1):
+        if verbose:
             dt_g = max(1e-6, time.monotonic() - t_gen)
             eps_s = (cands.shape[0] * pw_train.count) / dt_g
             top_done = float(np.mean(roll["completed"][top_idx]))
@@ -2099,3 +2473,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
