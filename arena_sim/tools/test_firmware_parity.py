@@ -31,6 +31,8 @@ FIRMWARE_CONFIG_PATH = FIRMWARE_DIR / "config.py"
 FIRMWARE_ROUTE_STORE_PATH = FIRMWARE_DIR / "route_store.py"
 FIRMWARE_MISSION_DRIVER_PATH = FIRMWARE_DIR / "mission_driver.py"
 FIRMWARE_ESTIMATOR_PATH = FIRMWARE_DIR / "estimator.py"
+FIRMWARE_ESTIMATOR_V2_PATH = FIRMWARE_DIR / "estimator_v2.py"
+FIRMWARE_RUNNER_CAL_PATH = FIRMWARE_DIR / "runner_cal.py"
 FIRMWARE_GEOM_PATH = FIRMWARE_DIR / "geom.py"
 FIT_MOTOR_PATH = REPO_ROOT / "tools" / "bench" / "fit_motor.py"
 TELEMETRY_SCHEMA_PATH = REPO_ROOT / "tools" / "telemetry_schema.py"
@@ -188,6 +190,8 @@ class TestLiveFirmwareParity(unittest.TestCase):
         cls.rt_slow_cfg_path = cls.tmp_dir / "route_slow_cfg.rt"
         cls.rt_fast_cfg_path = cls.tmp_dir / "route_fast_cfg.rt"
         cls.bench_summary_path = cls.tmp_dir / "bench_summary.json"
+        cls.pico2_loop_parity_path = cls.tmp_dir / "pico2_loop_parity.json"
+        cls.ekf_v2_parity_path = cls.tmp_dir / "ekf_v2_parity.json"
         cls.flash_extract_dir = cls.tmp_dir / "flash_extracted"
 
         dump_script = cls.tmp_dir / "dump_fw_parity.gd"
@@ -345,6 +349,113 @@ func _init() -> void:
 \t\t}}
 \t}}, "  "))
 \tf_sum.close()
+
+\t# Track 3C live Godot <-> MicroPython parity traces:
+\t# 1) MissionController._step_pico2_firmware_loop() on nominal & asymmetric persisted L/R configs
+\tvar loop_traces := {{}}
+\tfor label_cfg in [["nominal", cfg], ["asym_lr", cfg_lr]]:
+\t\tvar l_name: String = label_cfg[0]
+\t\tvar l_cfg: RobotConfig = label_cfg[1]
+\t\tvar mc_p := MissionController.new()
+\t\tmc_p.reset(w, l_cfg, lay, {{"controller_mode": "classical", "pico2_firmware_loop_enabled": true, "catalog": cat}})
+\t\tvar v_max_m := mc_p._v_max_in_s * RobotConfig.IN_TO_M
+\t\tvar w_max_r := mc_p._w_max_rad_s
+\t\tvar steps_arr: Array = []
+\t\tfor ti in range(40):
+\t\t\tvar req_v := 0.24 if ti < 25 else 0.12
+\t\t\tvar req_w := 0.0 if ti < 10 else 0.55
+\t\t\tvar v_cmd := clampf(req_v / maxf(1e-6, v_max_m), -1.0, 1.0)
+\t\t\tvar w_cmd := clampf(req_w / maxf(1e-6, w_max_r), -1.0, 1.0)
+\t\t\tvar dc_l := float(int(ti / 4))
+\t\t\tvar dc_r := float(int((ti + 2) / 4))
+\t\t\tmc_p._step_pico2_firmware_loop(v_cmd, w_cmd, 0.0, 0.0, 0.005, Vector2(dc_l, dc_r))
+\t\t\tsteps_arr.append({{
+\t\t\t\t"req_v_m_s": v_cmd * v_max_m,
+\t\t\t\t"req_w_rad_s": w_cmd * w_max_r,
+\t\t\t\t"dc_l": int(dc_l),
+\t\t\t\t"dc_r": int(dc_r),
+\t\t\t\t"target_rpm_l": mc_p._pico2_last_target_rpm_l,
+\t\t\t\t"target_rpm_r": mc_p._pico2_last_target_rpm_r,
+\t\t\t\t"duty_l": mc_p._pico2_last_duty_l,
+\t\t\t\t"duty_r": mc_p._pico2_last_duty_r,
+\t\t\t}})
+\t\tloop_traces[l_name] = steps_arr
+\tvar f_plp := FileAccess.open("{cls.pico2_loop_parity_path.as_posix()}", FileAccess.WRITE)
+\tf_plp.store_string(JSON.stringify(loop_traces, "  "))
+\tf_plp.close()
+
+\t# 2) EkfEstimator analytic Jacobians, Joseph covariance, stillness, contact inflation, FOV cone & heading immunity
+\tvar ekf_gd := EkfEstimator.new()
+\tvar start_p := Vector3(25.0, 39.0, 0.0)
+\tekf_gd.init_pose(start_p)
+\tvar wall_rays := SensorSuite.get_ekf_wall_rays(cfg.chassis_length_in, cfg.chassis_width_in, cfg.chassis_shape)
+\tvar refl_offs := SensorSuite.get_reflectance_offsets(cfg.chassis_length_in, cfg.chassis_width_in, cfg.chassis_shape)
+\tvar band_rings := SensorSuite.band_rings_from_catalog(cat)
+\tvar band_outer: PackedVector2Array = band_rings.get("outer", PackedVector2Array())
+\tvar band_inner: PackedVector2Array = band_rings.get("inner", PackedVector2Array())
+\tvar prev_white := SensorSuite.reflectance_read(start_p, band_outer, band_inner, cfg.chassis_length_in, cfg.chassis_width_in, cfg.chassis_shape)
+\tvar tp := start_p
+\tvar ekf_dt := 0.05
+\tvar per_c := TAU * ekf_gd.wheel_radius_in / float(ekf_gd.counts_per_rev)
+\tvar ekf_trace: Array = []
+\tfor si in range(95):
+\t\tvar is_still := (si == 5 or si == 6)
+\t\tvar v_in := 0.0 if is_still else 12.0
+\t\tvar w_rad := 0.0 if (is_still or si < 40) else -0.25
+\t\tvar gyro_meas := w_rad + 0.015
+\t\tvar enc_cnt := (v_in * ekf_dt) / per_c
+\t\ttp = Vector3(
+\t\t\ttp.x + v_in * cos(tp.z + 0.5 * w_rad * ekf_dt) * ekf_dt,
+\t\t\ttp.y + v_in * sin(tp.z + 0.5 * w_rad * ekf_dt) * ekf_dt,
+\t\t\tSensorSuite.wrap_angle(tp.z + w_rad * ekf_dt)
+\t\t)
+\t\tekf_gd.predict(Vector2(enc_cnt, enc_cnt), gyro_meas, ekf_dt)
+\t\tvar did_inflate := (si == 20)
+\t\tif did_inflate:
+\t\t\tekf_gd.inflate_contact_uncertainty(ekf_dt)
+\t\tif is_still:
+\t\t\tekf_gd.update_stillness(gyro_meas)
+\t\tvar suppress_h := (si >= 20 and si <= 28)
+\t\tvar use_cone := (si >= 30 and si <= 38)
+\t\tvar ray_meas: Array = []
+\t\tfor ri in range(wall_rays.size()):
+\t\t\tvar wr: Dictionary = wall_rays[ri]
+\t\t\tvar ol := Vector2(float(wr["forward_in"]), float(wr["lateral_in"]))
+\t\t\tvar al := float(wr["angle_rad"])
+\t\t\tvar wo := SensorSuite.to_world(tp, ol)
+\t\t\tvar md := ekf_gd._ray_cast_barriers_fast(wo, tp.z + al, w.barriers_in, SensorSuite.MAX_RANGE_IN)
+\t\t\tif md >= 0.0:
+\t\t\t\tvar ok_r := ekf_gd.update_range_wall(
+\t\t\t\t\tol, al, md, w.barriers_in, EkfEstimator.TOF_RANGE_NOISE_IN, EkfEstimator.TOF_GATE_SIGMA,
+\t\t\t\t\tSensorSuite.MAX_RANGE_IN, 20.0 if use_cone else 0.0, 5 if use_cone else 1, 400.0, suppress_h
+\t\t\t\t)
+\t\t\t\tray_meas.append({{"ri": ri, "meas": md, "ok": ok_r}})
+\t\tvar cur_white := SensorSuite.reflectance_read(tp, band_outer, band_inner, cfg.chassis_length_in, cfg.chassis_width_in, cfg.chassis_shape)
+\t\tvar line_evs: Array = []
+\t\tfor ki in range(cur_white.size()):
+\t\t\tif cur_white[ki] != prev_white[ki]:
+\t\t\t\tvar ok_l := ekf_gd.update_line_crossing(refl_offs[ki], cur_white[ki], band_outer, band_inner, 1.0, suppress_h)
+\t\t\t\tline_evs.append({{"k": ki, "white": cur_white[ki], "ok": ok_l}})
+\t\tprev_white = cur_white
+\t\tvar ep := ekf_gd.get_pose_in()
+\t\tekf_trace.append({{
+\t\t\t"si": si,
+\t\t\t"enc": enc_cnt,
+\t\t\t"gyro": gyro_meas,
+\t\t\t"is_still": is_still,
+\t\t\t"inflate": did_inflate,
+\t\t\t"suppress_h": suppress_h,
+\t\t\t"use_cone": use_cone,
+\t\t\t"rays": ray_meas,
+\t\t\t"lines": line_evs,
+\t\t\t"pose": [ep.x, ep.y, ep.z],
+\t\t\t"bias": ekf_gd.get_gyro_bias_rad_s(),
+\t\t\t"cov_xy_trace": ekf_gd.get_covariance_xy_trace(),
+\t\t\t"counts": [ekf_gd.range_updates, ekf_gd.range_rejected, ekf_gd.line_updates, ekf_gd.line_skipped, ekf_gd.bias_updates],
+\t\t}})
+\tvar f_ekf := FileAccess.open("{cls.ekf_v2_parity_path.as_posix()}", FileAccess.WRITE)
+\tf_ekf.store_string(JSON.stringify({{"start": [start_p.x, start_p.y, start_p.z], "dt": ekf_dt, "steps": ekf_trace}}, "  "))
+\tf_ekf.close()
 \tquit(0)
 """,
             encoding="utf-8",
@@ -677,6 +788,145 @@ func _init() -> void:
         r_fast = rs_mod.load(str(self.rt_fast_cfg_path))
         self.assertEqual(len(r_slow["speed"]), len(r_fast["speed"]))
         self.assertGreater(max(r_fast["speed"]), max(r_slow["speed"]) + 2.0)
+
+    def test_runner_cal_matches_godot_pico2_firmware_loop_and_exported_config(self) -> None:
+        traces = json.loads(self.pico2_loop_parity_path.read_text(encoding="utf-8"))
+        saved_path = list(sys.path)
+        try:
+            if str(FIRMWARE_DIR) not in sys.path:
+                sys.path.insert(0, str(FIRMWARE_DIR))
+            rc_mod = _load_module("pico2_runner_cal_parity", FIRMWARE_RUNNER_CAL_PATH)
+
+            class _StepHal:
+                def __init__(self) -> None:
+                    self.t_us = 0
+                    self.counts = [0, 0]
+                    self.duty = (0.0, 0.0)
+                    self.enabled = False
+
+                def ticks_us(self) -> int:
+                    self.t_us += 50
+                    return self.t_us
+
+                def ticks_ms(self) -> int:
+                    return self.t_us // 1000
+
+                def ticks_diff(self, a: int, b: int) -> int:
+                    return a - b
+
+                def poll_encoders(self) -> tuple[int, int]:
+                    return (self.counts[0], self.counts[1])
+
+                def set_enabled(self, on: bool) -> None:
+                    self.enabled = bool(on)
+
+                def set_duty(self, left: float, right: float) -> None:
+                    self.duty = (left, right)
+
+                def estop_active(self) -> bool:
+                    return False
+
+                def driver_fault(self) -> bool:
+                    return False
+
+                def currents(self):
+                    return None
+
+                def battery_v(self):
+                    return None
+
+            for label, cfg_path in (("nominal", self.config_nom_path), ("asym_lr", self.config_persisted_lr_path)):
+                cfg_mod = _load_module(f"cfg_export_parity_{label}", cfg_path)
+                hal = _StepHal()
+                runner = rc_mod.CalibratedRunner(
+                    hal, mode="DRIVE", telemetry_capacity=128, cfg=cfg_mod, quantize_pwm_16bit=True
+                )
+                self.assertTrue(runner.arm())
+                if label == "asym_lr":
+                    self.assertTrue(runner.calibration["calibrated"])
+                    self.assertAlmostEqual(runner.calibration["k_rpm_per_duty_l"], 166.0, places=3)
+                    self.assertAlmostEqual(runner.calibration["k_rpm_per_duty_r"], 134.0, places=3)
+
+                for step_i, rec in enumerate(traces[label]):
+                    hal.counts[0] += int(rec["dc_l"])
+                    hal.counts[1] += int(rec["dc_r"])
+                    runner.drive(float(rec["req_v_m_s"]), float(rec["req_w_rad_s"]))
+                    self.assertAlmostEqual(
+                        runner.applied[0], float(rec["duty_l"]), delta=1e-4,
+                        msg=f"{label} step {step_i} left duty mismatch: py={runner.applied[0]} gd={rec['duty_l']}",
+                    )
+                    self.assertAlmostEqual(
+                        runner.applied[1], float(rec["duty_r"]), delta=1e-4,
+                        msg=f"{label} step {step_i} right duty mismatch: py={runner.applied[1]} gd={rec['duty_r']}",
+                    )
+        finally:
+            sys.path[:] = saved_path
+
+    def test_estimator_v2_matches_godot_ekf_with_exported_field_tables(self) -> None:
+        trace = json.loads(self.ekf_v2_parity_path.read_text(encoding="utf-8"))
+        ft_mod = _load_module("field_tables_sim_export_v2_parity", self.field_tables_path)
+        saved_path = list(sys.path)
+        try:
+            if str(FIRMWARE_DIR) not in sys.path:
+                sys.path.insert(0, str(FIRMWARE_DIR))
+            est_v2_mod = _load_module("pico2_estimator_v2_parity", FIRMWARE_ESTIMATOR_V2_PATH)
+            ekf = est_v2_mod.EstimatorBoardV2(tuple(trace["start"]), tables=ft_mod)
+            dt = float(trace["dt"])
+            max_pose_err = 0.0
+            max_bias_err = 0.0
+            max_cov_err = 0.0
+
+            for rec in trace["steps"]:
+                enc = float(rec["enc"])
+                gyro = float(rec["gyro"])
+                ekf.predict((enc, enc), gyro, dt)
+                if rec["inflate"]:
+                    ekf.inflate_contact_uncertainty(dt)
+                if rec["is_still"]:
+                    ekf.update_stillness(gyro)
+                suppress_h = bool(rec["suppress_h"])
+                use_cone = bool(rec["use_cone"])
+                for r in rec["rays"]:
+                    fx, fy, ang = ft_mod.TOF_SENSORS[int(r["ri"])]
+                    ok_r = ekf.update_range_wall(
+                        (fx, fy),
+                        ang,
+                        float(r["meas"]),
+                        fov_cone_deg=20.0 if use_cone else 0.0,
+                        subray_count=5 if use_cone else 1,
+                        suppress_heading_update=suppress_h,
+                    )
+                    self.assertEqual(ok_r, bool(r["ok"]), f"Range gate mismatch step={rec['si']} ri={r['ri']}")
+                for lev in rec["lines"]:
+                    k_idx = int(lev["k"])
+                    ok_l = ekf.update_line_crossing(
+                        ft_mod.REFLECTANCE_OFFSETS[k_idx],
+                        bool(lev["white"]),
+                        noise_scale=1.0,
+                        suppress_heading_update=suppress_h,
+                    )
+                    self.assertEqual(ok_l, bool(lev["ok"]), f"Line gate mismatch step={rec['si']} k={k_idx}")
+
+                px, py, pth = ekf.pose()
+                gx, gy, gth = rec["pose"]
+                dth = (pth - gth + math.pi) % (2.0 * math.pi) - math.pi
+                max_pose_err = max(max_pose_err, math.hypot(px - gx, py - gy), abs(dth))
+                max_bias_err = max(max_bias_err, abs(ekf.get_gyro_bias_rad_s() - float(rec["bias"])))
+                max_cov_err = max(max_cov_err, abs(ekf.get_covariance_xy_trace() - float(rec["cov_xy_trace"])))
+                self.assertEqual(
+                    [ekf.range_updates, ekf.range_rejected, ekf.line_updates, ekf.line_skipped, ekf.bias_updates],
+                    list(rec["counts"]),
+                    f"EKF counter mismatch at step={rec['si']}",
+                )
+
+            self.assertLess(max_pose_err, 1e-4, f"Godot vs EstimatorBoardV2 pose err {max_pose_err:.6g}")
+            self.assertLess(max_bias_err, 1e-5, f"Godot vs EstimatorBoardV2 bias err {max_bias_err:.6g}")
+            self.assertLess(max_cov_err, 1e-4, f"Godot vs EstimatorBoardV2 cov trace err {max_cov_err:.6g}")
+            self.assertGreater(ekf.range_updates, 100)
+            self.assertGreater(ekf.line_updates, 0)
+            self.assertGreater(ekf.bias_updates, 0)
+        finally:
+            sys.path[:] = saved_path
 
 
 if __name__ == "__main__":
