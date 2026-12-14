@@ -230,11 +230,21 @@ func _init() -> void:
             for token in ("SECTION", "HEADER", "$INSUNITS", "ENTITIES", "POLYLINE", "OUTLINE", "CIRCLE", "HOLES", "EOF"):
                 self.assertIn(token, dxf_txt, f"DXF missing token {token}")
 
-            # Verify compact deck fit report JSON schema & pass checks
+            # Verify compact deck fit report JSON schema, R01 / D-shaft parity & pass checks
             fit_rep = json.loads(zf.read("compact_deck_fit_report.json").decode("utf-8"))
             self.assertEqual(fit_rep["schema"], "arena-sim/compact-deck-fit/1")
             self.assertTrue(fit_rep["all_checks_pass"], f"Compact 8.5 in fit report failed checks: {fit_rep}")
             self.assertAlmostEqual(fit_rep["stack"]["caster_riser_mm"], 6.905, places=3)
+            self.assertTrue(fit_rep["r01"]["max_start_cube_12in_pass"])
+            self.assertEqual(fit_rep["r01"]["min_base_10x10x3_status"], "QA01_COMPACT_STUDY")
+            self.assertTrue(fit_rep["d_shaft"]["motor_hub_conflict"])
+            self.assertIn("16 mm", fit_rep["d_shaft"]["d_shaft_conflict_note"])
+            self.assertTrue(any(c["id"] == "r01-max-start-cube-12in" and c["pass"] for c in fit_rep["checks"]))
+
+            # Cross-exporter CLI vs browser parity on round_8_5in default config
+            cli_fit = export_compact_deck.build_deck_spec(export_compact_deck.load_deck_config(None))["fit_report"]
+            self.assertEqual(fit_rep["r01"], cli_fit["r01"])
+            self.assertEqual(fit_rep["d_shaft"], cli_fit["d_shaft"])
 
             # Verify both SVGs are well-formed XML
             for svg_name in ("deck_drill_template.svg", "pico2_wiring_pinout.svg"):
@@ -246,10 +256,12 @@ func _init() -> void:
             ast.parse(py_src)
             self.assertIn("WHEEL_RADIUS_M", py_src)
 
-            # Verify honest bench checklist provenance
+            # Verify honest bench checklist provenance + R01 / D-shaft notes
             md_txt = zf.read("pico2_bench_checklist.md").decode("utf-8")
             self.assertIn("UNMEASURED", md_txt)
             self.assertIn("fit_motor.py", md_txt)
+            self.assertIn("R01", md_txt)
+            self.assertIn("16.0 mm", md_txt)
 
     def test_post_bailout_park_bump_awards_zero_blue_pickup_pts(self) -> None:
         script_path = self.tmp_dir / "check_track1a_referee.gd"
@@ -294,6 +306,40 @@ func _init() -> void:
         self.assertFalse(res["blue_acquired"])
         self.assertEqual(res["blue_pickup_pts"], 0)
         self.assertFalse(res["blue_revoked"])
+
+    def test_dual_fab_exporter_r01_and_d_shaft_parity_square_10in_bare_floor(self) -> None:
+        script_path = self.tmp_dir / "check_square10_fit.gd"
+        out_path = self.tmp_dir / "square10_fit.json"
+        script_path.write_text(
+            f"""extends SceneTree
+func _init() -> void:
+\tvar cat := ArenaCatalog.load_default()
+\tvar cfg := RobotConfig.default_config(cat)
+\tcfg.apply_patch({{"chassis_id": "square_10in", "mechanism_id": "bore_mandrel_fork", "track_mm": 202.0}})
+\tvar f := FileAccess.open("{out_path.as_posix()}", FileAccess.WRITE)
+\tf.store_string(HardwareBridge.format_deck_fit_report_json(cfg))
+\tf.close()
+\tquit(0)
+""",
+            encoding="utf-8",
+        )
+        godot_bin = _resolve_godot_bin()
+        proc = subprocess.run(
+            [godot_bin, "--headless", "--path", str(PROJECT_DIR), "--script", str(script_path)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, f"Square 10in fit report script failed:\n{proc.stdout}\n{proc.stderr}")
+        browser_fit = json.loads(out_path.read_text(encoding="utf-8"))
+        cli_fit = export_compact_deck.build_deck_spec(
+            export_compact_deck.load_deck_config(None, preset="square_10in_bare_floor")
+        )["fit_report"]
+        self.assertTrue(browser_fit["all_checks_pass"])
+        self.assertTrue(cli_fit["all_checks_pass"])
+        self.assertEqual(browser_fit["r01"], cli_fit["r01"])
+        self.assertEqual(browser_fit["d_shaft"], cli_fit["d_shaft"])
+        self.assertEqual(browser_fit["r01"]["min_base_10x10x3_status"], "PASS")
 
 
 if __name__ == "__main__":

@@ -963,8 +963,9 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         diag0.audio_enabled === false &&
         diag0.vault_auto_restored === false &&
         Array.isArray(diag0.soft_contact_benches) &&
-        diag0.soft_contact_benches.length === 4 &&
+        diag0.soft_contact_benches.length === 5 &&
         diag0.soft_contact_benches.includes('flat_floor_tire_acquisition_bench') &&
+        diag0.soft_contact_benches.includes('bore_mandrel_fork_bench') &&
         diag0.pip_fpv_enabled === false &&
         diag0.minimap_enabled === false &&
         diag0.reference_ghost_pinned === false &&
@@ -1847,6 +1848,97 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       'flat_floor_tire_acquisition_bench restore 78g reset'
     );
 
+    // Bench 5: bore_mandrel_fork_bench (nominal -> mujoco_mandrel_bore_miss -> mujoco_shoe_overclamp_jam -> reset)
+    await page.evaluate(() => window.__ARENA_SIM__.openSoftContactBench('bore_mandrel_fork_bench'));
+    await waitForSoftState(
+      (sc) =>
+        sc.bench_id === 'bore_mandrel_fork_bench' &&
+        sc.backend === 'wasm_worker' &&
+        Number(sc.step_count) === 0,
+      'bore_mandrel_fork_bench init'
+    );
+    await page.evaluate(() =>
+      window.__ARENA_SIM__.stepSoftContactBench(
+        {
+          lift_force_n: 10.0,
+          gate_force_n: 6.0,
+          gate_stroke_mm: 54.0,
+          lateral_offset_mm: 0.0,
+          surface_mu: 0.65,
+        },
+        450,
+        true
+      )
+    );
+    const mandrelNom = await waitForSoftState(
+      (sc) => sc.bench_id === 'bore_mandrel_fork_bench' && Number(sc.step_count) >= 450,
+      'bore_mandrel_fork_bench nominal'
+    );
+    assert(
+      mandrelNom.all_finite === true &&
+        Number(mandrelNom.displacement_mm) >= 12.0 &&
+        Array.isArray(mandrelNom.active_hazards) &&
+        mandrelNom.active_hazards.length === 0,
+      `Pass 3: bore_mandrel_fork_bench nominal invalid: ${JSON.stringify(mandrelNom)}`
+    );
+
+    await page.evaluate(() =>
+      window.__ARENA_SIM__.stepSoftContactBench(
+        {
+          lift_force_n: 10.0,
+          gate_force_n: 6.0,
+          gate_stroke_mm: 54.0,
+          lateral_offset_mm: 24.0,
+          surface_mu: 0.65,
+        },
+        450,
+        true
+      )
+    );
+    const mandrelMiss = await waitForSoftState(
+      (sc) =>
+        sc.bench_id === 'bore_mandrel_fork_bench' &&
+        Number(sc.step_count) >= 450 &&
+        Array.isArray(sc.active_hazards) &&
+        sc.active_hazards.includes('mujoco_mandrel_bore_miss'),
+      'bore_mandrel_fork_bench mujoco_mandrel_bore_miss'
+    );
+    assert(mandrelMiss.all_finite === true, `Pass 3: bore_mandrel miss non-finite: ${JSON.stringify(mandrelMiss)}`);
+
+    await page.evaluate(() =>
+      window.__ARENA_SIM__.stepSoftContactBench(
+        {
+          lift_force_n: 10.0,
+          gate_force_n: 30.0,
+          gate_stroke_mm: 54.0,
+          lateral_offset_mm: 0.0,
+          surface_mu: 0.65,
+        },
+        450,
+        true
+      )
+    );
+    const mandrelOverclamp = await waitForSoftState(
+      (sc) =>
+        sc.bench_id === 'bore_mandrel_fork_bench' &&
+        Number(sc.step_count) >= 450 &&
+        Array.isArray(sc.active_hazards) &&
+        sc.active_hazards.includes('mujoco_shoe_overclamp_jam'),
+      'bore_mandrel_fork_bench mujoco_shoe_overclamp_jam'
+    );
+    assert(mandrelOverclamp.all_finite === true, `Pass 3: bore_mandrel overclamp non-finite: ${JSON.stringify(mandrelOverclamp)}`);
+
+    await page.evaluate(() => window.__ARENA_SIM__.resetSoftContactBench());
+    await waitForSoftState(
+      (sc) =>
+        sc.bench_id === 'bore_mandrel_fork_bench' &&
+        Number(sc.step_count) === 0 &&
+        Array.isArray(sc.active_hazards) &&
+        sc.active_hazards.length === 0 &&
+        sc.all_finite === true,
+      'bore_mandrel_fork_bench reset'
+    );
+
     // Browser Virtual E02/E03 JSONL export + in-app least-squares L/R motor auto-fit round-trip
     const e02Res = await page.evaluate(() => {
       const e02 = window.__ARENA_SIM__.exportVirtualE02Jsonl();
@@ -2323,7 +2415,14 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
     );
     const fitRep69 = JSON.parse(w68to69.fitJson);
     assert(
-      fitRep69.schema === 'arena-sim/compact-deck-fit/1' && fitRep69.all_checks_pass === true,
+      fitRep69.schema === 'arena-sim/compact-deck-fit/1' &&
+        fitRep69.all_checks_pass === true &&
+        fitRep69.r01 &&
+        fitRep69.r01.max_start_cube_12in_pass === true &&
+        fitRep69.r01.min_base_10x10x3_status === 'QA01_COMPACT_STUDY' &&
+        fitRep69.d_shaft &&
+        typeof fitRep69.d_shaft.d_shaft_conflict_note === 'string' &&
+        fitRep69.d_shaft.d_shaft_conflict_note.includes('16 mm'),
       `Pass 3: Wave 69 exportDeckFitReportJson invalid: ${JSON.stringify(fitRep69)}`
     );
     const zipBuf69 = Buffer.from(w68to69.zipB64, 'base64');

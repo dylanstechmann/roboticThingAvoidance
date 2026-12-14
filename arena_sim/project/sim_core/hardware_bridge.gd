@@ -1559,6 +1559,13 @@ static func build_deck_fit_report_dict(cfg: RobotConfig) -> Dictionary:
 	var overall_l_in := length_mm / 25.4
 	var overall_h_in := maxf(c.mechanism_height_in, c.sensor_height_in)
 	var sizing_box_pass := bool(gates.get("sizing_box_pass", true))
+	var r01_start_cube_pass := bool(gates.get("r01_max_start_cube_12in_pass", true))
+	var r01_cube_w := float(gates.get("r01_start_cube_width_in", overall_w_in))
+	var r01_cube_l := float(gates.get("r01_start_cube_length_in", overall_l_in))
+	var r01_cube_h := float(gates.get("r01_start_cube_height_in", overall_h_in))
+	var r01_min_base_status := str(gates.get("r01_min_base_10x10x3_status", "QA01_COMPACT_STUDY"))
+	var motor_hub_conflict := bool(gates.get("motor_hub_conflict", false))
+	var d_shaft_note := str(gates.get("d_shaft_conflict_note", ""))
 	var motor_gap_mm := float(gates.get("motor_gap_mm", 0.0))
 	var motor_gap_pass := bool(gates.get("motor_gap_pass", false))
 	var riser_pass := caster_riser_mm > 0.0
@@ -1575,11 +1582,12 @@ static func build_deck_fit_report_dict(cfg: RobotConfig) -> Dictionary:
 
 	var checks: Array[Dictionary] = [
 		{"id": "sizing-box-10in", "value_in": snappedf(maxf(maxf(overall_w_in, overall_l_in), overall_h_in), 0.001), "limit": "<= 10.0 in", "pass": sizing_box_pass},
+		{"id": "r01-max-start-cube-12in", "value_in": snappedf(maxf(maxf(r01_cube_w, r01_cube_l), r01_cube_h), 0.001), "limit": "<= 12.0 in", "pass": r01_start_cube_pass},
 		{"id": "motor-body-gap", "value_mm": snappedf(motor_gap_mm, 0.01), "limit": ">= 8.0 mm", "pass": motor_gap_pass},
 		{"id": "caster-riser-positive", "value_mm": snappedf(caster_riser_mm, 0.001), "limit": "> 0.0 mm", "pass": riser_pass},
 		{"id": "hole-ligament-min", "value_mm": snappedf(min_lig, 0.01), "limit": ">= 4.0 mm", "pass": ligament_pass},
 	]
-	var all_pass := sizing_box_pass and motor_gap_pass and riser_pass and ligament_pass
+	var all_pass := sizing_box_pass and r01_start_cube_pass and motor_gap_pass and riser_pass and ligament_pass
 	return {
 		"schema": "arena-sim/compact-deck-fit/1",
 		"disclaimer": "SYNTHETIC / UNMEASURED TEMPLATE (AI-assisted hobby/learning project) — verify print scale with the 100.0 mm check bar and measure physical Pololu parts with calipers before cutting or drilling.",
@@ -1606,6 +1614,20 @@ static func build_deck_fit_report_dict(cfg: RobotConfig) -> Dictionary:
 			"overall_length_in": snappedf(overall_l_in, 0.001),
 			"motor_gap_mm": snappedf(motor_gap_mm, 0.01),
 		},
+		"r01": {
+			"max_start_cube_12in_pass": r01_start_cube_pass,
+			"start_cube_width_in": snappedf(r01_cube_w, 0.001),
+			"start_cube_length_in": snappedf(r01_cube_l, 0.001),
+			"start_cube_height_in": snappedf(r01_cube_h, 0.001),
+			"min_base_10x10x3_status": r01_min_base_status,
+		},
+		"d_shaft": {
+			"motor_shaft_l_mm": snappedf(c.motor_shaft_l_mm, 0.01),
+			"historical_step_shaft_l_mm": snappedf(RobotConfig.HISTORICAL_STEP_SHAFT_L_MM, 0.01),
+			"hub_offset_mm": snappedf(c.hub_offset_mm, 0.01),
+			"motor_hub_conflict": motor_hub_conflict,
+			"d_shaft_conflict_note": d_shaft_note,
+		},
 		"hole_count": hole_rows.size(),
 		"holes": hole_rows,
 		"checks": checks,
@@ -1620,6 +1642,8 @@ static func format_deck_fit_report_json(cfg: RobotConfig) -> String:
 static func format_pico2_bench_checklist_md(cfg: RobotConfig) -> String:
 	var rep := build_deck_fit_report_dict(cfg)
 	var c := cfg if cfg != null else RobotConfig.default_config(null)
+	var r01: Dictionary = rep.get("r01", {}) as Dictionary
+	var dsh: Dictionary = rep.get("d_shaft", {}) as Dictionary
 	var lines: PackedStringArray = PackedStringArray([
 		"# Pico 2 (RP2350) & Compact Deck Bench Bring-Up Checklist",
 		"",
@@ -1629,12 +1653,15 @@ static func format_pico2_bench_checklist_md(cfg: RobotConfig) -> String:
 		"- **Deck:** `%.1f x %.1f x 5.0 mm` (`%s`, mechanism `%s`)" % [float(rep["deck"]["width_mm"]), float(rep["deck"]["length_mm"]), c.chassis_shape, c.mechanism_id],
 		"- **Track & Wheel:** `track = %.1f mm`, `wheel_d = %.1f mm`, `motor_gap = %.2f mm`" % [c.track_mm, c.wheel_diameter_mm, float(rep["lateral"]["motor_gap_mm"])],
 		"- **Shaft-Down Stack-Up:** Deck top `%.2f mm`, bottom `%.2f mm`, rear ball-caster riser `%.3f mm` (`rear_caster_riser.stl`)" % [float(rep["deck"]["top_above_floor_mm"]), float(rep["deck"]["bottom_above_floor_mm"]), float(rep["stack"]["caster_riser_mm"])],
+		"- **GM1 V3 R01 Start Cube (`<= 12.0 x 12.0 x 12.0 in`):** `%.3f x %.3f x %.3f in` (`pass=%s`), Minimum Base (`>= 10.0 x 10.0 x 3.0 in`): `%s`" % [float(r01.get("start_cube_width_in", 0.0)), float(r01.get("start_cube_length_in", 0.0)), float(r01.get("start_cube_height_in", 0.0)), "true" if bool(r01.get("max_start_cube_12in_pass", false)) else "false", str(r01.get("min_base_10x10x3_status", "QA01_COMPACT_STUDY"))],
+		"- **Pololu #4754 D-Shaft Hub Check:** `%s`" % str(dsh.get("d_shaft_conflict_note", "")),
 		"- **All Geometry Fit Checks Pass:** `%s`" % ("true" if bool(rep["all_checks_pass"]) else "false"),
 		"",
 		"## 2. Print & Caliper Verification (Before Drilling)",
 		"- [ ] Print `deck_drill_template.svg` at **100% / Actual Size** and measure the **100.0 mm check bar** with calipers.",
 		"- [ ] Dry-fit Pololu #1995 brackets, rear 3/4 in ball caster + `rear_caster_riser.stl`, and `scoop_mount_bracket.stl`.",
-		"- [ ] Verify final assembled robot fits cleanly inside the **10.0 x 10.0 x 10.0 in** sizing box.",
+		"- [ ] Measure physical Pololu #4754 D-shaft length (`16.0 mm` published vs `22.0 mm` historical STEP) against wheel hub offset before finalizing `track_mm`.",
+		"- [ ] Verify final assembled robot (with preloaded spare tire and stowed flag) fits inside the GM1 V3 `R01` **12.0 x 12.0 x 12.0 in** Start Cube and confirm `10.0 x 10.0 x 3.0 in` min-base status (`%s`) against organizer `QA01`." % str(r01.get("min_base_10x10x3_status", "QA01_COMPACT_STUDY")),
 		"",
 		"## 3. E02 Wheels-Elevated Bench Bring-Up (`pico2_wiring_pinout.svg`)",
 		"- [ ] Confirm **5V -> 3.3V level shifting** on Pololu 37D quadrature encoder outputs (`GP6-GP9`) before connecting to Pico 2!",
