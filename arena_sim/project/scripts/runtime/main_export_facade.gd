@@ -406,7 +406,7 @@ func apply_url_params(main: Node, params: Dictionary) -> Dictionary:
 	var ctrl_key := "ctrl" if params.has("ctrl") else ("controller" if params.has("controller") else "")
 	if not ctrl_key.is_empty():
 		var req_ctrl := str(params.get(ctrl_key, "")).strip_edges().to_lower()
-		if req_ctrl in ["classical", "sensed_recovery", "rl_single_plush_policy", "rl_compact_8_5_policy", "rl_v2_policy", "rl_v3_primary_policy", "manual_teleop"]:
+		if req_ctrl in ["classical", "sensed_recovery", "rl_single_plush_policy", "rl_compact_8_5_policy", "rl_mlp_sensed_pico2_policy", "rl_v2_policy", "rl_v3_primary_policy", "manual_teleop"]:
 			main.set_controller(req_ctrl)
 			applied.append("ctrl=%s" % req_ctrl)
 		else:

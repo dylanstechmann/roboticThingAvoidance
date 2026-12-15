@@ -33,6 +33,7 @@ const MLP_HIDDEN_MIN := 2
 const MLP_HIDDEN_MAX := 64
 const SINGLE_PLUSH_RL_PATH := "res://data/rl_single_plush_cem.json"
 const COMPACT_8_5_RL_PATH := "res://data/rl_compact_8_5_cem.json"
+const MLP_SENSED_PICO2_RL_PATH := "res://data/rl_mlp_sensed_pico2_cem.json"
 const MIN_DRIVE_CMD := 0.12
 const STALL_WINDOW_S := 1.5
 const STALL_MIN_PROGRESS_IN := 1.25
@@ -77,6 +78,7 @@ const VALID_MODES: Array[String] = [
 	"sensed_recovery",
 	"rl_single_plush_policy",
 	"rl_compact_8_5_policy",
+	"rl_mlp_sensed_pico2_policy",
 	"rl_v2_policy",
 	"rl_v3_primary_policy",
 	"custom_rl_policy",
@@ -208,6 +210,9 @@ var _rl_single_plush_weights: Array[float] = []
 var _rl_single_plush_meta: Dictionary = {}
 var _rl_compact_8_5_weights: Array[float] = []
 var _rl_compact_8_5_meta: Dictionary = {}
+var _rl_mlp_sensed_pico2_weights: Array[float] = []
+var _rl_mlp_sensed_pico2_hidden_dim: int = 0
+var _rl_mlp_sensed_pico2_meta: Dictionary = {}
 var _rl_v2_weights: Array[float] = []
 var _rl_v3_weights: Array[float] = []
 var _loaded_catalog_sha: String = ""
@@ -821,6 +826,7 @@ static func _is_rl_mode(mode_name: String) -> bool:
 	return mode_name in [
 		"rl_single_plush_policy",
 		"rl_compact_8_5_policy",
+		"rl_mlp_sensed_pico2_policy",
 		"rl_v2_policy",
 		"rl_v3_primary_policy",
 		"custom_rl_policy",
@@ -1111,6 +1117,10 @@ func get_policy_inspection() -> Dictionary:
 		elif controller_mode == "rl_compact_8_5_policy":
 			arch = "linear"
 			pid = str(_rl_compact_8_5_meta.get("policy_id", "rl_compact_8_5_cem"))
+		elif controller_mode == "rl_mlp_sensed_pico2_policy":
+			arch = "mlp"
+			hdim = _rl_mlp_sensed_pico2_hidden_dim
+			pid = str(_rl_mlp_sensed_pico2_meta.get("policy_id", "rl_mlp_sensed_pico2_cem"))
 		elif controller_mode == "rl_v2_policy":
 			arch = "linear"
 			pid = "rl_v2"
@@ -2275,6 +2285,9 @@ func _load_catalog_policies() -> void:
 	_rl_single_plush_meta.clear()
 	_rl_compact_8_5_weights.clear()
 	_rl_compact_8_5_meta.clear()
+	_rl_mlp_sensed_pico2_weights.clear()
+	_rl_mlp_sensed_pico2_hidden_dim = 0
+	_rl_mlp_sensed_pico2_meta.clear()
 	_rl_v2_weights.clear()
 	_rl_v3_weights.clear()
 	var sp_loaded := _load_bundled_linear_policy(SINGLE_PLUSH_RL_PATH, "rl_single_plush_cem", "Modular CEM (single_plush)")
@@ -2285,6 +2298,11 @@ func _load_catalog_policies() -> void:
 	if not c85_loaded.is_empty():
 		_rl_compact_8_5_weights = c85_loaded["weights"]
 		_rl_compact_8_5_meta = c85_loaded["meta"]
+	var mlp_loaded := _load_bundled_mlp_policy(MLP_SENSED_PICO2_RL_PATH, "rl_mlp_sensed_pico2_cem", "Colab L4 Curriculum MLP-6 (Sensed + Pico 2 + G02)")
+	if not mlp_loaded.is_empty():
+		_rl_mlp_sensed_pico2_weights = mlp_loaded["weights"]
+		_rl_mlp_sensed_pico2_hidden_dim = int(mlp_loaded.get("hidden_dim", 0))
+		_rl_mlp_sensed_pico2_meta = mlp_loaded["meta"]
 	if _catalog == null or not _catalog.is_valid():
 		return
 	var p2 := _catalog.get_policy("rl_v2")
@@ -2302,11 +2320,58 @@ func get_bundled_rl_summary() -> Dictionary:
 	return {
 		"rl_single_plush": _rl_single_plush_meta.duplicate(true),
 		"rl_compact_8_5": _rl_compact_8_5_meta.duplicate(true),
+		"rl_mlp_sensed_pico2": _rl_mlp_sensed_pico2_meta.duplicate(true),
 		"legacy_2d_jolt_oracle": {
 			"rl_v2": {"done": 0, "n": 5, "mean_score": 10.0, "note": "stalls pre-flag WAIT_START in 120 Hz Jolt oracle due to reverse-spin/transfer delta"},
 			"rl_v3_primary": {"done": 0, "n": 5, "mean_score": 10.0, "note": "stalls pre-flag WAIT_START in 120 Hz Jolt oracle due to reverse-spin/transfer delta"},
 		},
 	}
+
+
+static func _load_bundled_mlp_policy(path: String, fallback_id: String, fallback_label: String) -> Dictionary:
+	if _bundled_policy_cache.has(path):
+		return _bundled_policy_cache[path] as Dictionary
+	if not FileAccess.file_exists(path):
+		return {}
+	var raw_txt := FileAccess.get_file_as_string(path)
+	var parsed: Variant = JSON.parse_string(raw_txt)
+	if not (parsed is Dictionary):
+		return {}
+	var d := parsed as Dictionary
+	if str(d.get("schema", "")) != RL_POLICY_V2_SCHEMA or str(d.get("arch", "")) != "mlp":
+		return {}
+	var hdim := int(d.get("hidden_dim", 0))
+	if hdim < MLP_HIDDEN_MIN or hdim > MLP_HIDDEN_MAX:
+		return {}
+	var expected_len := hdim * (OBS_LEN + 3) + 2
+	var raw_w: Variant = d.get("weights", [])
+	if not (raw_w is Array) or (raw_w as Array).size() != expected_len:
+		return {}
+	var parsed_w: Array[float] = []
+	for wv in (raw_w as Array):
+		if not _is_finite_number(wv):
+			return {}
+		parsed_w.append(float(wv))
+	var jolt_ev_raw: Variant = d.get("jolt_eval_120hz", {})
+	var jolt_ev_dict: Dictionary = (jolt_ev_raw as Dictionary).duplicate(true) if (jolt_ev_raw is Dictionary) else {}
+	var res := {
+		"weights": parsed_w,
+		"hidden_dim": hdim,
+		"meta": {
+			"policy_id": str(d.get("policy_id", fallback_id)),
+			"label": str(d.get("label", fallback_label)),
+			"schema": RL_POLICY_V2_SCHEMA,
+			"arch": "mlp",
+			"hidden_dim": hdim,
+			"obstacle_preset": str(d.get("obstacle_preset", "single_plush")),
+			"training_world_id": str(d.get("training_world_id", "world-ccw-line-sq-adv-align")),
+			"robot_config_sha256": str(d.get("robot_config_sha256", "")),
+			"catalog_sha256": str(d.get("catalog_sha256", "")),
+			"jolt_eval_120hz": jolt_ev_dict,
+		},
+	}
+	_bundled_policy_cache[path] = res
+	return res
 
 
 static func _load_bundled_linear_policy(path: String, fallback_id: String, fallback_label: String) -> Dictionary:
@@ -2550,7 +2615,7 @@ func _update_supervisor_and_exchange(
 					var cur_sensed := _vmap.vehicles()
 					_route_planner.replanned_vehicle_count = cur_sensed.size()
 					_rebuild_lap_route(cur_sensed)
-				elif contact_aware_lanes and (controller_mode in ["classical", "rl_single_plush_policy", "rl_compact_8_5_policy", "custom_rl_policy"]):
+				elif contact_aware_lanes and (controller_mode in ["classical", "rl_single_plush_policy", "rl_compact_8_5_policy", "rl_mlp_sensed_pico2_policy", "custom_rl_policy"]):
 					if state.has("plush_obstacles_live") and (state["plush_obstacles_live"] is Array):
 						_rebuild_lap_route(state["plush_obstacles_live"] as Array)
 					elif not _sim_plush_live.is_empty():
@@ -2627,7 +2692,7 @@ func _update_supervisor_and_exchange(
 				var cur_sensed_exit := _vmap.vehicles()
 				_route_planner.replanned_vehicle_count = cur_sensed_exit.size()
 				_rebuild_lap_route(cur_sensed_exit)
-			elif contact_aware_lanes and (controller_mode in ["classical", "rl_single_plush_policy", "rl_compact_8_5_policy", "custom_rl_policy"]):
+			elif contact_aware_lanes and (controller_mode in ["classical", "rl_single_plush_policy", "rl_compact_8_5_policy", "rl_mlp_sensed_pico2_policy", "custom_rl_policy"]):
 				if state.has("plush_obstacles_live") and (state["plush_obstacles_live"] is Array):
 					_rebuild_lap_route(state["plush_obstacles_live"] as Array)
 				elif not _sim_plush_live.is_empty():
@@ -2941,7 +3006,7 @@ func _compute_command(
 				"gate_target_open": gate_target_open,
 			}
 
-	if controller_mode in ["rl_single_plush_policy", "rl_compact_8_5_policy", "rl_v2_policy", "rl_v3_primary_policy", "custom_rl_policy"]:
+	if controller_mode in ["rl_single_plush_policy", "rl_compact_8_5_policy", "rl_mlp_sensed_pico2_policy", "rl_v2_policy", "rl_v3_primary_policy", "custom_rl_policy"]:
 		var weights := _active_policy_weights()
 		var obs_state := state
 		if _is_zero_oracle_active():
@@ -2950,10 +3015,15 @@ func _compute_command(
 			obs_state["pose_in"] = pose_in
 			obs_state["v_in_s"] = _sensed_v_in_s
 			obs_state["w_rad_s"] = _sensed_w_rad_s
-		if controller_mode == "custom_rl_policy" and _custom_policy_arch == "mlp" and _custom_policy_hidden_dim >= MLP_HIDDEN_MIN and weights.size() == _custom_policy_hidden_dim * (OBS_LEN + 3) + 2:
+		var mlp_h := 0
+		if controller_mode == "custom_rl_policy" and _custom_policy_arch == "mlp":
+			mlp_h = _custom_policy_hidden_dim
+		elif controller_mode == "rl_mlp_sensed_pico2_policy":
+			mlp_h = _rl_mlp_sensed_pico2_hidden_dim
+		if mlp_h >= MLP_HIDDEN_MIN and weights.size() == mlp_h * (OBS_LEN + 3) + 2:
 			var obs_m := build_observation(obs_state)
 			_last_obs_vec = obs_m
-			var act_m := _eval_mlp_policy(weights, obs_m, _custom_policy_hidden_dim)
+			var act_m := _eval_mlp_policy(weights, obs_m, mlp_h)
 			return {
 				"v_cmd": float(act_m.x),
 				"w_cmd": float(act_m.y),
@@ -3163,6 +3233,8 @@ func _active_policy_weights() -> Array[float]:
 		return _rl_single_plush_weights
 	if controller_mode == "rl_compact_8_5_policy":
 		return _rl_compact_8_5_weights
+	if controller_mode == "rl_mlp_sensed_pico2_policy":
+		return _rl_mlp_sensed_pico2_weights
 	if controller_mode == "rl_v2_policy":
 		return _rl_v2_weights
 	if controller_mode == "rl_v3_primary_policy":

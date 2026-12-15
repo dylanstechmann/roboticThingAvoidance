@@ -1670,8 +1670,12 @@ static func format_pico2_bench_checklist_md(cfg: RobotConfig) -> String:
 		"- [ ] Compare `config_sim_export.py` side-by-side with `firmware/pico2/config.py` (never blindly overwrite).",
 		"",
 		"## 4. E03 Motor Identification & Floor Calibration",
-		"- [ ] Run `tools/bench/fit_motor.py` on wheel-elevated step response logs to produce `motor-calibration/v1` JSON.",
+		"- [ ] Run `tools/bench/fit_motor.py` on wheel-elevated step response logs to produce `motor-calibration/v1` JSON (or `arena_sim/tools/compare_bench_telemetry.py` for sim-vs-bench residuals + `caliper-bench/1` export).",
 		"- [ ] Measure physical `wheel_diameter_mm`, `track_mm`, `surface_mu`, and battery sag under load, then import back into Arena Sim (`Swap Parts` -> `Workbench Calibration Overrides` or `Save & RL` -> `Import Bench JSON`).",
+		"",
+		"## 5. Additive MicroPython Parity Modules (Optional Bench Testing — Not Flashed)",
+		"- [ ] Load exported `config_sim_export.py` with `firmware/pico2/runner_cal.py` (`CalibratedRunner`) for asymmetric L/R feed-forward compensation without overwriting sealed `firmware/pico2/config.py`.",
+		"- [ ] Load exported `field_tables_sim_export.py` with `firmware/pico2/estimator_v2.py` (`EstimatorBoardV2`) for analytic Joseph-form ToF/line EKF updates, and `firmware/pico2/mission_v2.py` (`MissionSessionV2`) with the exported `routes/*.rt` bundle to run closed-loop bench trials & record `mission-log-v1` JSONL.",
 	])
 	return "\n".join(lines) + "\n"
 

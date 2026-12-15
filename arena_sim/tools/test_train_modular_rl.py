@@ -634,6 +634,23 @@ class TrainModularRlTests(unittest.TestCase):
             {self.catalog_sha256, "6851f9024088e315bbe50f47b0e97411857c0537431c26b71946db5ee3456a96"},
         )
 
+        # Validate checked-in bundled rl-policy/2 MLP-6 curriculum asset (Wave arena-sim-v16)
+        from arena_sim.tools import train_modular_rl as tmr
+
+        mlp_path = ARENA_SIM_ROOT / "project" / "data" / "rl_mlp_sensed_pico2_cem.json"
+        self.assertTrue(mlp_path.exists(), "Bundled rl_mlp_sensed_pico2_cem.json must exist")
+        mlp_text = mlp_path.read_text(encoding="utf-8")
+        for token in FORBIDDEN_PATH_TOKENS:
+            self.assertNotIn(token, mlp_text)
+        mlp_pol = json.loads(mlp_text)
+        tmr.validate_policy_payload(mlp_pol)
+        self.assertEqual(mlp_pol.get("schema"), "rl-policy/2")
+        self.assertEqual(mlp_pol.get("arch"), "mlp")
+        self.assertEqual(mlp_pol.get("hidden_dim"), 6)
+        self.assertEqual(len(mlp_pol.get("weights", [])), 128)
+        self.assertTrue(set(mlp_pol.get("train_seeds", [])).isdisjoint(set(mlp_pol.get("eval_seeds", []))))
+        self.assertEqual(mlp_pol.get("catalog_sha256"), self.catalog_sha256)
+
     def test_also_worlds_ego_symmetric_and_parallel_workers_determinism(self) -> None:
         cfg = _make_full_robot_config(
             self.catalog_sha256,
@@ -1068,6 +1085,111 @@ class TrainModularRlTests(unittest.TestCase):
             r_bad_rail = _run_cli(["--config", str(cfg_path), "--out", str(bad_rail_out), "--pit-rail-height-mm", "-1.0"])
             self.assertNotEqual(r_bad_rail.returncode, 0)
             self.assertFalse(bad_rail_out.exists())
+
+    def test_v16_warm_start_mix_regimes_and_curriculum_determinism(self) -> None:
+        from arena_sim.tools import train_modular_rl as tmr
+
+        cfg = _make_full_robot_config(
+            self.catalog_sha256,
+            chassis_id="square_10in",
+            motor_id="pololu_4754_70to1",
+            wheel_id="80mm_rubber",
+            track_mm=202.0,
+        )
+        bundled_sp = ARENA_SIM_ROOT / "project" / "data" / "rl_single_plush_cem.json"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg_path = tmp / "cfg.json"
+            cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+            # 1. Warm-start + --mix-regimes determinism across workers=1 vs workers=2
+            out_m1 = tmp / "mix_w1.json"
+            out_m2 = tmp / "mix_w2.json"
+            common_mix = [
+                "--config", str(cfg_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0,1",
+                "--generations", "2",
+                "--population", "4",
+                "--max-steps", "180",
+                "--ego-symmetric",
+                "--mix-regimes",
+                "--g02-tolerance-in", "1.0",
+                "--init-policy", str(bundled_sp),
+                "--init-std", "0.25",
+                "--seed", "20261215",
+            ]
+            r1 = _run_cli(common_mix + ["--workers", "1", "--out", str(out_m1)])
+            r2 = _run_cli(common_mix + ["--workers", "2", "--out", str(out_m2)])
+            self.assertEqual(r1.returncode, 0, f"mix-regimes w1 failed: {r1.stderr}")
+            self.assertEqual(r2.returncode, 0, f"mix-regimes w2 failed: {r2.stderr}")
+            txt_m1 = out_m1.read_text(encoding="utf-8")
+            self.assertEqual(txt_m1, out_m2.read_text(encoding="utf-8"), "--mix-regimes workers=2 must match workers=1 bit-for-bit")
+            for tok in FORBIDDEN_PATH_TOKENS:
+                self.assertNotIn(tok, txt_m1)
+            pol_m = json.loads(txt_m1)
+            self.assertTrue(pol_m["mix_regimes"])
+            self.assertFalse(pol_m["curriculum"])
+            self.assertIn("init_policy_sha256", pol_m)
+            self.assertIn("by_regime", pol_m["eval_summary"])
+            self.assertEqual(
+                set(pol_m["eval_summary"]["by_regime"].keys()),
+                {"sensed_nom", "sensed_pico2", "sensed_pico2_g02"},
+            )
+
+            # 2. 3-stage --curriculum linear & MLP
+            out_c1 = tmp / "curr_lin.json"
+            out_c2 = tmp / "curr_lin_rep.json"
+            common_curr = [
+                "--config", str(cfg_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0",
+                "--generations", "3",
+                "--population", "4",
+                "--max-steps", "160",
+                "--ego-symmetric",
+                "--curriculum",
+                "--seed", "20261215",
+            ]
+            rc1 = _run_cli(common_curr + ["--out", str(out_c1)])
+            rc2 = _run_cli(common_curr + ["--out", str(out_c2)])
+            self.assertEqual(rc1.returncode, 0, f"curriculum linear failed: {rc1.stderr}")
+            self.assertEqual(rc2.returncode, 0, f"curriculum repeat failed: {rc2.stderr}")
+            self.assertEqual(out_c1.read_text(encoding="utf-8"), out_c2.read_text(encoding="utf-8"))
+            pol_c = json.loads(out_c1.read_text(encoding="utf-8"))
+            self.assertTrue(pol_c["curriculum"])
+            self.assertEqual(len(pol_c["curriculum_stages"]), 3)
+            self.assertEqual([pt["generation"] for pt in pol_c["training_curve"]], [0, 1, 2])
+            tmr.validate_policy_payload(pol_c)
+
+            out_cmlp = tmp / "curr_mlp.json"
+            rcm = _run_cli(common_curr + ["--arch", "mlp", "--hidden-dim", "4", "--out", str(out_cmlp)])
+            self.assertEqual(rcm.returncode, 0, f"curriculum MLP failed: {rcm.stderr}")
+            pol_cm = json.loads(out_cmlp.read_text(encoding="utf-8"))
+            self.assertEqual(pol_cm["schema"], "rl-policy/2")
+            self.assertEqual(len(pol_cm["curriculum_stages"]), 3)
+            tmr.validate_policy_payload(pol_cm)
+
+            # 3. Reject mismatched --init-policy (linear file passed to --arch mlp) and invalid --init-std
+            bad_init = tmp / "bad_init.json"
+            r_bad_arch = _run_cli([
+                "--config", str(cfg_path),
+                "--out", str(bad_init),
+                "--arch", "mlp",
+                "--hidden-dim", "4",
+                "--init-policy", str(bundled_sp),
+            ])
+            self.assertNotEqual(r_bad_arch.returncode, 0)
+            self.assertFalse(bad_init.exists())
+            r_bad_std = _run_cli([
+                "--config", str(cfg_path),
+                "--out", str(bad_init),
+                "--init-std", "0.0",
+            ])
+            self.assertNotEqual(r_bad_std.returncode, 0)
+            self.assertFalse(bad_init.exists())
 
 
 if __name__ == "__main__":

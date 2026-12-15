@@ -1743,6 +1743,38 @@ func _test_cw_west_arc_south_exit_and_ekf_contact_relock(t: TestHarness) -> void
 	t.assert_gt(c85_act_l.y, 0.2, "Wave 47: rl_compact_8_5_policy steers left (+w) for left waypoint")
 	t.assert_near(c85_act_l.y, -c85_act_r.y, 1e-4, "Wave 47: ego-symmetric rl_compact_8_5_policy steering is odd mirror-symmetric")
 
+	# Wave arena-sim-v16: bundled rl_mlp_sensed_pico2_policy loads 128 finite rl-policy/2 MLP-6 weights,
+	# steers left/right cleanly, and exposes analytical MLP Jacobian bars in RlInspectorPanel snapshot.
+	t.assert_true("rl_mlp_sensed_pico2_policy" in MissionController.VALID_MODES, "Wave v16: rl_mlp_sensed_pico2_policy registered in VALID_MODES")
+	var mc_mlp_rl := MissionController.new()
+	mc_mlp_rl.reset(w_single, cfg, l_single, {
+		"controller_mode": "rl_mlp_sensed_pico2_policy",
+		"contact_aware_lanes": true,
+		"pit_align_entry": true,
+		"sensed_rl": true,
+		"pico2_loop": true,
+		"catalog": catalog,
+	})
+	var mlp_w := mc_mlp_rl._active_policy_weights()
+	t.assert_eq(mlp_w.size(), 6 * (MissionController.OBS_LEN + 3) + 2, "Wave v16: bundled rl_mlp_sensed_pico2_policy loads 128 MLP-6 weights")
+	var mlp_sum := mc_mlp_rl.get_bundled_rl_summary()
+	t.assert_true(mlp_sum.has("rl_mlp_sensed_pico2"), "Wave v16: bundled RL summary exposes rl_mlp_sensed_pico2")
+	t.assert_eq(str((mlp_sum["rl_mlp_sensed_pico2"] as Dictionary).get("arch", "")), "mlp", "Wave v16: rl_mlp_sensed_pico2 meta arch == mlp")
+	t.assert_eq(int((mlp_sum["rl_mlp_sensed_pico2"] as Dictionary).get("hidden_dim", 0)), 6, "Wave v16: rl_mlp_sensed_pico2 meta hidden_dim == 6")
+	var mlp_act_l := MissionController._eval_mlp_policy(mlp_w, obs_left, 6)
+	var mlp_act_r := MissionController._eval_mlp_policy(mlp_w, obs_right, 6)
+	t.assert_gt(mlp_act_l.x, 0.1, "Wave v16: rl_mlp_sensed_pico2_policy drives forward for left-ahead waypoint")
+	t.assert_gt(mlp_act_r.x, 0.1, "Wave v16: rl_mlp_sensed_pico2_policy drives forward for right-ahead waypoint")
+	t.assert_gt(mlp_act_l.y, 0.2, "Wave v16: rl_mlp_sensed_pico2_policy steers left (+w) for left waypoint")
+	t.assert_lt(mlp_act_r.y, -0.2, "Wave v16: rl_mlp_sensed_pico2_policy steers right (-w) for right waypoint")
+	mc_mlp_rl.step({}, 0.05)
+	var mlp_insp: Dictionary = mc_mlp_rl.get_policy_inspection()
+	t.assert_eq(str(mlp_insp.get("arch", "")), "mlp", "Wave v16: RL inspector reports arch == mlp for bundled MLP preset")
+	t.assert_eq(int(mlp_insp.get("hidden_dim", 0)), 6, "Wave v16: RL inspector reports hidden_dim == 6")
+	t.assert_eq((mlp_insp.get("hidden_activations", []) as Array).size(), 6, "Wave v16: RL inspector exposes 6 hidden tanh activations")
+	t.assert_eq((mlp_insp.get("top_v_contrib", []) as Array).size(), 3, "Wave v16: RL inspector exposes top-3 analytical v Jacobian bars")
+	t.assert_eq((mlp_insp.get("top_w_contrib", []) as Array).size(), 3, "Wave v16: RL inspector exposes top-3 analytical w Jacobian bars")
+
 	# EXIT_PIT rail-clear latch prevents reversing again after clearing x >= 15.0
 	mc_sp_rl._phase = "EXIT_PIT"
 	mc_sp_rl._set_route_for_phase("EXIT_PIT")

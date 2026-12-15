@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Unit & Godot round-trip tests for arena_sim/tools/compare_bench_telemetry.py."""
+from __future__ import annotations
+
+import json
+import math
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+ARENA_SIM_ROOT = REPO_ROOT / "arena_sim"
+PROJECT_DIR = ARENA_SIM_ROOT / "project"
+CATALOG_PATH = PROJECT_DIR / "data" / "arena-catalog.json"
+CLI_SCRIPT = ARENA_SIM_ROOT / "tools" / "compare_bench_telemetry.py"
+INSTALL_GODOT = ARENA_SIM_ROOT / "tools" / "install_godot.sh"
+
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from arena_sim.tools import compare_bench_telemetry as cbt
+from arena_sim.tools import train_modular_rl as tmr
+from arena_sim.tools.test_colab_rl_trainer import _make_full_robot_config
+
+
+def _run_cli(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-B", str(CLI_SCRIPT), *args],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _synth_e02_jsonl(k_l: float, db_l: float, tau_l: float, k_r: float, db_r: float, tau_r: float) -> str:
+    lines: list[str] = []
+    seq = 0
+    t_ms = 0
+    enc_l = 0.0
+    enc_r = 0.0
+    rpm_l = 0.0
+    rpm_r = 0.0
+    dt_s = 0.02
+    cpr = 1120.0
+    steps = [
+        (0.35, 0.0, 20), (0.60, 0.0, 20), (0.85, 0.0, 20), (0.0, 0.0, 10),
+        (0.0, 0.35, 20), (0.0, 0.60, 20), (0.0, 0.85, 20), (0.0, 0.0, 10),
+    ]
+    for dl, dr, n_ticks in steps:
+        for _ in range(n_ticks):
+            tgt_l = 0.0 if abs(dl) <= db_l else math.copysign(k_l * (abs(dl) - db_l), dl)
+            tgt_r = 0.0 if abs(dr) <= db_r else math.copysign(k_r * (abs(dr) - db_r), dr)
+            rpm_l += (tgt_l - rpm_l) * min(1.0, dt_s / tau_l)
+            rpm_r += (tgt_r - rpm_r) * min(1.0, dt_s / tau_r)
+            enc_l += (rpm_l / 60.0) * dt_s * cpr
+            enc_r += (rpm_r / 60.0) * dt_s * cpr
+            rec = {
+                "v": 1, "seq": seq, "t_ms": t_ms, "mode": "BENCH",
+                "enc": [int(round(enc_l)), int(round(enc_r))],
+                "cmd": [dl, dr], "pwm": [dl, dr],
+                "rpm": [round(rpm_l, 4), round(rpm_r, 4)],
+                "i_a": [0.4, 0.4], "vbat": 12.0,
+                "estop": False, "stop_reason": None, "loop_us": 420,
+            }
+            lines.append(json.dumps(rec))
+            seq += 1
+            t_ms += 20
+    return "\n".join(lines) + "\n"
+
+
+def _synth_e03_drive_jsonl(wheel_d_mm: float = 80.0, track_mm: float = 202.0) -> str:
+    lines: list[str] = []
+    wheel_r_m = 0.5 * wheel_d_mm * 0.001
+    cpr = 1120.0
+    m_per_cnt = (math.tau * wheel_r_m) / cpr
+    # Drive straight 1.0 m at constant 100 RPM over 50 ticks (1.0 s)
+    enc_l = 0.0
+    enc_r = 0.0
+    target_cnt_per_tick = (1.0 / 50.0) / m_per_cnt
+    rpm = (target_cnt_per_tick / cpr / 0.02) * 60.0
+    for seq in range(51):
+        rec = {
+            "v": 1, "seq": seq, "t_ms": seq * 20, "mode": "DRIVE",
+            "enc": [int(round(enc_l)), int(round(enc_r))],
+            "cmd": [round(rpm, 3), round(rpm, 3)],
+            "pwm": [0.55, 0.56],
+            "rpm": [round(rpm - 1.2, 3), round(rpm + 0.8, 3)],
+            "i_a": [0.8, 0.85], "vbat": 11.8,
+            "estop": False, "stop_reason": None, "loop_us": 510,
+        }
+        lines.append(json.dumps(rec))
+        enc_l += target_cnt_per_tick
+        enc_r += target_cnt_per_tick
+    return "\n".join(lines) + "\n"
+
+
+class TestCompareBenchTelemetry(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.catalog, cls.catalog_sha256 = tmr.load_catalog(CATALOG_PATH)
+        cls.cfg = _make_full_robot_config(cls.catalog_sha256, chassis_id="square_10in", track_mm=202.0)
+
+    def test_e02_asymmetric_fit_residual_reduction_and_godot_caliper_import(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bench_cmp_") as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg_path = tmp / "cfg.json"
+            e02_path = tmp / "e02_asym.jsonl"
+            e03_path = tmp / "e03_straight.jsonl"
+            rep_path = tmp / "report.json"
+            cal_path = tmp / "caliper.json"
+
+            cfg_path.write_text(json.dumps(self.cfg, indent=2), encoding="utf-8")
+            e02_path.write_text(_synth_e02_jsonl(170.0, 0.04, 0.035, 128.0, 0.075, 0.055), encoding="utf-8")
+            e03_path.write_text(_synth_e03_drive_jsonl(80.0, 202.0), encoding="utf-8")
+
+            res = _run_cli([
+                "--telemetry", str(e02_path), str(e03_path),
+                "--config", str(cfg_path),
+                "--source-kind", "synthetic_virtual_bench",
+                "--out-report", str(rep_path),
+                "--out-caliper", str(cal_path),
+            ])
+            self.assertEqual(res.returncode, 0, f"compare_bench_telemetry failed: {res.stderr}")
+            rep_txt = rep_path.read_text(encoding="utf-8")
+            cal_txt = cal_path.read_text(encoding="utf-8")
+            for tok in tmr.FORBIDDEN_PATH_TOKENS:
+                self.assertNotIn(tok, rep_txt)
+                self.assertNotIn(tok, cal_txt)
+
+            rep = json.loads(rep_txt)
+            self.assertEqual(rep["schema"], cbt.COMPARE_SCHEMA)
+            self.assertEqual(rep["record_counts"]["bench"], 140)
+            self.assertEqual(rep["record_counts"]["drive"], 51)
+            self.assertAlmostEqual(rep["motor_calibration"]["left"]["k_rpm_per_duty"], 170.0, delta=3.0)
+            self.assertAlmostEqual(rep["motor_calibration"]["right"]["k_rpm_per_duty"], 128.0, delta=3.0)
+            self.assertGreater(rep["lr_asymmetry"]["k_asymmetry_pct"], 20.0)
+            self.assertGreater(rep["e02_replay_residuals"]["left"]["rms_error_reduction_pct"], 25.0)
+            self.assertGreater(rep["e02_replay_residuals"]["right"]["rms_error_reduction_pct"], 50.0)
+            self.assertGreater(rep["e02_replay_residuals"]["left"]["steady_state_reduction_pct"], 80.0)
+            self.assertGreater(rep["e02_replay_residuals"]["right"]["steady_state_reduction_pct"], 80.0)
+            self.assertAlmostEqual(rep["e03_drive_odometry"]["distance_m"], 1.0, delta=0.02)
+            self.assertAlmostEqual(rep["e03_drive_odometry"]["net_yaw_deg"], 0.0, delta=0.5)
+
+            # Verify emitted caliper-bench/1 JSON imports cleanly in live Godot HardwareBridge
+            godot_bin = subprocess.check_output(["bash", str(INSTALL_GODOT), "--print-bin"], text=True).strip()
+            check_gd = tmp / "check_caliper.gd"
+            check_gd.write_text(
+                f"""extends SceneTree
+func _init() -> void:
+\tvar cat := ArenaCatalog.load_default()
+\tvar cfg := RobotConfig.default_config(cat)
+\tvar txt := FileAccess.get_file_as_string("{cal_path.as_posix()}")
+\tvar parsed := HardwareBridge.parse_caliper_or_bench_json(txt, cfg)
+\tvar mc: Dictionary = parsed.get("motor_calibration", {{}}) as Dictionary
+\tprint("CAL_OK=", bool(parsed.get("ok", false)), " KL=", float(mc.get("k_rpm_per_duty_l", 0.0)), " KR=", float(mc.get("k_rpm_per_duty_r", 0.0)))
+\tif not bool(parsed.get("ok", false)):
+\t\tpush_error(str(parsed.get("error", "parse failed")))
+\t\tquit(1)
+\t\treturn
+\tif absf(float(mc.get("k_rpm_per_duty_l", 0.0)) - 170.0) > 4.0 or absf(float(mc.get("k_rpm_per_duty_r", 0.0)) - 128.0) > 4.0:
+\t\tpush_error("Fitted L/R k_rpm_per_duty not preserved by HardwareBridge")
+\t\tquit(1)
+\t\treturn
+\tquit(0)
+""",
+                encoding="utf-8",
+            )
+            gd_res = subprocess.run(
+                [godot_bin, "--headless", "--path", str(PROJECT_DIR), "--script", str(check_gd)],
+                capture_output=True, text=True, timeout=60, check=False,
+            )
+            self.assertEqual(gd_res.returncode, 0, f"Godot HardwareBridge caliper import failed: {gd_res.stdout}\n{gd_res.stderr}")
+            self.assertIn("CAL_OK=true", gd_res.stdout)
+
+    def test_rejects_corrupt_telemetry_without_writing_outputs(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bench_cmp_bad_") as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg_path = tmp / "cfg.json"
+            bad_path = tmp / "bad.jsonl"
+            out_r = tmp / "rep.json"
+            cfg_path.write_text(json.dumps(self.cfg, indent=2), encoding="utf-8")
+            bad_path.write_text('{"v": 99, "bad": true}\n', encoding="utf-8")
+            res = _run_cli(["--telemetry", str(bad_path), "--config", str(cfg_path), "--out-report", str(out_r)])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertFalse(out_r.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

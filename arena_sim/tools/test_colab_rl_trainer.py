@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Offline parity & determinism unit tests for arena_sim/tools/colab_rl_trainer.py.
+
+Verifies that the vectorized NumPy/PyTorch batched rollout primitives match
+train_modular_rl.py's physics, Pico 2 DriveShaper/PI loop, linear & MLP policy
+evaluation, 2D SAT/circle OBB collisions, and OBB raycasts, and that the CLI
+emits schema-valid deterministic rl-policy/1 & rl-policy/2 JSONs.
+"""
+from __future__ import annotations
+
+import json
+import math
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+ARENA_SIM_ROOT = REPO_ROOT / "arena_sim"
+CATALOG_PATH = ARENA_SIM_ROOT / "project" / "data" / "arena-catalog.json"
+CLI_SCRIPT = ARENA_SIM_ROOT / "tools" / "colab_rl_trainer.py"
+
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from arena_sim.tools import colab_rl_trainer as crt
+from arena_sim.tools import train_modular_rl as tmr
+
+FORBIDDEN_PATH_TOKENS = tmr.FORBIDDEN_PATH_TOKENS
+
+
+def _make_full_robot_config(
+    catalog_sha256: str,
+    *,
+    chassis_id: str = "square_10in",
+    motor_id: str = "pololu_4754_70to1",
+    wheel_id: str = "80mm_rubber",
+    mechanism_id: str = "fork_and_54mm_gate",
+    sensor_suite_id: str = "tof_5ray_plus_cam",
+    track_mm: float = 202.0,
+) -> dict:
+    cfg = {
+        "schema": tmr.ROBOT_CONFIG_SCHEMA,
+        "catalog_sha256": catalog_sha256,
+        "chassis_id": chassis_id,
+        "motor_id": motor_id,
+        "wheel_id": wheel_id,
+        "mechanism_id": mechanism_id,
+        "sensor_suite_id": sensor_suite_id,
+        "electronics_mass_kg": 0.44,
+        "driver_current_limit_a": 4.0,
+        "source_voltage_v": 12.0,
+        "source_resistance_ohm": 0.14,
+        "track_mm": track_mm,
+        "rolling_resistance_coeff": 0.025,
+        "driven_weight_fraction": 0.65,
+    }
+    cfg.update(tmr.CHASSIS_PRESETS[chassis_id])
+    cfg.update(tmr.MOTOR_PRESETS[motor_id])
+    cfg.update(tmr.WHEEL_PRESETS[wheel_id])
+    cfg.update(tmr.MECHANISM_PRESETS[mechanism_id])
+    cfg.update(tmr.SENSOR_PRESETS[sensor_suite_id])
+    return cfg
+
+
+def _run_cli(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-B", str(CLI_SCRIPT), *args],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+class TestColabRlTrainerParity(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.catalog, cls.catalog_sha256 = tmr.load_catalog(CATALOG_PATH)
+        cls.cfg_sq = _make_full_robot_config(
+            cls.catalog_sha256,
+            chassis_id="square_10in",
+            motor_id="pololu_4754_70to1",
+            wheel_id="80mm_rubber",
+            track_mm=202.0,
+        )
+        cls.cfg_r85 = _make_full_robot_config(
+            cls.catalog_sha256,
+            chassis_id="round_8_5in",
+            motor_id="pololu_4754_70to1",
+            wheel_id="80mm_rubber",
+            mechanism_id="compliant_roller_scoop",
+            track_mm=190.0,
+        )
+        cls.xp = crt._ArrayOps("numpy", None, "cpu", dtype_name="float64")
+
+    def test_wheel_forces_and_pico2_loop_parity_with_scalar_reference(self) -> None:
+        gates = tmr.evaluate_robot_gates(self.cfg_sq)
+        wi = tmr.WorldInstance(
+            self.catalog, "world-ccw-line-sq-adv-align", self.cfg_sq, gates,
+            seed=100, master_seed=20261215, obstacle_preset="single_plush",
+        )
+        pw = crt.PackedWorlds([("p2", True, True, 0.0, wi)], self.cfg_sq, self.xp)
+        ref_p2 = tmr.Pico2LoopModel(self.cfg_sq, wi.v_max_in_s, wi.w_max_rad_s)
+
+        p2_state = {
+            k: self.xp.zeros((1,))
+            for k in (
+                "shaper_v", "shaper_w", "enc_acc_l", "enc_acc_r",
+                "enc_cnt_l", "enc_cnt_r", "pi_int_l", "pi_int_r",
+                "pi_out_l", "pi_out_r",
+            )
+        }
+        v_m_s = 0.0
+        w_rad_s = 0.0
+        for tick in range(45):
+            vc = 0.85 if tick < 25 else -0.25
+            wc = 0.0 if tick < 10 else 0.45
+            ov_ref, ow_ref = ref_p2.step_tick(vc, wc, v_m_s, w_rad_s, tmr.PICO2_DT_S)
+            ov_vec, ow_vec = crt._batched_pico2_tick(
+                self.xp, pw,
+                self.xp.f([vc]), self.xp.f([wc]),
+                self.xp.f([v_m_s]), self.xp.f([w_rad_s]),
+                pw.v_max_m_s, pw.w_max_rad_s,
+                p2_state, tmr.PICO2_DT_S,
+            )
+            self.assertAlmostEqual(float(ov_vec[0]), ov_ref, places=6)
+            self.assertAlmostEqual(float(ow_vec[0]), ow_ref, places=6)
+
+            ff_ref, yt_ref = tmr._wheel_forces_cached(ov_ref, ow_ref, v_m_s, w_rad_s, wi.dyn_cache)
+            ff_vec, yt_vec = crt._batched_wheel_forces(
+                self.xp, ov_vec, ow_vec, self.xp.f([v_m_s]), self.xp.f([w_rad_s]), pw.dyn_cols
+            )
+            self.assertAlmostEqual(float(ff_vec[0]), ff_ref, places=6)
+            self.assertAlmostEqual(float(yt_vec[0]), yt_ref, places=6)
+            v_m_s = max(-wi.v_max_in_s * tmr.IN_TO_M, min(wi.v_max_in_s * tmr.IN_TO_M, v_m_s + (ff_ref / wi.eff_mass_kg) * tmr.PICO2_DT_S))
+            w_rad_s = max(-wi.w_max_rad_s, min(wi.w_max_rad_s, w_rad_s + (yt_ref / wi.eff_yaw_inertia) * tmr.PICO2_DT_S))
+
+    def test_linear_and_mlp_batched_policy_eval_parity(self) -> None:
+        rng = np.random.default_rng(123)
+        obs = rng.normal(0.0, 0.5, size=(3, 4, tmr.OBS_LEN))
+
+        w_lin = rng.normal(0.0, 0.4, size=(3, tmr.POLICY_WEIGHT_COUNT))
+        v_b, w_b = crt._eval_policies_batched(self.xp, self.xp.f(w_lin), self.xp.f(obs), "linear", 0)
+        for c in range(3):
+            for w in range(4):
+                vr, wr = tmr.eval_linear_policy(w_lin[c].tolist(), obs[c, w].tolist())
+                self.assertAlmostEqual(float(v_b[c * 4 + w]), vr, places=6)
+                self.assertAlmostEqual(float(w_b[c * 4 + w]), wr, places=6)
+
+        h = 6
+        w_mlp = rng.normal(0.0, 0.35, size=(3, tmr.mlp_weight_count(h)))
+        vm_b, wm_b = crt._eval_policies_batched(self.xp, self.xp.f(w_mlp), self.xp.f(obs), "mlp", h)
+        for c in range(3):
+            for w in range(4):
+                vr, wr = tmr.eval_mlp_policy(w_mlp[c].tolist(), obs[c, w].tolist(), h)
+                self.assertAlmostEqual(float(vm_b[c * 4 + w]), vr, places=6)
+                self.assertAlmostEqual(float(wm_b[c * 4 + w]), wr, places=6)
+
+    def test_obb_collision_and_raycast_parity_under_g02_rotation(self) -> None:
+        for cfg in (self.cfg_sq, self.cfg_r85):
+            gates = tmr.evaluate_robot_gates(cfg)
+            wi = tmr.WorldInstance(
+                self.catalog, "world-ccw-line-sq-adv-align", cfg, gates,
+                seed=101, master_seed=20261215, obstacle_preset="single_plush", g02_tolerance_in=1.0,
+            )
+            pw = crt.PackedWorlds([("g02", True, False, 1.0, wi)], cfg, self.xp)
+            is_round = (cfg["chassis_shape"] == "round")
+            half_l = 0.5 * float(cfg["chassis_length_in"])
+            half_w = 0.5 * float(cfg["chassis_width_in"])
+            r_sq = half_w * half_w
+
+            poses = [
+                (10.0, 10.0, 0.0),
+                (48.0, 24.0, 0.35),
+                (55.0, 16.5, 0.15),
+                (85.0, 24.0, 1.57),
+                (27.0, 20.0, 0.0),
+                (92.0, 44.0, 0.7),
+            ]
+            px = self.xp.f([p[0] for p in poses])
+            py = self.xp.f([p[1] for p in poses])
+            pth = self.xp.f([p[2] for p in poses])
+            bar_rep = np.repeat(pw.phys_bar, len(poses), axis=0)
+            bval_rep = np.repeat(pw.phys_bar_valid, len(poses), axis=0)
+            hits_vec = crt._batched_obb_overlaps(
+                self.xp, px, py, pth, is_round, half_l, half_w, r_sq, bar_rep, bval_rep
+            )
+            for idx, (rx, ry, rth) in enumerate(poses):
+                hit_ref = tmr._hits_barriers(rx, ry, rth, is_round, half_l, half_w, r_sq, wi.barriers)
+                self.assertEqual(bool(hits_vec[idx]), hit_ref, f"Barrier hit mismatch on {cfg['chassis_id']} pose {idx}")
+
+        # Verify raycast distance & normal against nominal AABBs
+        gates = tmr.evaluate_robot_gates(self.cfg_sq)
+        wi = tmr.WorldInstance(
+            self.catalog, "world-ccw-line-sq-adv-align", self.cfg_sq, gates,
+            seed=100, master_seed=20261215, obstacle_preset="single_plush",
+        )
+        pw = crt.PackedWorlds([("nom", True, False, 0.0, wi)], self.cfg_sq, self.xp)
+        angles = [0.0, 0.52, -0.52, math.pi * 0.5, -math.pi * 0.5, math.pi]
+        ox = self.xp.f([[55.0] * len(angles)])
+        oy = self.xp.f([[16.5] * len(angles)])
+        ux = self.xp.f([[math.cos(a) for a in angles]])
+        uy = self.xp.f([[math.sin(a) for a in angles]])
+        d_vec, nx_vec, ny_vec = crt._batched_ray_cast_obbs(
+            self.xp, ox, oy, ux, uy, pw.nom_bar, pw.nom_bar_valid, tmr.TOF_MAX_RANGE_IN, want_normal=True
+        )
+        for k, a in enumerate(angles):
+            ref = tmr._ray_cast_nominal_aabbs(55.0, 16.5, math.cos(a), math.sin(a), wi.nominal_barrier_aabbs, tmr.TOF_MAX_RANGE_IN)
+            if ref is None:
+                self.assertGreater(float(d_vec[0, k]), tmr.TOF_MAX_RANGE_IN)
+            else:
+                self.assertAlmostEqual(float(d_vec[0, k]), ref[0], places=5)
+                self.assertAlmostEqual(float(nx_vec[0, k]), ref[1], places=5)
+                self.assertAlmostEqual(float(ny_vec[0, k]), ref[2], places=5)
+
+    def test_cli_curriculum_determinism_linear_and_mlp_on_numpy_cpu(self) -> None:
+        bundled_sp = ARENA_SIM_ROOT / "project" / "data" / "rl_single_plush_cem.json"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg_path = tmp / "sq202.json"
+            cfg_path.write_text(json.dumps(self.cfg_sq, indent=2), encoding="utf-8")
+            out_a = tmp / "lin_a.json"
+            out_b = tmp / "lin_b.json"
+            out_mlp = tmp / "mlp_6.json"
+
+            common = [
+                "--config", str(cfg_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0,1",
+                "--generations", "3",
+                "--population", "6",
+                "--max-steps", "160",
+                "--ego-symmetric",
+                "--bidirectional",
+                "--curriculum",
+                "--backend", "numpy",
+                "--seed", "20261215",
+                "--quiet",
+            ]
+            ra = _run_cli(common + ["--init-policy", str(bundled_sp), "--init-std", "0.25", "--out", str(out_a)])
+            rb = _run_cli(common + ["--init-policy", str(bundled_sp), "--init-std", "0.25", "--out", str(out_b)])
+            self.assertEqual(ra.returncode, 0, f"colab_rl_trainer linear failed: {ra.stderr}")
+            self.assertEqual(rb.returncode, 0, f"colab_rl_trainer repeat failed: {rb.stderr}")
+
+            txt_a = out_a.read_text(encoding="utf-8")
+            self.assertEqual(txt_a, out_b.read_text(encoding="utf-8"), "Batched trainer must be deterministic across repeats")
+            for tok in FORBIDDEN_PATH_TOKENS:
+                self.assertNotIn(tok, txt_a)
+            pol = json.loads(txt_a)
+            tmr.validate_policy_payload(pol)
+            self.assertEqual(pol["schema"], "rl-policy/1")
+            self.assertTrue(pol["curriculum"])
+            self.assertEqual(len(pol["curriculum_stages"]), 3)
+            self.assertIn("by_regime", pol["eval_summary"])
+            self.assertIn("init_policy_sha256", pol)
+
+            # MLP 18->6->2 curriculum run
+            rm = _run_cli(common + ["--arch", "mlp", "--hidden-dim", "6", "--out", str(out_mlp)])
+            self.assertEqual(rm.returncode, 0, f"colab_rl_trainer MLP failed: {rm.stderr}")
+            pol_m = json.loads(out_mlp.read_text(encoding="utf-8"))
+            tmr.validate_policy_payload(pol_m)
+            self.assertEqual(pol_m["schema"], "rl-policy/2")
+            self.assertEqual(pol_m["arch"], "mlp")
+            self.assertEqual(pol_m["hidden_dim"], 6)
+            self.assertEqual(len(pol_m["weights"]), tmr.mlp_weight_count(6))
+
+            # Reject reserved seed overlap without writing output
+            bad_out = tmp / "bad" / "pol.json"
+            r_bad = _run_cli(["--config", str(cfg_path), "--out", str(bad_out), "--train-seeds", "0,100"])
+            self.assertNotEqual(r_bad.returncode, 0)
+            self.assertFalse(bad_out.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

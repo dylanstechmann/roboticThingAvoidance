@@ -1,0 +1,586 @@
+{
+  "active_weight_count": 61,
+  "antithetic": true,
+  "arch": "mlp",
+  "bidirectional": true,
+  "catalog_sha256": "df898542cf4e916bf24325527270c6d0b92ee7fcc62b78b4162b5b36313770e0",
+  "curriculum": true,
+  "curriculum_stages": [
+    {
+      "eval_completion_rate": 0.0833,
+      "eval_mean_reward": 46.8119,
+      "eval_mean_score": 85.0,
+      "g02_tolerance_in": 0.0,
+      "generations": 9,
+      "mix_regimes": false,
+      "pico2_loop": false,
+      "stage": "stage1_sensed_nominal"
+    },
+    {
+      "eval_completion_rate": 0.0,
+      "eval_mean_reward": 24.3595,
+      "eval_mean_score": 58.9583,
+      "g02_tolerance_in": 0.0,
+      "generations": 13,
+      "mix_regimes": true,
+      "pico2_loop": true,
+      "stage": "stage2_nom_pico2_mix"
+    },
+    {
+      "eval_completion_rate": 0.1944,
+      "eval_mean_reward": 47.6435,
+      "eval_mean_score": 99.4444,
+      "g02_tolerance_in": 1.0,
+      "generations": 14,
+      "mix_regimes": true,
+      "pico2_loop": true,
+      "stage": "stage3_full_g02_mix"
+    }
+  ],
+  "domain_randomization": {
+    "g02_tolerance_in": 1.0,
+    "gyro_bias_sd_rad_s": 0.01,
+    "gyro_noise_rad_s": 0.02,
+    "mass_pct": 10.0,
+    "mass_range": [
+      0.9,
+      1.1
+    ],
+    "motor_torque_pct": 15.0,
+    "motor_torque_range": [
+      0.85,
+      1.15
+    ],
+    "obstacle_yaw_jitter_rad": 0.25,
+    "pico2_loop": true,
+    "pit_rail_height_mm": 14.0,
+    "sensed_mode": true,
+    "tof_dropout": 0.05,
+    "tof_noise_in": 0.3,
+    "traction_mu_pct": 20.0,
+    "traction_mu_range": [
+      0.8,
+      1.2
+    ]
+  },
+  "ego_symmetric": true,
+  "eval_seeds": [
+    100,
+    101,
+    102,
+    103
+  ],
+  "eval_summary": {
+    "by_regime": {
+      "sensed_nom": {
+        "completion_rate": 0.0,
+        "episode_count": 12,
+        "mean_finish_s": 180.0,
+        "mean_laps": 0.9167,
+        "mean_reward": 36.4718,
+        "mean_score": 72.0833
+      },
+      "sensed_pico2": {
+        "completion_rate": 0.3333,
+        "episode_count": 12,
+        "mean_finish_s": 149.354,
+        "mean_laps": 1.1667,
+        "mean_reward": 58.9153,
+        "mean_score": 120.8333
+      },
+      "sensed_pico2_g02": {
+        "completion_rate": 0.25,
+        "episode_count": 12,
+        "mean_finish_s": 157.584,
+        "mean_laps": 1.0,
+        "mean_reward": 47.5433,
+        "mean_score": 105.4167
+      }
+    },
+    "completion_rate": 0.1944,
+    "episode_count": 36,
+    "mean_finish_s": 162.313,
+    "mean_laps": 1.0278,
+    "mean_progress_in": 250.3669,
+    "mean_reward": 47.6435,
+    "mean_score": 99.4444,
+    "mean_vehicle_contacts": 147.6944,
+    "mean_wall_contacts": 76.0278
+  },
+  "g02_tolerance_in": 1.0,
+  "generations": 36,
+  "hidden_dim": 6,
+  "jolt_eval_120hz": {
+    "aggregate_12_regimes": {
+      "done": 231,
+      "exch": 210,
+      "lv": 0,
+      "mean_score": 307.43,
+      "n": 240,
+      "perfect_390": 19
+    },
+    "mode": "sensed_rl",
+    "round_8_5in_190mm_xfer": {
+      "cw_pico2": {
+        "done": 19,
+        "exch": 19,
+        "lv": 0,
+        "mean_done_s": 109.1,
+        "mean_score": 319.5,
+        "n": 20,
+        "perfect_390": 2
+      },
+      "enf_nom": {
+        "done": 20,
+        "exch": 20,
+        "lv": 0,
+        "mean_done_s": 125.3,
+        "mean_score": 317.75,
+        "n": 20,
+        "perfect_390": 1
+      },
+      "g02_1in": {
+        "done": 18,
+        "exch": 14,
+        "lv": 0,
+        "mean_done_s": 116.1,
+        "mean_score": 319.95,
+        "n": 20,
+        "perfect_390": 4
+      },
+      "nom": {
+        "done": 20,
+        "exch": 20,
+        "lv": 0,
+        "mean_done_s": 114.0,
+        "mean_score": 363.25,
+        "n": 20,
+        "perfect_390": 6
+      },
+      "pico2": {
+        "done": 20,
+        "exch": 20,
+        "lv": 0,
+        "mean_done_s": 111.4,
+        "mean_score": 347.75,
+        "n": 20,
+        "perfect_390": 4
+      },
+      "pico2_g02_1in": {
+        "done": 17,
+        "exch": 14,
+        "lv": 0,
+        "mean_done_s": 113.9,
+        "mean_score": 295.1,
+        "n": 20,
+        "perfect_390": 1
+      }
+    },
+    "seeds": "100-119",
+    "square_10in_202mm": {
+      "cw_pico2": {
+        "done": 18,
+        "exch": 20,
+        "lv": 0,
+        "mean_done_s": 112.1,
+        "mean_score": 277.5,
+        "n": 20,
+        "perfect_390": 0
+      },
+      "enf_nom": {
+        "done": 20,
+        "exch": 20,
+        "lv": 0,
+        "mean_done_s": 131.0,
+        "mean_score": 288.25,
+        "n": 20,
+        "perfect_390": 0
+      },
+      "g02_1in": {
+        "done": 19,
+        "exch": 8,
+        "lv": 0,
+        "mean_done_s": 119.9,
+        "mean_score": 267.85,
+        "n": 20,
+        "perfect_390": 0
+      },
+      "nom": {
+        "done": 20,
+        "exch": 20,
+        "lv": 0,
+        "mean_done_s": 114.3,
+        "mean_score": 303.25,
+        "n": 20,
+        "perfect_390": 0
+      },
+      "pico2": {
+        "done": 20,
+        "exch": 20,
+        "lv": 0,
+        "mean_done_s": 114.6,
+        "mean_score": 310.0,
+        "n": 20,
+        "perfect_390": 0
+      },
+      "pico2_g02_1in": {
+        "done": 20,
+        "exch": 15,
+        "lv": 0,
+        "mean_done_s": 116.3,
+        "mean_score": 279.05,
+        "n": 20,
+        "perfect_390": 1
+      }
+    }
+  },
+  "label": "Colab L4 Curriculum MLP-6 (18->6->2 tanh, Sensed + Pico 2 + G02, Synthetic)",
+  "master_seed": 20261218,
+  "max_steps": 2200,
+  "mix_regimes": true,
+  "obs_len": 18,
+  "obstacle_preset": "single_plush",
+  "pico2_loop": true,
+  "pit_rail_height_mm": 14.0,
+  "policy_id": "colab_cem_square_10in_pololu_4754_70to1_single_plush_bidir_sym_mlp6_sensed_pico2_g02_100_curr_17babf24",
+  "population": 128,
+  "provenance": {
+    "kind": "synthetic_domain_randomized_cem",
+    "project_framing": "AI-assisted digital simulation for personal hobby/learning project \u2014 not a physically measured or competition-qualified robot.",
+    "sim_backend": "pytorch_cuda_batched_domain_randomized",
+    "sim_to_real_disclaimer": "Trained purely in synthetic digital simulation using published Pololu specs and organizer CAD geometry; physical hardware calibration, bench measurement, and on-arena validation are required before real-robot deployment.",
+    "training_method": "antithetic rank-weighted CEM"
+  },
+  "rigid_walls": true,
+  "robot_config_sha256": "17babf247a69a265562e9215fde8de00ffdce71dbd09fd2aa6e67c9e7200ecf0",
+  "schema": "rl-policy/2",
+  "sensed_mode": true,
+  "train_seeds": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "training_curve": [
+    {
+      "best_fitness": -88.6206,
+      "generation": 0,
+      "mean_elite_fitness": -126.4071
+    },
+    {
+      "best_fitness": -88.3657,
+      "generation": 1,
+      "mean_elite_fitness": -115.6493
+    },
+    {
+      "best_fitness": 26.8969,
+      "generation": 2,
+      "mean_elite_fitness": -108.7287
+    },
+    {
+      "best_fitness": 366.0541,
+      "generation": 3,
+      "mean_elite_fitness": -74.816
+    },
+    {
+      "best_fitness": 617.9274,
+      "generation": 4,
+      "mean_elite_fitness": -6.5902
+    },
+    {
+      "best_fitness": 848.2875,
+      "generation": 5,
+      "mean_elite_fitness": 202.4207
+    },
+    {
+      "best_fitness": 1042.2499,
+      "generation": 6,
+      "mean_elite_fitness": 155.9443
+    },
+    {
+      "best_fitness": 1498.3318,
+      "generation": 7,
+      "mean_elite_fitness": 796.5106
+    },
+    {
+      "best_fitness": 1566.8881,
+      "generation": 8,
+      "mean_elite_fitness": 939.5092
+    },
+    {
+      "best_fitness": 649.3036,
+      "generation": 9,
+      "mean_elite_fitness": 98.6307
+    },
+    {
+      "best_fitness": 649.3036,
+      "generation": 10,
+      "mean_elite_fitness": 356.5817
+    },
+    {
+      "best_fitness": 649.3036,
+      "generation": 11,
+      "mean_elite_fitness": 462.1527
+    },
+    {
+      "best_fitness": 649.3036,
+      "generation": 12,
+      "mean_elite_fitness": 478.1973
+    },
+    {
+      "best_fitness": 1095.4939,
+      "generation": 13,
+      "mean_elite_fitness": 637.8015
+    },
+    {
+      "best_fitness": 1183.2516,
+      "generation": 14,
+      "mean_elite_fitness": 715.724
+    },
+    {
+      "best_fitness": 1183.2516,
+      "generation": 15,
+      "mean_elite_fitness": 654.4097
+    },
+    {
+      "best_fitness": 1183.2516,
+      "generation": 16,
+      "mean_elite_fitness": 690.6336
+    },
+    {
+      "best_fitness": 1183.2516,
+      "generation": 17,
+      "mean_elite_fitness": 718.8218
+    },
+    {
+      "best_fitness": 1183.2516,
+      "generation": 18,
+      "mean_elite_fitness": 717.3053
+    },
+    {
+      "best_fitness": 1183.2516,
+      "generation": 19,
+      "mean_elite_fitness": 781.5262
+    },
+    {
+      "best_fitness": 1183.2516,
+      "generation": 20,
+      "mean_elite_fitness": 806.2228
+    },
+    {
+      "best_fitness": 1183.2516,
+      "generation": 21,
+      "mean_elite_fitness": 868.6861
+    },
+    {
+      "best_fitness": 990.7428,
+      "generation": 22,
+      "mean_elite_fitness": 303.3433
+    },
+    {
+      "best_fitness": 1101.4925,
+      "generation": 23,
+      "mean_elite_fitness": 409.9947
+    },
+    {
+      "best_fitness": 1175.6096,
+      "generation": 24,
+      "mean_elite_fitness": 590.8659
+    },
+    {
+      "best_fitness": 1321.1118,
+      "generation": 25,
+      "mean_elite_fitness": 637.1843
+    },
+    {
+      "best_fitness": 1489.1599,
+      "generation": 26,
+      "mean_elite_fitness": 1012.5795
+    },
+    {
+      "best_fitness": 1733.7364,
+      "generation": 27,
+      "mean_elite_fitness": 1245.408
+    },
+    {
+      "best_fitness": 1733.7364,
+      "generation": 28,
+      "mean_elite_fitness": 1303.4975
+    },
+    {
+      "best_fitness": 1978.0756,
+      "generation": 29,
+      "mean_elite_fitness": 1476.0532
+    },
+    {
+      "best_fitness": 1978.0756,
+      "generation": 30,
+      "mean_elite_fitness": 1487.7099
+    },
+    {
+      "best_fitness": 1978.0756,
+      "generation": 31,
+      "mean_elite_fitness": 1641.9503
+    },
+    {
+      "best_fitness": 1978.0756,
+      "generation": 32,
+      "mean_elite_fitness": 1694.3219
+    },
+    {
+      "best_fitness": 1978.0756,
+      "generation": 33,
+      "mean_elite_fitness": 1649.1707
+    },
+    {
+      "best_fitness": 1978.0756,
+      "generation": 34,
+      "mean_elite_fitness": 1650.9313
+    },
+    {
+      "best_fitness": 1978.0756,
+      "generation": 35,
+      "mean_elite_fitness": 1719.1125
+    }
+  ],
+  "training_world_id": "world-ccw-line-sq-adv-align",
+  "training_world_ids": [
+    "world-ccw-line-sq-adv-align",
+    "world-ccw-line-sq-enf-align",
+    "world-cw-line-sq-adv-align"
+  ],
+  "weight_count": 128,
+  "weights": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -0.826998,
+    -0.137698,
+    -0.063072,
+    0.151021,
+    -0.173661,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -0.944919,
+    0.0,
+    -0.063911,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.618804,
+    -0.205024,
+    0.333097,
+    -1.70551,
+    -0.677196,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -0.175437,
+    0.0,
+    0.282247,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.30477,
+    -1.201686,
+    -0.45032,
+    0.441569,
+    0.378364,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -0.784702,
+    0.0,
+    -0.282462,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.600109,
+    -0.086482,
+    0.063564,
+    0.534041,
+    1.161025,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -0.293714,
+    0.0,
+    0.506076,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.662686,
+    0.197338,
+    0.823046,
+    -0.170482,
+    0.599155,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -0.490595,
+    0.0,
+    0.130037,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -0.241783,
+    -0.459869,
+    -0.124123,
+    0.308948,
+    -0.354632,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -0.263392,
+    0.0,
+    -0.256495,
+    -0.557591,
+    -0.583807,
+    -0.310318,
+    0.059988,
+    0.022895,
+    -0.03777,
+    0.551137,
+    -0.010741,
+    0.04558,
+    -0.067433,
+    0.097006,
+    -0.081505,
+    0.086643,
+    -1.796746,
+    0.906231,
+    1.266306,
+    -0.213491,
+    0.460349,
+    0.701143,
+    0.0
+  ],
+  "world_id": "world-ccw-line-sq-adv-align"
+}

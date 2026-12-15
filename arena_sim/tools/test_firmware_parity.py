@@ -33,6 +33,7 @@ FIRMWARE_MISSION_DRIVER_PATH = FIRMWARE_DIR / "mission_driver.py"
 FIRMWARE_ESTIMATOR_PATH = FIRMWARE_DIR / "estimator.py"
 FIRMWARE_ESTIMATOR_V2_PATH = FIRMWARE_DIR / "estimator_v2.py"
 FIRMWARE_RUNNER_CAL_PATH = FIRMWARE_DIR / "runner_cal.py"
+FIRMWARE_MISSION_V2_PATH = FIRMWARE_DIR / "mission_v2.py"
 FIRMWARE_GEOM_PATH = FIRMWARE_DIR / "geom.py"
 FIT_MOTOR_PATH = REPO_ROOT / "tools" / "bench" / "fit_motor.py"
 TELEMETRY_SCHEMA_PATH = REPO_ROOT / "tools" / "telemetry_schema.py"
@@ -925,6 +926,121 @@ func _init() -> void:
             self.assertGreater(ekf.range_updates, 100)
             self.assertGreater(ekf.line_updates, 0)
             self.assertGreater(ekf.bias_updates, 0)
+        finally:
+            sys.path[:] = saved_path
+
+    def test_godot_flash_bundle_runs_end_to_end_in_mission_v2(self) -> None:
+        """Unpack live Godot-exported Pico 2 Flash Bundle ZIP and execute a full mission in mission_v2.py."""
+        extract_dir = self.tmp_dir / "mission_v2_bundle"
+        extract_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(self.flash_zip_path, "r") as zf:
+            zf.extractall(extract_dir)
+
+        cfg_mod = _load_module("bundle_config_sim_export_v2", extract_dir / "config_sim_export.py")
+        ft_mod = _load_module("bundle_field_tables_sim_export_v2", extract_dir / "field_tables_sim_export.py")
+        telem_schema_mod = _load_module("telemetry_schema_readonly_v2", TELEMETRY_SCHEMA_PATH)
+        mlog_schema = json.loads((REPO_ROOT / "schemas" / "mission-log-v1.json").read_text(encoding="utf-8"))
+
+        saved_path = list(sys.path)
+        try:
+            if str(FIRMWARE_DIR) not in sys.path:
+                sys.path.insert(0, str(FIRMWARE_DIR))
+            if str(REPO_ROOT / "firmware") not in sys.path:
+                sys.path.insert(0, str(REPO_ROOT / "firmware"))
+            from host_tests.fakes import FakeHal, SimMotor  # type: ignore[import-not-found]
+            mission_v2_mod = _load_module("pico2_mission_v2_parity", FIRMWARE_MISSION_V2_PATH)
+            rt_enter = _load_module("pico2_route_store_v2_check", FIRMWARE_ROUTE_STORE_PATH).load(
+                str(extract_dir / "routes" / "enter.rt")
+            )
+            start_pose = (float(rt_enter["x"][0]), float(rt_enter["y"][0]), float(rt_enter["heading"][0]))
+
+            hal = FakeHal(step_us=10)
+            hal.left = SimMotor(rpm_per_duty=float(cfg_mod.LEFT_K_RPM_PER_DUTY), tau_s=0.04, deadband=0.03)
+            hal.right = SimMotor(rpm_per_duty=float(cfg_mod.RIGHT_K_RPM_PER_DUTY), tau_s=0.04, deadband=0.03)
+
+            sess = mission_v2_mod.MissionSessionV2(
+                hal,
+                str(extract_dir / "routes"),
+                start_pose=start_pose,
+                cfg=cfg_mod,
+                tables=ft_mod,
+                default_box=1,
+                has_pickup=True,
+                quantize_pwm_16bit=True,
+                telemetry_capacity=4000,
+                mission_log_capacity=3000,
+            )
+            sess.arm()
+
+            wr = float(cfg_mod.WHEEL_RADIUS_M)
+            ht = float(cfg_mod.HALF_TRACK_M)
+            dt_s = 1.0 / float(cfg_mod.CONTROL_HZ)
+            out = None
+            phases_seen: set[str] = set()
+            for tick in range(32000):
+                wl = hal.left.rpm * (2.0 * math.pi / 60.0)
+                wr_rad = hal.right.rpm * (2.0 * math.pi / 60.0)
+                gyro_true = (wr_rad - wl) * wr / (2.0 * ht)
+                out = sess.step_tick(
+                    gyro_rad_s=gyro_true,
+                    observations={"start_signal": tick >= 10, "apriltag_box": 1},
+                )
+                phases_seen.add(out["state"])
+                hal.t_us += int(round(dt_s * 1e6))
+                if out["state"] in ("DONE", "STOPPED"):
+                    break
+
+            self.assertIsNotNone(out)
+            self.assertEqual(out["state"], "DONE", f"Godot Flash Bundle mission_v2 ended in {out}, phases={phases_seen}")
+            self.assertEqual(out["laps"], 3)
+            self.assertTrue(sess.supervisor.exchange_done)
+            self.assertTrue({"ENTER", "LAP", "TO_PIT", "EXCHANGE", "EXIT_PIT", "PARK", "DONE"}.issubset(phases_seen))
+
+            # Validate emitted telemetry-v1.json lines
+            t_lines: list[str] = []
+            sess.runner.log.dump(t_lines.append, json.dumps)
+            self.assertGreater(len(t_lines), 100)
+            for line in t_lines[:30]:
+                self.assertEqual(telem_schema_mod.validate(json.loads(line)), [])
+
+            # Validate emitted mission-log-v1.json lines & verify Godot MatchReplay parses them cleanly
+            m_lines: list[str] = []
+            sess.mission_log.dump(m_lines.append, json.dumps)
+            self.assertGreater(len(m_lines), 60)
+            hdr_req = set(mlog_schema["$defs"]["header"]["required"])
+            rec_req = set(mlog_schema["$defs"]["record"]["required"])
+            self.assertEqual(set(json.loads(m_lines[0]).keys()), hdr_req)
+            for raw in m_lines[1:30]:
+                self.assertEqual(set(json.loads(raw).keys()), rec_req)
+
+            mlog_path = self.tmp_dir / "mission_v2_bundle_out.jsonl"
+            mlog_path.write_text("\n".join(m_lines) + "\n", encoding="utf-8")
+            check_gd = self.tmp_dir / "check_mlog_import.gd"
+            check_gd.write_text(
+                f"""extends SceneTree
+func _init() -> void:
+\tvar txt := FileAccess.get_file_as_string("{mlog_path.as_posix()}")
+\tvar mr := MatchReplay.new()
+\tvar parsed := mr.import_mission_log_jsonl(txt)
+\tprint("MLOG_OK=", bool(parsed.get("ok", false)), " FRAMES=", mr.get_frame_count())
+\tif not bool(parsed.get("ok", false)) or mr.get_frame_count() < 50:
+\t\tpush_error(str(parsed.get("error", "parse failed")))
+\t\tquit(1)
+\t\treturn
+\tquit(0)
+""",
+                encoding="utf-8",
+            )
+            godot_bin = _resolve_godot_bin()
+            res = subprocess.run(
+                [godot_bin, "--headless", "--path", str(PROJECT_DIR), "--script", str(check_gd)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, f"Godot MatchReplay import failed: {res.stdout}\n{res.stderr}")
+            self.assertIn("MLOG_OK=true", res.stdout)
         finally:
             sys.path[:] = saved_path
 
