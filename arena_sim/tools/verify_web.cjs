@@ -2244,6 +2244,39 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
     const rlInspectorShot = await captureAndVerify(page, opts.shotsDir, '08-rl-inspector.png');
     assert(!rlInspectorShot.buf.equals(compactPitShot.buf), 'Pass 3: Wave 59 RL inspector shot must differ from pit-wall shot');
 
+    // Wave v16/v17: verify promoted rl_mlp_sensed_pico2_policy (rl-policy/2 MLP-6),
+    // live analytical MLP Jacobian bars, and ?ctrl=rl_mlp_sensed_pico2_policy share-URL round-trip
+    const mlpCheck = await page.evaluate(() => {
+      const setRes = window.__ARENA_SIM__.setController('rl_mlp_sensed_pico2_policy');
+      window.__ARENA_SIM__.stepTicks(60);
+      const st = window.__ARENA_SIM__.getState() || {};
+      const insp = st.policy_inspection || st.policyInspection || {};
+      const shareQ = String(window.__ARENA_SIM__.getShareQuery() || '');
+      const urlRes = window.__ARENA_SIM__.applyUrlParams({ ctrl: 'rl_mlp_sensed_pico2_policy' });
+      window.__ARENA_SIM__.setController('rl_compact_8_5_policy');
+      return { setRes, insp, shareQ, urlRes };
+    });
+    assert(
+      mlpCheck &&
+        mlpCheck.setRes &&
+        mlpCheck.setRes.ok === true &&
+        mlpCheck.insp &&
+        mlpCheck.insp.is_rl_active === true &&
+        mlpCheck.insp.arch === 'mlp' &&
+        Number(mlpCheck.insp.hidden_dim) === 6 &&
+        Array.isArray(mlpCheck.insp.hidden_activations) &&
+        mlpCheck.insp.hidden_activations.length === 6 &&
+        Array.isArray(mlpCheck.insp.top_v_contrib) &&
+        mlpCheck.insp.top_v_contrib.length === 3 &&
+        Array.isArray(mlpCheck.insp.top_w_contrib) &&
+        mlpCheck.insp.top_w_contrib.length === 3 &&
+        mlpCheck.shareQ.includes('ctrl=rl_mlp_sensed_pico2_policy') &&
+        mlpCheck.urlRes &&
+        Array.isArray(mlpCheck.urlRes.applied) &&
+        mlpCheck.urlRes.applied.includes('ctrl=rl_mlp_sensed_pico2_policy'),
+      `Pass 3: Wave v17 rl_mlp_sensed_pico2_policy E2E check failed: ${JSON.stringify(mlpCheck)}`
+    );
+
     const duelStart = await page.evaluate(() =>
       window.__ARENA_SIM__.startBatchDuel('classical', 'rl_compact_8_5_policy', [100, 101], 'nominal', 'E2E Duel')
     );
