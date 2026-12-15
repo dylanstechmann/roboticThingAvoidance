@@ -121,11 +121,20 @@ def _integrate_drive_odometry(
     y = 0.0
     th = 0.0
     dist = 0.0
+    straight_dist = 0.0
+    straight_yaw_rad = 0.0
+    spin_yaw_rad = 0.0
+    gyro_yaw_rad = 0.0
+    has_gyro = False
     prev_l = int(records[0]["enc"][0])
     prev_r = int(records[0]["enc"][1])
+    prev_t_ms = float(records[0]["t_ms"])
     for rec in records[1:]:
         cl = int(rec["enc"][0])
         cr = int(rec["enc"][1])
+        t_ms = float(rec["t_ms"])
+        dt_s = max(0.0, min(0.25, (t_ms - prev_t_ms) * 0.001))
+        prev_t_ms = t_ms
         dl = (cl - prev_l) * m_per_count
         dr = (cr - prev_r) * m_per_count
         prev_l, prev_r = cl, cr
@@ -136,13 +145,32 @@ def _integrate_drive_odometry(
         y += ds * math.sin(mid)
         th += dth
         dist += abs(ds)
-    return {
+        cmd = rec.get("cmd", [0.0, 0.0])
+        cl_cmd = float(cmd[0]) if len(cmd) >= 2 else 0.0
+        cr_cmd = float(cmd[1]) if len(cmd) >= 2 else 0.0
+        if cl_cmd * cr_cmd > 1e-6:
+            straight_dist += abs(ds)
+            straight_yaw_rad += dth
+        elif cl_cmd * cr_cmd < -1e-6:
+            spin_yaw_rad += dth
+        if "gyro_z" in rec and rec["gyro_z"] is not None:
+            has_gyro = True
+            gyro_yaw_rad += float(rec["gyro_z"]) * dt_s
+    out = {
         "distance_m": round(dist, 4),
         "net_yaw_deg": round(math.degrees(th), 3),
         "end_x_m": round(x, 4),
         "end_y_m": round(y, 4),
+        "straight_distance_m": round(straight_dist, 4),
+        "straight_heading_drift_deg": round(math.degrees(straight_yaw_rad), 3),
+        "spin_net_yaw_deg": round(math.degrees(spin_yaw_rad), 3),
+        "spin_yaw_error_vs_360_deg": round(abs(abs(math.degrees(spin_yaw_rad)) - 360.0), 3) if abs(spin_yaw_rad) > 0.25 else 0.0,
         "drive_records": float(len(records)),
     }
+    if has_gyro:
+        out["gyro_integrated_yaw_deg"] = round(math.degrees(gyro_yaw_rad), 3)
+        out["encoder_vs_gyro_yaw_diff_deg"] = round(math.degrees(th - gyro_yaw_rad), 3)
+    return out
 
 
 def analyze_bench_telemetry(
@@ -152,6 +180,7 @@ def analyze_bench_telemetry(
     sources: list[dict[str, str]],
     robot_config_sha256: str,
     source_kind: str = "synthetic_virtual_bench",
+    reference_yaw_deg: float | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     fit_motor = _load_mod("fit_motor_cmp", FIT_MOTOR_PATH)
     bench_recs = [r for r in records if r.get("mode") == "BENCH"]
@@ -243,6 +272,15 @@ def analyze_bench_telemetry(
         assert drive_summary is not None
         drive_summary["cmd_vs_meas_rms_rpm_l"] = round(l_err, 3)
         drive_summary["cmd_vs_meas_rms_rpm_r"] = round(r_err, 3)
+        if reference_yaw_deg is not None:
+            ref_deg = float(reference_yaw_deg)
+            drive_summary["reference_yaw_deg"] = round(ref_deg, 3)
+            drive_summary["encoder_vs_reference_yaw_diff_deg"] = round(
+                float(drive_summary["net_yaw_deg"]) - ref_deg, 3
+            )
+            spin_deg = float(drive_summary.get("spin_net_yaw_deg", 0.0))
+            if abs(spin_deg) > 45.0 and abs(ref_deg) > 45.0:
+                drive_summary["suggested_track_mm"] = round(track_mm * (spin_deg / ref_deg), 2)
 
     stop_reasons = sorted({str(r["stop_reason"]) for r in records if r.get("stop_reason") is not None})
     estop_triggered = any(bool(r.get("estop", False)) for r in records)
@@ -314,6 +352,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--out-report", default=None, help="Optional JSON path for bench-telemetry-compare/1 report.")
     parser.add_argument("--out-caliper", default=None, help="Optional JSON path for Arena Sim caliper-bench/1 import.")
+    parser.add_argument(
+        "--reference-yaw-deg",
+        type=float,
+        default=None,
+        help="Optional externally measured net yaw (deg, e.g. gyro/protractor) for E03 encoder-vs-reference yaw diff and track_mm fit.",
+    )
     return parser.parse_args(argv)
 
 
@@ -329,6 +373,7 @@ def main(argv: list[str] | None = None) -> int:
             sources=sources,
             robot_config_sha256=cfg_sha,
             source_kind=args.source_kind,
+            reference_yaw_deg=args.reference_yaw_deg,
         )
 
         rep_text = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=True) + "\n"

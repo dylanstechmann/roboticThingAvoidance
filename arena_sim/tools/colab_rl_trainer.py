@@ -1881,6 +1881,7 @@ def _aggregate_candidate_fitness(
     nuisance_idxs: list[int],
     arch: str,
     mix_regimes: bool,
+    speed_bonus_scale: float = 0.25,
 ) -> np.ndarray:
     c_sz = weights_batch.shape[0]
     reg_coeff = 0.015 if arch == "mlp" else 0.25
@@ -1893,7 +1894,7 @@ def _aggregate_candidate_fitness(
 
     speed_bonus = np.where(
         rollout["completed"] > 0.5,
-        0.25 * np.maximum(0.0, 130.0 - rollout["finish_s"]),
+        float(speed_bonus_scale) * np.maximum(0.0, 130.0 - rollout["finish_s"]),
         0.0,
     )
     ep_obj = rollout["reward"] + speed_bonus
@@ -1935,6 +1936,7 @@ def train_batched_stage(
     elite_frac: float,
     elite_weighting: str,
     sigma_smooth: float,
+    speed_bonus_scale: float = 0.25,
     stage_label: str = "train",
     verbose: bool = True,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, Any]]:
@@ -2016,6 +2018,7 @@ def train_batched_stage(
         _aggregate_candidate_fitness(
             init_roll, best_weights[None, :], pw_train,
             nuisance_idxs=nuis_idxs, arch=arch, mix_regimes=mix_regimes,
+            speed_bonus_scale=speed_bonus_scale,
         )[0]
     )
 
@@ -2058,6 +2061,7 @@ def train_batched_stage(
         fits = _aggregate_candidate_fitness(
             roll, cands, pw_train,
             nuisance_idxs=nuis_idxs, arch=arch, mix_regimes=mix_regimes,
+            speed_bonus_scale=speed_bonus_scale,
         )
         order = np.argsort(-fits, kind="mergesort")
         top_idx = int(order[0])
@@ -2154,6 +2158,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--curriculum", action="store_true", help="Run 3-stage warm-started curriculum.")
     parser.add_argument("--init-policy", default=None, help="Optional existing policy JSON to warm-start.")
     parser.add_argument("--init-std", type=float, default=None, help="Optional initial std in (0, 2].")
+    parser.add_argument("--speed-bonus-scale", type=float, default=0.25, help="Completion-time bonus scale in [0, 5] (default: 0.25).")
     parser.add_argument("--backend", default="auto", choices=["auto", "torch", "numpy"], help="Array backend.")
     parser.add_argument("--device", default="auto", help="PyTorch device (auto, cuda, cpu).")
     parser.add_argument("--dtype", default="float32", choices=["float32", "float64"], help="Array precision.")
@@ -2176,6 +2181,9 @@ def main(argv: list[str] | None = None) -> int:
             raise tmr.ValidationError(f"--elite-frac must be in (0, 0.5] (got {args.elite_frac})")
         if not (0.0 <= float(args.sigma_smooth) <= 0.95):
             raise tmr.ValidationError(f"--sigma-smooth must be in [0, 0.95] (got {args.sigma_smooth})")
+        speed_bonus_scale = float(args.speed_bonus_scale)
+        if not (0.0 <= speed_bonus_scale <= 5.0):
+            raise tmr.ValidationError(f"--speed-bonus-scale must be in [0, 5] (got {args.speed_bonus_scale})")
 
         obstacle_preset = str(args.obstacle_preset).strip().lower()
         if obstacle_preset not in tmr.VALID_OBSTACLE_PRESETS:
@@ -2307,6 +2315,7 @@ def main(argv: list[str] | None = None) -> int:
                     elite_frac=float(args.elite_frac),
                     elite_weighting=str(args.elite_weighting),
                     sigma_smooth=float(args.sigma_smooth),
+                    speed_bonus_scale=speed_bonus_scale,
                     stage_label=s_name, verbose=not bool(args.quiet),
                 )
                 for pt in s_curve:
@@ -2345,6 +2354,7 @@ def main(argv: list[str] | None = None) -> int:
                 elite_frac=float(args.elite_frac),
                 elite_weighting=str(args.elite_weighting),
                 sigma_smooth=float(args.sigma_smooth),
+                speed_bonus_scale=speed_bonus_scale,
                 stage_label="batched_cem", verbose=not bool(args.quiet),
             )
 
