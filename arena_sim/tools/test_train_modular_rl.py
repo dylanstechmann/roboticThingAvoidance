@@ -635,6 +635,8 @@ class TrainModularRlTests(unittest.TestCase):
         )
 
         # Validate checked-in bundled rl-policy/2 MLP-6 curriculum asset (Wave arena-sim-v16)
+        from arena_sim.tools import train_modular_rl as tmr
+
         mlp_path = ARENA_SIM_ROOT / "project" / "data" / "rl_mlp_sensed_pico2_cem.json"
         self.assertTrue(mlp_path.exists(), "Bundled rl_mlp_sensed_pico2_cem.json must exist")
         mlp_text = mlp_path.read_text(encoding="utf-8")
