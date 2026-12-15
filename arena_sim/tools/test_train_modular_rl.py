@@ -634,6 +634,21 @@ class TrainModularRlTests(unittest.TestCase):
             {self.catalog_sha256, "6851f9024088e315bbe50f47b0e97411857c0537431c26b71946db5ee3456a96"},
         )
 
+        # Validate checked-in bundled rl-policy/2 MLP-6 curriculum asset (Wave arena-sim-v16)
+        mlp_path = ARENA_SIM_ROOT / "project" / "data" / "rl_mlp_sensed_pico2_cem.json"
+        self.assertTrue(mlp_path.exists(), "Bundled rl_mlp_sensed_pico2_cem.json must exist")
+        mlp_text = mlp_path.read_text(encoding="utf-8")
+        for token in FORBIDDEN_PATH_TOKENS:
+            self.assertNotIn(token, mlp_text)
+        mlp_pol = json.loads(mlp_text)
+        tmr.validate_policy_payload(mlp_pol)
+        self.assertEqual(mlp_pol.get("schema"), "rl-policy/2")
+        self.assertEqual(mlp_pol.get("arch"), "mlp")
+        self.assertEqual(mlp_pol.get("hidden_dim"), 6)
+        self.assertEqual(len(mlp_pol.get("weights", [])), 128)
+        self.assertTrue(set(mlp_pol.get("train_seeds", [])).isdisjoint(set(mlp_pol.get("eval_seeds", []))))
+        self.assertEqual(mlp_pol.get("catalog_sha256"), self.catalog_sha256)
+
     def test_also_worlds_ego_symmetric_and_parallel_workers_determinism(self) -> None:
         cfg = _make_full_robot_config(
             self.catalog_sha256,

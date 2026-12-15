@@ -108,7 +108,7 @@ func _test_main_boot_presets_toggles_and_swaps(t: TestHarness) -> void:
 	t.assert_false(bool(bad_preset.get("ok", true)), "unknown preset returns ok == false")
 
 	# 2. Review Focus #3: Step 60 ticks in each autonomous mode, then swap parts mid-run
-	for auto_mode in ["classical", "sensed_recovery", "rl_single_plush_policy", "rl_compact_8_5_policy", "rl_v2_policy", "rl_v3_primary_policy"]:
+	for auto_mode in ["classical", "sensed_recovery", "rl_single_plush_policy", "rl_compact_8_5_policy", "rl_mlp_sensed_pico2_policy", "rl_v2_policy", "rl_v3_primary_policy"]:
 		main.set_world("world-ccw-line-sq-adv-align", 100)
 		var ctrl_res: Dictionary = main.set_controller(auto_mode)
 		t.assert_true(bool(ctrl_res.get("ok", false)), "set_controller('%s') succeeds" % auto_mode)

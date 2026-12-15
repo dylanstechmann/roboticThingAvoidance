@@ -8,6 +8,7 @@ const CONTROLLER_DEFS: Array[Dictionary] = [
 	{"id": "sensed_recovery", "label": "Sensed Recovery (ToF + Cam)"},
 	{"id": "rl_single_plush_policy", "label": "RL CEM (Single Plush 3D-Safe, Synthetic)"},
 	{"id": "rl_compact_8_5_policy", "label": "RL CEM (Compact 8.5\" Bidir, Synthetic)"},
+	{"id": "rl_mlp_sensed_pico2_policy", "label": "RL MLP-6 (Sensed Pico 2, Synthetic)"},
 	{"id": "rl_v2_policy", "label": "RL v2 (Legacy 2D; stalls 0/5, 10/390 in 120 Hz Jolt)"},
 	{"id": "rl_v3_primary_policy", "label": "RL v3 (Legacy 2D; stalls 0/5, 10/390 in 120 Hz Jolt)"},
 	{"id": "custom_rl_policy", "label": "Custom rl-policy/1"},
@@ -63,6 +64,7 @@ const OBSTACLE_PRESET_DEFS: Array[Dictionary] = [
 
 const BATCH_DUEL_IDS: Array[String] = [
 	"rl_compact_8_5_policy",
+	"rl_mlp_sensed_pico2_policy",
 	"sensed_recovery",
 	"rl_single_plush_policy",
 	"classical",
@@ -823,6 +825,9 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	var batch_duel_opt := OptionButton.new()
 	batch_duel_opt.name = "BatchDuelTargetOption"
 	batch_duel_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	batch_duel_opt.fit_to_longest_item = false
+	batch_duel_opt.clip_text = true
+	batch_duel_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	batch_duel_opt.focus_mode = Control.FOCUS_NONE
 	batch_duel_opt.add_theme_font_size_override("font_size", 11)
 	for did in BATCH_DUEL_IDS:
