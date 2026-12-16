@@ -415,7 +415,12 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 				if bool(fit_d.get("ok", false)):
 					var lf: Dictionary = fit_d.get("left", {}) as Dictionary
 					var rf: Dictionary = fit_d.get("right", {}) as Dictionary
-					fit_note = " | Fit L/R k=%.1f/%.1f" % [float(lf.get("k_rpm_per_duty", 0.0)), float(rf.get("k_rpm_per_duty", 0.0))]
+					var kl := float(lf.get("k_rpm_per_duty", 0.0))
+					var kr := float(rf.get("k_rpm_per_duty", 0.0))
+					var dbl := float(lf.get("deadband_duty", 0.0))
+					var dbr := float(rf.get("deadband_duty", 0.0))
+					var asym_pct := (absf(kl - kr) / maxf(1e-6, 0.5 * (kl + kr))) * 100.0
+					fit_note = " | Fit L/R k=%.1f/%.1f (%.1f%% asym), db=%.3f/%.3f" % [kl, kr, asym_pct, dbl, dbr]
 				lbl_e02_e03_res.text = "Virtual Lab (Synthetic): E02 %d steps (%d recs) | E03 %.2f m, %.1f deg | %.2f mWh, +%.2f C%s" % [
 					e02_steps_cnt,
 					int(rd.get("e02_record_count", 0)),

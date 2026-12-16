@@ -1044,6 +1044,86 @@ func _init() -> void:
         finally:
             sys.path[:] = saved_path
 
+    def test_exported_rl_policy_py_matches_godot_mlp_and_runs_in_mission_v2(self) -> None:
+        """Wave v17: Godot opt-in rl_policy_sim_export.py passes MicroPython lint and matches _eval_mlp_policy to < 1e-6."""
+        godot_bin = _resolve_godot_bin()
+        rl_zip = self.tmp_dir / "pico2_flash_bundle_with_rl.zip"
+        ref_json = self.tmp_dir / "godot_mlp_ref.json"
+        probe_gd = self.tmp_dir / "export_rl_bundle.gd"
+        probe_gd.write_text(
+            f"""extends SceneTree
+func _init() -> void:
+\tvar cat := ArenaCatalog.load_default()
+\tvar cfg := RobotConfig.default_config(cat)
+\tvar w := RulesetWorld.build(cat, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush")
+\tvar lay := ArenaLayoutModel.from_world(w)
+\tvar mc := MissionController.new()
+\tmc.reset(w, cfg, lay, {{"controller_mode": "rl_mlp_sensed_pico2_policy", "sensed_rl": true, "pico2_loop": true, "catalog": cat}})
+\tvar zb := HardwareBridge.build_pico2_flash_bundle_zip_bytes(w, cfg, mc, "nominal", cat.get_catalog_sha256(), true)
+\tvar f := FileAccess.open("{rl_zip.as_posix()}", FileAccess.WRITE)
+\tf.store_buffer(zb)
+\tf.close()
+\tvar spec := mc.get_active_rl_policy_spec()
+\tvar weights: Array[float] = spec["weights"]
+\tvar hdim := int(spec["hidden_dim"])
+\tvar cases: Array = []
+\tfor k in range(10):
+\t\tvar obs: Array[float] = []
+\t\tfor i in range(MissionController.OBS_LEN):
+\t\t\tobs.append(sin(float((k + 1) * (i + 3)) * 0.73) * 0.85)
+\t\tvar act := MissionController._eval_mlp_policy(weights, obs, hdim)
+\t\tcases.append({{"obs": obs, "v": act.x, "w": act.y}})
+\tvar jf := FileAccess.open("{ref_json.as_posix()}", FileAccess.WRITE)
+\tjf.store_string(JSON.stringify({{"policy_id": spec["policy_id"], "arch": spec["arch"], "hidden_dim": hdim, "cases": cases}}))
+\tjf.close()
+\tquit(0)
+""",
+            encoding="utf-8",
+        )
+        res = subprocess.run(
+            [godot_bin, "--headless", "--path", str(PROJECT_DIR), "--script", str(probe_gd)],
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        self.assertEqual(res.returncode, 0, f"Godot RL Flash Bundle export failed: {res.stdout}\n{res.stderr}")
+        self.assertTrue(rl_zip.is_file())
+
+        extract_dir = self.tmp_dir / "rl_bundle_unpacked"
+        extract_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(rl_zip, "r") as zf:
+            self.assertIsNone(zf.testzip())
+            names = set(zf.namelist())
+            self.assertEqual(len(names), 11, f"Expected 10 base entries + rl_policy_sim_export.py, got {sorted(names)}")
+            self.assertIn("rl_policy_sim_export.py", names)
+            zf.extractall(extract_dir)
+
+        exp_py = extract_dir / "rl_policy_sim_export.py"
+        lint_res = subprocess.run(
+            [sys.executable, "-I", str(REPO_ROOT / "tools" / "micropython_lint.py"), str(exp_py)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(lint_res.returncode, 0, f"Exported rl_policy_sim_export.py failed MicroPython lint: {lint_res.stdout}\n{lint_res.stderr}")
+
+        rl_mod = _load_module("rl_policy_sim_export_parity", exp_py)
+        pol = rl_mod.POLICY
+        ref = json.loads(ref_json.read_text(encoding="utf-8"))
+        self.assertEqual(pol["arch"], "mlp")
+        self.assertEqual(pol["hidden_dim"], 6)
+        self.assertEqual(len(pol["weights"]), 128)
+        self.assertEqual(pol["policy_id"], ref["policy_id"])
+
+        saved_path = list(sys.path)
+        try:
+            sys.path.insert(0, str(FIRMWARE_DIR))
+            mission_v2 = _load_module("mission_v2_rl_parity", FIRMWARE_MISSION_V2_PATH)
+            for idx, case in enumerate(ref["cases"]):
+                v_py, w_py = mission_v2.eval_rl_policy_v2(
+                    pol["weights"], case["obs"], arch=pol["arch"], hidden_dim=pol["hidden_dim"]
+                )
+                self.assertAlmostEqual(v_py, float(case["v"]), delta=1e-6, msg=f"case {idx} v mismatch")
+                self.assertAlmostEqual(w_py, float(case["w"]), delta=1e-6, msg=f"case {idx} w mismatch")
+        finally:
+            sys.path[:] = saved_path
+
 
 if __name__ == "__main__":
     unittest.main()

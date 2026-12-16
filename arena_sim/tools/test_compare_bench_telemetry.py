@@ -22,7 +22,40 @@ if str(REPO_ROOT) not in sys.path:
 
 from arena_sim.tools import compare_bench_telemetry as cbt
 from arena_sim.tools import train_modular_rl as tmr
-from arena_sim.tools.test_colab_rl_trainer import _make_full_robot_config
+
+
+def _make_full_robot_config(
+    catalog_sha256: str,
+    *,
+    chassis_id: str = "square_10in",
+    motor_id: str = "pololu_4754_70to1",
+    wheel_id: str = "80mm_rubber",
+    mechanism_id: str = "fork_and_54mm_gate",
+    sensor_suite_id: str = "tof_5ray_plus_cam",
+    track_mm: float = 202.0,
+) -> dict:
+    cfg = {
+        "schema": tmr.ROBOT_CONFIG_SCHEMA,
+        "catalog_sha256": catalog_sha256,
+        "chassis_id": chassis_id,
+        "motor_id": motor_id,
+        "wheel_id": wheel_id,
+        "mechanism_id": mechanism_id,
+        "sensor_suite_id": sensor_suite_id,
+        "electronics_mass_kg": 0.44,
+        "driver_current_limit_a": 4.0,
+        "source_voltage_v": 12.0,
+        "source_resistance_ohm": 0.14,
+        "track_mm": track_mm,
+        "rolling_resistance_coeff": 0.025,
+        "driven_weight_fraction": 0.65,
+    }
+    cfg.update(tmr.CHASSIS_PRESETS[chassis_id])
+    cfg.update(tmr.MOTOR_PRESETS[motor_id])
+    cfg.update(tmr.WHEEL_PRESETS[wheel_id])
+    cfg.update(tmr.MECHANISM_PRESETS[mechanism_id])
+    cfg.update(tmr.SENSOR_PRESETS[sensor_suite_id])
+    return cfg
 
 
 def _run_cli(args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -174,6 +207,101 @@ func _init() -> void:
             )
             self.assertEqual(gd_res.returncode, 0, f"Godot HardwareBridge caliper import failed: {gd_res.stdout}\n{gd_res.stderr}")
             self.assertIn("CAL_OK=true", gd_res.stdout)
+
+    def test_e03_straight_and_spin_yaw_drift_diagnostics(self) -> None:
+        wheel_r_m = 0.5 * float(self.cfg["wheel_diameter_mm"]) * 0.001
+        track_m = float(self.cfg["track_mm"]) * 0.001
+        cpr_x1 = int(round(float(self.cfg["motor_output_cpr"]) * 0.25))
+        m_per_count = (math.tau * wheel_r_m) / float(cpr_x1)
+
+        recs: list[dict] = []
+        recs_with_gyro: list[dict] = []
+        seq = 0
+        t_ms = 0
+        acc_l = 0.0
+        acc_r = 0.0
+        dt_s = 0.02
+        # Phase 1: 1.0 m straight with slight rightward wheel-diameter drift (+1.5 deg CCW)
+        n_straight = 100
+        ds_step = 1.0 / n_straight
+        dth_straight = math.radians(1.5) / n_straight
+        for _ in range(n_straight):
+            dl = ds_step - 0.5 * track_m * dth_straight
+            dr = ds_step + 0.5 * track_m * dth_straight
+            acc_l += dl / m_per_count
+            acc_r += dr / m_per_count
+            rec = {
+                "v": 1, "seq": seq, "t_ms": t_ms, "mode": "DRIVE",
+                "cmd": [0.4, 0.4],
+                "pwm": [0.4, 0.4],
+                "enc": [int(round(acc_l)), int(round(acc_r))],
+                "rpm": [60.0, 60.5],
+                "i_a": [0.6, 0.6], "vbat": 11.9, "loop_us": 480,
+                "estop": False, "stop_reason": None,
+            }
+            recs.append(rec)
+            recs_with_gyro.append({**rec, "gyro_z": dth_straight / dt_s})
+            seq += 1
+            t_ms += 20
+
+        # Phase 2: 360 deg spin in place (simulated 355 deg encoder vs 352 deg gyro -> 3 deg discrepancy)
+        n_spin = 120
+        dth_spin = math.radians(355.0) / n_spin
+        gyro_spin = math.radians(352.0) / n_spin
+        for _ in range(n_spin):
+            dl = -0.5 * track_m * dth_spin
+            dr = +0.5 * track_m * dth_spin
+            acc_l += dl / m_per_count
+            acc_r += dr / m_per_count
+            rec = {
+                "v": 1, "seq": seq, "t_ms": t_ms, "mode": "DRIVE",
+                "cmd": [-0.35, 0.35],
+                "pwm": [-0.35, 0.35],
+                "enc": [int(round(acc_l)), int(round(acc_r))],
+                "rpm": [-45.0, 45.0],
+                "i_a": [0.7, 0.7], "vbat": 11.9, "loop_us": 480,
+                "estop": False, "stop_reason": None,
+            }
+            recs.append(rec)
+            recs_with_gyro.append({**rec, "gyro_z": gyro_spin / dt_s})
+            seq += 1
+            t_ms += 20
+
+        with tempfile.TemporaryDirectory(prefix="bench_cmp_e03_") as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg_path = tmp / "cfg.json"
+            e03_path = tmp / "e03_straight_spin.jsonl"
+            rep_path = tmp / "rep_e03.json"
+            cfg_path.write_text(json.dumps(self.cfg, indent=2), encoding="utf-8")
+            e03_path.write_text("\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+
+            # Strict telemetry-v1 CLI with optional --reference-yaw-deg (1.5 + 352.0 = 353.5 deg)
+            res = _run_cli([
+                "--telemetry", str(e03_path),
+                "--config", str(cfg_path),
+                "--reference-yaw-deg", "353.5",
+                "--out-report", str(rep_path),
+            ])
+            self.assertEqual(res.returncode, 0, f"E03 CLI failed: {res.stdout}\n{res.stderr}")
+            rep = json.loads(rep_path.read_text(encoding="utf-8"))
+            odo = rep["e03_drive_odometry"]
+            self.assertAlmostEqual(odo["straight_distance_m"], 0.99, delta=0.03)
+            self.assertAlmostEqual(odo["straight_heading_drift_deg"], 1.5, delta=0.4)
+            self.assertAlmostEqual(odo["spin_net_yaw_deg"], 355.0, delta=1.5)
+            self.assertAlmostEqual(odo["spin_yaw_error_vs_360_deg"], 5.0, delta=1.5)
+            self.assertAlmostEqual(odo["encoder_vs_reference_yaw_diff_deg"], 3.0, delta=1.2)
+            self.assertIn("suggested_track_mm", odo)
+            self.assertGreater(odo["suggested_track_mm"], 195.0)
+
+        # Direct helper check when future IMU records provide optional gyro_z
+        odo_gyro = cbt._integrate_drive_odometry(
+            recs_with_gyro,
+            float(self.cfg["wheel_diameter_mm"]),
+            float(self.cfg["track_mm"]),
+            cpr_x1,
+        )
+        self.assertIn("gyro_integrated_yaw_deg", odo_gyro)
+        self.assertAlmostEqual(odo_gyro["encoder_vs_gyro_yaw_diff_deg"], 3.0, delta=1.2)
 
     def test_rejects_corrupt_telemetry_without_writing_outputs(self) -> None:
         with tempfile.TemporaryDirectory(prefix="bench_cmp_bad_") as tmp_dir:

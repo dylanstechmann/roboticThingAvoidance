@@ -5,6 +5,8 @@ const _RoutePlanner := preload("res://sim_core/mission/mission_route_planner.gd"
 const _ExchangeSm := preload("res://sim_core/mission/mission_exchange_sm.gd")
 const _Watchdog := preload("res://sim_core/mission/mission_watchdog.gd")
 const _TelemetryLog := preload("res://sim_core/mission/mission_telemetry_log.gd")
+const _RlPolicy := preload("res://sim_core/mission/mission_rl_policy.gd")
+const _Pico2Loop := preload("res://sim_core/mission/mission_pico2_loop.gd")
 
 const BONUS_S := 165.0
 const AUTO_STOP_S := 178.0
@@ -202,23 +204,80 @@ var pit_align_entry: bool:
 var preset_id: String = "aggressive"
 var envelope_id: String = "nominal"
 
-var _custom_policy_weights: Array[float] = []
-var _custom_policy_arch: String = "linear"
-var _custom_policy_hidden_dim: int = 0
-var _custom_policy_meta: Dictionary = {}
-var _rl_single_plush_weights: Array[float] = []
-var _rl_single_plush_meta: Dictionary = {}
-var _rl_compact_8_5_weights: Array[float] = []
-var _rl_compact_8_5_meta: Dictionary = {}
-var _rl_mlp_sensed_pico2_weights: Array[float] = []
-var _rl_mlp_sensed_pico2_hidden_dim: int = 0
-var _rl_mlp_sensed_pico2_meta: Dictionary = {}
-var _rl_v2_weights: Array[float] = []
-var _rl_v3_weights: Array[float] = []
-var _loaded_catalog_sha: String = ""
-var _fast_eval_mode: bool = false
+var _rl_policy: MissionRlPolicy = _RlPolicy.new()
+var _pico2_loop: MissionPico2Loop = _Pico2Loop.new()
 
-static var _bundled_policy_cache: Dictionary = {}
+var _custom_policy_weights: Array[float]:
+	get:
+		return _rl_policy.custom_weights
+	set(v):
+		_rl_policy.custom_weights = v
+var _custom_policy_arch: String:
+	get:
+		return _rl_policy.custom_arch
+	set(v):
+		_rl_policy.custom_arch = v
+var _custom_policy_hidden_dim: int:
+	get:
+		return _rl_policy.custom_hidden_dim
+	set(v):
+		_rl_policy.custom_hidden_dim = v
+var _custom_policy_meta: Dictionary:
+	get:
+		return _rl_policy.custom_meta
+	set(v):
+		_rl_policy.custom_meta = v
+var _rl_single_plush_weights: Array[float]:
+	get:
+		return _rl_policy.single_plush_weights
+	set(v):
+		_rl_policy.single_plush_weights = v
+var _rl_single_plush_meta: Dictionary:
+	get:
+		return _rl_policy.single_plush_meta
+	set(v):
+		_rl_policy.single_plush_meta = v
+var _rl_compact_8_5_weights: Array[float]:
+	get:
+		return _rl_policy.compact_8_5_weights
+	set(v):
+		_rl_policy.compact_8_5_weights = v
+var _rl_compact_8_5_meta: Dictionary:
+	get:
+		return _rl_policy.compact_8_5_meta
+	set(v):
+		_rl_policy.compact_8_5_meta = v
+var _rl_mlp_sensed_pico2_weights: Array[float]:
+	get:
+		return _rl_policy.mlp_sensed_pico2_weights
+	set(v):
+		_rl_policy.mlp_sensed_pico2_weights = v
+var _rl_mlp_sensed_pico2_hidden_dim: int:
+	get:
+		return _rl_policy.mlp_sensed_pico2_hidden_dim
+	set(v):
+		_rl_policy.mlp_sensed_pico2_hidden_dim = v
+var _rl_mlp_sensed_pico2_meta: Dictionary:
+	get:
+		return _rl_policy.mlp_sensed_pico2_meta
+	set(v):
+		_rl_policy.mlp_sensed_pico2_meta = v
+var _rl_v2_weights: Array[float]:
+	get:
+		return _rl_policy.rl_v2_weights
+	set(v):
+		_rl_policy.rl_v2_weights = v
+var _rl_v3_weights: Array[float]:
+	get:
+		return _rl_policy.rl_v3_weights
+	set(v):
+		_rl_policy.rl_v3_weights = v
+var _loaded_catalog_sha: String:
+	get:
+		return _rl_policy.loaded_catalog_sha
+	set(v):
+		_rl_policy.loaded_catalog_sha = v
+var _fast_eval_mode: bool = false
 
 var _ekf: EkfEstimator = EkfEstimator.new()
 var _phys_ray_ekf: EkfEstimator = EkfEstimator.new()
@@ -496,24 +555,96 @@ var _park_tof_ema_count: int = 0
 var _park_tof_confirm_streak: int = 0
 var _park_stalled_box_s: float = 0.0
 
-var _pico2_shaper_speed_m_s: float = 0.0
-var _pico2_shaper_yaw_rad_s: float = 0.0
-var _pico2_pi_int_l: float = 0.0
-var _pico2_pi_int_r: float = 0.0
-var _pico2_pi_out_l: float = 0.0
-var _pico2_pi_out_r: float = 0.0
-var _pico2_last_duty_l: float = 0.0
-var _pico2_last_duty_r: float = 0.0
-var _pico2_last_target_rpm_l: float = 0.0
-var _pico2_last_target_rpm_r: float = 0.0
-var _pico2_enc_accum: Vector2 = Vector2.ZERO
-var _pico2_enc_counts: Vector2i = Vector2i.ZERO
-var _pico2_accum_s: float = 0.0
-var _pico2_carry_enc: Vector2 = Vector2.ZERO
-var _pico2_tick_count: int = 0
-var _pico2_prev_phase: String = ""
-var _pico2_prev_rec_phase: String = ""
-var _pico2_prev_exch_sub: String = ""
+var _pico2_shaper_speed_m_s: float:
+	get:
+		return _pico2_loop.shaper_speed_m_s
+	set(v):
+		_pico2_loop.shaper_speed_m_s = v
+var _pico2_shaper_yaw_rad_s: float:
+	get:
+		return _pico2_loop.shaper_yaw_rad_s
+	set(v):
+		_pico2_loop.shaper_yaw_rad_s = v
+var _pico2_pi_int_l: float:
+	get:
+		return _pico2_loop.pi_int_l
+	set(v):
+		_pico2_loop.pi_int_l = v
+var _pico2_pi_int_r: float:
+	get:
+		return _pico2_loop.pi_int_r
+	set(v):
+		_pico2_loop.pi_int_r = v
+var _pico2_pi_out_l: float:
+	get:
+		return _pico2_loop.pi_out_l
+	set(v):
+		_pico2_loop.pi_out_l = v
+var _pico2_pi_out_r: float:
+	get:
+		return _pico2_loop.pi_out_r
+	set(v):
+		_pico2_loop.pi_out_r = v
+var _pico2_last_duty_l: float:
+	get:
+		return _pico2_loop.last_duty_l
+	set(v):
+		_pico2_loop.last_duty_l = v
+var _pico2_last_duty_r: float:
+	get:
+		return _pico2_loop.last_duty_r
+	set(v):
+		_pico2_loop.last_duty_r = v
+var _pico2_last_target_rpm_l: float:
+	get:
+		return _pico2_loop.last_target_rpm_l
+	set(v):
+		_pico2_loop.last_target_rpm_l = v
+var _pico2_last_target_rpm_r: float:
+	get:
+		return _pico2_loop.last_target_rpm_r
+	set(v):
+		_pico2_loop.last_target_rpm_r = v
+var _pico2_enc_accum: Vector2:
+	get:
+		return _pico2_loop.enc_accum
+	set(v):
+		_pico2_loop.enc_accum = v
+var _pico2_enc_counts: Vector2i:
+	get:
+		return _pico2_loop.enc_counts
+	set(v):
+		_pico2_loop.enc_counts = v
+var _pico2_accum_s: float:
+	get:
+		return _pico2_loop.accum_s
+	set(v):
+		_pico2_loop.accum_s = v
+var _pico2_carry_enc: Vector2:
+	get:
+		return _pico2_loop.carry_enc
+	set(v):
+		_pico2_loop.carry_enc = v
+var _pico2_tick_count: int:
+	get:
+		return _pico2_loop.tick_count
+	set(v):
+		_pico2_loop.tick_count = v
+var _pico2_prev_phase: String:
+	get:
+		return _pico2_loop.prev_phase
+	set(v):
+		_pico2_loop.prev_phase = v
+var _pico2_prev_rec_phase: String:
+	get:
+		return _pico2_loop.prev_rec_phase
+	set(v):
+		_pico2_loop.prev_rec_phase = v
+var _pico2_prev_exch_sub: String:
+	get:
+		return _pico2_loop.prev_exch_sub
+	set(v):
+		_pico2_loop.prev_exch_sub = v
 
 
 static func create_route_path(pts: PackedVector2Array) -> RoutePath:
@@ -684,30 +815,13 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 	_park_tof_ema_count = 0
 	_park_tof_confirm_streak = 0
 	_park_stalled_box_s = 0.0
-	_pico2_shaper_speed_m_s = 0.0
-	_pico2_shaper_yaw_rad_s = 0.0
 	_cached_plush_sig.clear()
 	_cached_plush_polys_raw.clear()
 	_cached_plush_polys_valid.clear()
 	_cached_sensed_polys_ver = -1
 	_cached_sensed_polys.clear()
 	_phys_ray_ekf.init_pose(Vector3.ZERO)
-	_pico2_pi_int_l = 0.0
-	_pico2_pi_int_r = 0.0
-	_pico2_pi_out_l = 0.0
-	_pico2_pi_out_r = 0.0
-	_pico2_last_duty_l = 0.0
-	_pico2_last_duty_r = 0.0
-	_pico2_last_target_rpm_l = 0.0
-	_pico2_last_target_rpm_r = 0.0
-	_pico2_enc_accum = Vector2.ZERO
-	_pico2_enc_counts = Vector2i.ZERO
-	_pico2_accum_s = 0.0
-	_pico2_carry_enc = Vector2.ZERO
-	_pico2_tick_count = 0
-	_pico2_prev_phase = ""
-	_pico2_prev_rec_phase = ""
-	_pico2_prev_exch_sub = ""
+	_pico2_loop.reset()
 
 	if _ekf == null:
 		_ekf = EkfEstimator.new()
@@ -823,14 +937,7 @@ func reset(world: RulesetWorld, cfg: RobotConfig, layout: ArenaLayoutModel, opti
 
 
 static func _is_rl_mode(mode_name: String) -> bool:
-	return mode_name in [
-		"rl_single_plush_policy",
-		"rl_compact_8_5_policy",
-		"rl_mlp_sensed_pico2_policy",
-		"rl_v2_policy",
-		"rl_v3_primary_policy",
-		"custom_rl_policy",
-	]
+	return _RlPolicy.is_rl_mode(mode_name)
 
 
 func _is_zero_oracle_active() -> bool:
@@ -858,24 +965,7 @@ func set_pico2_firmware_loop_enabled(enabled: bool) -> void:
 
 
 func _reset_pico2_loop_state() -> void:
-	_pico2_shaper_speed_m_s = 0.0
-	_pico2_shaper_yaw_rad_s = 0.0
-	_pico2_pi_int_l = 0.0
-	_pico2_pi_int_r = 0.0
-	_pico2_pi_out_l = 0.0
-	_pico2_pi_out_r = 0.0
-	_pico2_last_duty_l = 0.0
-	_pico2_last_duty_r = 0.0
-	_pico2_last_target_rpm_l = 0.0
-	_pico2_last_target_rpm_r = 0.0
-	_pico2_carry_enc = Vector2.ZERO
-	_pico2_accum_s = 0.0
-	_pico2_enc_accum = Vector2.ZERO
-	_pico2_enc_counts = Vector2i.ZERO
-	_pico2_tick_count = 0
-	_pico2_prev_phase = ""
-	_pico2_prev_rec_phase = ""
-	_pico2_prev_exch_sub = ""
+	_pico2_loop.reset()
 
 
 func set_start_trigger_mode(mode: String) -> bool:
@@ -986,108 +1076,19 @@ func evaluate_intake_alignment(pose_in: Vector3, tire_pos_in: Vector2) -> Dictio
 
 
 func load_custom_policy_json(json_text: String) -> Dictionary:
-	if json_text.strip_edges().is_empty():
-		return {"ok": false, "error": "Policy JSON text cannot be empty"}
-
-	var json := JSON.new()
-	var parse_err := json.parse(json_text)
-	if parse_err != OK:
-		return {
-			"ok": false,
-			"error": "Invalid policy JSON at line %d: %s" % [json.get_error_line(), json.get_error_message()],
-		}
-	if not (json.data is Dictionary):
-		return {"ok": false, "error": "Policy JSON root must be a Dictionary"}
-
-	var root: Dictionary = json.data
-	var schema_val: Variant = root.get("schema", "")
-	var schema_str := str(schema_val) if (schema_val is String) else ""
-	var parsed_arch := "linear"
-	var parsed_hidden := 0
-	var expected_len := POLICY_WEIGHT_COUNT
-	if schema_str == RL_POLICY_SCHEMA:
-		parsed_arch = "linear"
-		expected_len = POLICY_WEIGHT_COUNT
-	elif schema_str == RL_POLICY_V2_SCHEMA:
-		var arch_str := str(root.get("arch", "mlp")).strip_edges().to_lower()
-		if arch_str == "linear":
-			parsed_arch = "linear"
-			expected_len = POLICY_WEIGHT_COUNT
-		elif arch_str == "mlp":
-			parsed_arch = "mlp"
-			var h_v: Variant = root.get("hidden_dim", 0)
-			if not _is_finite_number(h_v):
-				return {"ok": false, "error": "Policy 'hidden_dim' must be an integer in [%d, %d]" % [MLP_HIDDEN_MIN, MLP_HIDDEN_MAX]}
-			parsed_hidden = int(h_v)
-			if parsed_hidden < MLP_HIDDEN_MIN or parsed_hidden > MLP_HIDDEN_MAX or float(h_v) != float(parsed_hidden):
-				return {"ok": false, "error": "Policy 'hidden_dim' must be an integer in [%d, %d] (got %s)" % [MLP_HIDDEN_MIN, MLP_HIDDEN_MAX, str(h_v)]}
-			expected_len = parsed_hidden * (OBS_LEN + 3) + 2
-		else:
-			return {"ok": false, "error": "Unsupported rl-policy/2 arch '%s' (expected 'linear' or 'mlp')" % arch_str}
-	else:
-		return {
-			"ok": false,
-			"error": "Unexpected policy schema '%s' (expected '%s' or '%s')" % [str(schema_val), RL_POLICY_SCHEMA, RL_POLICY_V2_SCHEMA],
-		}
-
-	var weights_val: Variant = root.get("weights", null)
-	if not (weights_val is Array):
-		return {"ok": false, "error": "Policy JSON missing 'weights' array"}
-	var raw_weights: Array = weights_val
-	if raw_weights.size() != expected_len:
-		return {
-			"ok": false,
-			"error": "Policy 'weights' must have %d entries (got %d)" % [expected_len, raw_weights.size()],
-		}
-
-	var parsed_weights: Array[float] = []
-	for i in range(raw_weights.size()):
-		var w_v: Variant = raw_weights[i]
-		var wt := typeof(w_v)
-		if wt != TYPE_FLOAT and wt != TYPE_INT:
-			return {"ok": false, "error": "Policy weight at index %d must be numeric" % i}
-		var wf := float(w_v)
-		if is_nan(wf) or is_inf(wf):
-			return {"ok": false, "error": "Policy weight at index %d must be finite" % i}
-		parsed_weights.append(wf)
-
-	var raw_twid := str(root.get("training_world_id", "")).strip_edges()
-	var raw_wid := str(root.get("world_id", "")).strip_edges()
-	var resolved_twid := raw_twid if not raw_twid.is_empty() else raw_wid
-	var resolved_wid := raw_wid if not raw_wid.is_empty() else raw_twid
-
-	_custom_policy_weights = parsed_weights
-	_custom_policy_arch = parsed_arch
-	_custom_policy_hidden_dim = parsed_hidden
-	_custom_policy_meta = {
-		"policy_id": str(root.get("policy_id", "custom_rl")),
-		"schema": schema_str,
-		"arch": parsed_arch,
-		"hidden_dim": parsed_hidden,
-		"training_world_id": resolved_twid,
-		"world_id": resolved_wid,
-		"robot_config_sha256": str(root.get("robot_config_sha256", "")),
-		"label": str(root.get("label", "Custom RL policy")),
-	}
-	return {
-		"ok": true,
-		"error": "",
-		"policy_id": _custom_policy_meta["policy_id"],
-		"world_id": _custom_policy_meta["world_id"],
-		"robot_config_sha256": _custom_policy_meta["robot_config_sha256"],
-		"arch": parsed_arch,
-		"hidden_dim": parsed_hidden,
-	}
+	return _rl_policy.load_custom_policy_json(json_text)
 
 
 func get_custom_policy_meta() -> Dictionary:
-	return _custom_policy_meta.duplicate(true)
+	return _rl_policy.get_custom_policy_meta()
 
 
 func has_custom_policy() -> bool:
-	if _custom_policy_arch == "mlp":
-		return _custom_policy_hidden_dim >= MLP_HIDDEN_MIN and _custom_policy_weights.size() == _custom_policy_hidden_dim * (OBS_LEN + 3) + 2
-	return _custom_policy_weights.size() == POLICY_WEIGHT_COUNT
+	return _rl_policy.has_custom_policy()
+
+
+func get_active_rl_policy_spec() -> Dictionary:
+	return _rl_policy.get_active_policy_spec(controller_mode)
 
 
 func get_policy_inspection() -> Dictionary:
@@ -1100,111 +1101,7 @@ func get_policy_inspection() -> Dictionary:
 			"w_rad_s": _sensed_w_rad_s if use_ekf else _sim_w_rad_s,
 			"use_ekf_obs": use_ekf,
 		})
-	var is_rl := _is_rl_mode(controller_mode)
-	var arch := "none"
-	var hdim := 0
-	var pid := ""
-	var weights: Array[float] = []
-	if is_rl:
-		weights = _active_policy_weights()
-		if controller_mode == "custom_rl_policy":
-			arch = _custom_policy_arch
-			hdim = _custom_policy_hidden_dim
-			pid = str(_custom_policy_meta.get("policy_id", "custom_rl"))
-		elif controller_mode == "rl_single_plush_policy":
-			arch = "linear"
-			pid = str(_rl_single_plush_meta.get("policy_id", "rl_single_plush_cem"))
-		elif controller_mode == "rl_compact_8_5_policy":
-			arch = "linear"
-			pid = str(_rl_compact_8_5_meta.get("policy_id", "rl_compact_8_5_cem"))
-		elif controller_mode == "rl_mlp_sensed_pico2_policy":
-			arch = "mlp"
-			hdim = _rl_mlp_sensed_pico2_hidden_dim
-			pid = str(_rl_mlp_sensed_pico2_meta.get("policy_id", "rl_mlp_sensed_pico2_cem"))
-		elif controller_mode == "rl_v2_policy":
-			arch = "linear"
-			pid = "rl_v2"
-		elif controller_mode == "rl_v3_primary_policy":
-			arch = "linear"
-			pid = "rl_v3_primary"
-
-	var top_v: Array[Dictionary] = []
-	var top_w: Array[Dictionary] = []
-	var hidden_acts: Array[float] = []
-	if is_rl and arch == "linear" and weights.size() == POLICY_WEIGHT_COUNT:
-		var v_items: Array[Dictionary] = []
-		var w_items: Array[Dictionary] = []
-		for i in range(OBS_LEN):
-			var c_v := weights[i] * obs[i]
-			var c_w := weights[19 + i] * obs[i]
-			v_items.append({"idx": i, "label": OBS_LABELS[i], "contrib": snappedf(c_v, 0.001), "abs_c": absf(c_v)})
-			w_items.append({"idx": i, "label": OBS_LABELS[i], "contrib": snappedf(c_w, 0.001), "abs_c": absf(c_w)})
-		v_items.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["abs_c"]) > float(b["abs_c"]))
-		w_items.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["abs_c"]) > float(b["abs_c"]))
-		for k in range(3):
-			top_v.append({"idx": int(v_items[k]["idx"]), "label": str(v_items[k]["label"]), "contrib": float(v_items[k]["contrib"])})
-			top_w.append({"idx": int(w_items[k]["idx"]), "label": str(w_items[k]["label"]), "contrib": float(w_items[k]["contrib"])})
-	elif is_rl and arch == "mlp" and hdim >= MLP_HIDDEN_MIN and weights.size() == hdim * (OBS_LEN + 3) + 2:
-		var w1_len := hdim * OBS_LEN
-		var b1_off := w1_len
-		var w2_off := b1_off + hdim
-		var b2_off := w2_off + 2 * hdim
-		var z_v := float(weights[b2_off])
-		var z_w := float(weights[b2_off + 1])
-		var h_vals: Array[float] = []
-		h_vals.resize(hdim)
-		for j in range(hdim):
-			var acc := float(weights[b1_off + j])
-			var row := j * OBS_LEN
-			for i in range(OBS_LEN):
-				acc += float(weights[row + i]) * float(obs[i])
-			var hj := tanh(acc)
-			h_vals[j] = hj
-			hidden_acts.append(snappedf(hj, 0.001))
-			z_v += float(weights[w2_off + j]) * hj
-			z_w += float(weights[w2_off + hdim + j]) * hj
-		var a_v := tanh(z_v)
-		var a_w := tanh(z_w)
-		var out_deriv_v := 1.0 - a_v * a_v
-		var out_deriv_w := 1.0 - a_w * a_w
-		var v_items_m: Array[Dictionary] = []
-		var w_items_m: Array[Dictionary] = []
-		for i in range(OBS_LEN):
-			var sum_v := 0.0
-			var sum_w := 0.0
-			for j in range(hdim):
-				var hj := h_vals[j]
-				var dh := 1.0 - hj * hj
-				var w1_ji := float(weights[j * OBS_LEN + i])
-				sum_v += float(weights[w2_off + j]) * dh * w1_ji
-				sum_w += float(weights[w2_off + hdim + j]) * dh * w1_ji
-			var c_v_m := out_deriv_v * sum_v * float(obs[i])
-			var c_w_m := out_deriv_w * sum_w * float(obs[i])
-			v_items_m.append({"idx": i, "label": OBS_LABELS[i], "contrib": snappedf(c_v_m, 0.001), "abs_c": absf(c_v_m)})
-			w_items_m.append({"idx": i, "label": OBS_LABELS[i], "contrib": snappedf(c_w_m, 0.001), "abs_c": absf(c_w_m)})
-		v_items_m.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["abs_c"]) > float(b["abs_c"]))
-		w_items_m.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["abs_c"]) > float(b["abs_c"]))
-		for k in range(3):
-			top_v.append({"idx": int(v_items_m[k]["idx"]), "label": str(v_items_m[k]["label"]), "contrib": float(v_items_m[k]["contrib"])})
-			top_w.append({"idx": int(w_items_m[k]["idx"]), "label": str(w_items_m[k]["label"]), "contrib": float(w_items_m[k]["contrib"])})
-
-	var rounded_obs: Array[float] = []
-	for fv in obs:
-		rounded_obs.append(snappedf(fv, 0.001))
-	return {
-		"controller_mode": controller_mode,
-		"is_rl_active": is_rl,
-		"policy_id": pid,
-		"arch": arch,
-		"hidden_dim": hdim,
-		"labels": OBS_LABELS.duplicate(),
-		"obs": rounded_obs,
-		"hidden_activations": hidden_acts,
-		"v_cmd": snappedf(_last_v_cmd, 0.001),
-		"w_cmd": snappedf(_last_w_cmd, 0.001),
-		"top_v_contrib": top_v,
-		"top_w_contrib": top_w,
-	}
+	return _rl_policy.build_inspection(controller_mode, obs, _last_v_cmd, _last_w_cmd)
 
 
 func step(state: Dictionary, dt: float) -> Dictionary:
@@ -2278,136 +2175,19 @@ static func evaluate_gm2_v3_score(params: Dictionary) -> Dictionary:
 
 
 func _load_catalog_policies() -> void:
-	var cat_sha := _catalog.get_catalog_sha256() if (_catalog != null and _catalog.is_valid()) else ""
-	if not _loaded_catalog_sha.is_empty() and _loaded_catalog_sha == cat_sha and not _rl_v3_weights.is_empty():
-		return
-	_rl_single_plush_weights.clear()
-	_rl_single_plush_meta.clear()
-	_rl_compact_8_5_weights.clear()
-	_rl_compact_8_5_meta.clear()
-	_rl_mlp_sensed_pico2_weights.clear()
-	_rl_mlp_sensed_pico2_hidden_dim = 0
-	_rl_mlp_sensed_pico2_meta.clear()
-	_rl_v2_weights.clear()
-	_rl_v3_weights.clear()
-	var sp_loaded := _load_bundled_linear_policy(SINGLE_PLUSH_RL_PATH, "rl_single_plush_cem", "Modular CEM (single_plush)")
-	if not sp_loaded.is_empty():
-		_rl_single_plush_weights = sp_loaded["weights"]
-		_rl_single_plush_meta = sp_loaded["meta"]
-	var c85_loaded := _load_bundled_linear_policy(COMPACT_8_5_RL_PATH, "rl_compact_8_5_cem", "Modular CEM (Compact 8.5\" Bidir)")
-	if not c85_loaded.is_empty():
-		_rl_compact_8_5_weights = c85_loaded["weights"]
-		_rl_compact_8_5_meta = c85_loaded["meta"]
-	var mlp_loaded := _load_bundled_mlp_policy(MLP_SENSED_PICO2_RL_PATH, "rl_mlp_sensed_pico2_cem", "Colab L4 Curriculum MLP-6 (Sensed + Pico 2 + G02)")
-	if not mlp_loaded.is_empty():
-		_rl_mlp_sensed_pico2_weights = mlp_loaded["weights"]
-		_rl_mlp_sensed_pico2_hidden_dim = int(mlp_loaded.get("hidden_dim", 0))
-		_rl_mlp_sensed_pico2_meta = mlp_loaded["meta"]
-	if _catalog == null or not _catalog.is_valid():
-		return
-	var p2 := _catalog.get_policy("rl_v2")
-	if p2.has("weights") and (p2["weights"] is Array):
-		for w in p2["weights"]:
-			_rl_v2_weights.append(float(w))
-	var p3 := _catalog.get_policy("rl_v3_primary")
-	if p3.has("weights") and (p3["weights"] is Array):
-		for w in p3["weights"]:
-			_rl_v3_weights.append(float(w))
-	_loaded_catalog_sha = cat_sha
+	_rl_policy.load_catalog_policies(_catalog)
 
 
 func get_bundled_rl_summary() -> Dictionary:
-	return {
-		"rl_single_plush": _rl_single_plush_meta.duplicate(true),
-		"rl_compact_8_5": _rl_compact_8_5_meta.duplicate(true),
-		"rl_mlp_sensed_pico2": _rl_mlp_sensed_pico2_meta.duplicate(true),
-		"legacy_2d_jolt_oracle": {
-			"rl_v2": {"done": 0, "n": 5, "mean_score": 10.0, "note": "stalls pre-flag WAIT_START in 120 Hz Jolt oracle due to reverse-spin/transfer delta"},
-			"rl_v3_primary": {"done": 0, "n": 5, "mean_score": 10.0, "note": "stalls pre-flag WAIT_START in 120 Hz Jolt oracle due to reverse-spin/transfer delta"},
-		},
-	}
+	return _rl_policy.get_bundled_summary()
 
 
 static func _load_bundled_mlp_policy(path: String, fallback_id: String, fallback_label: String) -> Dictionary:
-	if _bundled_policy_cache.has(path):
-		return _bundled_policy_cache[path] as Dictionary
-	if not FileAccess.file_exists(path):
-		return {}
-	var raw_txt := FileAccess.get_file_as_string(path)
-	var parsed: Variant = JSON.parse_string(raw_txt)
-	if not (parsed is Dictionary):
-		return {}
-	var d := parsed as Dictionary
-	if str(d.get("schema", "")) != RL_POLICY_V2_SCHEMA or str(d.get("arch", "")) != "mlp":
-		return {}
-	var hdim := int(d.get("hidden_dim", 0))
-	if hdim < MLP_HIDDEN_MIN or hdim > MLP_HIDDEN_MAX:
-		return {}
-	var expected_len := hdim * (OBS_LEN + 3) + 2
-	var raw_w: Variant = d.get("weights", [])
-	if not (raw_w is Array) or (raw_w as Array).size() != expected_len:
-		return {}
-	var parsed_w: Array[float] = []
-	for wv in (raw_w as Array):
-		if not _is_finite_number(wv):
-			return {}
-		parsed_w.append(float(wv))
-	var jolt_ev_raw: Variant = d.get("jolt_eval_120hz", {})
-	var jolt_ev_dict: Dictionary = (jolt_ev_raw as Dictionary).duplicate(true) if (jolt_ev_raw is Dictionary) else {}
-	var res := {
-		"weights": parsed_w,
-		"hidden_dim": hdim,
-		"meta": {
-			"policy_id": str(d.get("policy_id", fallback_id)),
-			"label": str(d.get("label", fallback_label)),
-			"schema": RL_POLICY_V2_SCHEMA,
-			"arch": "mlp",
-			"hidden_dim": hdim,
-			"obstacle_preset": str(d.get("obstacle_preset", "single_plush")),
-			"training_world_id": str(d.get("training_world_id", "world-ccw-line-sq-adv-align")),
-			"robot_config_sha256": str(d.get("robot_config_sha256", "")),
-			"catalog_sha256": str(d.get("catalog_sha256", "")),
-			"jolt_eval_120hz": jolt_ev_dict,
-		},
-	}
-	_bundled_policy_cache[path] = res
-	return res
+	return _RlPolicy.load_bundled_mlp(path, fallback_id, fallback_label)
 
 
 static func _load_bundled_linear_policy(path: String, fallback_id: String, fallback_label: String) -> Dictionary:
-	if _bundled_policy_cache.has(path):
-		return _bundled_policy_cache[path] as Dictionary
-	if not FileAccess.file_exists(path):
-		return {}
-	var raw_txt := FileAccess.get_file_as_string(path)
-	var parsed: Variant = JSON.parse_string(raw_txt)
-	if not (parsed is Dictionary):
-		return {}
-	var d := parsed as Dictionary
-	var raw_w: Variant = d.get("weights", [])
-	if not (raw_w is Array) or (raw_w as Array).size() != POLICY_WEIGHT_COUNT:
-		return {}
-	var parsed_w: Array[float] = []
-	for wv in (raw_w as Array):
-		if not _is_finite_number(wv):
-			return {}
-		parsed_w.append(float(wv))
-	var jolt_ev_raw: Variant = d.get("jolt_eval_120hz", {})
-	var jolt_ev_dict: Dictionary = (jolt_ev_raw as Dictionary).duplicate(true) if (jolt_ev_raw is Dictionary) else {}
-	var res := {
-		"weights": parsed_w,
-		"meta": {
-			"policy_id": str(d.get("policy_id", fallback_id)),
-			"label": str(d.get("label", fallback_label)),
-			"obstacle_preset": str(d.get("obstacle_preset", "single_plush")),
-			"training_world_id": str(d.get("training_world_id", "world-ccw-line-sq-adv-align")),
-			"robot_config_sha256": str(d.get("robot_config_sha256", "")),
-			"catalog_sha256": str(d.get("catalog_sha256", "")),
-			"jolt_eval_120hz": jolt_ev_dict,
-		},
-	}
-	_bundled_policy_cache[path] = res
-	return res
+	return _RlPolicy.load_bundled_linear(path, fallback_id, fallback_label)
 
 
 # Route planner forwarding seams
@@ -3006,8 +2786,7 @@ func _compute_command(
 				"gate_target_open": gate_target_open,
 			}
 
-	if controller_mode in ["rl_single_plush_policy", "rl_compact_8_5_policy", "rl_mlp_sensed_pico2_policy", "rl_v2_policy", "rl_v3_primary_policy", "custom_rl_policy"]:
-		var weights := _active_policy_weights()
+	if _is_rl_mode(controller_mode):
 		var obs_state := state
 		if _is_zero_oracle_active():
 			obs_state = state.duplicate()
@@ -3015,34 +2794,12 @@ func _compute_command(
 			obs_state["pose_in"] = pose_in
 			obs_state["v_in_s"] = _sensed_v_in_s
 			obs_state["w_rad_s"] = _sensed_w_rad_s
-		var mlp_h := 0
-		if controller_mode == "custom_rl_policy" and _custom_policy_arch == "mlp":
-			mlp_h = _custom_policy_hidden_dim
-		elif controller_mode == "rl_mlp_sensed_pico2_policy":
-			mlp_h = _rl_mlp_sensed_pico2_hidden_dim
-		if mlp_h >= MLP_HIDDEN_MIN and weights.size() == mlp_h * (OBS_LEN + 3) + 2:
-			var obs_m := build_observation(obs_state)
-			_last_obs_vec = obs_m
-			var act_m := _eval_mlp_policy(weights, obs_m, mlp_h)
-			return {
-				"v_cmd": float(act_m.x),
-				"w_cmd": float(act_m.y),
-				"lift_target_m": lift_target_m,
-				"gate_target_open": gate_target_open,
-			}
-		if weights.size() == POLICY_WEIGHT_COUNT:
-			var obs := build_observation(obs_state)
-			_last_obs_vec = obs
-			var act := _eval_linear_policy(weights, obs)
-			return {
-				"v_cmd": float(act.x),
-				"w_cmd": float(act.y),
-				"lift_target_m": lift_target_m,
-				"gate_target_open": gate_target_open,
-			}
+		var obs := build_observation(obs_state)
+		_last_obs_vec = obs
+		var eval_res := _rl_policy.evaluate_mode(controller_mode, obs)
 		return {
-			"v_cmd": 0.0,
-			"w_cmd": 0.0,
+			"v_cmd": float(eval_res["v_cmd"]),
+			"w_cmd": float(eval_res["w_cmd"]),
 			"lift_target_m": lift_target_m,
 			"gate_target_open": gate_target_open,
 		}
@@ -3229,47 +2986,15 @@ func _exchange_subphase_command(state: Dictionary, pose_in: Vector3) -> Dictiona
 
 
 func _active_policy_weights() -> Array[float]:
-	if controller_mode == "rl_single_plush_policy":
-		return _rl_single_plush_weights
-	if controller_mode == "rl_compact_8_5_policy":
-		return _rl_compact_8_5_weights
-	if controller_mode == "rl_mlp_sensed_pico2_policy":
-		return _rl_mlp_sensed_pico2_weights
-	if controller_mode == "rl_v2_policy":
-		return _rl_v2_weights
-	if controller_mode == "rl_v3_primary_policy":
-		return _rl_v3_weights
-	if controller_mode == "custom_rl_policy":
-		return _custom_policy_weights
-	return []
+	return _rl_policy.active_weights(controller_mode)
 
 
 static func _eval_linear_policy(weights: Array[float], obs: Array[float]) -> Vector2:
-	var z_v := float(weights[OBS_LEN])
-	var z_w := float(weights[2 * OBS_LEN + 1])
-	for i in range(OBS_LEN):
-		var o := float(obs[i])
-		z_v += float(weights[i]) * o
-		z_w += float(weights[OBS_LEN + 1 + i]) * o
-	return Vector2(tanh(z_v), tanh(z_w))
+	return _RlPolicy.eval_linear(weights, obs)
 
 
 static func _eval_mlp_policy(weights: Array[float], obs: Array[float], hidden_dim: int) -> Vector2:
-	var w1_len := hidden_dim * OBS_LEN
-	var b1_off := w1_len
-	var w2_off := b1_off + hidden_dim
-	var b2_off := w2_off + 2 * hidden_dim
-	var z_v := float(weights[b2_off])
-	var z_w := float(weights[b2_off + 1])
-	for h in range(hidden_dim):
-		var acc := float(weights[b1_off + h])
-		var row := h * OBS_LEN
-		for i in range(OBS_LEN):
-			acc += float(weights[row + i]) * float(obs[i])
-		var act_h := tanh(acc)
-		z_v += float(weights[w2_off + h]) * act_h
-		z_w += float(weights[w2_off + hidden_dim + h]) * act_h
-	return Vector2(tanh(z_v), tanh(z_w))
+	return _RlPolicy.eval_mlp(weights, obs, hidden_dim)
 
 
 func _step_pico2_firmware_loop(
@@ -3280,161 +3005,18 @@ func _step_pico2_firmware_loop(
 	dt: float,
 	ext_enc_delta: Variant = null
 ) -> Vector2:
-	if dt <= 0.0:
-		return Vector2(v_cmd, w_cmd)
-	var eff_cfg := _cfg if _cfg != null else RobotConfig.new()
-	var wheel_r_m := maxf(0.005, (eff_cfg.wheel_diameter_mm * 0.5) * 0.001)
-	var half_track_m := maxf(0.02, (eff_cfg.track_mm * 0.5) * 0.001)
-	var cpr_x1 := maxf(1.0, float(eff_cfg.motor_output_cpr) * 0.25)
-
-	# DriveShaper params matching firmware/pico2/config.py + drive.py
-	var max_wheel_rpm := maxf(10.0, eff_cfg.motor_no_load_rpm * (eff_cfg.source_voltage_v / maxf(1e-6, eff_cfg.motor_voltage_v)) * 0.8)
-	var max_wheel_speed_m_s := max_wheel_rpm / RAD_S_TO_RPM * wheel_r_m
-	var max_accel := 0.6
-	var max_brake := 1.0
-	var max_yaw_accel := 4.5
-
-	var req_v_m_s := clampf(v_cmd, -1.0, 1.0) * _v_max_in_s * RobotConfig.IN_TO_M
-	var req_w_rad_s := clampf(w_cmd, -1.0, 1.0) * _w_max_rad_s
-
-	# WheelSpeedController params matching firmware/pico2/motor.py (strictly parity-exact: kff=1/150, kp=0.004, ki=0.03)
-	var k_rpm_l := float(_hw_noise.get("k_rpm_per_duty_l", 0.0)) if not _hw_noise.is_empty() else 0.0
-	var k_rpm_r := float(_hw_noise.get("k_rpm_per_duty_r", 0.0)) if not _hw_noise.is_empty() else 0.0
-	if k_rpm_l <= 0.0 and eff_cfg.k_rpm_per_duty_l > 0.0:
-		k_rpm_l = eff_cfg.k_rpm_per_duty_l
-	if k_rpm_r <= 0.0 and eff_cfg.k_rpm_per_duty_r > 0.0:
-		k_rpm_r = eff_cfg.k_rpm_per_duty_r
-	var max_rpm_l := k_rpm_l if k_rpm_l > 0.0 else eff_cfg.motor_no_load_rpm
-	var max_rpm_r := k_rpm_r if k_rpm_r > 0.0 else eff_cfg.motor_no_load_rpm
-	var kff_l := 1.0 / maxf(1.0, max_rpm_l)
-	var kff_r := 1.0 / maxf(1.0, max_rpm_r)
-	var raw_db_l := float(_hw_noise.get("deadband_duty_l", 0.0)) if not _hw_noise.is_empty() else 0.0
-	var raw_db_r := float(_hw_noise.get("deadband_duty_r", 0.0)) if not _hw_noise.is_empty() else 0.0
-	if absf(raw_db_l) <= 1e-9 and absf(eff_cfg.deadband_duty_l) > 1e-9:
-		raw_db_l = eff_cfg.deadband_duty_l
-	if absf(raw_db_r) <= 1e-9 and absf(eff_cfg.deadband_duty_r) > 1e-9:
-		raw_db_r = eff_cfg.deadband_duty_r
-	var static_l := clampf(raw_db_l, 0.0, 0.9)
-	var static_r := clampf(raw_db_r, 0.0, 0.9)
-	var kp := 0.004
-	var ki := 0.03
-	var max_slew := 4.0
-
-	# True 200 Hz (5.0 ms) accumulator across 120 Hz (8.333 ms) ticks with count-conserving slipped encoder feedback
-	var has_ext_enc := ext_enc_delta is Vector2
-	var ext_enc_rate := (ext_enc_delta as Vector2) / dt if has_ext_enc else Vector2.ZERO
-	var prev_accum := _pico2_accum_s
-	_pico2_accum_s += dt
-	var n_ticks := int(floor((_pico2_accum_s + 1e-9) / PICO2_DT_S))
-	if n_ticks <= 0:
-		if has_ext_enc:
-			_pico2_carry_enc += ext_enc_delta as Vector2
-		return Vector2(
-			clampf(0.5 * (_pico2_last_duty_l + _pico2_last_duty_r), -1.0, 1.0),
-			clampf(0.5 * (_pico2_last_duty_r - _pico2_last_duty_l), -1.0, 1.0)
-		)
-
-	var sub_dt := PICO2_DT_S
-	for ti in range(n_ticks):
-		_pico2_accum_s = maxf(0.0, _pico2_accum_s - PICO2_DT_S)
-		_pico2_tick_count += 1
-		# 1. DriveShaper._fit & coupled accel/yaw budget
-		var tgt_v := req_v_m_s
-		var tgt_w := req_w_rad_s
-		var fastest_tgt := absf(tgt_v) + half_track_m * absf(tgt_w)
-		if fastest_tgt > max_wheel_speed_m_s and fastest_tgt > 1e-9:
-			var sc := max_wheel_speed_m_s / fastest_tgt
-			tgt_v *= sc
-			tgt_w *= sc
-		var slowing := (tgt_v * _pico2_shaper_speed_m_s < 0.0) or (absf(tgt_v) < absf(_pico2_shaper_speed_m_s))
-		var speed_step := (max_brake if slowing else max_accel) * sub_dt
-		var yaw_step := max_yaw_accel * sub_dt
-		var dv := clampf(tgt_v - _pico2_shaper_speed_m_s, -speed_step, speed_step)
-		var dw := clampf(tgt_w - _pico2_shaper_yaw_rad_s, -yaw_step, yaw_step)
-		var load := absf(dv) / maxf(1e-9, speed_step) + absf(dw) / maxf(1e-9, yaw_step)
-		if load > 1.0:
-			dv /= load
-			dw /= load
-		var nv := _pico2_shaper_speed_m_s + dv
-		var nw := _pico2_shaper_yaw_rad_s + dw
-		var fastest_n := absf(nv) + half_track_m * absf(nw)
-		if fastest_n > max_wheel_speed_m_s and fastest_n > 1e-9:
-			var scn := max_wheel_speed_m_s / fastest_n
-			nv *= scn
-			nw *= scn
-		_pico2_shaper_speed_m_s = nv
-		_pico2_shaper_yaw_rad_s = nw
-
-		var target_rpm_l := ((nv - half_track_m * nw) / wheel_r_m) * RAD_S_TO_RPM
-		var target_rpm_r := ((nv + half_track_m * nw) / wheel_r_m) * RAD_S_TO_RPM
-		_pico2_last_target_rpm_l = target_rpm_l
-		_pico2_last_target_rpm_r = target_rpm_r
-
-		# 2. Quantized encoder rpm measurement (prefer real slipped encoder_delta, fallback to body kinematics)
-		if has_ext_enc:
-			var tick_enc := Vector2.ZERO
-			if ti == 0:
-				var take_dt := maxf(0.0, PICO2_DT_S - prev_accum)
-				tick_enc = _pico2_carry_enc + ext_enc_rate * take_dt
-				_pico2_carry_enc = Vector2.ZERO
-			else:
-				tick_enc = ext_enc_rate * PICO2_DT_S
-			_pico2_enc_accum += tick_enc
-		else:
-			var omega_l := (cur_v_m_s - half_track_m * cur_w_rad_s) / wheel_r_m
-			var omega_r := (cur_v_m_s + half_track_m * cur_w_rad_s) / wheel_r_m
-			_pico2_enc_accum.x += (omega_l * sub_dt / TAU) * cpr_x1
-			_pico2_enc_accum.y += (omega_r * sub_dt / TAU) * cpr_x1
-		var cl := int(floor(_pico2_enc_accum.x))
-		var cr := int(floor(_pico2_enc_accum.y))
-		var dc_l := float(cl - _pico2_enc_counts.x)
-		var dc_r := float(cr - _pico2_enc_counts.y)
-		_pico2_enc_counts = Vector2i(cl, cr)
-		var meas_rpm_l := (dc_l / cpr_x1 / sub_dt) * 60.0
-		var meas_rpm_r := (dc_r / cpr_x1 / sub_dt) * 60.0
-
-		# 3. Left/Right PI WheelSpeedController with anti-windup & 16-bit PWM quantization
-		var des_l := 0.0
-		if absf(target_rpm_l) <= 1e-9:
-			_pico2_pi_int_l = 0.0
-			des_l = 0.0
-		else:
-			var err_l := target_rpm_l - meas_rpm_l
-			var ff_l := kff_l * target_rpm_l + (static_l if target_rpm_l > 0.0 else -static_l)
-			var cand_l := _pico2_pi_int_l + ki * err_l * sub_dt
-			var unsat_l := ff_l + kp * err_l + cand_l
-			if (unsat_l > 1.0 and err_l > 0.0) or (unsat_l < -1.0 and err_l < 0.0):
-				cand_l = _pico2_pi_int_l
-			_pico2_pi_int_l = cand_l
-			des_l = clampf(ff_l + kp * err_l + _pico2_pi_int_l, -1.0, 1.0)
-		var max_step_pwm := max_slew * sub_dt
-		_pico2_pi_out_l = clampf(des_l, _pico2_pi_out_l - max_step_pwm, _pico2_pi_out_l + max_step_pwm)
-
-		var des_r := 0.0
-		if absf(target_rpm_r) <= 1e-9:
-			_pico2_pi_int_r = 0.0
-			des_r = 0.0
-		else:
-			var err_r := target_rpm_r - meas_rpm_r
-			var ff_r := kff_r * target_rpm_r + (static_r if target_rpm_r > 0.0 else -static_r)
-			var cand_r := _pico2_pi_int_r + ki * err_r * sub_dt
-			var unsat_r := ff_r + kp * err_r + cand_r
-			if (unsat_r > 1.0 and err_r > 0.0) or (unsat_r < -1.0 and err_r < 0.0):
-				cand_r = _pico2_pi_int_r
-			_pico2_pi_int_r = cand_r
-			des_r = clampf(ff_r + kp * err_r + _pico2_pi_int_r, -1.0, 1.0)
-		_pico2_pi_out_r = clampf(des_r, _pico2_pi_out_r - max_step_pwm, _pico2_pi_out_r + max_step_pwm)
-
-		# 16-bit PWM quantization
-		_pico2_last_duty_l = roundf(_pico2_pi_out_l * 65535.0) / 65535.0
-		_pico2_last_duty_r = roundf(_pico2_pi_out_r * 65535.0) / 65535.0
-
-	if has_ext_enc:
-		_pico2_carry_enc = ext_enc_rate * _pico2_accum_s
-
-	var out_v := clampf(0.5 * (_pico2_last_duty_l + _pico2_last_duty_r), -1.0, 1.0)
-	var out_w := clampf(0.5 * (_pico2_last_duty_r - _pico2_last_duty_l), -1.0, 1.0)
-	return Vector2(out_v, out_w)
+	return _pico2_loop.step_loop(
+		v_cmd,
+		w_cmd,
+		cur_v_m_s,
+		cur_w_rad_s,
+		dt,
+		_cfg,
+		_hw_noise,
+		_v_max_in_s,
+		_w_max_rad_s,
+		ext_enc_delta
+	)
 
 
 func _step_internal_kinematics(v_cmd: float, w_cmd: float, lift_target_m: float, gate_target_open: float, dt: float) -> void:

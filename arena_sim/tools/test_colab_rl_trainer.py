@@ -275,6 +275,21 @@ class TestColabRlTrainerParity(unittest.TestCase):
             self.assertNotEqual(r_bad.returncode, 0)
             self.assertFalse(bad_out.exists())
 
+            # Wave v17: opt-in --speed-bonus-scale determinism & range rejection
+            fast_a = tmp / "fast_a.json"
+            fast_b = tmp / "fast_b.json"
+            rf_a = _run_cli(common + ["--speed-bonus-scale", "1.0", "--out", str(fast_a)])
+            rf_b = _run_cli(common + ["--speed-bonus-scale", "1.0", "--out", str(fast_b)])
+            self.assertEqual(rf_a.returncode, 0, f"speed-bonus-scale=1.0 failed: {rf_a.stderr}")
+            self.assertEqual(rf_b.returncode, 0, f"speed-bonus-scale=1.0 repeat failed: {rf_b.stderr}")
+            self.assertEqual(fast_a.read_text(encoding="utf-8"), fast_b.read_text(encoding="utf-8"))
+            bad_spd = tmp / "bad_spd.json"
+            r_neg = _run_cli(common + ["--speed-bonus-scale", "-0.1", "--out", str(bad_spd)])
+            r_hi = _run_cli(common + ["--speed-bonus-scale", "6.0", "--out", str(bad_spd)])
+            self.assertNotEqual(r_neg.returncode, 0)
+            self.assertNotEqual(r_hi.returncode, 0)
+            self.assertFalse(bad_spd.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
