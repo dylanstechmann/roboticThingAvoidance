@@ -22,7 +22,40 @@ if str(REPO_ROOT) not in sys.path:
 
 from arena_sim.tools import compare_bench_telemetry as cbt
 from arena_sim.tools import train_modular_rl as tmr
-from arena_sim.tools.test_colab_rl_trainer import _make_full_robot_config
+
+
+def _make_full_robot_config(
+    catalog_sha256: str,
+    *,
+    chassis_id: str = "square_10in",
+    motor_id: str = "pololu_4754_70to1",
+    wheel_id: str = "80mm_rubber",
+    mechanism_id: str = "fork_and_54mm_gate",
+    sensor_suite_id: str = "tof_5ray_plus_cam",
+    track_mm: float = 202.0,
+) -> dict:
+    cfg = {
+        "schema": tmr.ROBOT_CONFIG_SCHEMA,
+        "catalog_sha256": catalog_sha256,
+        "chassis_id": chassis_id,
+        "motor_id": motor_id,
+        "wheel_id": wheel_id,
+        "mechanism_id": mechanism_id,
+        "sensor_suite_id": sensor_suite_id,
+        "electronics_mass_kg": 0.44,
+        "driver_current_limit_a": 4.0,
+        "source_voltage_v": 12.0,
+        "source_resistance_ohm": 0.14,
+        "track_mm": track_mm,
+        "rolling_resistance_coeff": 0.025,
+        "driven_weight_fraction": 0.65,
+    }
+    cfg.update(tmr.CHASSIS_PRESETS[chassis_id])
+    cfg.update(tmr.MOTOR_PRESETS[motor_id])
+    cfg.update(tmr.WHEEL_PRESETS[wheel_id])
+    cfg.update(tmr.MECHANISM_PRESETS[mechanism_id])
+    cfg.update(tmr.SENSOR_PRESETS[sensor_suite_id])
+    return cfg
 
 
 def _run_cli(args: list[str]) -> subprocess.CompletedProcess[str]:
