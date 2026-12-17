@@ -1127,6 +1127,7 @@ def run_batched_rollout(
     rigid_walls: bool = True,
     arch: str = "linear",
     hidden_dim: int = 0,
+    lv_penalty: float = 3.5,
 ) -> dict[str, np.ndarray]:
     """Run C candidate policies across W PackedWorlds in parallel on GPU or CPU.
 
@@ -1155,6 +1156,7 @@ def _run_batched_rollout_impl(
     rigid_walls: bool = True,
     arch: str = "linear",
     hidden_dim: int = 0,
+    lv_penalty: float = 3.5,
 ) -> dict[str, np.ndarray]:
     xp = pw.xp
     c_sz = int(weights_batch.shape[0])
@@ -1852,7 +1854,7 @@ def _run_batched_rollout_impl(
     score = score + xp.where(flag_up & (laps >= 3), 25.0, 0.0)
 
     total_reward = total_reward + xp.where(laps >= 1, score / 10.0, 0.0)
-    total_reward = total_reward - xp.where(is_enforced & (line_viols > 0), 3.5 * (line_viols * 1.0), 0.0)
+    total_reward = total_reward - xp.where(is_enforced & (line_viols > 0), float(lv_penalty) * (line_viols * 1.0), 0.0)
     completed = xp.where(phase == PHASE_DONE, 1.0, 0.0)
     eff_finish = xp.where(finish_s >= 0.0, finish_s, float(tmr.HARD_CAP_S))
     wall_tot = (wall_c0 + wall_c1 + wall_c2) * 1.0
@@ -1882,6 +1884,7 @@ def _aggregate_candidate_fitness(
     arch: str,
     mix_regimes: bool,
     speed_bonus_scale: float = 0.25,
+    worst_regime_weight: float = 0.35,
 ) -> np.ndarray:
     c_sz = weights_batch.shape[0]
     reg_coeff = 0.015 if arch == "mlp" else 0.25
@@ -1906,7 +1909,7 @@ def _aggregate_candidate_fitness(
         reg_means[:, r_i] = np.mean(ep_obj[:, mask], axis=1)
     mean_all = np.mean(reg_means, axis=1)
     worst_reg = np.min(reg_means, axis=1)
-    return worlds_per_reg * (mean_all + 0.35 * worst_reg) - reg_coeff * worlds_per_reg * nuis_sq
+    return worlds_per_reg * (mean_all + float(worst_regime_weight) * worst_reg) - reg_coeff * worlds_per_reg * nuis_sq
 
 
 def train_batched_stage(
@@ -1937,6 +1940,8 @@ def train_batched_stage(
     elite_weighting: str,
     sigma_smooth: float,
     speed_bonus_scale: float = 0.25,
+    lv_penalty: float = 3.5,
+    worst_regime_weight: float = 0.35,
     stage_label: str = "train",
     verbose: bool = True,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, Any]]:
@@ -2012,13 +2017,13 @@ def train_batched_stage(
     best_weights = mean.copy()
     init_roll = run_batched_rollout(
         best_weights[None, :], pw_train, max_steps=max_steps, noise_seed=master_seed,
-        rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden,
+        rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden, lv_penalty=lv_penalty,
     )
     best_fitness = float(
         _aggregate_candidate_fitness(
             init_roll, best_weights[None, :], pw_train,
             nuisance_idxs=nuis_idxs, arch=arch, mix_regimes=mix_regimes,
-            speed_bonus_scale=speed_bonus_scale,
+            speed_bonus_scale=speed_bonus_scale, worst_regime_weight=worst_regime_weight,
         )[0]
     )
 
@@ -2056,12 +2061,12 @@ def train_batched_stage(
 
         roll = run_batched_rollout(
             cands, pw_train, max_steps=max_steps, noise_seed=master_seed + gen * 17,
-            rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden,
+            rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden, lv_penalty=lv_penalty,
         )
         fits = _aggregate_candidate_fitness(
             roll, cands, pw_train,
             nuisance_idxs=nuis_idxs, arch=arch, mix_regimes=mix_regimes,
-            speed_bonus_scale=speed_bonus_scale,
+            speed_bonus_scale=speed_bonus_scale, worst_regime_weight=worst_regime_weight,
         )
         order = np.argsort(-fits, kind="mergesort")
         top_idx = int(order[0])
@@ -2099,7 +2104,7 @@ def train_batched_stage(
     ev = run_batched_rollout(
         np.array([final_weights], dtype=np.float64), pw_eval,
         max_steps=max_steps, noise_seed=master_seed + 1000,
-        rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden,
+        rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden, lv_penalty=lv_penalty,
     )
     eval_summary: dict[str, Any] = {
         "episode_count": int(pw_eval.count),
@@ -2159,6 +2164,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--init-policy", default=None, help="Optional existing policy JSON to warm-start.")
     parser.add_argument("--init-std", type=float, default=None, help="Optional initial std in (0, 2].")
     parser.add_argument("--speed-bonus-scale", type=float, default=0.25, help="Completion-time bonus scale in [0, 5] (default: 0.25).")
+    parser.add_argument("--lv-penalty", type=float, default=3.5, help="Enforced-lane white-line violation penalty per LV in [0, 50] (default: 3.5).")
+    parser.add_argument("--worst-regime-weight", type=float, default=0.35, help="Worst-regime floor weight in [0, 2] (default: 0.35).")
     parser.add_argument("--backend", default="auto", choices=["auto", "torch", "numpy"], help="Array backend.")
     parser.add_argument("--device", default="auto", help="PyTorch device (auto, cuda, cpu).")
     parser.add_argument("--dtype", default="float32", choices=["float32", "float64"], help="Array precision.")
@@ -2184,6 +2191,12 @@ def main(argv: list[str] | None = None) -> int:
         speed_bonus_scale = float(args.speed_bonus_scale)
         if not (0.0 <= speed_bonus_scale <= 5.0):
             raise tmr.ValidationError(f"--speed-bonus-scale must be in [0, 5] (got {args.speed_bonus_scale})")
+        lv_penalty = float(args.lv_penalty)
+        if not (0.0 <= lv_penalty <= 50.0):
+            raise tmr.ValidationError(f"--lv-penalty must be in [0, 50] (got {args.lv_penalty})")
+        worst_regime_weight = float(args.worst_regime_weight)
+        if not (0.0 <= worst_regime_weight <= 2.0):
+            raise tmr.ValidationError(f"--worst-regime-weight must be in [0, 2] (got {args.worst_regime_weight})")
 
         obstacle_preset = str(args.obstacle_preset).strip().lower()
         if obstacle_preset not in tmr.VALID_OBSTACLE_PRESETS:
@@ -2316,6 +2329,8 @@ def main(argv: list[str] | None = None) -> int:
                     elite_weighting=str(args.elite_weighting),
                     sigma_smooth=float(args.sigma_smooth),
                     speed_bonus_scale=speed_bonus_scale,
+                    lv_penalty=lv_penalty,
+                    worst_regime_weight=worst_regime_weight,
                     stage_label=s_name, verbose=not bool(args.quiet),
                 )
                 for pt in s_curve:
@@ -2355,6 +2370,8 @@ def main(argv: list[str] | None = None) -> int:
                 elite_weighting=str(args.elite_weighting),
                 sigma_smooth=float(args.sigma_smooth),
                 speed_bonus_scale=speed_bonus_scale,
+                lv_penalty=lv_penalty,
+                worst_regime_weight=worst_regime_weight,
                 stage_label="batched_cem", verbose=not bool(args.quiet),
             )
 
