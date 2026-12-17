@@ -18,7 +18,7 @@ All five models live under `arena_sim/soft_contact/benches/<bench_id>/model.xml`
 
 ## 1. Re-Emit & Verify (`verify_mjcf.py`)
 
-Uses PEP 723 inline dependencies (`mujoco>=4.1,<5`, `numpy>=1.26`):
+Uses PEP 723 inline dependencies (`mujoco==4.1.0`, `numpy>=1.26`):
 
 ```bash
 # Re-run static audits + MuJoCo 4.1.0 sweeps and regenerate project/data/soft-contact-benches.json

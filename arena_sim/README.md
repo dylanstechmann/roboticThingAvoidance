@@ -277,7 +277,7 @@ Run the complete local verification stack from the repository root:
 python3 -B arena_sim/tools/sync_repo_data.py --check --offline
 python3 -B -m unittest arena_sim/tools/test_sync_repo_data.py arena_sim/tools/test_benchmark_suite.py arena_sim/tools/test_export_compact_deck.py arena_sim/tools/test_compare_bench_telemetry.py -v
 uv run --with numpy python -B -m unittest arena_sim/tools/test_colab_rl_trainer.py -v
-uv run --with "mujoco>=4.1,<5" python -B -m unittest arena_sim/tools/test_train_modular_rl.py -v
+uv run --with "mujoco==4.1.0" python -B -m unittest arena_sim/tools/test_train_modular_rl.py -v
 uv run arena_sim/soft_contact/verify_mjcf.py --check
 python3 -I tools/micropython_lint.py firmware/pico2
 
