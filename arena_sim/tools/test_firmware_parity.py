@@ -1115,12 +1115,116 @@ func _init() -> void:
         try:
             sys.path.insert(0, str(FIRMWARE_DIR))
             mission_v2 = _load_module("mission_v2_rl_parity", FIRMWARE_MISSION_V2_PATH)
+            preflight_v2 = _load_module("preflight_v2_rl_parity", FIRMWARE_DIR / "preflight_v2.py")
+            cfg_mod = _load_module("cfg_sim_export_rl_parity", extract_dir / "config_sim_export.py")
+            tables_mod = _load_module("field_tables_sim_export_rl_parity", extract_dir / "field_tables_sim_export.py")
             for idx, case in enumerate(ref["cases"]):
                 v_py, w_py = mission_v2.eval_rl_policy_v2(
                     pol["weights"], case["obs"], arch=pol["arch"], hidden_dim=pol["hidden_dim"]
                 )
                 self.assertAlmostEqual(v_py, float(case["v"]), delta=1e-6, msg=f"case {idx} v mismatch")
                 self.assertAlmostEqual(w_py, float(case["w"]), delta=1e-6, msg=f"case {idx} w mismatch")
+
+            # Wave v18: Run preflight_v2 + closed-loop MissionSessionV2(rl_policy=POLICY) on live 11-entry Flash Bundle
+            class _PreflightHal:
+                def __init__(self) -> None:
+                    self.duty_l = 0.0
+                    self.duty_r = 0.0
+                    self.acc_l = 0.0
+                    self.acc_r = 0.0
+                def read_bus_voltage_v(self) -> float: return 12.0
+                def estop_pressed(self) -> bool: return False
+                def driver_fault(self) -> bool: return False
+                def set_duty(self, l: float, r: float) -> None:
+                    self.duty_l, self.duty_r = float(l), float(r)
+                def stop(self) -> None:
+                    self.duty_l, self.duty_r = 0.0, 0.0
+                def step(self, dt_s: float) -> None:
+                    self.acc_l += self.duty_l * 640.0 * dt_s
+                    self.acc_r += self.duty_r * 640.0 * dt_s
+                def read_encoders(self) -> tuple[int, int]:
+                    return int(self.acc_l), int(self.acc_r)
+                def read_tof_rays(self) -> list[float]:
+                    return [18.0, 22.0, 12.0, 12.0]
+
+            pf_rep = preflight_v2.run_bench_preflight(
+                _PreflightHal(), route_dir=str(extract_dir / "routes"), rl_policy=pol
+            )
+            self.assertTrue(pf_rep["ok"], f"Live RL bundle preflight_v2 failed: {pf_rep}")
+            self.assertEqual(len(pf_rep["passed"]), 6)
+
+            fake_hal_mod = _load_module("fake_hal_rl_v18", REPO_ROOT / "firmware" / "host_tests" / "fakes.py")
+            hal = fake_hal_mod.FakeHal(step_us=10)
+            sess = mission_v2.MissionSessionV2(
+                hal,
+                str(extract_dir / "routes"),
+                start_pose=(8.6, 31.5, 0.0),
+                cfg=cfg_mod,
+                tables=tables_mod,
+                rl_policy=pol,
+                default_box=1,
+            )
+            sess.arm()
+            for tick in range(500):
+                wl = hal.left.rpm / 60.0 * math.tau * float(cfg_mod.WHEEL_RADIUS_M)
+                wr = hal.right.rpm / 60.0 * math.tau * float(cfg_mod.WHEEL_RADIUS_M)
+                gyro = (wr - wl) / (2.0 * float(cfg_mod.HALF_TRACK_M))
+                sess.step_tick(
+                    gyro_rad_s=gyro,
+                    tof_readings=[20.0, 22.0, 14.0, 14.0],
+                    observations={"start_signal": True} if tick < 10 else {},
+                )
+                hal.t_us += 5000
+            self.assertGreater(sess._odometry_m, 0.15, "Live RL Flash Bundle closed-loop session must advance")
+            telem_schema = _load_module("telemetry_schema_rl_v18", TELEMETRY_SCHEMA_PATH)
+            t_lines: list[str] = []
+            sess.runner.log.dump(t_lines.append, json.dumps)
+            self.assertGreater(len(t_lines), 10)
+            self.assertEqual(telem_schema.validate_lines(t_lines), [])
+            mlog_lines: list[str] = []
+            sess.mission_log.dump(mlog_lines.append, json.dumps)
+            mlog_path = self.tmp_dir / "rl_mission_v2_log.jsonl"
+            mlog_path.write_text("\n".join(mlog_lines) + "\n", encoding="utf-8")
+
+            # Verify Godot MatchReplay imports the closed-loop RL mission-log-v1 cleanly + virtual preflight passes
+            replay_gd = self.tmp_dir / "verify_rl_v18_roundtrip.gd"
+            replay_gd.write_text(
+                f"""extends SceneTree
+func _init() -> void:
+\tvar cat := ArenaCatalog.load_default()
+\tvar cfg := RobotConfig.default_config(cat)
+\tvar w := RulesetWorld.build(cat, "world-ccw-line-sq-adv-align", "cad_1x1", 1.0, 100, "single_plush")
+\tvar lay := ArenaLayoutModel.from_world(w)
+\tvar mc := MissionController.new()
+\tmc.reset(w, cfg, lay, {{"controller_mode": "rl_mlp_sensed_pico2_policy", "sensed_rl": true, "pico2_loop": true, "catalog": cat}})
+\tvar pf_ok := HardwareBridge.run_virtual_bench_preflight(w, cfg, mc, {{}})
+\tif not bool(pf_ok.get("ok", false)) or (pf_ok.get("passed", []) as Array).size() != 6:
+\t\tpush_error("Virtual preflight nominal failed: " + str(pf_ok))
+\t\tquit(2)
+\t\treturn
+\tvar pf_estop := HardwareBridge.run_virtual_bench_preflight(w, cfg, mc, {{"estop": true}})
+\tif bool(pf_estop.get("ok", true)):
+\t\tpush_error("Virtual preflight must fail on estop")
+\t\tquit(3)
+\t\treturn
+\tvar raw := FileAccess.get_file_as_string("{mlog_path.as_posix()}")
+\tvar rep := MatchReplay.new()
+\tvar res := rep.import_mission_log_jsonl(raw, cfg, w)
+\tif not bool(res.get("ok", false)) or rep.get_frame_count() < 10:
+\t\tpush_error("MatchReplay RL mission_v2 import failed: " + str(res))
+\t\tquit(4)
+\t\treturn
+\tprint("RL_V18_ROUNDTRIP_OK frames=", rep.get_frame_count())
+\tquit(0)
+""",
+                encoding="utf-8",
+            )
+            r_res = subprocess.run(
+                [godot_bin, "--headless", "--path", str(PROJECT_DIR), "--script", str(replay_gd)],
+                capture_output=True, text=True, timeout=60, check=False,
+            )
+            self.assertEqual(r_res.returncode, 0, f"Godot v18 RL round-trip failed: {r_res.stdout}\n{r_res.stderr}")
+            self.assertIn("RL_V18_ROUNDTRIP_OK", r_res.stdout)
         finally:
             sys.path[:] = saved_path
 

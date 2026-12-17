@@ -21,6 +21,17 @@ from runner_cal import CalibratedRunner
 IN_TO_M = 0.0254
 M_TO_IN = 1.0 / 0.0254
 TWO_PI = 2.0 * math.pi
+PHASE_TO_OBS_INDEX = {
+    "WAIT_START": 0,
+    "ENTER": 1,
+    "LAP": 2,
+    "TO_PIT": 3,
+    "EXCHANGE": 4,
+    "EXIT_PIT": 5,
+    "PARK": 6,
+    "DONE": 7,
+    "STOPPED": 8,
+}
 
 
 def _clamp(v, lo, hi):
@@ -153,6 +164,142 @@ class RouteTrackerV2:
 
         curv_ff = float(self.curvatures[cur]) * speed
         yaw_rate = _clamp(curv_ff + self.kp_heading * err, -self.max_yaw_rad_s, self.max_yaw_rad_s)
+        return speed, yaw_rate, False
+
+
+class RlPolicyTrackerV2(RouteTrackerV2):
+    """MicroPython-safe closed-loop RL policy tracker over RT10 routes + onboard sensors.
+
+    Builds the canonical 18-dimensional ego observation matching Arena Sim
+    MissionController.build_observation() and evaluates rl-policy/1 or rl-policy/2
+    weights via eval_rl_policy_v2().
+    """
+
+    def __init__(
+        self,
+        table,
+        policy,
+        max_speed_in_s=24.0,
+        max_yaw_rad_s=4.5,
+        lookahead_in=4.0,
+        arrival_in=1.5,
+    ):
+        RouteTrackerV2.__init__(
+            self,
+            table,
+            lookahead_in=lookahead_in,
+            max_yaw_rad_s=max_yaw_rad_s,
+            arrival_in=arrival_in,
+        )
+        self.weights = list(policy["weights"])
+        self.arch = str(policy.get("arch", "linear"))
+        self.hidden_dim = int(policy.get("hidden_dim", 0))
+        self.max_speed_in_s = float(max_speed_in_s)
+        if self.max_speed_in_s <= 1e-6:
+            self.max_speed_in_s = 24.0
+        self._v_in_s = 0.0
+        self._w_rad_s = 0.0
+        self._nearest_in = 96.0
+        self._phase = "ENTER"
+        self._laps = 0
+        self._box_id = 1
+        self._flag_up = False
+        self._t_s = 0.0
+        self._in_contact = False
+
+    def update_context(
+        self,
+        v_in_s,
+        w_rad_s,
+        tof_readings,
+        phase,
+        laps,
+        box_id,
+        flag_up,
+        t_s,
+        in_contact,
+    ):
+        self._v_in_s = float(v_in_s)
+        self._w_rad_s = float(w_rad_s)
+        nearest = 96.0
+        if tof_readings is not None:
+            for r in tof_readings:
+                if r is not None:
+                    rv = float(r)
+                    if _is_finite(rv) and rv > 0.0 and rv < nearest:
+                        nearest = rv
+        self._nearest_in = nearest
+        self._phase = str(phase)
+        self._laps = int(laps)
+        self._box_id = int(box_id)
+        self._flag_up = bool(flag_up)
+        self._t_s = float(t_s)
+        self._in_contact = bool(in_contact)
+
+    def build_observation(self, x, y, heading, cur=None):
+        if cur is None:
+            cur = self._advance_nearest(x, y)
+        la_steps = int(self.lookahead_in / self.step_in)
+        if la_steps < 1:
+            la_steps = 1
+        tgt = cur + la_steps
+        if tgt >= self.count:
+            tgt = self.count - 1
+        tx = self.xs[tgt]
+        ty = self.ys[tgt]
+        rem_steps = (self.count - 1) - cur
+        if rem_steps < 0:
+            rem_steps = 0
+        remaining = float(rem_steps) * self.step_in
+
+        c = math.cos(-heading)
+        s = math.sin(-heading)
+        rx = tx - x
+        ry = ty - y
+        lx = c * rx - s * ry
+        ly = s * rx + c * ry
+
+        phase_idx = PHASE_TO_OBS_INDEX.get(self._phase, 1)
+        rem_norm = remaining / 200.0
+        if rem_norm > 1.0:
+            rem_norm = 1.0
+        near_norm = self._nearest_in / 48.0
+        if near_norm > 1.0:
+            near_norm = 1.0
+        return [
+            x / 96.0,
+            y / 48.0,
+            math.sin(heading),
+            math.cos(heading),
+            self._v_in_s / self.max_speed_in_s,
+            self._w_rad_s / self.max_yaw_rad_s,
+            lx / 10.0,
+            ly / 10.0,
+            math.atan2(ly, lx) / math.pi,
+            rem_norm,
+            float(phase_idx) / 9.0,
+            float(self._laps) / 3.0,
+            float(self._box_id) / 3.0,
+            1.0 if self._flag_up else 0.0,
+            self._t_s / 180.0,
+            near_norm,
+            1.0,
+            1.0 if self._in_contact else 0.0,
+        ]
+
+    def command(self, x, y, heading):
+        if self.count <= 0:
+            return 0.0, 0.0, True
+        cur = self._advance_nearest(x, y)
+        end_dist = _hypot(self.xs[self.count - 1] - x, self.ys[self.count - 1] - y)
+        if cur >= self.count - 2 and end_dist <= self.arrival_in:
+            return 0.0, 0.0, True
+        obs = self.build_observation(x, y, heading, cur=cur)
+        v_norm, w_norm = eval_rl_policy_v2(
+            self.weights, obs, arch=self.arch, hidden_dim=self.hidden_dim
+        )
+        speed = _clamp(v_norm * self.max_speed_in_s, -self.max_speed_in_s, self.max_speed_in_s)
+        yaw_rate = _clamp(w_norm * self.max_yaw_rad_s, -self.max_yaw_rad_s, self.max_yaw_rad_s)
         return speed, yaw_rate, False
 
 
@@ -349,11 +496,13 @@ class MissionSessionV2:
         quantize_pwm_16bit=True,
         telemetry_capacity=3000,
         mission_log_capacity=1200,
+        rl_policy=None,
     ):
         self.hal = hal
         self.cfg = config if cfg is None else cfg
         self.tables = field_tables if tables is None else tables
         self.route_dir = str(route_dir).rstrip("/")
+        self.rl_policy = rl_policy
         self.control_decimation = int(control_decimation)
         if self.control_decimation < 1:
             self.control_decimation = 1
@@ -376,6 +525,11 @@ class MissionSessionV2:
         cpr = int(getattr(self.cfg, "COUNTS_PER_OUTPUT_REV", config.COUNTS_PER_OUTPUT_REV))
         self.estimator.configure_wheel(wheel_r_in, cpr)
         self.wheel_r_m = float(getattr(self.cfg, "WHEEL_RADIUS_M", config.WHEEL_RADIUS_M))
+        self.half_track_m = float(getattr(self.cfg, "HALF_TRACK_M", config.HALF_TRACK_M))
+        max_rpm = float(getattr(self.cfg, "MAX_WHEEL_RPM", config.MAX_WHEEL_RPM))
+        max_ws_m_s = (max_rpm / 60.0) * TWO_PI * self.wheel_r_m
+        self._v_max_in_s = max_ws_m_s * M_TO_IN
+        self._w_max_rad_s = max_ws_m_s / self.half_track_m if self.half_track_m > 1e-6 else 4.5
         self.cpr = cpr
         self.control_hz = int(getattr(self.cfg, "CONTROL_HZ", config.CONTROL_HZ))
         self.tick_dt_s = 1.0 / float(self.control_hz)
@@ -419,6 +573,13 @@ class MissionSessionV2:
         return self._route_cache[name]
 
     def _make_tracker(self, table):
+        if self.rl_policy is not None:
+            return RlPolicyTrackerV2(
+                table,
+                self.rl_policy,
+                max_speed_in_s=self._v_max_in_s,
+                max_yaw_rad_s=self._w_max_rad_s,
+            )
         return RouteTrackerV2(table)
 
     def _in_assigned_box(self, pose, box_id):
@@ -491,6 +652,20 @@ class MissionSessionV2:
             obs = {} if observations is None else dict(observations)
             if self.hal.estop_active() or self.hal.driver_fault():
                 obs["estop"] = True
+            if self.driver.tracker is not None and hasattr(self.driver.tracker, "update_context"):
+                enc_ds_in = 0.5 * float(enc_d[0] + enc_d[1]) * (TWO_PI * self.wheel_r_m * M_TO_IN / float(self.cpr))
+                meas_v_in_s = enc_ds_in / self.outer_dt_s if self.outer_dt_s > 1e-6 else 0.0
+                self.driver.tracker.update_context(
+                    meas_v_in_s,
+                    float(gyro_rad_s),
+                    tof_list,
+                    self.supervisor.state,
+                    self.supervisor.laps,
+                    self.supervisor.assigned_box,
+                    self.supervisor.laps >= 2,
+                    now_s,
+                    bool(in_contact),
+                )
             v_in_s, w_rad_s = self.driver.step(now_s, pose, self._odometry_m, obs)
             self._last_cmd_in_s = float(v_in_s)
             self._last_cmd_rad_s = float(w_rad_s)

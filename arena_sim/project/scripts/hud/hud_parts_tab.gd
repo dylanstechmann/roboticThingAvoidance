@@ -465,6 +465,22 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	)
 	cal_btn_row.add_child(dl_e03_btn)
 
+	var preflight_btn := HudThemeHelpers.make_chip_button("Run Bench Preflight", "RunVirtualPreflightBtn", HudThemeHelpers.COL_AMBER, false)
+	preflight_btn.tooltip_text = "Run synthetic 6-check bench preflight mirroring firmware/pico2/preflight_v2.py (bus voltage, safety latch, nudge polarity, ToF, RT10 routes, RL policy)"
+	preflight_btn.pressed.connect(func() -> void:
+		var m_node := refs.get("main") as Node
+		if m_node != null and m_node.has_method("run_virtual_bench_preflight"):
+			var pf_var: Variant = m_node.call("run_virtual_bench_preflight", {})
+			if pf_var is Dictionary:
+				var pfd := pf_var as Dictionary
+				lbl_e02_e03_res.text = str(pfd.get("summary", "Virtual Preflight complete"))
+				lbl_e02_e03_res.add_theme_color_override(
+					"font_color",
+					HudThemeHelpers.COL_EMERALD if bool(pfd.get("ok", false)) else HudThemeHelpers.COL_AMBER
+				)
+	)
+	cal_btn_row.add_child(preflight_btn)
+
 	bench_cal_panel.add_child(lbl_e02_e03_res)
 	refs["lbl_e02_e03_res"] = lbl_e02_e03_res
 

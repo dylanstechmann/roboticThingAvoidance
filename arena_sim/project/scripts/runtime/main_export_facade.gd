@@ -1045,30 +1045,36 @@ func export_fabrication_zip_base64(main: Node) -> String:
 	return HardwareBridge.build_fabrication_zip_base64(main._robot_cfg, str(main._hardware_noise_profile), cat_sha)
 
 
-func export_pico2_flash_bundle_zip_bytes(main: Node) -> PackedByteArray:
+func export_pico2_flash_bundle_zip_bytes(main: Node, include_rl_policy: bool = false) -> PackedByteArray:
 	var cat_sha: String = main._catalog.get_catalog_sha256() if main._catalog != null else ""
 	return HardwareBridge.build_pico2_flash_bundle_zip_bytes(
 		main._world,
 		main._robot_cfg,
 		main._mission,
 		str(main._hardware_noise_profile),
-		cat_sha
+		cat_sha,
+		include_rl_policy
 	)
 
 
-func export_pico2_flash_bundle_zip_base64(main: Node) -> String:
+func export_pico2_flash_bundle_zip_base64(main: Node, include_rl_policy: bool = false) -> String:
 	var cat_sha: String = main._catalog.get_catalog_sha256() if main._catalog != null else ""
 	return HardwareBridge.build_pico2_flash_bundle_zip_base64(
 		main._world,
 		main._robot_cfg,
 		main._mission,
 		str(main._hardware_noise_profile),
-		cat_sha
+		cat_sha,
+		include_rl_policy
 	)
 
 
 func run_virtual_e02_e03_bench(main: Node, opts: Dictionary = {}) -> Dictionary:
 	return HardwareBridge.run_virtual_e02_e03_bench(main._robot_cfg, opts)
+
+
+func run_virtual_bench_preflight(main: Node, opts: Dictionary = {}) -> Dictionary:
+	return HardwareBridge.run_virtual_bench_preflight(main._world, main._robot_cfg, main._mission, opts)
 
 
 const VAULT_STORAGE_KEY: String = "arena_sim_vault_v1"

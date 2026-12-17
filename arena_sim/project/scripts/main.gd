@@ -1732,12 +1732,16 @@ func export_fabrication_zip_base64() -> String:
 	return _export_facade.export_fabrication_zip_base64(self)
 
 
-func export_pico2_flash_bundle_zip_bytes() -> PackedByteArray:
-	return _export_facade.export_pico2_flash_bundle_zip_bytes(self)
+func export_pico2_flash_bundle_zip_bytes(include_rl_policy: bool = false) -> PackedByteArray:
+	return _export_facade.export_pico2_flash_bundle_zip_bytes(self, include_rl_policy)
 
 
-func export_pico2_flash_bundle_zip_base64() -> String:
-	return _export_facade.export_pico2_flash_bundle_zip_base64(self)
+func export_pico2_flash_bundle_zip_base64(include_rl_policy: bool = false) -> String:
+	return _export_facade.export_pico2_flash_bundle_zip_base64(self, include_rl_policy)
+
+
+func run_virtual_bench_preflight(opts: Dictionary = {}) -> Dictionary:
+	return _export_facade.run_virtual_bench_preflight(self, opts)
 
 
 func run_virtual_e02_e03_bench(opts: Dictionary = {}) -> Dictionary:

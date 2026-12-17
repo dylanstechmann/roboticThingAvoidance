@@ -20,6 +20,7 @@ from mission_v2 import (
     MissionLogV2,
     MissionSessionV2,
     MissionSupervisorV2,
+    RlPolicyTrackerV2,
     RouteTrackerV2,
     eval_rl_policy_v2,
 )
@@ -212,6 +213,57 @@ class MissionV2Tests(unittest.TestCase):
         vm, wm = eval_rl_policy_v2(w_mlp, obs, arch="mlp", hidden_dim=h)
         self.assertTrue(-1.0 <= vm <= 1.0)
         self.assertTrue(-1.0 <= wm <= 1.0)
+
+    def test_rl_policy_tracker_v2_and_closed_loop_session(self):
+        mlp_path = ROOT / "arena_sim" / "project" / "data" / "rl_mlp_sensed_pico2_cem.json"
+        mlp_pol = json.loads(mlp_path.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory(prefix="mission_v2_rl_loop_") as tmp:
+            rdir = pathlib.Path(tmp)
+            _build_synthetic_route_dir(rdir)
+            tbl = route_store.load(str(rdir / "enter.rt"))
+            tracker = RlPolicyTrackerV2(tbl, mlp_pol, max_speed_in_s=24.0, max_yaw_rad_s=4.5)
+            tracker.update_context(4.0, 0.1, [18.0, 22.0, 14.0, 14.5], "ENTER", 0, 1, False, 1.5, False)
+            obs = tracker.build_observation(10.0, 31.5, 0.0)
+            self.assertEqual(len(obs), 18)
+            for v in obs:
+                self.assertFalse(math.isnan(v) or math.isinf(v))
+            spd, yaw, done = tracker.command(10.0, 31.5, 0.0)
+            self.assertFalse(done)
+            self.assertTrue(-24.0 <= spd <= 24.0)
+            self.assertTrue(-4.5 <= yaw <= 4.5)
+
+            hal = FakeHal(step_us=10)
+            sess = MissionSessionV2(
+                hal,
+                str(rdir),
+                start_pose=(8.6, 31.5, 0.0),
+                rl_policy=mlp_pol,
+                default_box=1,
+            )
+            sess.arm()
+            non_zero_duty = False
+            for tick in range(600):
+                wl = hal.left.rpm / 60.0 * math.tau * config.WHEEL_RADIUS_M
+                wr = hal.right.rpm / 60.0 * math.tau * config.WHEEL_RADIUS_M
+                gyro = (wr - wl) / (2.0 * config.HALF_TRACK_M)
+                out = sess.step_tick(
+                    gyro_rad_s=gyro,
+                    tof_readings=[20.0, 24.0, 14.0, 14.0],
+                    observations={"start_signal": True} if tick < 10 else {},
+                )
+                if abs(out["duty"][0]) > 0.01 or abs(out["duty"][1]) > 0.01:
+                    non_zero_duty = True
+                hal.t_us += 5000
+            self.assertTrue(non_zero_duty, "RL closed-loop session must apply non-zero wheel duty")
+            self.assertGreater(sess._odometry_m, 0.15, "RL closed-loop session must drive forward")
+            self.assertIn(sess.supervisor.state, ("ENTER", "LAP"))
+            t_lines = []
+            sess.runner.log.dump(t_lines.append, json.dumps)
+            self.assertGreater(len(t_lines), 10)
+            self.assertEqual(telemetry_schema.validate_lines(t_lines), [])
+            mlog_lines = []
+            sess.mission_log.dump(mlog_lines.append, json.dumps)
+            self.assertGreater(len(mlog_lines), 10)
 
     def test_mission_v2_passes_micropython_lint(self):
         problems = micropython_lint.lint(ROOT / "firmware" / "pico2")
