@@ -138,6 +138,7 @@ var _vault_has_saved: bool = false
 var _vault_last_status: String = "idle"
 var _vault_memory_cache: String = ""
 var _last_virtual_bench: Dictionary = {}
+var _last_virtual_preflight: Dictionary = {}
 var _gamepad_gate_prev: bool = false
 
 
@@ -689,6 +690,7 @@ func get_diagnostics() -> Dictionary:
 		"soft_contact_benches": SOFT_CONTACT_BENCHES.duplicate(),
 		"energy_mwh": snappedf(float(ldf.get("energy_mwh", 0.0)), 0.01),
 		"thermal_delta_t_c": snappedf(float(ldf.get("thermal_delta_t_c", 0.0)), 0.01),
+		"virtual_preflight": _last_virtual_preflight.duplicate(true),
 	}
 
 
@@ -1741,7 +1743,9 @@ func export_pico2_flash_bundle_zip_base64(include_rl_policy: bool = false) -> St
 
 
 func run_virtual_bench_preflight(opts: Dictionary = {}) -> Dictionary:
-	return _export_facade.run_virtual_bench_preflight(self, opts)
+	var res := _export_facade.run_virtual_bench_preflight(self, opts)
+	_last_virtual_preflight = res.duplicate(true)
+	return res
 
 
 func run_virtual_e02_e03_bench(opts: Dictionary = {}) -> Dictionary:
