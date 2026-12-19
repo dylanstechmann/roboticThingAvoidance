@@ -1674,9 +1674,10 @@ static func format_pico2_bench_checklist_md(cfg: RobotConfig) -> String:
 		"- [ ] Measure physical `wheel_diameter_mm`, `track_mm`, `surface_mu`, and battery sag under load, then import back into Arena Sim (`Swap Parts` -> `Workbench Calibration Overrides` or `Save & RL` -> `Import Bench JSON`).",
 		"",
 		"## 5. Additive MicroPython Parity Modules (Optional Bench Testing — Not Flashed)",
-		"- [ ] Run `firmware/pico2/preflight_v2.py` (`run_bench_preflight`) before floor trials to verify bus voltage, E-stop/driver-fault latch, forward encoder polarity under a brief low-duty nudge, ToF channels, `routes/*.rt`, and optional `rl_policy_sim_export.py`.",
-		"- [ ] Load exported `config_sim_export.py` with `firmware/pico2/runner_cal.py` (`CalibratedRunner`) for asymmetric L/R feed-forward compensation without overwriting sealed `firmware/pico2/config.py`.",
-		"- [ ] Load exported `field_tables_sim_export.py` with `firmware/pico2/estimator_v2.py` (`EstimatorBoardV2`) for analytic Joseph-form ToF/line EKF updates, and `firmware/pico2/mission_v2.py` (`MissionSessionV2` / `eval_rl_policy_v2`) with the exported `routes/*.rt` bundle (and optional `rl_policy_sim_export.py`) to run closed-loop bench trials & record `mission-log-v1` JSONL.",
+		"- [ ] Before copying onto Pico 2 flash, dry-run the downloaded ZIP on your host machine: `python3 -B arena_sim/tools/pico2_bundle_cli.py --bundle pico2_flash_bundle.zip` (lints all `.py` exports and runs a synthetic `FakeHal` `main_v2` preflight + E02 + mission check).",
+		"- [ ] Use the idle-on-boot REPL entrypoint `firmware/pico2/main_v2.py` (leaves sealed `main.py` untouched): `import main_v2; main_v2.preflight(); main_v2.bench('both'); main_v2.floor('straight'); main_v2.mission(mode='route')` (or `mode='rl'` when `rl_policy_sim_export.py` is bundled).",
+		"- [ ] `firmware/pico2/preflight_v2.py` (`run_bench_preflight`) verifies bus voltage, E-stop/driver-fault latch, forward encoder polarity under a brief low-duty nudge, ToF channels, `routes/*.rt`, and optional `rl_policy_sim_export.py`.",
+		"- [ ] `firmware/pico2/runner_cal.py` (`CalibratedRunner`), `estimator_v2.py` (`EstimatorBoardV2`), and `mission_v2.py` (`MissionSessionV2` / `RlPolicyTrackerV2`) consume `config_sim_export.py`, `field_tables_sim_export.py`, `routes/*.rt`, and optional `rl_policy_sim_export.py` to emit `telemetry-v1` + `mission-log-v1` JSONL.",
 	])
 	return "\n".join(lines) + "\n"
 
