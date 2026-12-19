@@ -1912,6 +1912,55 @@ def _aggregate_candidate_fitness(
     return worlds_per_reg * (mean_all + float(worst_regime_weight) * worst_reg) - reg_coeff * worlds_per_reg * nuis_sq
 
 
+def _aggregate_multi_config_fitness(
+    rollouts: list[dict[str, np.ndarray]],
+    weights_batch: np.ndarray,
+    pws: list[PackedWorlds],
+    *,
+    nuisance_idxs: list[int],
+    arch: str,
+    mix_regimes: bool,
+    speed_bonus_scale: float = 0.25,
+    worst_regime_weight: float = 0.35,
+) -> np.ndarray:
+    if len(pws) == 1:
+        return _aggregate_candidate_fitness(
+            rollouts[0], weights_batch, pws[0],
+            nuisance_idxs=nuisance_idxs, arch=arch, mix_regimes=mix_regimes,
+            speed_bonus_scale=speed_bonus_scale, worst_regime_weight=worst_regime_weight,
+        )
+    c_sz = weights_batch.shape[0]
+    reg_coeff = 0.015 if arch == "mlp" else 0.25
+    nuis = weights_batch[:, nuisance_idxs] if nuisance_idxs else np.zeros((c_sz, 1), dtype=np.float64)
+    nuis_sq = np.sum(nuis * nuis, axis=1)
+
+    if not mix_regimes:
+        tot_worlds = sum(pw.count for pw in pws)
+        ep_sum = np.zeros((c_sz,), dtype=np.float64)
+        for roll in rollouts:
+            ep_sum += np.sum(roll["reward"], axis=1)
+        return ep_sum - reg_coeff * tot_worlds * nuis_sq
+
+    reg_cols: list[np.ndarray] = []
+    tot_worlds = 0
+    for roll, pw in zip(rollouts, pws):
+        speed_bonus = np.where(
+            roll["completed"] > 0.5,
+            float(speed_bonus_scale) * np.maximum(0.0, 130.0 - roll["finish_s"]),
+            0.0,
+        )
+        ep_obj = roll["reward"] + speed_bonus
+        tot_worlds += pw.count
+        for r_i in range(len(pw.unique_regimes)):
+            mask = (pw.regime_idx_np == r_i)
+            reg_cols.append(np.mean(ep_obj[:, mask], axis=1))
+    reg_means = np.stack(reg_cols, axis=1)
+    worlds_per_reg = max(1, tot_worlds // len(reg_cols))
+    mean_all = np.mean(reg_means, axis=1)
+    worst_reg = np.min(reg_means, axis=1)
+    return worlds_per_reg * (mean_all + float(worst_regime_weight) * worst_reg) - reg_coeff * worlds_per_reg * nuis_sq
+
+
 def train_batched_stage(
     catalog: dict[str, Any],
     world_ids: tuple[str, ...],
@@ -1942,34 +1991,51 @@ def train_batched_stage(
     speed_bonus_scale: float = 0.25,
     lv_penalty: float = 3.5,
     worst_regime_weight: float = 0.35,
+    extra_robot_cfgs: tuple[dict[str, Any], ...] = (),
+    mix_bare_floor: bool = False,
     stage_label: str = "train",
     verbose: bool = True,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, Any]]:
-    gates = tmr.evaluate_robot_gates(robot_cfg)
+    all_cfgs = (robot_cfg,) + tuple(extra_robot_cfgs)
+    rail_heights = (
+        (float(pit_rail_height_mm), 0.0)
+        if (mix_bare_floor and float(pit_rail_height_mm) > 0.0)
+        else (float(pit_rail_height_mm),)
+    )
     schedule = tmr._build_regime_schedule(sensed_mode, pico2_loop, g02_tolerance_in, mix_regimes)
-    train_entries: list[tuple[str, bool, bool, float, tmr.WorldInstance]] = []
-    eval_entries: list[tuple[str, bool, bool, float, tmr.WorldInstance]] = []
-    for r_lbl, r_sensed, r_pico2, r_g02 in schedule:
-        for w_idx, wid in enumerate(world_ids):
-            for s in train_seeds:
-                wi = tmr.WorldInstance(
-                    catalog, wid, robot_cfg, gates,
-                    seed=s, master_seed=master_seed + w_idx * 997,
-                    obstacle_preset=obstacle_preset,
-                    g02_tolerance_in=r_g02, pit_rail_height_mm=pit_rail_height_mm,
-                )
-                train_entries.append((r_lbl, r_sensed, r_pico2, r_g02, wi))
-            for s in tmr.EVAL_SEEDS:
-                wi_e = tmr.WorldInstance(
-                    catalog, wid, robot_cfg, gates,
-                    seed=s, master_seed=master_seed + w_idx * 997,
-                    obstacle_preset=obstacle_preset,
-                    g02_tolerance_in=r_g02, pit_rail_height_mm=pit_rail_height_mm,
-                )
-                eval_entries.append((r_lbl, r_sensed, r_pico2, r_g02, wi_e))
-
-    pw_train = PackedWorlds(train_entries, robot_cfg, xp)
-    pw_eval = PackedWorlds(eval_entries, robot_cfg, xp)
+    pw_trains: list[PackedWorlds] = []
+    pw_evals: list[PackedWorlds] = []
+    cfg_tags: list[str] = []
+    for c_idx, cfg_item in enumerate(all_cfgs):
+        gates = tmr.evaluate_robot_gates(cfg_item)
+        cfg_tag = f"{cfg_item.get('chassis_id', f'cfg{c_idx}')}_{int(round(float(cfg_item.get('track_mm', 202.0))))}mm"
+        cfg_tags.append(cfg_tag)
+        train_entries: list[tuple[str, bool, bool, float, tmr.WorldInstance]] = []
+        eval_entries: list[tuple[str, bool, bool, float, tmr.WorldInstance]] = []
+        for rh_mm in rail_heights:
+            rh_sfx = f"_r{int(round(rh_mm))}" if len(rail_heights) > 1 else ""
+            for r_lbl, r_sensed, r_pico2, r_g02 in schedule:
+                eff_lbl = f"{r_lbl}{rh_sfx}"
+                for w_idx, wid in enumerate(world_ids):
+                    for s in train_seeds:
+                        wi = tmr.WorldInstance(
+                            catalog, wid, cfg_item, gates,
+                            seed=s, master_seed=master_seed + w_idx * 997,
+                            obstacle_preset=obstacle_preset,
+                            g02_tolerance_in=r_g02, pit_rail_height_mm=rh_mm,
+                        )
+                        train_entries.append((eff_lbl, r_sensed, r_pico2, r_g02, wi))
+                    for s in tmr.EVAL_SEEDS:
+                        wi_e = tmr.WorldInstance(
+                            catalog, wid, cfg_item, gates,
+                            seed=s, master_seed=master_seed + w_idx * 997,
+                            obstacle_preset=obstacle_preset,
+                            g02_tolerance_in=r_g02, pit_rail_height_mm=rh_mm,
+                        )
+                        eval_entries.append((eff_lbl, r_sensed, r_pico2, r_g02, wi_e))
+        pw_trains.append(PackedWorlds(train_entries, cfg_item, xp))
+        pw_evals.append(PackedWorlds(eval_entries, cfg_item, xp))
+    total_train_worlds = sum(pw.count for pw in pw_trains)
 
     is_mlp = (arch == "mlp")
     eff_hidden = int(hidden_dim) if is_mlp else 0
@@ -2015,13 +2081,16 @@ def train_batched_stage(
             )
 
     best_weights = mean.copy()
-    init_roll = run_batched_rollout(
-        best_weights[None, :], pw_train, max_steps=max_steps, noise_seed=master_seed,
-        rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden, lv_penalty=lv_penalty,
-    )
+    init_rolls = [
+        run_batched_rollout(
+            best_weights[None, :], pw, max_steps=max_steps, noise_seed=master_seed + ci * 97,
+            rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden, lv_penalty=lv_penalty,
+        )
+        for ci, pw in enumerate(pw_trains)
+    ]
     best_fitness = float(
-        _aggregate_candidate_fitness(
-            init_roll, best_weights[None, :], pw_train,
+        _aggregate_multi_config_fitness(
+            init_rolls, best_weights[None, :], pw_trains,
             nuisance_idxs=nuis_idxs, arch=arch, mix_regimes=mix_regimes,
             speed_bonus_scale=speed_bonus_scale, worst_regime_weight=worst_regime_weight,
         )[0]
@@ -2059,12 +2128,15 @@ def train_batched_stage(
                 cands[row, :] = mean + eps
                 row += 1
 
-        roll = run_batched_rollout(
-            cands, pw_train, max_steps=max_steps, noise_seed=master_seed + gen * 17,
-            rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden, lv_penalty=lv_penalty,
-        )
-        fits = _aggregate_candidate_fitness(
-            roll, cands, pw_train,
+        rolls = [
+            run_batched_rollout(
+                cands, pw, max_steps=max_steps, noise_seed=master_seed + gen * 17 + ci * 97,
+                rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden, lv_penalty=lv_penalty,
+            )
+            for ci, pw in enumerate(pw_trains)
+        ]
+        fits = _aggregate_multi_config_fitness(
+            rolls, cands, pw_trains,
             nuisance_idxs=nuis_idxs, arch=arch, mix_regimes=mix_regimes,
             speed_bonus_scale=speed_bonus_scale, worst_regime_weight=worst_regime_weight,
         )
@@ -2090,10 +2162,10 @@ def train_batched_stage(
         })
         if verbose:
             dt_g = max(1e-6, time.monotonic() - t_gen)
-            eps_s = (cands.shape[0] * pw_train.count) / dt_g
-            top_done = float(np.mean(roll["completed"][top_idx]))
-            top_score = float(np.mean(roll["score"][top_idx]))
-            top_t = float(np.mean(roll["finish_s"][top_idx]))
+            eps_s = (cands.shape[0] * total_train_worlds) / dt_g
+            top_done = float(np.mean(np.concatenate([r["completed"][top_idx] for r in rolls])))
+            top_score = float(np.mean(np.concatenate([r["score"][top_idx] for r in rolls])))
+            top_t = float(np.mean(np.concatenate([r["finish_s"][top_idx] for r in rolls])))
             print(
                 f"[{stage_label}] gen={gen + 1:3d}/{generations} best_fit={best_fitness:8.2f} "
                 f"score={top_score:5.1f} done={top_done * 100:5.1f}% t={top_t:5.1f}s ({eps_s:6.1f} ep/s)",
@@ -2101,34 +2173,44 @@ def train_batched_stage(
             )
 
     final_weights = [round(float(v), 6) for v in best_weights]
-    ev = run_batched_rollout(
-        np.array([final_weights], dtype=np.float64), pw_eval,
-        max_steps=max_steps, noise_seed=master_seed + 1000,
-        rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden, lv_penalty=lv_penalty,
-    )
-    eval_summary: dict[str, Any] = {
-        "episode_count": int(pw_eval.count),
-        "mean_reward": round(float(np.mean(ev["reward"])), 4),
-        "mean_score": round(float(np.mean(ev["score"])), 4),
-        "mean_laps": round(float(np.mean(ev["laps"])), 4),
-        "mean_progress_in": round(float(np.mean(ev["progress_in"])), 4),
-        "completion_rate": round(float(np.mean(ev["completed"])), 4),
-        "mean_finish_s": round(float(np.mean(ev["finish_s"])), 3),
-        "mean_wall_contacts": round(float(np.mean(ev["wall_contacts"])), 4),
-        "mean_vehicle_contacts": round(float(np.mean(ev["vehicle_contacts"])), 4),
+    evs = [
+        run_batched_rollout(
+            np.array([final_weights], dtype=np.float64), pw,
+            max_steps=max_steps, noise_seed=master_seed + 1000 + ci * 97,
+            rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden, lv_penalty=lv_penalty,
+        )
+        for ci, pw in enumerate(pw_evals)
+    ]
+    ev_cat = {
+        k: np.concatenate([e[k] for e in evs], axis=1)
+        for k in ("reward", "score", "laps", "progress_in", "completed", "finish_s", "wall_contacts", "vehicle_contacts")
     }
-    if mix_regimes:
+    eval_summary: dict[str, Any] = {
+        "episode_count": int(sum(pw.count for pw in pw_evals)),
+        "mean_reward": round(float(np.mean(ev_cat["reward"])), 4),
+        "mean_score": round(float(np.mean(ev_cat["score"])), 4),
+        "mean_laps": round(float(np.mean(ev_cat["laps"])), 4),
+        "mean_progress_in": round(float(np.mean(ev_cat["progress_in"])), 4),
+        "completion_rate": round(float(np.mean(ev_cat["completed"])), 4),
+        "mean_finish_s": round(float(np.mean(ev_cat["finish_s"])), 3),
+        "mean_wall_contacts": round(float(np.mean(ev_cat["wall_contacts"])), 4),
+        "mean_vehicle_contacts": round(float(np.mean(ev_cat["vehicle_contacts"])), 4),
+    }
+    if mix_regimes or len(pw_evals) > 1 or len(rail_heights) > 1:
         by_reg: dict[str, dict[str, float]] = {}
-        for r_i, r_lbl in enumerate(pw_eval.unique_regimes):
-            mask = (pw_eval.regime_idx_np == r_i)
-            by_reg[r_lbl] = {
-                "episode_count": int(np.sum(mask)),
-                "mean_reward": round(float(np.mean(ev["reward"][0, mask])), 4),
-                "mean_score": round(float(np.mean(ev["score"][0, mask])), 4),
-                "mean_laps": round(float(np.mean(ev["laps"][0, mask])), 4),
-                "completion_rate": round(float(np.mean(ev["completed"][0, mask])), 4),
-                "mean_finish_s": round(float(np.mean(ev["finish_s"][0, mask])), 3),
-            }
+        multi_cfg = len(pw_evals) > 1
+        for ci, (ev, pw) in enumerate(zip(evs, pw_evals)):
+            pfx = f"{cfg_tags[ci]}:" if multi_cfg else ""
+            for r_i, r_lbl in enumerate(pw.unique_regimes):
+                mask = (pw.regime_idx_np == r_i)
+                by_reg[f"{pfx}{r_lbl}"] = {
+                    "episode_count": int(np.sum(mask)),
+                    "mean_reward": round(float(np.mean(ev["reward"][0, mask])), 4),
+                    "mean_score": round(float(np.mean(ev["score"][0, mask])), 4),
+                    "mean_laps": round(float(np.mean(ev["laps"][0, mask])), 4),
+                    "completion_rate": round(float(np.mean(ev["completed"][0, mask])), 4),
+                    "mean_finish_s": round(float(np.mean(ev["finish_s"][0, mask])), 3),
+                }
         eval_summary["by_regime"] = by_reg
     return final_weights, curve, eval_summary
 
@@ -2138,6 +2220,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Vectorized PyTorch CUDA / NumPy CPU batched RL curriculum trainer for arena_sim."
     )
     parser.add_argument("--config", required=True, help="Path to input robot-config/1 JSON.")
+    parser.add_argument("--also-configs", default=None, help="Optional comma-separated extra robot-config/1 JSON paths to co-train across.")
     parser.add_argument("--out", required=True, help="Path to output rl-policy/1 or rl-policy/2 JSON.")
     parser.add_argument("--world", default=None, help="Target world_id (default: catalog default world).")
     parser.add_argument("--also-worlds", default=None, help="Comma-separated extra world_ids to co-train on.")
@@ -2159,6 +2242,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--pico2-loop", action="store_true", help="Enable 200 Hz DriveShaper + quantized PI loop.")
     parser.add_argument("--g02-tolerance-in", type=float, default=0.0, help="G02 tolerance perturbation [0, 2] in.")
     parser.add_argument("--pit-rail-height-mm", type=float, default=tmr.DEFAULT_PIT_RAIL_HEIGHT_MM, help="Pit rail height [0, 25] mm.")
+    parser.add_argument("--mix-bare-floor", action="store_true", help="Co-train primary pit rail height alongside 0 mm bare floor.")
     parser.add_argument("--mix-regimes", action="store_true", help="Co-train nominal + pico2 + G02 regimes simultaneously.")
     parser.add_argument("--curriculum", action="store_true", help="Run 3-stage warm-started curriculum.")
     parser.add_argument("--init-policy", default=None, help="Optional existing policy JSON to warm-start.")
@@ -2239,6 +2323,20 @@ def main(argv: list[str] | None = None) -> int:
         robot_cfg, robot_config_sha256 = tmr.load_and_validate_robot_config(
             pathlib.Path(args.config), catalog, catalog_sha256
         )
+        extra_robot_cfgs_list: list[dict[str, Any]] = []
+        extra_chassis_ids: list[str] = []
+        if args.also_configs:
+            for raw_cp in str(args.also_configs).split(","):
+                cp_tok = raw_cp.strip()
+                if not cp_tok:
+                    continue
+                ecfg, _ = tmr.load_and_validate_robot_config(
+                    pathlib.Path(cp_tok), catalog, catalog_sha256
+                )
+                extra_robot_cfgs_list.append(ecfg)
+                extra_chassis_ids.append(str(ecfg.get("chassis_id", "custom")))
+        extra_robot_cfgs = tuple(extra_robot_cfgs_list)
+        mix_bare_floor = bool(args.mix_bare_floor)
 
         arch = str(args.arch).strip().lower()
         hidden_dim = int(args.hidden_dim) if arch == "mlp" else 0
@@ -2331,6 +2429,8 @@ def main(argv: list[str] | None = None) -> int:
                     speed_bonus_scale=speed_bonus_scale,
                     lv_penalty=lv_penalty,
                     worst_regime_weight=worst_regime_weight,
+                    extra_robot_cfgs=extra_robot_cfgs,
+                    mix_bare_floor=mix_bare_floor,
                     stage_label=s_name, verbose=not bool(args.quiet),
                 )
                 for pt in s_curve:
@@ -2372,6 +2472,8 @@ def main(argv: list[str] | None = None) -> int:
                 speed_bonus_scale=speed_bonus_scale,
                 lv_penalty=lv_penalty,
                 worst_regime_weight=worst_regime_weight,
+                extra_robot_cfgs=extra_robot_cfgs,
+                mix_bare_floor=mix_bare_floor,
                 stage_label="batched_cem", verbose=not bool(args.quiet),
             )
 
@@ -2476,6 +2578,10 @@ def main(argv: list[str] | None = None) -> int:
             payload["init_policy_id"] = init_pid
         if curriculum_stages is not None:
             payload["curriculum_stages"] = curriculum_stages
+        if extra_chassis_ids:
+            payload["extra_chassis_ids"] = extra_chassis_ids
+        if mix_bare_floor:
+            payload["mix_bare_floor"] = True
 
         tmr.validate_policy_payload(payload)
         out_text = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
