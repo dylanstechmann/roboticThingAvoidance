@@ -2324,6 +2324,7 @@ def run_episode(
     hidden_dim: int = 0,
     sensed_mode: bool = False,
     pico2_loop: bool = False,
+    lv_penalty: float = 3.5,
 ) -> dict[str, float]:
     """Run one domain-randomized episode returning reward, score, progress, and stats."""
     rng = random.Random((noise_seed_offset * 1315423911 + int(world_inst.mu_scale * 1e6) + world_inst.assigned_box) & 0xFFFFFFFF)
@@ -2762,7 +2763,7 @@ def run_episode(
     )
     total_reward += float(score) / 10.0 if laps >= 1 else 0.0
     if world_inst.lane_rule == "enforced" and line_violations > 0:
-        total_reward -= 3.5 * float(line_violations)
+        total_reward -= float(lv_penalty) * float(line_violations)
     return {
         "reward": total_reward,
         "score": float(score),
@@ -2857,6 +2858,8 @@ def _score_candidate_regimes(
     hidden_dim: int,
     mix_regimes: bool,
     speed_bonus_scale: float = 0.25,
+    lv_penalty: float = 3.5,
+    worst_regime_weight: float = 0.35,
 ) -> float:
     is_mlp = (arch == "mlp")
     reg_coeff = 0.015 if is_mlp else 0.25
@@ -2874,6 +2877,7 @@ def _score_candidate_regimes(
                 hidden_dim=hidden_dim,
                 sensed_mode=s_flag,
                 pico2_loop=p2_flag,
+                lv_penalty=lv_penalty,
             )["reward"]
             for idx, wi in enumerate(worlds)
         )
@@ -2896,6 +2900,7 @@ def _score_candidate_regimes(
                 hidden_dim=hidden_dim,
                 sensed_mode=s_flag,
                 pico2_loop=p2_flag,
+                lv_penalty=lv_penalty,
             )
             speed_bonus = speed_bonus_scale * max(0.0, 130.0 - res["finish_s"]) if res["completed"] > 0.5 else 0.0
             r_sum += res["reward"] + speed_bonus
@@ -2903,7 +2908,7 @@ def _score_candidate_regimes(
     mean_all = sum(regime_means) / len(regime_means)
     worst_reg = min(regime_means)
     reg = reg_coeff * n_worlds_per_regime * sum(weights[j] * weights[j] for j in nuisance_weight_idxs)
-    return n_worlds_per_regime * (mean_all + 0.35 * worst_reg) - reg
+    return n_worlds_per_regime * (mean_all + float(worst_regime_weight) * worst_reg) - reg
 
 
 _WORKER_EVAL_CTX: dict[str, Any] = {}
@@ -2927,6 +2932,8 @@ def _eval_candidate_worker(weights: list[float]) -> float:
         hidden_dim=int(_WORKER_EVAL_CTX.get("hidden_dim", 0)),
         mix_regimes=bool(_WORKER_EVAL_CTX.get("mix_regimes", False)),
         speed_bonus_scale=float(_WORKER_EVAL_CTX.get("speed_bonus_scale", 0.25)),
+        lv_penalty=float(_WORKER_EVAL_CTX.get("lv_penalty", 3.5)),
+        worst_regime_weight=float(_WORKER_EVAL_CTX.get("worst_regime_weight", 0.35)),
     )
 
 
@@ -2985,6 +2992,8 @@ def train_cem(
     init_std: float | None = None,
     mix_regimes: bool = False,
     speed_bonus_scale: float = 0.25,
+    lv_penalty: float = 3.5,
+    worst_regime_weight: float = 0.35,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, float]]:
     """Run deterministic domain-randomized CEM over train_seeds, then evaluate on EVAL_SEEDS."""
     gates = evaluate_robot_gates(robot_cfg)
@@ -3047,6 +3056,8 @@ def train_cem(
             hidden_dim=eff_hidden,
             mix_regimes=mix_regimes,
             speed_bonus_scale=speed_bonus_scale,
+            lv_penalty=lv_penalty,
+            worst_regime_weight=worst_regime_weight,
         )
 
     rng = random.Random(master_seed)
@@ -3112,6 +3123,8 @@ def train_cem(
                 "hidden_dim": eff_hidden,
                 "mix_regimes": mix_regimes,
                 "speed_bonus_scale": speed_bonus_scale,
+                "lv_penalty": lv_penalty,
+                "worst_regime_weight": worst_regime_weight,
             },),
         )
     try:
@@ -3221,6 +3234,8 @@ def train_curriculum(
     init_weights: list[float] | None = None,
     init_std: float | None = None,
     speed_bonus_scale: float = 0.25,
+    lv_penalty: float = 3.5,
+    worst_regime_weight: float = 0.35,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, Any], list[dict[str, Any]]]:
     """3-stage curriculum: Stage 1 (nominal sensed) -> Stage 2 (+pico2 mix) -> Stage 3 (+G02 full mix)."""
     eff_g02 = g02_tolerance_in if g02_tolerance_in > 0.0 else 1.0
@@ -3274,6 +3289,8 @@ def train_curriculum(
             init_std=s_std,
             mix_regimes=s_mix,
             speed_bonus_scale=speed_bonus_scale,
+            lv_penalty=lv_penalty,
+            worst_regime_weight=worst_regime_weight,
         )
         for pt in s_curve:
             all_curve.append({
@@ -3708,6 +3725,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=0.25,
         help="Completion-time reward scale for --mix-regimes / --curriculum in [0.0, 5.0] (default: 0.25).",
     )
+    parser.add_argument(
+        "--lv-penalty",
+        type=float,
+        default=3.5,
+        help="Terminal enforced-lane white-line violation penalty per LV in [0.0, 50.0] (default: 3.5).",
+    )
+    parser.add_argument(
+        "--worst-regime-weight",
+        type=float,
+        default=0.35,
+        help="Worst-regime floor weight in --mix-regimes / --curriculum objective in [0.0, 2.0] (default: 0.35).",
+    )
     parser.add_argument("--seed", type=int, default=DEFAULT_MASTER_SEED, help="Deterministic master training seed.")
     parser.add_argument("--emit-mjcf", default=None, help="Optional output path for parametric MuJoCo 4.1.0 XML.")
     parser.add_argument("--catalog", default=str(DEFAULT_CATALOG_PATH), help="Optional path to arena-catalog.json.")
@@ -3728,6 +3757,12 @@ def main(argv: list[str] | None = None) -> int:
         speed_bonus_scale = float(args.speed_bonus_scale)
         if not (0.0 <= speed_bonus_scale <= 5.0):
             raise ValidationError(f"--speed-bonus-scale must be in [0.0, 5.0] (got {args.speed_bonus_scale})")
+        lv_penalty = float(args.lv_penalty)
+        if not (0.0 <= lv_penalty <= 50.0):
+            raise ValidationError(f"--lv-penalty must be in [0.0, 50.0] (got {args.lv_penalty})")
+        worst_regime_weight = float(args.worst_regime_weight)
+        if not (0.0 <= worst_regime_weight <= 2.0):
+            raise ValidationError(f"--worst-regime-weight must be in [0.0, 2.0] (got {args.worst_regime_weight})")
         obstacle_preset = str(args.obstacle_preset).strip().lower()
         if obstacle_preset not in VALID_OBSTACLE_PRESETS:
             raise ValidationError(
@@ -3841,6 +3876,8 @@ def main(argv: list[str] | None = None) -> int:
                 init_weights=init_weights,
                 init_std=init_std,
                 speed_bonus_scale=speed_bonus_scale,
+                lv_penalty=lv_penalty,
+                worst_regime_weight=worst_regime_weight,
             )
         else:
             weights, curve, eval_summary = train_cem(
@@ -3868,6 +3905,8 @@ def main(argv: list[str] | None = None) -> int:
                 init_std=init_std,
                 mix_regimes=mix_regimes,
                 speed_bonus_scale=speed_bonus_scale,
+                lv_penalty=lv_penalty,
+                worst_regime_weight=worst_regime_weight,
             )
 
         mjcf_xml = build_parametric_mjcf(robot_cfg) if args.emit_mjcf else None

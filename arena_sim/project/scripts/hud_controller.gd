@@ -788,13 +788,16 @@ func _on_export_fab_pack_zip_pressed() -> void:
 func _on_export_pico2_flash_bundle_pressed() -> void:
 	if _main == null or not _main.has_method("export_pico2_flash_bundle_zip_bytes"):
 		return
-	var zip_bytes: PackedByteArray = _main.call("export_pico2_flash_bundle_zip_bytes")
+	var chk_rl := _refs.get("chk_pico2_include_rl") as CheckButton
+	var include_rl := chk_rl != null and chk_rl.button_pressed
+	var zip_bytes: PackedByteArray = _main.call("export_pico2_flash_bundle_zip_bytes", include_rl)
 	if zip_bytes.size() < 64:
 		show_toast("Failed to assemble Pico 2 Flash Bundle ZIP.", true)
 		return
 	var ch_id := str((_last_diag.get("robot_config", {}) as Dictionary).get("chassis_id", "robot"))
 	_trigger_binary_download("arena_sim_%s_pico2_flash_bundle.zip" % ch_id, zip_bytes, "application/zip")
-	show_toast("Downloaded Pico 2 Flash Bundle ZIP (%.1f KB) — routes/*.rt, field_tables_sim_export.py, config_sim_export.py." % (float(zip_bytes.size()) / 1024.0), false)
+	var rl_suffix := ", rl_policy_sim_export.py" if include_rl else ""
+	show_toast("Downloaded Pico 2 Flash Bundle ZIP (%.1f KB) — routes/*.rt, field_tables_sim_export.py, config_sim_export.py%s." % [float(zip_bytes.size()) / 1024.0, rl_suffix], false)
 
 
 func _on_export_browser_cem_pressed() -> void:

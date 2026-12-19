@@ -238,6 +238,15 @@ func run(t: TestHarness) -> void:
 			e_btn.pressed.emit()
 			t.assert_contains(e_lbl.text, "Virtual Lab (Synthetic): E02", "VirtualE02E03BenchBtn updates label cleanly without type error")
 			t.assert_contains(e_lbl.text, "steps", "VirtualE02E03ResultLabel displays e02_steps count")
+		var pf_btn := main.hud.find_child("RunVirtualPreflightBtn", true, false) as Button
+		t.assert_not_null(pf_btn, "RunVirtualPreflightBtn exists in HudPartsTab")
+		if pf_btn != null and e_lbl != null:
+			pf_btn.pressed.emit()
+			t.assert_contains(e_lbl.text, "Virtual Preflight (Synthetic): PASS (6/6)", "RunVirtualPreflightBtn updates label cleanly")
+		var chk_rl := main.hud.find_child("Pico2IncludeRlPolicyCheck", true, false) as CheckButton
+		t.assert_not_null(chk_rl, "Pico2IncludeRlPolicyCheck exists in HudSaveRlTab")
+		if chk_rl != null:
+			t.assert_false(chk_rl.button_pressed, "Pico2IncludeRlPolicyCheck defaults OFF to preserve 10-entry ZIP")
 	var qcard: Dictionary = main.get_qual_card_summary()
 	t.assert_false(str(qcard.get("rule_ref", "")).is_empty(), "Qual Card summary returned GM1 rule_ref")
 
@@ -253,6 +262,7 @@ func run(t: TestHarness) -> void:
 		"clearWorkspaceVault",
 		"forkReplayLive",
 		"exportPico2FlashBundleZipBase64",
+		"runVirtualBenchPreflight",
 		"runVirtualE02E03Bench",
 	]:
 		t.assert_contains(MainJsBridge.WEB_BRIDGE_BOOTSTRAP_JS, js_tok, "WEB_BRIDGE_BOOTSTRAP_JS exposes %s" % js_tok)

@@ -4,39 +4,7 @@
   "arch": "mlp",
   "bidirectional": true,
   "catalog_sha256": "df898542cf4e916bf24325527270c6d0b92ee7fcc62b78b4162b5b36313770e0",
-  "curriculum": true,
-  "curriculum_stages": [
-    {
-      "eval_completion_rate": 0.0833,
-      "eval_mean_reward": 46.8119,
-      "eval_mean_score": 85.0,
-      "g02_tolerance_in": 0.0,
-      "generations": 9,
-      "mix_regimes": false,
-      "pico2_loop": false,
-      "stage": "stage1_sensed_nominal"
-    },
-    {
-      "eval_completion_rate": 0.0,
-      "eval_mean_reward": 24.3595,
-      "eval_mean_score": 58.9583,
-      "g02_tolerance_in": 0.0,
-      "generations": 13,
-      "mix_regimes": true,
-      "pico2_loop": true,
-      "stage": "stage2_nom_pico2_mix"
-    },
-    {
-      "eval_completion_rate": 0.1944,
-      "eval_mean_reward": 47.6435,
-      "eval_mean_score": 99.4444,
-      "g02_tolerance_in": 1.0,
-      "generations": 14,
-      "mix_regimes": true,
-      "pico2_loop": true,
-      "stage": "stage3_full_g02_mix"
-    }
-  ],
+  "curriculum": false,
   "domain_randomization": {
     "g02_tolerance_in": 1.0,
     "gyro_bias_sd_rad_s": 0.01,
@@ -76,132 +44,156 @@
         "completion_rate": 0.0,
         "episode_count": 12,
         "mean_finish_s": 180.0,
-        "mean_laps": 0.9167,
-        "mean_reward": 36.4718,
-        "mean_score": 72.0833
+        "mean_laps": 1.25,
+        "mean_reward": 43.9242,
+        "mean_score": 91.6667
       },
       "sensed_pico2": {
-        "completion_rate": 0.3333,
+        "completion_rate": 0.1667,
         "episode_count": 12,
-        "mean_finish_s": 149.354,
-        "mean_laps": 1.1667,
-        "mean_reward": 58.9153,
-        "mean_score": 120.8333
+        "mean_finish_s": 166.088,
+        "mean_laps": 0.75,
+        "mean_reward": 26.1484,
+        "mean_score": 80.4167
       },
       "sensed_pico2_g02": {
         "completion_rate": 0.25,
         "episode_count": 12,
-        "mean_finish_s": 157.584,
-        "mean_laps": 1.0,
-        "mean_reward": 47.5433,
-        "mean_score": 105.4167
+        "mean_finish_s": 158.496,
+        "mean_laps": 1.0833,
+        "mean_reward": 41.9119,
+        "mean_score": 107.9167
       }
     },
-    "completion_rate": 0.1944,
+    "completion_rate": 0.1389,
     "episode_count": 36,
-    "mean_finish_s": 162.313,
+    "mean_finish_s": 168.195,
     "mean_laps": 1.0278,
-    "mean_progress_in": 250.3669,
-    "mean_reward": 47.6435,
-    "mean_score": 99.4444,
-    "mean_vehicle_contacts": 147.6944,
-    "mean_wall_contacts": 76.0278
+    "mean_progress_in": 238.4136,
+    "mean_reward": 37.3282,
+    "mean_score": 93.3333,
+    "mean_vehicle_contacts": 189.7778,
+    "mean_wall_contacts": 82.4167
   },
   "g02_tolerance_in": 1.0,
-  "generations": 36,
+  "generations": 24,
   "hidden_dim": 6,
+  "init_policy_id": "colab_cem_square_10in_pololu_4754_70to1_single_plush_bidir_sym_mlp6_sensed_pico2_g02_100_curr_17babf24",
+  "init_policy_sha256": "76716a22ef6cbf1e26d2eb87d149ee61f9a4cc550ff6c5ab2c2597d37378ba63",
+  "init_std": 0.08,
   "jolt_eval_120hz": {
     "aggregate_12_regimes": {
-      "done": 231,
-      "exch": 210,
+      "done": 235,
+      "exch": 205,
       "lv": 0,
-      "mean_score": 307.43,
+      "mean_score": 314.14,
       "n": 240,
-      "perfect_390": 19
+      "perfect_390": 27,
+      "worst_regime_done": 18
+    },
+    "bare_floor_0mm_pico2_g02_1in": {
+      "beveled_wedge_roller_scoop": {
+        "done": 19,
+        "exch": 19,
+        "lv": 0,
+        "mean_done_s": 117.0,
+        "mean_score": 288.5,
+        "n": 20,
+        "perfect_390": 0
+      },
+      "bore_mandrel_fork": {
+        "done": 18,
+        "exch": 19,
+        "lv": 0,
+        "mean_done_s": 123.7,
+        "mean_score": 280.35,
+        "n": 20,
+        "perfect_390": 0
+      }
     },
     "mode": "sensed_rl",
     "round_8_5in_190mm_xfer": {
       "cw_pico2": {
-        "done": 19,
-        "exch": 19,
+        "done": 20,
+        "exch": 20,
         "lv": 0,
-        "mean_done_s": 109.1,
-        "mean_score": 319.5,
+        "mean_done_s": 112.5,
+        "mean_score": 333.5,
         "n": 20,
-        "perfect_390": 2
+        "perfect_390": 1
       },
       "enf_nom": {
         "done": 20,
         "exch": 20,
         "lv": 0,
-        "mean_done_s": 125.3,
-        "mean_score": 317.75,
+        "mean_done_s": 127.8,
+        "mean_score": 318.0,
         "n": 20,
         "perfect_390": 1
       },
       "g02_1in": {
-        "done": 18,
-        "exch": 14,
+        "done": 19,
+        "exch": 11,
         "lv": 0,
-        "mean_done_s": 116.1,
-        "mean_score": 319.95,
+        "mean_done_s": 122.8,
+        "mean_score": 345.05,
         "n": 20,
-        "perfect_390": 4
+        "perfect_390": 5
       },
       "nom": {
         "done": 20,
         "exch": 20,
         "lv": 0,
-        "mean_done_s": 114.0,
-        "mean_score": 363.25,
+        "mean_done_s": 116.9,
+        "mean_score": 373.75,
         "n": 20,
-        "perfect_390": 6
+        "perfect_390": 11
       },
       "pico2": {
         "done": 20,
         "exch": 20,
         "lv": 0,
-        "mean_done_s": 111.4,
-        "mean_score": 347.75,
+        "mean_done_s": 115.7,
+        "mean_score": 348.25,
         "n": 20,
-        "perfect_390": 4
+        "perfect_390": 6
       },
       "pico2_g02_1in": {
-        "done": 17,
-        "exch": 14,
+        "done": 19,
+        "exch": 15,
         "lv": 0,
-        "mean_done_s": 113.9,
-        "mean_score": 295.1,
+        "mean_done_s": 124.5,
+        "mean_score": 313.95,
         "n": 20,
-        "perfect_390": 1
+        "perfect_390": 3
       }
     },
     "seeds": "100-119",
     "square_10in_202mm": {
       "cw_pico2": {
-        "done": 18,
+        "done": 20,
         "exch": 20,
         "lv": 0,
-        "mean_done_s": 112.1,
-        "mean_score": 277.5,
+        "mean_done_s": 118.5,
+        "mean_score": 302.25,
         "n": 20,
         "perfect_390": 0
       },
       "enf_nom": {
-        "done": 20,
-        "exch": 20,
+        "done": 19,
+        "exch": 19,
         "lv": 0,
-        "mean_done_s": 131.0,
-        "mean_score": 288.25,
+        "mean_done_s": 130.7,
+        "mean_score": 275.0,
         "n": 20,
         "perfect_390": 0
       },
       "g02_1in": {
-        "done": 19,
-        "exch": 8,
+        "done": 20,
+        "exch": 9,
         "lv": 0,
-        "mean_done_s": 119.9,
-        "mean_score": 267.85,
+        "mean_done_s": 124.1,
+        "mean_score": 278.0,
         "n": 20,
         "perfect_390": 0
       },
@@ -209,7 +201,7 @@
         "done": 20,
         "exch": 20,
         "lv": 0,
-        "mean_done_s": 114.3,
+        "mean_done_s": 116.8,
         "mean_score": 303.25,
         "n": 20,
         "perfect_390": 0
@@ -218,32 +210,33 @@
         "done": 20,
         "exch": 20,
         "lv": 0,
-        "mean_done_s": 114.6,
-        "mean_score": 310.0,
+        "mean_done_s": 117.8,
+        "mean_score": 307.75,
         "n": 20,
         "perfect_390": 0
       },
       "pico2_g02_1in": {
-        "done": 20,
-        "exch": 15,
+        "done": 18,
+        "exch": 11,
         "lv": 0,
-        "mean_done_s": 116.3,
-        "mean_score": 279.05,
+        "mean_done_s": 123.4,
+        "mean_score": 270.9,
         "n": 20,
-        "perfect_390": 1
+        "perfect_390": 0
       }
     }
   },
-  "label": "Colab L4 Curriculum MLP-6 (18->6->2 tanh, Sensed + Pico 2 + G02, Synthetic)",
-  "master_seed": 20261218,
+  "label": "Colab L4 LV-Guarded MLP-6 (18->6->2 tanh, Sensed + Pico 2 + G02, Synthetic)",
+  "lv_penalty": 15.0,
+  "master_seed": 20261231,
   "max_steps": 2200,
   "mix_regimes": true,
   "obs_len": 18,
   "obstacle_preset": "single_plush",
   "pico2_loop": true,
   "pit_rail_height_mm": 14.0,
-  "policy_id": "colab_cem_square_10in_pololu_4754_70to1_single_plush_bidir_sym_mlp6_sensed_pico2_g02_100_curr_17babf24",
-  "population": 128,
+  "policy_id": "colab_cem_square_10in_pololu_4754_70to1_single_plush_bidir_sym_mlp6_sensed_pico2_g02_100_mix_17babf24",
+  "population": 256,
   "provenance": {
     "kind": "synthetic_domain_randomized_cem",
     "project_framing": "AI-assisted digital simulation for personal hobby/learning project \u2014 not a physically measured or competition-qualified robot.",
@@ -255,6 +248,7 @@
   "robot_config_sha256": "17babf247a69a265562e9215fde8de00ffdce71dbd09fd2aa6e67c9e7200ecf0",
   "schema": "rl-policy/2",
   "sensed_mode": true,
+  "speed_bonus_scale": 0.55,
   "train_seeds": [
     0,
     1,
@@ -265,184 +259,124 @@
   ],
   "training_curve": [
     {
-      "best_fitness": -88.6206,
+      "best_fitness": 2441.57,
       "generation": 0,
-      "mean_elite_fitness": -126.4071
+      "mean_elite_fitness": 2024.7557
     },
     {
-      "best_fitness": -88.3657,
+      "best_fitness": 2441.57,
       "generation": 1,
-      "mean_elite_fitness": -115.6493
+      "mean_elite_fitness": 2031.0647
     },
     {
-      "best_fitness": 26.8969,
+      "best_fitness": 2441.57,
       "generation": 2,
-      "mean_elite_fitness": -108.7287
+      "mean_elite_fitness": 2121.4774
     },
     {
-      "best_fitness": 366.0541,
+      "best_fitness": 2497.8951,
       "generation": 3,
-      "mean_elite_fitness": -74.816
+      "mean_elite_fitness": 2166.5866
     },
     {
-      "best_fitness": 617.9274,
+      "best_fitness": 2497.8951,
       "generation": 4,
-      "mean_elite_fitness": -6.5902
+      "mean_elite_fitness": 2187.4226
     },
     {
-      "best_fitness": 848.2875,
+      "best_fitness": 2497.8951,
       "generation": 5,
-      "mean_elite_fitness": 202.4207
+      "mean_elite_fitness": 2210.208
     },
     {
-      "best_fitness": 1042.2499,
+      "best_fitness": 2556.0852,
       "generation": 6,
-      "mean_elite_fitness": 155.9443
+      "mean_elite_fitness": 2296.193
     },
     {
-      "best_fitness": 1498.3318,
+      "best_fitness": 2556.0852,
       "generation": 7,
-      "mean_elite_fitness": 796.5106
+      "mean_elite_fitness": 2314.8372
     },
     {
-      "best_fitness": 1566.8881,
+      "best_fitness": 2580.8105,
       "generation": 8,
-      "mean_elite_fitness": 939.5092
+      "mean_elite_fitness": 2325.5021
     },
     {
-      "best_fitness": 649.3036,
+      "best_fitness": 2596.0233,
       "generation": 9,
-      "mean_elite_fitness": 98.6307
+      "mean_elite_fitness": 2394.7254
     },
     {
-      "best_fitness": 649.3036,
+      "best_fitness": 2609.4502,
       "generation": 10,
-      "mean_elite_fitness": 356.5817
+      "mean_elite_fitness": 2384.3238
     },
     {
-      "best_fitness": 649.3036,
+      "best_fitness": 2795.4973,
       "generation": 11,
-      "mean_elite_fitness": 462.1527
+      "mean_elite_fitness": 2433.4893
     },
     {
-      "best_fitness": 649.3036,
+      "best_fitness": 2795.4973,
       "generation": 12,
-      "mean_elite_fitness": 478.1973
+      "mean_elite_fitness": 2387.2911
     },
     {
-      "best_fitness": 1095.4939,
+      "best_fitness": 2795.4973,
       "generation": 13,
-      "mean_elite_fitness": 637.8015
+      "mean_elite_fitness": 2421.4459
     },
     {
-      "best_fitness": 1183.2516,
+      "best_fitness": 2795.4973,
       "generation": 14,
-      "mean_elite_fitness": 715.724
+      "mean_elite_fitness": 2367.1066
     },
     {
-      "best_fitness": 1183.2516,
+      "best_fitness": 2795.4973,
       "generation": 15,
-      "mean_elite_fitness": 654.4097
+      "mean_elite_fitness": 2394.8774
     },
     {
-      "best_fitness": 1183.2516,
+      "best_fitness": 2795.4973,
       "generation": 16,
-      "mean_elite_fitness": 690.6336
+      "mean_elite_fitness": 2454.3486
     },
     {
-      "best_fitness": 1183.2516,
+      "best_fitness": 2795.4973,
       "generation": 17,
-      "mean_elite_fitness": 718.8218
+      "mean_elite_fitness": 2416.8221
     },
     {
-      "best_fitness": 1183.2516,
+      "best_fitness": 2795.4973,
       "generation": 18,
-      "mean_elite_fitness": 717.3053
+      "mean_elite_fitness": 2420.9118
     },
     {
-      "best_fitness": 1183.2516,
+      "best_fitness": 2795.4973,
       "generation": 19,
-      "mean_elite_fitness": 781.5262
+      "mean_elite_fitness": 2463.1579
     },
     {
-      "best_fitness": 1183.2516,
+      "best_fitness": 2795.4973,
       "generation": 20,
-      "mean_elite_fitness": 806.2228
+      "mean_elite_fitness": 2432.0929
     },
     {
-      "best_fitness": 1183.2516,
+      "best_fitness": 2795.4973,
       "generation": 21,
-      "mean_elite_fitness": 868.6861
+      "mean_elite_fitness": 2431.6437
     },
     {
-      "best_fitness": 990.7428,
+      "best_fitness": 2795.4973,
       "generation": 22,
-      "mean_elite_fitness": 303.3433
+      "mean_elite_fitness": 2437.9793
     },
     {
-      "best_fitness": 1101.4925,
+      "best_fitness": 2795.4973,
       "generation": 23,
-      "mean_elite_fitness": 409.9947
-    },
-    {
-      "best_fitness": 1175.6096,
-      "generation": 24,
-      "mean_elite_fitness": 590.8659
-    },
-    {
-      "best_fitness": 1321.1118,
-      "generation": 25,
-      "mean_elite_fitness": 637.1843
-    },
-    {
-      "best_fitness": 1489.1599,
-      "generation": 26,
-      "mean_elite_fitness": 1012.5795
-    },
-    {
-      "best_fitness": 1733.7364,
-      "generation": 27,
-      "mean_elite_fitness": 1245.408
-    },
-    {
-      "best_fitness": 1733.7364,
-      "generation": 28,
-      "mean_elite_fitness": 1303.4975
-    },
-    {
-      "best_fitness": 1978.0756,
-      "generation": 29,
-      "mean_elite_fitness": 1476.0532
-    },
-    {
-      "best_fitness": 1978.0756,
-      "generation": 30,
-      "mean_elite_fitness": 1487.7099
-    },
-    {
-      "best_fitness": 1978.0756,
-      "generation": 31,
-      "mean_elite_fitness": 1641.9503
-    },
-    {
-      "best_fitness": 1978.0756,
-      "generation": 32,
-      "mean_elite_fitness": 1694.3219
-    },
-    {
-      "best_fitness": 1978.0756,
-      "generation": 33,
-      "mean_elite_fitness": 1649.1707
-    },
-    {
-      "best_fitness": 1978.0756,
-      "generation": 34,
-      "mean_elite_fitness": 1650.9313
-    },
-    {
-      "best_fitness": 1978.0756,
-      "generation": 35,
-      "mean_elite_fitness": 1719.1125
+      "mean_elite_fitness": 2441.5372
     }
   ],
   "training_world_id": "world-ccw-line-sq-adv-align",
@@ -457,130 +391,131 @@
     0.0,
     0.0,
     0.0,
-    -0.826998,
-    -0.137698,
-    -0.063072,
-    0.151021,
-    -0.173661,
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    -0.944919,
-    0.0,
+    -0.839827,
     -0.063911,
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    0.618804,
-    -0.205024,
-    0.333097,
-    -1.70551,
-    -0.677196,
+    -0.080367,
+    0.154469,
+    -0.102763,
     0.0,
     0.0,
     0.0,
     0.0,
     0.0,
     0.0,
-    -0.175437,
+    -0.985021,
     0.0,
-    0.282247,
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    0.30477,
-    -1.201686,
-    -0.45032,
-    0.441569,
-    0.378364,
+    0.041473,
     0.0,
     0.0,
     0.0,
     0.0,
-    0.0,
-    0.0,
-    -0.784702,
-    0.0,
-    -0.282462,
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    0.600109,
-    -0.086482,
-    0.063564,
-    0.534041,
-    1.161025,
+    0.537407,
+    -0.412156,
+    0.394504,
+    -1.703856,
+    -0.636649,
     0.0,
     0.0,
     0.0,
     0.0,
     0.0,
     0.0,
-    -0.293714,
+    -0.337672,
     0.0,
-    0.506076,
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    0.662686,
-    0.197338,
-    0.823046,
-    -0.170482,
-    0.599155,
+    0.231013,
     0.0,
     0.0,
     0.0,
     0.0,
-    0.0,
-    0.0,
-    -0.490595,
-    0.0,
-    0.130037,
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    -0.241783,
-    -0.459869,
-    -0.124123,
-    0.308948,
-    -0.354632,
+    0.378455,
+    -1.179139,
+    -0.75824,
+    0.341927,
+    0.407332,
     0.0,
     0.0,
     0.0,
     0.0,
     0.0,
     0.0,
-    -0.263392,
+    -0.862604,
     0.0,
-    -0.256495,
-    -0.557591,
-    -0.583807,
-    -0.310318,
-    0.059988,
-    0.022895,
-    -0.03777,
-    0.551137,
-    -0.010741,
-    0.04558,
-    -0.067433,
-    0.097006,
-    -0.081505,
-    0.086643,
-    -1.796746,
-    0.906231,
-    1.266306,
-    -0.213491,
-    0.460349,
-    0.701143,
+    -0.403764,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.476467,
+    0.050812,
+    0.016641,
+    0.4854,
+    1.212184,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -0.371398,
+    0.0,
+    0.428724,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.731141,
+    0.144703,
+    0.856677,
+    -0.190307,
+    0.537143,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -0.515807,
+    0.0,
+    0.075356,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -0.350447,
+    -0.539763,
+    -0.249018,
+    0.255913,
+    -0.262662,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -0.296856,
+    0.0,
+    -0.395925,
+    -0.564438,
+    -0.669035,
+    -0.302811,
+    -0.009549,
+    0.102823,
+    0.105376,
+    0.589132,
+    -0.079701,
+    -0.038783,
+    -0.160116,
+    0.051827,
+    0.027356,
+    0.087765,
+    -1.762858,
+    0.89606,
+    1.031026,
+    -0.240732,
+    0.457909,
+    0.65829,
     0.0
   ],
-  "world_id": "world-ccw-line-sq-adv-align"
+  "world_id": "world-ccw-line-sq-adv-align",
+  "worst_regime_weight": 0.7
 }

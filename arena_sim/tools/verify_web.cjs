@@ -2244,8 +2244,9 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
     const rlInspectorShot = await captureAndVerify(page, opts.shotsDir, '08-rl-inspector.png');
     assert(!rlInspectorShot.buf.equals(compactPitShot.buf), 'Pass 3: Wave 59 RL inspector shot must differ from pit-wall shot');
 
-    // Wave v16/v17: verify promoted rl_mlp_sensed_pico2_policy (rl-policy/2 MLP-6),
-    // live analytical MLP Jacobian bars, and ?ctrl=rl_mlp_sensed_pico2_policy share-URL round-trip
+    // Wave v16/v17/v18: verify promoted rl_mlp_sensed_pico2_policy (rl-policy/2 MLP-6),
+    // live analytical MLP Jacobian bars, ?ctrl=rl_mlp_sensed_pico2_policy share-URL round-trip,
+    // 10-entry vs 11-entry opt-in RL Pico 2 Flash Bundle ZIP, and Virtual Bench Preflight
     const mlpCheck = await page.evaluate(() => {
       const setRes = window.__ARENA_SIM__.setController('rl_mlp_sensed_pico2_policy');
       window.__ARENA_SIM__.stepTicks(60);
@@ -2253,9 +2254,29 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       const insp = st.policy_inspection || st.policyInspection || {};
       const shareQ = String(window.__ARENA_SIM__.getShareQuery() || '');
       const urlRes = window.__ARENA_SIM__.applyUrlParams({ ctrl: 'rl_mlp_sensed_pico2_policy' });
+      const zip10B64 = String(window.__ARENA_SIM__.exportPico2FlashBundleZipBase64(false) || '');
+      const zip11B64 = String(window.__ARENA_SIM__.exportPico2FlashBundleZipBase64(true) || '');
+      const preflightRes = window.__ARENA_SIM__.runVirtualBenchPreflight({});
       window.__ARENA_SIM__.setController('rl_compact_8_5_policy');
-      return { setRes, insp, shareQ, urlRes };
+      return { setRes, insp, shareQ, urlRes, zip10B64, zip11B64, preflightRes };
     });
+    const listZipEntries = (b64) => {
+      const buf = Buffer.from(b64, 'base64');
+      const names = [];
+      let off = 0;
+      while (off + 30 <= buf.length) {
+        if (buf.readUInt32LE(off) !== 0x04034b50) break;
+        const compSz = buf.readUInt32LE(off + 18);
+        const nameLen = buf.readUInt16LE(off + 26);
+        const extraLen = buf.readUInt16LE(off + 28);
+        const name = buf.subarray(off + 30, off + 30 + nameLen).toString('utf8');
+        names.push(name);
+        off += 30 + nameLen + extraLen + compSz;
+      }
+      return names;
+    };
+    const zip10Names = listZipEntries(mlpCheck.zip10B64);
+    const zip11Names = listZipEntries(mlpCheck.zip11B64);
     assert(
       mlpCheck &&
         mlpCheck.setRes &&
@@ -2273,8 +2294,27 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         mlpCheck.shareQ.includes('ctrl=rl_mlp_sensed_pico2_policy') &&
         mlpCheck.urlRes &&
         Array.isArray(mlpCheck.urlRes.applied) &&
-        mlpCheck.urlRes.applied.includes('ctrl=rl_mlp_sensed_pico2_policy'),
-      `Pass 3: Wave v17 rl_mlp_sensed_pico2_policy E2E check failed: ${JSON.stringify(mlpCheck)}`
+        mlpCheck.urlRes.applied.includes('ctrl=rl_mlp_sensed_pico2_policy') &&
+        zip10Names.length === 10 &&
+        !zip10Names.includes('rl_policy_sim_export.py') &&
+        zip11Names.length === 11 &&
+        zip11Names.includes('rl_policy_sim_export.py') &&
+        mlpCheck.preflightRes &&
+        mlpCheck.preflightRes.ok === true &&
+        Array.isArray(mlpCheck.preflightRes.passed) &&
+        mlpCheck.preflightRes.passed.length === 6 &&
+        mlpCheck.preflightRes.checks &&
+        mlpCheck.preflightRes.checks.rl_policy &&
+        mlpCheck.preflightRes.checks.rl_policy.arch === 'mlp',
+      `Pass 3: Wave v17/v18 rl_mlp_sensed_pico2_policy & Flash Bundle/Preflight E2E check failed: ${JSON.stringify({
+        setRes: mlpCheck.setRes,
+        insp: mlpCheck.insp,
+        shareQ: mlpCheck.shareQ,
+        urlRes: mlpCheck.urlRes,
+        zip10Count: zip10Names.length,
+        zip11Count: zip11Names.length,
+        preflightRes: mlpCheck.preflightRes,
+      })}`
     );
 
     const duelStart = await page.evaluate(() =>

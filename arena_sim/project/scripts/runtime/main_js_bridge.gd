@@ -248,7 +248,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     setPico2FirmwareLoopEnabled: function(enabled) { return this._call("setPico2FirmwareLoopEnabled", [Boolean(enabled)]); },
     setSensorRealismOptions: function(optsObj) { return this._call("setSensorRealismOptions", [optsObj || {}]); },
     forkReplayLive: function() { return this._call("forkReplayLive", []); },
-    exportPico2FlashBundleZipBase64: function() { return this._call("exportPico2FlashBundleZipBase64", []); },
+    exportPico2FlashBundleZipBase64: function(includeRlPolicy) { return this._call("exportPico2FlashBundleZipBase64", [Boolean(includeRlPolicy)]); },
+    runVirtualBenchPreflight: function(optsObj) { return this._call("runVirtualBenchPreflight", [optsObj || {}]); },
     runVirtualE02E03Bench: function(optsObj) { return this._call("runVirtualE02E03Bench", [optsObj || {}]); },
     exportVirtualE02Jsonl: function() { return this._call("exportVirtualE02Jsonl", []); },
     exportVirtualE03Jsonl: function() { return this._call("exportVirtualE03Jsonl", []); },
@@ -725,7 +726,10 @@ func invoke_bridge_method(
 		"forkReplayLive":
 			result = main.fork_replay_live()
 		"exportPico2FlashBundleZipBase64":
-			result = main.export_pico2_flash_bundle_zip_base64()
+			result = main.export_pico2_flash_bundle_zip_base64(arg_bool(args, 0, false))
+		"runVirtualBenchPreflight":
+			var pf_raw: Variant = parse_dict_arg(args[0]) if args.size() > 0 else {}
+			result = main.run_virtual_bench_preflight(pf_raw as Dictionary if (pf_raw is Dictionary) else {})
 		"runVirtualE02E03Bench":
 			var e_raw: Variant = parse_dict_arg(args[0]) if args.size() > 0 else {}
 			result = main.run_virtual_e02_e03_bench(e_raw as Dictionary if (e_raw is Dictionary) else {})

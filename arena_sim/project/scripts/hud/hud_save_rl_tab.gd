@@ -305,6 +305,18 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	imp_mlog_btn.pressed.connect(func() -> void: _invoke_cb(refs, "on_import_mission_log"))
 	btn_row.add_child(imp_mlog_btn)
 
+	var chk_pico2_rl := CheckButton.new()
+	chk_pico2_rl.name = "Pico2IncludeRlPolicyCheck"
+	chk_pico2_rl.text = "Include Active RL Policy (rl_policy_sim_export.py)"
+	chk_pico2_rl.button_pressed = false
+	chk_pico2_rl.clip_text = true
+	chk_pico2_rl.custom_minimum_size = Vector2(40.0, 26.0)
+	chk_pico2_rl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chk_pico2_rl.add_theme_font_size_override("font_size", 11)
+	chk_pico2_rl.tooltip_text = "Opt-in: append MicroPython-safe rl_policy_sim_export.py (11th entry) to the Pico 2 Flash Bundle ZIP when an RL controller is active"
+	act_card.add_child(chk_pico2_rl)
+	refs["chk_pico2_include_rl"] = chk_pico2_rl
+
 	var lbl_custom_policy_meta := HudThemeHelpers.make_label("Custom RL: none loaded", HudThemeHelpers.COL_MUTED, 11)
 	lbl_custom_policy_meta.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lbl_custom_policy_meta.custom_minimum_size = Vector2(40.0, 0.0)
