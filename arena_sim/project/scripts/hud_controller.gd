@@ -373,6 +373,7 @@ func _init_refs() -> void:
 	_refs["on_import_rl"] = Callable(self, "_on_import_rl_pressed")
 	_refs["on_export_telemetry"] = Callable(self, "_on_export_telemetry_pressed")
 	_refs["on_import_bench_json"] = Callable(self, "_on_import_bench_json_pressed")
+	_refs["on_load_local_file"] = Callable(self, "_on_load_local_file_pressed")
 	_refs["on_export_replay_json"] = Callable(self, "_on_export_replay_json_pressed")
 	_refs["on_import_replay_json"] = Callable(self, "_on_import_replay_json_pressed")
 	_refs["on_export_mission_log"] = Callable(self, "_on_export_mission_log_pressed")
@@ -554,6 +555,27 @@ func _on_import_bench_json_pressed() -> void:
 		if lbl != null:
 			lbl.text = "Rejected: %s" % err
 		show_toast("Bench JSON rejected: %s" % err, true)
+
+
+func _on_load_local_file_pressed() -> void:
+	if OS.has_feature("web"):
+		JavaScriptBridge.eval("if(window.__ARENA_SIM_OPEN_FILE_PICKER__){window.__ARENA_SIM_OPEN_FILE_PICKER__();}", true)
+		return
+	var edit := _json_edit()
+	if _main == null or not _main.has_method("import_auto_detect_text") or edit == null:
+		return
+	var res: Dictionary = _main.call("import_auto_detect_text", edit.text, "")
+	var lbl := _save_status_lbl()
+	if bool(res.get("ok", false)):
+		var kind := str(res.get("detected_kind", "file"))
+		if lbl != null:
+			lbl.text = "Auto-imported %s cleanly." % kind
+		show_toast("Auto-imported %s cleanly." % kind, false)
+	else:
+		var err := str(res.get("error", "Auto-import rejected"))
+		if lbl != null:
+			lbl.text = "Rejected: %s" % err
+		show_toast("Auto-import rejected: %s" % err, true)
 
 
 func _on_export_robot_config_pressed() -> void:

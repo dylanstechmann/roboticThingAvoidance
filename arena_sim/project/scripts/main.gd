@@ -1675,6 +1675,10 @@ func import_caliper_bench_json(text: String) -> Dictionary:
 	return _export_facade.import_caliper_bench_json(self, text)
 
 
+func import_auto_detect_text(text: String, filename: String = "") -> Dictionary:
+	return _export_facade.import_auto_detect_text(self, text, filename)
+
+
 func export_caliper_bench_json() -> String:
 	return _export_facade.export_caliper_bench_json(self)
 

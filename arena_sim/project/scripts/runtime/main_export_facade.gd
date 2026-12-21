@@ -1016,6 +1016,87 @@ func import_caliper_bench_json(main: Node, text: String) -> Dictionary:
 	return out
 
 
+func import_auto_detect_text(main: Node, text: String, filename: String = "") -> Dictionary:
+	var base_name := filename.get_file()
+	var cleaned := text.strip_edges()
+	if cleaned.is_empty():
+		return {"ok": false, "detected_kind": "empty", "filename": base_name, "error": "Import file or text cannot be empty"}
+	if cleaned.length() > 10 * 1024 * 1024:
+		return {"ok": false, "detected_kind": "oversized", "filename": base_name, "error": "Import file exceeds 10 MiB safety limit"}
+
+	var detected_kind := ""
+	var res: Dictionary = {}
+	var jp := JSON.new()
+	if jp.parse(cleaned) == OK:
+		var parsed: Variant = jp.data
+		if parsed is Array:
+			detected_kind = "motor_calibration_v1"
+			res = main.import_caliper_bench_json(cleaned)
+		elif parsed is Dictionary:
+			var d := parsed as Dictionary
+			var sch := str(d.get("schema", "")).strip_edges()
+			if sch == "arena-sim/save/1":
+				detected_kind = "arena_sim_save"
+				res = main.import_save_json(cleaned)
+			elif sch == "arena-sim/replay/1":
+				detected_kind = "arena_sim_replay"
+				res = main.import_replay_json(cleaned)
+			elif sch == "rl-policy/1" or sch == "rl-policy/2":
+				detected_kind = "rl_policy"
+				res = main.import_rl_policy_json(cleaned)
+			elif (
+				sch == HardwareBridge.CALIPER_BENCH_SCHEMA
+				or sch == HardwareBridge.MOTOR_CALIBRATION_SCHEMA
+				or d.has("left")
+				or d.has("right")
+				or d.has("k_rpm_per_duty")
+			):
+				detected_kind = "caliper_or_motor_bench"
+				res = main.import_caliper_bench_json(cleaned)
+			else:
+				return {
+					"ok": false,
+					"detected_kind": "unknown",
+					"filename": base_name,
+					"error": "Unsupported JSON schema '%s' for auto-import" % sch,
+				}
+		else:
+			return {
+				"ok": false,
+				"detected_kind": "unknown",
+				"filename": base_name,
+				"error": "JSON root must be an object or motor-calibration array",
+			}
+	else:
+		var first_line := ""
+		for raw_ln in cleaned.split("\n"):
+			var s := raw_ln.strip_edges()
+			if not s.is_empty():
+				first_line = s
+				break
+		var jp0 := JSON.new()
+		if not first_line.is_empty() and jp0.parse(first_line) == OK and (jp0.data is Dictionary):
+			var d0 := jp0.data as Dictionary
+			if int(d0.get("v", 0)) == 1 and str(d0.get("log", "")) == "mission":
+				detected_kind = "mission_log_v1"
+				res = main.import_mission_log_jsonl(cleaned)
+			elif int(d0.get("v", 0)) == 1 and ((d0.has("cmd") and d0.has("rpm")) or (d0.has("duty_l") and d0.has("rpm_l"))):
+				detected_kind = "e02_telemetry_jsonl"
+				res = main.import_caliper_bench_json(cleaned)
+		if detected_kind.is_empty():
+			return {
+				"ok": false,
+				"detected_kind": "unknown",
+				"filename": base_name,
+				"error": "Unrecognized JSON or JSONL file format (expected save, replay, rl-policy, caliper/motor-cal, E02 telemetry-v1, or mission-log-v1)",
+			}
+
+	var out := res.duplicate(true)
+	out["detected_kind"] = detected_kind
+	out["filename"] = base_name
+	return out
+
+
 func export_caliper_bench_json(main: Node) -> String:
 	var obs_sz := Vector2(5.0, 4.2)
 	if main._layout != null:

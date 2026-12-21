@@ -2169,6 +2169,49 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       })}`
     );
 
+    // Wave v21: Unified browser file picker + drag-and-drop overlay + importAutoDetectFile round-trip
+    const autoImportRes = await page.evaluate(() => {
+      const overlay = document.getElementById('drop-import-overlay');
+      const fileInput = document.getElementById('arena-file-input');
+      const hasOpenPicker = typeof window.__ARENA_SIM_OPEN_FILE_PICKER__ === 'function';
+      const saveSnap = window.__ARENA_SIM__.exportSaveJson();
+      const repSnap = window.__ARENA_SIM__.exportReplayJson();
+      const calSnap = window.__ARENA_SIM__.exportCaliperBenchJson();
+      const e02Snap = window.__ARENA_SIM__.exportVirtualE02Jsonl();
+      const mlogSnap = window.__ARENA_SIM__.exportMissionLogJsonl();
+      const rE02 = window.__ARENA_SIM__.importAutoDetectFile(e02Snap, 'bench-e02.jsonl');
+      const rCal = window.__ARENA_SIM__.importAutoDetectFile(calSnap, 'caliper.json');
+      const rRep = window.__ARENA_SIM__.importAutoDetectFile(repSnap, 'run-replay.json');
+      window.__ARENA_SIM__.setReplayActive(false);
+      const rMlog = window.__ARENA_SIM__.importAutoDetectFile(mlogSnap, 'mission-1.jsonl');
+      window.__ARENA_SIM__.setReplayActive(false);
+      const rSave = window.__ARENA_SIM__.importAutoDetectFile(saveSnap, 'arena-save.json');
+      const rBad = window.__ARENA_SIM__.importAutoDetectFile('{not_valid_json', 'corrupt.json');
+      return {
+        overlayHidden: Boolean(overlay && overlay.hidden === true && overlay.inert === true),
+        fileInputReady: Boolean(fileInput && fileInput.type === 'file' && fileInput.hidden === true),
+        hasOpenPicker,
+        rE02Ok: Boolean(rE02 && rE02.ok && rE02.detected_kind === 'e02_telemetry_jsonl' && rE02.filename === 'bench-e02.jsonl'),
+        rCalOk: Boolean(rCal && rCal.ok && rCal.detected_kind === 'caliper_or_motor_bench'),
+        rRepOk: Boolean(rRep && rRep.ok && rRep.detected_kind === 'arena_sim_replay'),
+        rMlogOk: Boolean(rMlog && rMlog.ok && rMlog.detected_kind === 'mission_log_v1'),
+        rSaveOk: Boolean(rSave && rSave.ok && rSave.detected_kind === 'arena_sim_save'),
+        rBadRejected: Boolean(rBad && rBad.ok === false),
+      };
+    });
+    assert(
+      autoImportRes.overlayHidden &&
+        autoImportRes.fileInputReady &&
+        autoImportRes.hasOpenPicker &&
+        autoImportRes.rE02Ok &&
+        autoImportRes.rCalOk &&
+        autoImportRes.rRepOk &&
+        autoImportRes.rMlogOk &&
+        autoImportRes.rSaveOk &&
+        autoImportRes.rBadRejected,
+      `Pass 3: browser smart file picker / importAutoDetectFile check failed: ${JSON.stringify(autoImportRes)}`
+    );
+
     // Wave 48: non-blocking frame-budgeted Browser Batch Sweep Lab (2 seeds) + CSV/MD export
     const batchStart = await page.evaluate(() =>
       window.__ARENA_SIM__.startBatchSweep([100, 101], 'nominal', 'e2e_compact')
