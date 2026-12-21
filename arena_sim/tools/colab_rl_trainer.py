@@ -1128,11 +1128,12 @@ def run_batched_rollout(
     arch: str = "linear",
     hidden_dim: int = 0,
     lv_penalty: float = 3.5,
+    lv_margin_in: float = 0.0,
 ) -> dict[str, np.ndarray]:
     """Run C candidate policies across W PackedWorlds in parallel on GPU or CPU.
 
     Returns dict of [C, W] float64 arrays: reward, score, laps, completed, finish_s,
-    progress_in, wall_contacts, vehicle_contacts.
+    progress_in, wall_contacts, vehicle_contacts, line_violations.
     """
     xp = pw.xp
     if xp.is_torch:
@@ -1140,10 +1141,12 @@ def run_batched_rollout(
             return _run_batched_rollout_impl(
                 weights_batch, pw, max_steps=max_steps, noise_seed=noise_seed,
                 rigid_walls=rigid_walls, arch=arch, hidden_dim=hidden_dim,
+                lv_penalty=lv_penalty, lv_margin_in=lv_margin_in,
             )
     return _run_batched_rollout_impl(
         weights_batch, pw, max_steps=max_steps, noise_seed=noise_seed,
         rigid_walls=rigid_walls, arch=arch, hidden_dim=hidden_dim,
+        lv_penalty=lv_penalty, lv_margin_in=lv_margin_in,
     )
 
 
@@ -1157,6 +1160,7 @@ def _run_batched_rollout_impl(
     arch: str = "linear",
     hidden_dim: int = 0,
     lv_penalty: float = 3.5,
+    lv_margin_in: float = 0.0,
 ) -> dict[str, np.ndarray]:
     xp = pw.xp
     c_sz = int(weights_batch.shape[0])
@@ -1699,12 +1703,32 @@ def _run_batched_rollout_impl(
         contact_cd = xp.where(vh_track, 1.5, contact_cd)
         prev_in_contact = xp.where(active, wall_hit | veh_hit, prev_in_contact)
 
-        # Enforced straightaway white-line violation check
-        in_straight = is_enforced & active & (x >= 44.0) & (x <= 80.0)
-        in_outer = (y >= outer_y_lo) & (y <= outer_y_hi)
-        in_inner = (y >= inner_y_lo) & (y <= inner_y_hi)
-        now_white = in_straight & in_outer & (~in_inner)
-        line_viols = xp.where(now_white & (~was_white), line_viols + 1, line_viols)
+        # Enforced straightaway white-line violation check (matches mission_controller.gd:2857-2886)
+        on_straight = is_enforced & active & (
+            ((x >= 44.0) & (x <= 80.0)) | ((prev_x >= 44.0) & (prev_x <= 80.0))
+        )
+        lv_m = float(lv_margin_in)
+        in_outer = (y >= (outer_y_lo - lv_m)) & (y <= (outer_y_hi + lv_m))
+        in_inner = (y >= (inner_y_lo + lv_m)) & (y <= (inner_y_hi - lv_m))
+        now_white = on_straight & in_outer & (~in_inner)
+
+        # Continuous segment-crossing across y = 11.98 and y = 36.02 prevents 20 Hz step tunneling
+        dy0_lo = prev_y - 11.98
+        dy1_lo = y - 11.98
+        opp_lo = ((dy0_lo < 0.0) & (dy1_lo > 0.0)) | ((dy0_lo > 0.0) & (dy1_lo < 0.0))
+        t_lo = xp.abs(dy0_lo) / xp.maximum(xp.abs(dy0_lo) + xp.abs(dy1_lo), 1e-9)
+        x_lo = prev_x + (x - prev_x) * t_lo
+        cross_lo = opp_lo & (x_lo >= 44.0) & (x_lo <= 80.0)
+
+        dy0_hi = prev_y - 36.02
+        dy1_hi = y - 36.02
+        opp_hi = ((dy0_hi < 0.0) & (dy1_hi > 0.0)) | ((dy0_hi > 0.0) & (dy1_hi < 0.0))
+        t_hi = xp.abs(dy0_hi) / xp.maximum(xp.abs(dy0_hi) + xp.abs(dy1_hi), 1e-9)
+        x_hi = prev_x + (x - prev_x) * t_hi
+        cross_hi = opp_hi & (x_hi >= 44.0) & (x_hi <= 80.0)
+
+        crossed_seg = on_straight & (cross_lo | cross_hi)
+        line_viols = xp.where((crossed_seg | now_white) & (~was_white), line_viols + 1, line_viols)
         was_white = xp.where(active, now_white, was_white)
 
         # ---- 4. Route Advancement & Supervisor Transitions ----
@@ -1872,6 +1896,7 @@ def _run_batched_rollout_impl(
         "progress_in": _cw(total_progress),
         "wall_contacts": _cw(wall_tot),
         "vehicle_contacts": _cw(veh_tot),
+        "line_violations": _cw(line_viols * 1.0),
     }
 
 
@@ -1990,6 +2015,7 @@ def train_batched_stage(
     sigma_smooth: float,
     speed_bonus_scale: float = 0.25,
     lv_penalty: float = 3.5,
+    lv_margin_in: float = 0.0,
     worst_regime_weight: float = 0.35,
     extra_robot_cfgs: tuple[dict[str, Any], ...] = (),
     mix_bare_floor: bool = False,
@@ -2084,7 +2110,8 @@ def train_batched_stage(
     init_rolls = [
         run_batched_rollout(
             best_weights[None, :], pw, max_steps=max_steps, noise_seed=master_seed + ci * 97,
-            rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden, lv_penalty=lv_penalty,
+            rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden,
+            lv_penalty=lv_penalty, lv_margin_in=lv_margin_in,
         )
         for ci, pw in enumerate(pw_trains)
     ]
@@ -2131,7 +2158,8 @@ def train_batched_stage(
         rolls = [
             run_batched_rollout(
                 cands, pw, max_steps=max_steps, noise_seed=master_seed + gen * 17 + ci * 97,
-                rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden, lv_penalty=lv_penalty,
+                rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden,
+                lv_penalty=lv_penalty, lv_margin_in=lv_margin_in,
             )
             for ci, pw in enumerate(pw_trains)
         ]
@@ -2249,6 +2277,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--init-std", type=float, default=None, help="Optional initial std in (0, 2].")
     parser.add_argument("--speed-bonus-scale", type=float, default=0.25, help="Completion-time bonus scale in [0, 5] (default: 0.25).")
     parser.add_argument("--lv-penalty", type=float, default=3.5, help="Enforced-lane white-line violation penalty per LV in [0, 50] (default: 3.5).")
+    parser.add_argument("--lv-margin-in", type=float, default=0.0, help="Optional extra enforced-lane white-line guard margin in inches [0, 3] during training (default: 0.0).")
     parser.add_argument("--worst-regime-weight", type=float, default=0.35, help="Worst-regime floor weight in [0, 2] (default: 0.35).")
     parser.add_argument("--backend", default="auto", choices=["auto", "torch", "numpy"], help="Array backend.")
     parser.add_argument("--device", default="auto", help="PyTorch device (auto, cuda, cpu).")
@@ -2278,6 +2307,9 @@ def main(argv: list[str] | None = None) -> int:
         lv_penalty = float(args.lv_penalty)
         if not (0.0 <= lv_penalty <= 50.0):
             raise tmr.ValidationError(f"--lv-penalty must be in [0, 50] (got {args.lv_penalty})")
+        lv_margin_in = float(args.lv_margin_in)
+        if not tmr._is_finite_number(lv_margin_in) or not (0.0 <= lv_margin_in <= 3.0):
+            raise tmr.ValidationError(f"--lv-margin-in must be in [0, 3] (got {args.lv_margin_in})")
         worst_regime_weight = float(args.worst_regime_weight)
         if not (0.0 <= worst_regime_weight <= 2.0):
             raise tmr.ValidationError(f"--worst-regime-weight must be in [0, 2] (got {args.worst_regime_weight})")
@@ -2428,6 +2460,7 @@ def main(argv: list[str] | None = None) -> int:
                     sigma_smooth=float(args.sigma_smooth),
                     speed_bonus_scale=speed_bonus_scale,
                     lv_penalty=lv_penalty,
+                    lv_margin_in=lv_margin_in,
                     worst_regime_weight=worst_regime_weight,
                     extra_robot_cfgs=extra_robot_cfgs,
                     mix_bare_floor=mix_bare_floor,
@@ -2471,6 +2504,7 @@ def main(argv: list[str] | None = None) -> int:
                 sigma_smooth=float(args.sigma_smooth),
                 speed_bonus_scale=speed_bonus_scale,
                 lv_penalty=lv_penalty,
+                lv_margin_in=lv_margin_in,
                 worst_regime_weight=worst_regime_weight,
                 extra_robot_cfgs=extra_robot_cfgs,
                 mix_bare_floor=mix_bare_floor,
@@ -2582,6 +2616,8 @@ def main(argv: list[str] | None = None) -> int:
             payload["extra_chassis_ids"] = extra_chassis_ids
         if mix_bare_floor:
             payload["mix_bare_floor"] = True
+        if lv_margin_in > 0.0:
+            payload["lv_margin_in"] = round(lv_margin_in, 4)
 
         tmr.validate_policy_payload(payload)
         out_text = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
