@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import importlib
 import json
 import pathlib
@@ -30,6 +31,7 @@ PICO2_DIR = FIRMWARE_DIR / "pico2"
 LINT_SCRIPT = REPO_ROOT / "tools" / "micropython_lint.py"
 
 SCHEMA_VERSION = "pico2-bundle-verify/1"
+FLASH_STAGE_SCHEMA = "pico2-flash-stage/1"
 BASE_BUNDLE_ENTRIES = (
     "routes/enter.rt",
     "routes/lap.rt",
@@ -114,6 +116,155 @@ func _init() -> void:
     return out_zip
 
 
+def verify_mission_log_in_godot(
+    mission_log_path: pathlib.Path,
+    *,
+    world_id: str = "world-ccw-line-sq-adv-align",
+    godot_bin: str | None = None,
+) -> dict[str, Any]:
+    """Run headless Godot MatchReplay.import_mission_log_jsonl() on a mission-log-v1 JSONL file."""
+    if not mission_log_path.is_file():
+        return {"ok": False, "error": f"Mission log file not found: {mission_log_path.name}", "frames": 0, "final_phase": ""}
+    gbin = _resolve_godot_bin(godot_bin)
+    log_path_lit = json.dumps(str(mission_log_path.resolve()))
+    world_lit = json.dumps(str(world_id))
+    script_src = f"""extends SceneTree
+func _init() -> void:
+\tvar cat := ArenaCatalog.load_default()
+\tvar w := RulesetWorld.build(cat, {world_lit}, "cad_1x1", 1.0, 100, "single_plush")
+\tvar cfg := RobotConfig.default_config(cat)
+\tvar raw := FileAccess.get_file_as_string({log_path_lit})
+\tvar mr := MatchReplay.new()
+\tvar res := mr.import_mission_log_jsonl(raw, cfg, w)
+\tvar summ: Dictionary = res.get("summary", {{}}) as Dictionary
+\tvar out := {{
+\t\t"ok": bool(res.get("ok", false)),
+\t\t"error": str(res.get("error", "")),
+\t\t"source_schema": str(res.get("source_schema", "")),
+\t\t"frames": int(summ.get("frame_count", mr.get_frame_count())),
+\t\t"final_phase": str(res.get("final_phase", "")),
+\t\t"laps": int(res.get("laps", 0)),
+\t}}
+\tprint("REPLAY_JSON:" + JSON.stringify(out))
+\tquit(0 if bool(out["ok"]) else 1)
+"""
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".gd", dir=str(GODOT_PROJECT), delete=False, encoding="utf-8"
+    ) as tf:
+        tf.write(script_src)
+        gd_path = pathlib.Path(tf.name)
+    try:
+        res = subprocess.run(
+            [gbin, "--headless", "--path", str(GODOT_PROJECT), "--script", f"res://{gd_path.name}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=90,
+        )
+    finally:
+        gd_path.unlink(missing_ok=True)
+    for line in res.stdout.splitlines():
+        if line.startswith("REPLAY_JSON:"):
+            parsed = json.loads(line[len("REPLAY_JSON:"):].strip())
+            return {
+                "ok": bool(parsed.get("ok", False)) and int(parsed.get("frames", 0)) > 0,
+                "source_schema": str(parsed.get("source_schema", "")),
+                "frames": int(parsed.get("frames", 0)),
+                "final_phase": str(parsed.get("final_phase", "")),
+                "laps": int(parsed.get("laps", 0)),
+                **({"error": str(parsed["error"])} if parsed.get("error") else {}),
+            }
+    return {
+        "ok": False,
+        "error": f"Godot MatchReplay check failed (rc={res.returncode}): {(res.stdout + res.stderr).strip()[:400]}",
+        "frames": 0,
+        "final_phase": "",
+    }
+
+
+def stage_flash_directory(
+    unpacked_bundle_dir: pathlib.Path,
+    stage_dir: pathlib.Path,
+    *,
+    mode: str,
+    assigned_box: int,
+    has_rl_policy: bool,
+) -> dict[str, Any]:
+    """Assemble a self-contained Pico 2 flash staging dir with SHA-256 manifest & full MicroPython lint."""
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    origin_map: dict[str, str] = {}
+
+    # Copy firmware/pico2/*.py read-only (never mutating repo files)
+    for src_py in sorted(p for p in PICO2_DIR.glob("*.py") if p.is_file()):
+        dst = stage_dir / src_py.name
+        shutil.copyfile(src_py, dst)
+        origin_map[src_py.name] = "firmware/pico2"
+
+    # Copy unpacked bundle routes/*.rt and *_sim_export.py modules
+    for src_b in sorted(p for p in unpacked_bundle_dir.rglob("*") if p.is_file()):
+        rel = src_b.relative_to(unpacked_bundle_dir).as_posix()
+        dst = stage_dir / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src_b, dst)
+        origin_map[rel] = "bundle"
+
+    # Run MicroPython lint across the entire staged directory
+    lres = subprocess.run(
+        [sys.executable, "-I", str(LINT_SCRIPT), str(stage_dir)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    stage_lint_ok = (lres.returncode == 0)
+
+    file_entries: list[dict[str, Any]] = []
+    total_bytes = 0
+    for rel_posix in sorted(origin_map):
+        raw = (stage_dir / rel_posix).read_bytes()
+        total_bytes += len(raw)
+        file_entries.append({
+            "bytes": len(raw),
+            "origin": origin_map[rel_posix],
+            "path": rel_posix,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        })
+
+    manifest = {
+        "schema": FLASH_STAGE_SCHEMA,
+        "synthetic_host_only": True,
+        "not_flashed_on_hardware": True,
+        "disclaimer": (
+            "AI-assisted synthetic flash staging directory — verify on physical Pico 2 hardware "
+            "with wheels off the ground before floor trials."
+        ),
+        "mode": mode,
+        "assigned_box": assigned_box,
+        "has_rl_policy": has_rl_policy,
+        "lint_ok": stage_lint_ok,
+        "file_count": len(file_entries),
+        "total_bytes": total_bytes,
+        "files": file_entries,
+        "quickstart_commands": {
+            "copy_to_pico2": "mpremote cp -r . :",
+            "preflight_repl": f"import main_v2; print(main_v2.preflight(include_rl={has_rl_policy}))",
+            "bench_e02_repl": "import main_v2; print(main_v2.bench(motor='both', run_id=1))",
+            "mission_repl": f"import main_v2; print(main_v2.mission(mode='{mode}', assigned_box={assigned_box}, run_id=1))",
+        },
+    }
+    manifest_path = stage_dir / "flash_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    return {
+        "ok": stage_lint_ok,
+        "schema": FLASH_STAGE_SCHEMA,
+        "lint_ok": stage_lint_ok,
+        "file_count": len(file_entries),
+        "total_bytes": total_bytes,
+        "manifest_file": "flash_manifest.json",
+        "not_flashed_on_hardware": True,
+    }
+
+
 def _make_dry_run_hal(bus_v: float = 12.1) -> Any:
     if str(FIRMWARE_DIR) not in sys.path:
         sys.path.insert(0, str(FIRMWARE_DIR))
@@ -142,6 +293,10 @@ def verify_flash_bundle_zip(
     max_steps: int = 120,
     run_bench: bool = True,
     mission_log_out: pathlib.Path | None = None,
+    stage_dir: pathlib.Path | None = None,
+    verify_godot_replay: bool = False,
+    world_id: str = "world-ccw-line-sq-adv-align",
+    godot_bin: str | None = None,
 ) -> dict[str, Any]:
     """Validate manifest, MicroPython lint, RT10 routes, and run synthetic main_v2 dry-run."""
     if mode not in ("auto", "route", "rl"):
@@ -278,8 +433,45 @@ def verify_flash_bundle_zip(
                 mission_log_out.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(mission_rep["mission_log_path"], mission_log_out)
 
-            ok = bool(pf_rep.get("ok")) and bool(mission_rep.get("ok")) and (
-                bench_rep is None or bench_rep.get("outcome") == "completed"
+            godot_replay_rep: dict[str, Any] | None = None
+            if verify_godot_replay:
+                ml_path = mission_rep.get("mission_log_path")
+                if mission_rep.get("ok") and ml_path:
+                    godot_replay_rep = verify_mission_log_in_godot(
+                        pathlib.Path(ml_path),
+                        world_id=world_id,
+                        godot_bin=godot_bin,
+                    )
+                else:
+                    godot_replay_rep = {
+                        "ok": False,
+                        "error": "Mission dry-run did not emit a mission-log-v1 file",
+                        "frames": 0,
+                        "final_phase": "",
+                    }
+                if not godot_replay_rep.get("ok"):
+                    errors.append(
+                        f"Godot MatchReplay verification failed: {godot_replay_rep.get('error', 'unknown error')}"
+                    )
+
+            stage_rep: dict[str, Any] | None = None
+            if stage_dir is not None:
+                stage_rep = stage_flash_directory(
+                    unpacked,
+                    stage_dir,
+                    mode=eff_mode,
+                    assigned_box=assigned_box,
+                    has_rl_policy=has_rl,
+                )
+                if not stage_rep.get("ok"):
+                    errors.append("Staged flash directory failed MicroPython lint")
+
+            ok = (
+                bool(pf_rep.get("ok"))
+                and bool(mission_rep.get("ok"))
+                and (bench_rep is None or bench_rep.get("outcome") == "completed")
+                and (godot_replay_rep is None or bool(godot_replay_rep.get("ok")))
+                and (stage_rep is None or bool(stage_rep.get("ok")))
             )
             if not pf_rep.get("ok"):
                 errors.append("Preflight failed: " + ", ".join(pf_rep.get("failed", [])))
@@ -317,6 +509,8 @@ def verify_flash_bundle_zip(
                     "telemetry_records": int(mission_rep.get("telemetry_records", 0)),
                     "mission_log_records": int(mission_rep.get("mission_log_records", 0)),
                 },
+                "godot_replay": godot_replay_rep,
+                "stage": stage_rep,
                 "errors": errors,
             }
         finally:
@@ -351,6 +545,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--skip-bench", action="store_true", help="Skip E02 bench dry-run.")
     ap.add_argument("--json-out", default=None, help="Optional output path for pico2-bundle-verify/1 JSON receipt.")
     ap.add_argument("--mission-log-out", default=None, help="Optional output path for mission-log-v1 JSONL.")
+    ap.add_argument(
+        "--stage-dir",
+        default=None,
+        help="Optional directory to stage firmware/pico2/*.py + unpacked bundle + flash_manifest.json.",
+    )
+    ap.add_argument(
+        "--verify-godot-replay",
+        action="store_true",
+        help="Import emitted mission-log-v1 JSONL back into headless Godot MatchReplay.",
+    )
     args = ap.parse_args(argv)
 
     with tempfile.TemporaryDirectory() as tmp_gen:
@@ -373,6 +577,10 @@ def main(argv: list[str] | None = None) -> int:
             max_steps=int(args.max_steps),
             run_bench=not bool(args.skip_bench),
             mission_log_out=pathlib.Path(args.mission_log_out) if args.mission_log_out else None,
+            stage_dir=pathlib.Path(args.stage_dir) if args.stage_dir else None,
+            verify_godot_replay=bool(args.verify_godot_replay),
+            world_id=str(args.world),
+            godot_bin=args.godot_bin,
         )
 
     out_txt = json.dumps(receipt, indent=2, sort_keys=True)
