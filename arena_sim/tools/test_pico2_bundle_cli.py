@@ -154,6 +154,85 @@ class TestPico2BundleCli(unittest.TestCase):
             )
             self.assertNotEqual(p_mismatch.returncode, 0)
 
+            # Verify --verify-stage on both 10-entry (route) and 11-entry (rl) staged directories
+            for st_dir, exp_mode, exp_has_rl, exp_pf_cnt in (
+                (stage10, "route", False, 5),
+                (stage11, "rl", True, 6),
+            ):
+                sv_json = tmp / f"stage_verify_{exp_mode}.json"
+                sv_log = tmp / f"stage_mission_{exp_mode}.jsonl"
+                p_sv = subprocess.run(
+                    [
+                        sys.executable, "-B", str(CLI_SCRIPT),
+                        "--verify-stage", str(st_dir),
+                        "--mode", "auto",
+                        "--max-steps", "60",
+                        "--json-out", str(sv_json),
+                        "--mission-log-out", str(sv_log),
+                        "--verify-godot-replay",
+                    ],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(p_sv.returncode, 0, f"--verify-stage ({exp_mode}) failed:\n{p_sv.stdout}\n{p_sv.stderr}")
+                sv_txt = sv_json.read_text(encoding="utf-8")
+                for forbidden in ("/workspace", "/home/", "/tmp/", str(st_dir), str(REPO_ROOT)):
+                    self.assertNotIn(forbidden, sv_txt, f"Host path leaked in pico2-stage-verify/1: {forbidden}")
+                sv_rec = json.loads(sv_txt)
+                self.assertTrue(sv_rec["ok"])
+                self.assertEqual(sv_rec["schema"], "pico2-stage-verify/1")
+                self.assertTrue(sv_rec["synthetic_host_only"])
+                self.assertTrue(sv_rec["not_flashed_on_hardware"])
+                self.assertTrue(sv_rec["isolated_stage_import"])
+                self.assertEqual(sv_rec["mode"], exp_mode)
+                self.assertEqual(sv_rec["has_rl_policy"], exp_has_rl)
+                self.assertTrue(sv_rec["lint_ok"])
+                self.assertEqual(len(sv_rec["preflight"]["passed"]), exp_pf_cnt)
+                self.assertEqual(sv_rec["bench"]["outcome"], "completed")
+                self.assertTrue(sv_rec["mission"]["ok"])
+                self.assertTrue(sv_rec["godot_replay"]["ok"])
+                self.assertGreaterEqual(sv_rec["godot_replay"]["frames"], 2)
+                self.assertTrue(sv_log.is_file())
+                # Ensure -B kept stage dir spotless (no __pycache__ created)
+                self.assertFalse((st_dir / "__pycache__").exists(), "--verify-stage must not write __pycache__ into stage_dir")
+
+            # Tamper detection: unexpected extra .py file must fail cleanly
+            extra_f = stage10 / "unexpected_extra.py"
+            extra_f.write_text("X = 1\n", encoding="utf-8")
+            p_extra = subprocess.run(
+                [sys.executable, "-B", str(CLI_SCRIPT), "--verify-stage", str(stage10), "--skip-bench"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            extra_f.unlink()
+            self.assertNotEqual(p_extra.returncode, 0)
+            rep_extra = json.loads(p_extra.stdout)
+            self.assertFalse(rep_extra["ok"])
+            self.assertTrue(any("Unexpected extra file" in e for e in rep_extra["errors"]))
+
+            # Tamper detection: single-byte flip must fail SHA-256 verification cleanly
+            cfg_exp = stage10 / "config_sim_export.py"
+            orig_bytes = cfg_exp.read_bytes()
+            flipped = bytearray(orig_bytes)
+            flipped[-1] ^= 0x01
+            cfg_exp.write_bytes(bytes(flipped))
+            p_tamp = subprocess.run(
+                [sys.executable, "-B", str(CLI_SCRIPT), "--verify-stage", str(stage10), "--skip-bench"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            cfg_exp.write_bytes(orig_bytes)
+            self.assertNotEqual(p_tamp.returncode, 0)
+            rep_tamp = json.loads(p_tamp.stdout)
+            self.assertFalse(rep_tamp["ok"])
+            self.assertTrue(any("SHA-256 mismatch" in e for e in rep_tamp["errors"]))
+
     def test_tampered_bundle_fails_lint_or_manifest_cleanly(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp = pathlib.Path(tmp_dir)
