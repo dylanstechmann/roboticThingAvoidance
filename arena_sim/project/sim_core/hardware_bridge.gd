@@ -129,6 +129,25 @@ static func format_caliper_bench_json(
 	return JSON.stringify(payload, "  ")
 
 
+static func _looks_like_e02_telemetry_jsonl(cleaned: String) -> bool:
+	var non_empty: Array[String] = []
+	for raw_ln in cleaned.split("\n"):
+		var s := raw_ln.strip_edges()
+		if not s.is_empty():
+			non_empty.append(s)
+			if non_empty.size() >= 2:
+				break
+	if non_empty.size() < 2:
+		return false
+	var p0 := JSON.new()
+	if p0.parse(non_empty[0]) != OK or not (p0.data is Dictionary):
+		return false
+	var d0 := p0.data as Dictionary
+	if int(d0.get("v", 0)) != 1:
+		return false
+	return (d0.has("cmd") and d0.has("rpm")) or (d0.has("duty_l") and d0.has("rpm_l"))
+
+
 static func parse_caliper_or_bench_json(json_text: String, current_cfg: RobotConfig = null) -> Dictionary:
 	var cleaned := json_text.strip_edges()
 	if cleaned.is_empty():
@@ -136,6 +155,35 @@ static func parse_caliper_or_bench_json(json_text: String, current_cfg: RobotCon
 
 	var json := JSON.new()
 	if json.parse(cleaned) != OK:
+		if _looks_like_e02_telemetry_jsonl(cleaned):
+			var fit_res := HardwareBridgeVirtualBench.fit_motor_calibration_from_jsonl(cleaned)
+			if not bool(fit_res.get("ok", false)):
+				return fit_res
+			var e02_patch: Dictionary = (fit_res.get("robot_patch", {}) as Dictionary).duplicate(true)
+			var e02_mc: Dictionary = (fit_res.get("motor_calibration", {}) as Dictionary).duplicate(true)
+			if e02_mc.has("robot_config_patch") and (e02_mc["robot_config_patch"] is Dictionary):
+				var lr_ep := e02_mc["robot_config_patch"] as Dictionary
+				for lr_k in lr_ep.keys():
+					e02_patch[lr_k] = lr_ep[lr_k]
+			if not e02_patch.is_empty() and current_cfg != null:
+				var probe_e02_res := RobotConfig.from_dict(current_cfg.to_dict(), null)
+				var probe_e02 := probe_e02_res.get("config", null) as RobotConfig
+				if probe_e02 != null:
+					var check_e02 := probe_e02.apply_patch(e02_patch)
+					if not bool(check_e02.get("ok", false)):
+						return {"ok": false, "error": "Invalid E02 fitted motor patch: %s" % str(check_e02.get("error", "rejected"))}
+			return {
+				"ok": true,
+				"error": "",
+				"schema": MOTOR_CALIBRATION_SCHEMA,
+				"source_kind": "e02_telemetry_jsonl",
+				"robot_patch": e02_patch,
+				"motor_calibration": e02_mc,
+				"obstacle_size_in": null,
+				"summary": "E02 telemetry-v1 auto-fit: %s" % str(fit_res.get("summary", "")),
+				"left": fit_res.get("left", {}),
+				"right": fit_res.get("right", {}),
+			}
 		return {
 			"ok": false,
 			"error": "Invalid bench JSON at line %d: %s" % [json.get_error_line(), json.get_error_message()],

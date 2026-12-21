@@ -1003,8 +1003,10 @@ func import_caliper_bench_json(main: Node, text: String) -> Dictionary:
 	var out := {
 		"ok": true,
 		"schema": str(parsed.get("schema", "")),
+		"source_kind": str(parsed.get("source_kind", parsed.get("schema", ""))),
 		"summary": str(parsed.get("summary", "")),
 		"robot_patch": r_patch,
+		"motor_calibration": motor_cal_d,
 		"obstacles_updated": obs_updated,
 		"gates": cfg.evaluate_gates() if cfg != null else {},
 		"robot_config": cfg.to_dict() if cfg != null else {},

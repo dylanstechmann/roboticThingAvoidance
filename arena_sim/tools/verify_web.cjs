@@ -1939,12 +1939,18 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       'bore_mandrel_fork_bench reset'
     );
 
-    // Browser Virtual E02/E03 JSONL export + in-app least-squares L/R motor auto-fit round-trip
+    // Browser Virtual E02/E03 JSONL export + direct E02 JSONL auto-fit round-trip (importCaliperBenchJson & importE02TelemetryJsonl)
     const e02Res = await page.evaluate(() => {
       const e02 = window.__ARENA_SIM__.exportVirtualE02Jsonl();
       const e03 = window.__ARENA_SIM__.exportVirtualE03Jsonl();
       const fit = window.__ARENA_SIM__.fitAndApplyVirtualE02MotorCal(e02);
       const diagAfter = window.__ARENA_SIM__.getDiagnostics();
+      window.__ARENA_SIM__.applyRobotPatch({ motor_id: 'pololu_4754_70to1' });
+      const benchE02 = window.__ARENA_SIM__.importCaliperBenchJson(e02);
+      const diagBenchE02 = window.__ARENA_SIM__.getDiagnostics();
+      window.__ARENA_SIM__.applyRobotPatch({ motor_id: 'pololu_4754_70to1' });
+      const directE02 = window.__ARENA_SIM__.importE02TelemetryJsonl(e02);
+      const diagDirectE02 = window.__ARENA_SIM__.getDiagnostics();
       window.__ARENA_SIM__.applyRobotPatch({ motor_id: 'pololu_4754_70to1' });
       return {
         e02Len: typeof e02 === 'string' ? e02.length : 0,
@@ -1954,6 +1960,10 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         fitOk: Boolean(fit && fit.ok),
         kL: Number(diagAfter && diagAfter.robot_config ? diagAfter.robot_config.k_rpm_per_duty_l : 0),
         kR: Number(diagAfter && diagAfter.robot_config ? diagAfter.robot_config.k_rpm_per_duty_r : 0),
+        benchE02Ok: Boolean(benchE02 && benchE02.ok && benchE02.source_kind === 'e02_telemetry_jsonl'),
+        benchE02KL: Number(diagBenchE02 && diagBenchE02.robot_config ? diagBenchE02.robot_config.k_rpm_per_duty_l : 0),
+        directE02Ok: Boolean(directE02 && directE02.ok),
+        directE02KR: Number(diagDirectE02 && diagDirectE02.robot_config ? diagDirectE02.robot_config.k_rpm_per_duty_r : 0),
       };
     });
     assert(
@@ -1963,7 +1973,11 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         e02Res.e03HasDrive &&
         e02Res.fitOk &&
         e02Res.kL > 100.0 &&
-        e02Res.kR > 100.0,
+        e02Res.kR > 100.0 &&
+        e02Res.benchE02Ok &&
+        e02Res.benchE02KL > 100.0 &&
+        e02Res.directE02Ok &&
+        e02Res.directE02KR > 100.0,
       `Pass 3: browser Virtual E02/E03 export & L/R auto-fit invalid: ${JSON.stringify(e02Res)}`
     );
 

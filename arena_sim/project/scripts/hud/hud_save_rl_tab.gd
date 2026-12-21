@@ -253,7 +253,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	btn_row.add_child(copy_link)
 
 	var imp_bench := HudThemeHelpers.make_chip_button("Import Bench JSON", "ImportBenchJsonBtn", HudThemeHelpers.COL_AMBER, false)
-	imp_bench.tooltip_text = "Import caliper-bench/1 or tools/bench/fit_motor.py motor-calibration/v1 JSON"
+	imp_bench.tooltip_text = "Import caliper-bench/1 JSON, tools/bench/fit_motor.py motor-calibration/v1 JSON, or raw Pico 2 E02 telemetry-v1 JSONL (auto-fits L/R motors)"
 	imp_bench.pressed.connect(func() -> void: _invoke_cb(refs, "on_import_bench_json"))
 	btn_row.add_child(imp_bench)
 
