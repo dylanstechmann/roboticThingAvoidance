@@ -297,6 +297,68 @@ class TestColabRlTrainerParity(unittest.TestCase):
                 self.assertNotEqual(r_bad_opt.returncode, 0, f"Expected rejection for {bad_args}")
             self.assertFalse(bad_spd.exists())
 
+    def test_v19_also_configs_and_mix_bare_floor_determinism(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            sq_path = tmp / "sq202.json"
+            r85_path = tmp / "r85_190.json"
+            sq_path.write_text(json.dumps(self.cfg_sq, indent=2), encoding="utf-8")
+            r85_path.write_text(json.dumps(self.cfg_r85, indent=2), encoding="utf-8")
+            out_a = tmp / "multi_a.json"
+            out_b = tmp / "multi_b.json"
+
+            common = [
+                "--config", str(sq_path),
+                "--also-configs", str(r85_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0",
+                "--generations", "2",
+                "--population", "4",
+                "--max-steps", "120",
+                "--ego-symmetric",
+                "--arch", "mlp",
+                "--hidden-dim", "6",
+                "--sensed-mode",
+                "--mix-regimes",
+                "--mix-bare-floor",
+                "--speed-bonus-scale", "0.65",
+                "--lv-penalty", "15.0",
+                "--worst-regime-weight", "0.70",
+                "--backend", "numpy",
+                "--seed", "20261219",
+                "--quiet",
+            ]
+            ra = _run_cli(common + ["--out", str(out_a)])
+            rb = _run_cli(common + ["--out", str(out_b)])
+            self.assertEqual(ra.returncode, 0, f"multi-config run failed: {ra.stderr}")
+            self.assertEqual(rb.returncode, 0, f"multi-config repeat failed: {rb.stderr}")
+            txt_a = out_a.read_text(encoding="utf-8")
+            self.assertEqual(txt_a, out_b.read_text(encoding="utf-8"))
+            for tok in FORBIDDEN_PATH_TOKENS:
+                self.assertNotIn(tok, txt_a)
+            pol = json.loads(txt_a)
+            tmr.validate_policy_payload(pol)
+            self.assertEqual(pol["extra_chassis_ids"], ["round_8_5in"])
+            self.assertTrue(pol["mix_bare_floor"])
+            by_reg = pol["eval_summary"]["by_regime"]
+            self.assertTrue(any(k.startswith("square_10in_202mm:") and "_r14" in k for k in by_reg), by_reg.keys())
+            self.assertTrue(any(k.startswith("round_8_5in_190mm:") and "_r0" in k for k in by_reg), by_reg.keys())
+
+            # Missing extra config must fail cleanly without creating output
+            bad_out = tmp / "bad_multi.json"
+            r_bad = _run_cli([
+                "--config", str(sq_path),
+                "--also-configs", str(tmp / "missing_cfg.json"),
+                "--out", str(bad_out),
+                "--generations", "1",
+                "--population", "2",
+                "--backend", "numpy",
+                "--quiet",
+            ])
+            self.assertNotEqual(r_bad.returncode, 0)
+            self.assertFalse(bad_out.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

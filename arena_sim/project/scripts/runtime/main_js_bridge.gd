@@ -341,6 +341,7 @@ func build_js_bridge_state(main: Node, provenance_notice: String) -> Dictionary:
 		"browserCemSnapshots": d.get("browser_cem_snapshots", []),
 		"selectedCemSnapshotId": str(d.get("selected_cem_snapshot_id", "")),
 		"policyInspection": d.get("policy_inspection", {}),
+		"virtualPreflight": d.get("virtual_preflight", {}),
 		"clearanceMargins": d.get("clearance_margins", {}),
 		"softContactSlotReady": bool(d.get("soft_contact_slot_ready", false)),
 		"softContactState": soft_contact_state_to_js(d.get("soft_contact_state", {})),

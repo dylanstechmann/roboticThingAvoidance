@@ -243,10 +243,21 @@ func run(t: TestHarness) -> void:
 		if pf_btn != null and e_lbl != null:
 			pf_btn.pressed.emit()
 			t.assert_contains(e_lbl.text, "Virtual Preflight (Synthetic): PASS (6/6)", "RunVirtualPreflightBtn updates label cleanly")
+			t.assert_contains(e_lbl.text, "BUS:PASS", "RunVirtualPreflightBtn displays BUS:PASS token")
+			t.assert_contains(e_lbl.text, "ROUTES:PASS", "RunVirtualPreflightBtn displays ROUTES:PASS token")
+			var pf_diag: Dictionary = main.get_diagnostics().get("virtual_preflight", {})
+			t.assert_true(bool(pf_diag.get("ok", false)), "get_diagnostics exposes virtual_preflight.ok")
+			t.assert_eq((pf_diag.get("passed", []) as Array).size(), 6, "get_diagnostics virtual_preflight records 6 passed checks")
 		var chk_rl := main.hud.find_child("Pico2IncludeRlPolicyCheck", true, false) as CheckButton
+		var zip_btn := main.hud.find_child("Pico2FlashBundleBtn", true, false) as Button
 		t.assert_not_null(chk_rl, "Pico2IncludeRlPolicyCheck exists in HudSaveRlTab")
 		if chk_rl != null:
 			t.assert_false(chk_rl.button_pressed, "Pico2IncludeRlPolicyCheck defaults OFF to preserve 10-entry ZIP")
+			if zip_btn != null:
+				chk_rl.button_pressed = true
+				t.assert_contains(zip_btn.tooltip_text, "11 files", "Toggling RL include updates Flash Bundle tooltip to 11 files")
+				chk_rl.button_pressed = false
+				t.assert_contains(zip_btn.tooltip_text, "10 files", "Untoggling RL include restores Flash Bundle tooltip to 10 files")
 	var qcard: Dictionary = main.get_qual_card_summary()
 	t.assert_false(str(qcard.get("rule_ref", "")).is_empty(), "Qual Card summary returned GM1 rule_ref")
 
@@ -267,7 +278,7 @@ func run(t: TestHarness) -> void:
 	]:
 		t.assert_contains(MainJsBridge.WEB_BRIDGE_BOOTSTRAP_JS, js_tok, "WEB_BRIDGE_BOOTSTRAP_JS exposes %s" % js_tok)
 	var js_state: Dictionary = main._build_js_bridge_state()
-	for js_k in ["pitFixtureEnabled", "g02ToleranceIn", "audioEnabled", "vaultAutoRestored", "softContactBenches"]:
+	for js_k in ["pitFixtureEnabled", "g02ToleranceIn", "audioEnabled", "vaultAutoRestored", "softContactBenches", "virtualPreflight"]:
 		t.assert_true(js_state.has(js_k), "JS bridge state exposes %s" % js_k)
 	var inv_aud: Variant = main.invoke_bridge_method("setAudioEnabled", [false])
 	t.assert_true((inv_aud is Dictionary) and bool((inv_aud as Dictionary).get("ok", false)), "invoke_bridge_method dispatches setAudioEnabled")

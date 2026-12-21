@@ -314,6 +314,20 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	chk_pico2_rl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	chk_pico2_rl.add_theme_font_size_override("font_size", 11)
 	chk_pico2_rl.tooltip_text = "Opt-in: append MicroPython-safe rl_policy_sim_export.py (11th entry) to the Pico 2 Flash Bundle ZIP when an RL controller is active"
+	chk_pico2_rl.toggled.connect(func(on: bool) -> void:
+		exp_pico_zip.tooltip_text = (
+			"Download turnkey Pico 2 MicroPython flash bundle ZIP (11 files: routes/*.rt, field_tables_sim_export.py, config_sim_export.py + rl_policy_sim_export.py)"
+			if on
+			else "Download turnkey Pico 2 MicroPython flash bundle ZIP (10 files: routes/*.rt, field_tables_sim_export.py, config_sim_export.py)"
+		)
+		var st_lbl := refs.get("lbl_save_status") as Label
+		if st_lbl != null:
+			st_lbl.text = (
+				"Pico 2 Flash Bundle set to 11 files (+ rl_policy_sim_export.py when RL controller is active)."
+				if on
+				else "Pico 2 Flash Bundle set to standard 10 files (routes + field tables + config)."
+			)
+	)
 	act_card.add_child(chk_pico2_rl)
 	refs["chk_pico2_include_rl"] = chk_pico2_rl
 

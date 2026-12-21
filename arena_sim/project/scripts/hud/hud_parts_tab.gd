@@ -473,7 +473,27 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 			var pf_var: Variant = m_node.call("run_virtual_bench_preflight", {})
 			if pf_var is Dictionary:
 				var pfd := pf_var as Dictionary
-				lbl_e02_e03_res.text = str(pfd.get("summary", "Virtual Preflight complete"))
+				var ordered_tags: Array = [
+					["battery_voltage", "BUS"],
+					["safety_latch", "ESTOP"],
+					["encoder_nudge", "MOTORS"],
+					["tof_bus", "TOF"],
+					["routes", "ROUTES"],
+					["rl_policy", "RL"],
+				]
+				var tokens: PackedStringArray = PackedStringArray()
+				var chk_var: Variant = pfd.get("checks", {})
+				if chk_var is Dictionary:
+					var chkd := chk_var as Dictionary
+					for pair in ordered_tags:
+						var k := str(pair[0])
+						var lbl_tag := str(pair[1])
+						if chkd.has(k) and (chkd[k] is Dictionary):
+							var cd := chkd[k] as Dictionary
+							var st := "SKIP" if bool(cd.get("skipped_for_safety", false)) else ("PASS" if bool(cd.get("ok", false)) else "FAIL")
+							tokens.append("%s:%s" % [lbl_tag, st])
+				var summary_txt := str(pfd.get("summary", "Virtual Preflight complete"))
+				lbl_e02_e03_res.text = (summary_txt + "\n" + " · ".join(tokens)) if not tokens.is_empty() else summary_txt
 				lbl_e02_e03_res.add_theme_color_override(
 					"font_color",
 					HudThemeHelpers.COL_EMERALD if bool(pfd.get("ok", false)) else HudThemeHelpers.COL_AMBER

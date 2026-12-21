@@ -51,27 +51,50 @@ def _stop_motors_safe(hal):
                     fn(0.0)
                 except Exception:
                     pass
+    set_enabled = getattr(hal, "set_enabled", None)
+    if set_enabled is not None:
+        try:
+            set_enabled(False)
+        except Exception:
+            pass
+
+
+def _estop_is_active(hal):
+    for name in ("estop_pressed", "estop_active"):
+        fn = getattr(hal, name, None)
+        if fn is not None:
+            return bool(fn())
+    return False
 
 
 def _read_encoders(hal):
-    read_pair = getattr(hal, "read_encoders", None)
-    if read_pair is not None:
-        pair = read_pair()
-        return int(pair[0]), int(pair[1])
+    for name in ("read_encoders", "poll_encoders"):
+        read_pair = getattr(hal, name, None)
+        if read_pair is not None:
+            pair = read_pair()
+            return int(pair[0]), int(pair[1])
     enc_l = getattr(hal, "enc_left", None)
     enc_r = getattr(hal, "enc_right", None)
     if enc_l is not None and enc_r is not None:
-        return int(enc_l.read()), int(enc_r.read())
+        read_l = getattr(enc_l, "read", None) or getattr(enc_l, "poll", None)
+        read_r = getattr(enc_r, "read", None) or getattr(enc_r, "poll", None)
+        if read_l is not None and read_r is not None:
+            return int(read_l()), int(read_r())
     return None, None
 
 
 def _check_battery(hal, v_min=9.0, v_max=14.5):
-    reader = getattr(hal, "read_bus_voltage_v", None)
-    if reader is None:
-        reader = getattr(hal, "read_battery_v", None)
+    reader = None
+    for name in ("read_bus_voltage_v", "read_battery_v", "battery_v"):
+        reader = getattr(hal, name, None)
+        if reader is not None:
+            break
     if reader is None:
         return {"name": "battery_voltage", "status": "SKIP", "detail": "no bus voltage reader on HAL"}
-    v = float(reader())
+    raw = reader()
+    if raw is None:
+        return {"name": "battery_voltage", "status": "SKIP", "detail": "bus voltage divider not configured on HAL"}
+    v = float(raw)
     if not _is_finite(v):
         return {"name": "battery_voltage", "status": "FAIL", "detail": "non-finite bus voltage"}
     if v < v_min or v > v_max:
@@ -90,9 +113,8 @@ def _check_battery(hal, v_min=9.0, v_max=14.5):
 
 
 def _check_safety_inputs(hal):
-    estop_fn = getattr(hal, "estop_pressed", None)
     fault_fn = getattr(hal, "driver_fault", None)
-    estop_on = bool(estop_fn()) if estop_fn is not None else False
+    estop_on = _estop_is_active(hal)
     fault_on = bool(fault_fn()) if fault_fn is not None else False
     if estop_on or fault_on:
         reasons = []
@@ -138,13 +160,18 @@ def _check_encoder_nudge(hal, nudge_duty=0.18, nudge_s=0.12, min_counts=4):
         steps = 1
     sleep_fn = getattr(hal, "sleep_s", None)
     step_fn = getattr(hal, "step", None)
-    estop_fn = getattr(hal, "estop_pressed", None)
+    ticks_us_fn = getattr(hal, "ticks_us", None)
+    ticks_diff_fn = getattr(hal, "ticks_diff", None)
+    set_enabled_fn = getattr(hal, "set_enabled", None)
     fault_fn = getattr(hal, "driver_fault", None)
+    dt_us = int(dt * 1000000)
 
     aborted = False
     try:
+        if set_enabled_fn is not None:
+            set_enabled_fn(True)
         for _ in range(steps):
-            if (estop_fn is not None and estop_fn()) or (fault_fn is not None and fault_fn()):
+            if _estop_is_active(hal) or (fault_fn is not None and fault_fn()):
                 aborted = True
                 break
             set_duty(nudge_duty, nudge_duty)
@@ -152,6 +179,10 @@ def _check_encoder_nudge(hal, nudge_duty=0.18, nudge_s=0.12, min_counts=4):
                 step_fn(dt)
             elif sleep_fn is not None:
                 sleep_fn(dt)
+            elif ticks_us_fn is not None and ticks_diff_fn is not None:
+                t0 = ticks_us_fn()
+                while ticks_diff_fn(ticks_us_fn(), t0) < dt_us:
+                    pass
     finally:
         _stop_motors_safe(hal)
 
