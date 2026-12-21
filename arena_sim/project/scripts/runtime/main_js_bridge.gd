@@ -254,6 +254,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     exportVirtualE02Jsonl: function() { return this._call("exportVirtualE02Jsonl", []); },
     exportVirtualE03Jsonl: function() { return this._call("exportVirtualE03Jsonl", []); },
     fitAndApplyVirtualE02MotorCal: function(jsonlText) { return this._call("fitAndApplyVirtualE02MotorCal", [jsonlText === undefined ? "" : String(jsonlText)]); },
+    importE02TelemetryJsonl: function(jsonlText) { return this._call("importE02TelemetryJsonl", [jsonlText === undefined ? "" : String(jsonlText)]); },
     getQualCardSummary: function() { return this._call("getQualCardSummary", []); },
     saveWorkspaceToVault: function() { return this._call("saveWorkspaceToVault", []); },
     restoreWorkspaceFromVault: function() { return this._call("restoreWorkspaceFromVault", []); },
@@ -739,6 +740,8 @@ func invoke_bridge_method(
 		"exportVirtualE03Jsonl":
 			result = main.export_virtual_e03_jsonl()
 		"fitAndApplyVirtualE02MotorCal":
+			result = main.fit_and_apply_virtual_e02_motor_cal(arg_str(args, 0, ""))
+		"importE02TelemetryJsonl":
 			result = main.fit_and_apply_virtual_e02_motor_cal(arg_str(args, 0, ""))
 		"getQualCardSummary":
 			result = main.get_qual_card_summary()

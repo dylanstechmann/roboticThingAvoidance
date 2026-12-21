@@ -258,6 +258,26 @@ func run(t: TestHarness) -> void:
 				t.assert_contains(zip_btn.tooltip_text, "11 files", "Toggling RL include updates Flash Bundle tooltip to 11 files")
 				chk_rl.button_pressed = false
 				t.assert_contains(zip_btn.tooltip_text, "10 files", "Untoggling RL include restores Flash Bundle tooltip to 10 files")
+		var imp_bench_btn := main.hud.find_child("ImportBenchJsonBtn", true, false) as Button
+		t.assert_not_null(imp_bench_btn, "ImportBenchJsonBtn exists in HudSaveRlTab")
+		if imp_bench_btn != null:
+			t.assert_contains(imp_bench_btn.tooltip_text, "JSONL", "ImportBenchJsonBtn tooltip advertises raw E02 JSONL auto-fit")
+
+	# 8b. Direct E02 telemetry-v1 JSONL auto-fit import via Import Bench JSON and JS bridge
+	var raw_e02_jsonl: String = main.export_virtual_e02_jsonl()
+	t.assert_true(raw_e02_jsonl.contains("\"mode\":\"BENCH\""), "export_virtual_e02_jsonl emits telemetry-v1 BENCH records")
+	main.apply_robot_patch({"motor_id": "pololu_4754_70to1"})
+	var e02_bench_imp: Dictionary = main.import_caliper_bench_json(raw_e02_jsonl)
+	t.assert_true(bool(e02_bench_imp.get("ok", false)), "import_caliper_bench_json auto-fits raw E02 telemetry-v1 JSONL")
+	t.assert_eq(str(e02_bench_imp.get("source_kind", "")), "e02_telemetry_jsonl", "import_caliper_bench_json tags source_kind=e02_telemetry_jsonl")
+	t.assert_gt(float((e02_bench_imp.get("robot_config", {}) as Dictionary).get("k_rpm_per_duty_l", 0.0)), 100.0, "E02 JSONL auto-fit sets k_rpm_per_duty_l")
+	t.assert_gt(float((e02_bench_imp.get("robot_config", {}) as Dictionary).get("k_rpm_per_duty_r", 0.0)), 100.0, "E02 JSONL auto-fit sets k_rpm_per_duty_r")
+	main.apply_robot_patch({"motor_id": "pololu_4754_70to1"})
+	var e02_js_imp: Variant = main.invoke_bridge_method("importE02TelemetryJsonl", [raw_e02_jsonl])
+	t.assert_true((e02_js_imp is Dictionary) and bool((e02_js_imp as Dictionary).get("ok", false)), "invoke_bridge_method dispatches importE02TelemetryJsonl")
+	t.assert_gt(float(((e02_js_imp as Dictionary).get("robot_config", {}) as Dictionary).get("k_rpm_per_duty_l", 0.0)), 100.0, "importE02TelemetryJsonl applies fitted k_rpm_per_duty_l")
+	main.apply_robot_patch({"motor_id": "pololu_4754_70to1"})
+
 	var qcard: Dictionary = main.get_qual_card_summary()
 	t.assert_false(str(qcard.get("rule_ref", "")).is_empty(), "Qual Card summary returned GM1 rule_ref")
 
@@ -275,6 +295,7 @@ func run(t: TestHarness) -> void:
 		"exportPico2FlashBundleZipBase64",
 		"runVirtualBenchPreflight",
 		"runVirtualE02E03Bench",
+		"importE02TelemetryJsonl",
 	]:
 		t.assert_contains(MainJsBridge.WEB_BRIDGE_BOOTSTRAP_JS, js_tok, "WEB_BRIDGE_BOOTSTRAP_JS exposes %s" % js_tok)
 	var js_state: Dictionary = main._build_js_bridge_state()
