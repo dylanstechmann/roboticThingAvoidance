@@ -249,6 +249,7 @@ def stage_flash_directory(
             "copy_to_pico2": "mpremote cp -r . :",
             "preflight_repl": f"import main_v2; print(main_v2.preflight(include_rl={has_rl_policy}))",
             "bench_e02_repl": "import main_v2; print(main_v2.bench(motor='both', run_id=1))",
+            "floor_e03_repl": "import main_v2; print(main_v2.floor('straight', length_m=0.15, run_id=1))",
             "mission_repl": f"import main_v2; print(main_v2.mission(mode='{mode}', assigned_box={assigned_box}, run_id=1))",
         },
     }
@@ -288,6 +289,7 @@ assigned_box = int(sys.argv[5])
 max_steps = int(sys.argv[6])
 run_bench = bool(int(sys.argv[7]))
 has_rl = bool(int(sys.argv[8]))
+run_floor = bool(int(sys.argv[9]))
 
 pico2_resolved = (fw_dir / "pico2").resolve()
 clean_sys_path = [str(stage_dir), str(fw_dir)]
@@ -331,6 +333,17 @@ if run_bench:
         steps=(0.2, 0.4),
         hold_ms=40,
         settle_ms=10,
+    )
+
+floor_rep = None
+if run_floor:
+    floor_rep = main_v2.floor(
+        trial="straight",
+        speed_in_s=8.0,
+        length_m=0.15,
+        run_id=1,
+        hal=_DryRunHal(),
+        out_dir=str(run_out),
     )
 
 
@@ -382,6 +395,14 @@ if ml_raw:
     if ml_p.is_file() and ml_p.parent == run_out:
         ml_name = ml_p.name
 
+e03_name = ""
+if floor_rep is not None:
+    e03_raw = floor_rep.get("path")
+    if e03_raw:
+        e03_p = pathlib.Path(e03_raw).resolve()
+        if e03_p.is_file() and e03_p.parent == run_out:
+            e03_name = e03_p.name
+
 result = {
     "import_errors": import_errors,
     "isolated_stage_import": len(import_errors) == 0,
@@ -397,6 +418,11 @@ result = {
         "records": int(bench_rep["records"]),
         "calibrated": bool(bench_rep["calibrated"]),
     },
+    "floor": None if floor_rep is None else {
+        "summary": dict(floor_rep["summary"]),
+        "records": int(floor_rep["records"]),
+        "calibrated": bool(floor_rep["calibrated"]),
+    },
     "mission": {
         "ok": bool(mission_rep.get("ok")),
         "reason": str(mission_rep.get("reason", "")),
@@ -407,6 +433,7 @@ result = {
         "mission_log_records": int(mission_rep.get("mission_log_records", 0)),
     },
     "mission_log_name": ml_name,
+    "e03_log_name": e03_name,
 }
 print("STAGE_DRY_RUN_JSON:" + json.dumps(result, sort_keys=True))
 """
@@ -419,7 +446,9 @@ def verify_staged_flash_dir(
     assigned_box: int = 1,
     max_steps: int = 120,
     run_bench: bool = True,
+    run_floor: bool = True,
     mission_log_out: pathlib.Path | None = None,
+    e03_log_out: pathlib.Path | None = None,
     verify_godot_replay: bool = False,
     world_id: str = "world-ccw-line-sq-adv-align",
     godot_bin: str | None = None,
@@ -584,6 +613,7 @@ def verify_staged_flash_dir(
                 str(max_steps),
                 "1" if run_bench else "0",
                 "1" if has_rl else "0",
+                "1" if run_floor else "0",
             ],
             cwd=str(tmp_run),
             capture_output=True,
@@ -621,13 +651,20 @@ def verify_staged_flash_dir(
         isolated_ok = bool(sub_payload.get("isolated_stage_import", False))
         pf_rep = sub_payload.get("preflight", {})
         bench_rep = sub_payload.get("bench")
+        floor_rep = sub_payload.get("floor")
         mission_rep = sub_payload.get("mission", {})
         ml_name = str(sub_payload.get("mission_log_name", ""))
         ml_path = (run_out / ml_name) if ml_name else None
+        e03_name = str(sub_payload.get("e03_log_name", ""))
+        e03_path = (run_out / e03_name) if e03_name else None
 
         if mission_log_out is not None and mission_rep.get("ok") and ml_path is not None and ml_path.is_file():
             mission_log_out.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ml_path, mission_log_out)
+
+        if e03_log_out is not None and e03_path is not None and e03_path.is_file():
+            e03_log_out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(e03_path, e03_log_out)
 
         godot_replay_rep: dict[str, Any] | None = None
         if verify_godot_replay:
@@ -651,6 +688,8 @@ def verify_staged_flash_dir(
 
         if not pf_rep.get("ok"):
             errors.append("Preflight failed: " + ", ".join(pf_rep.get("failed", [])))
+        if floor_rep is not None and floor_rep.get("summary", {}).get("result") != "completed":
+            errors.append(f"E03 floor dry-run failed: {floor_rep.get('summary', {})}")
         if not mission_rep.get("ok"):
             errors.append(f"Mission dry-run failed: {mission_rep.get('reason', '')}")
 
@@ -660,6 +699,7 @@ def verify_staged_flash_dir(
             and bool(pf_rep.get("ok"))
             and bool(mission_rep.get("ok"))
             and (bench_rep is None or bench_rep.get("outcome") == "completed")
+            and (floor_rep is None or floor_rep.get("summary", {}).get("result") == "completed")
             and (godot_replay_rep is None or bool(godot_replay_rep.get("ok")))
             and not errors
         )
@@ -682,6 +722,7 @@ def verify_staged_flash_dir(
             "lint_ok": lint_ok,
             "preflight": pf_rep,
             "bench": bench_rep,
+            "floor": floor_rep,
             "mission": {
                 "ok": bool(mission_rep.get("ok")),
                 "mode": eff_mode,
@@ -722,7 +763,9 @@ def verify_flash_bundle_zip(
     assigned_box: int = 1,
     max_steps: int = 120,
     run_bench: bool = True,
+    run_floor: bool = True,
     mission_log_out: pathlib.Path | None = None,
+    e03_log_out: pathlib.Path | None = None,
     stage_dir: pathlib.Path | None = None,
     verify_godot_replay: bool = False,
     world_id: str = "world-ccw-line-sq-adv-align",
@@ -839,6 +882,21 @@ def verify_flash_bundle_zip(
                     settle_ms=10,
                 )
 
+            floor_rep = None
+            if run_floor:
+                hal_f = _make_dry_run_hal()
+                floor_rep = main_v2.floor(
+                    trial="straight",
+                    speed_in_s=8.0,
+                    length_m=0.15,
+                    run_id=1,
+                    hal=hal_f,
+                    out_dir=str(run_out),
+                )
+                if e03_log_out is not None and floor_rep.get("path") and pathlib.Path(floor_rep["path"]).is_file():
+                    e03_log_out.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(floor_rep["path"], e03_log_out)
+
             def _sensor_feed(step_idx: int, _sess: Any) -> dict[str, Any]:
                 return {
                     "gyro_rad_s": 0.0,
@@ -900,11 +958,14 @@ def verify_flash_bundle_zip(
                 bool(pf_rep.get("ok"))
                 and bool(mission_rep.get("ok"))
                 and (bench_rep is None or bench_rep.get("outcome") == "completed")
+                and (floor_rep is None or floor_rep.get("summary", {}).get("result") == "completed")
                 and (godot_replay_rep is None or bool(godot_replay_rep.get("ok")))
                 and (stage_rep is None or bool(stage_rep.get("ok")))
             )
             if not pf_rep.get("ok"):
                 errors.append("Preflight failed: " + ", ".join(pf_rep.get("failed", [])))
+            if floor_rep is not None and floor_rep.get("summary", {}).get("result") != "completed":
+                errors.append(f"E03 floor dry-run failed: {floor_rep.get('summary', {})}")
             if not mission_rep.get("ok"):
                 errors.append(f"Mission dry-run failed: {mission_rep.get('reason')}")
             return {
@@ -930,6 +991,11 @@ def verify_flash_bundle_zip(
                     "outcome": bench_rep["outcome"],
                     "records": int(bench_rep["records"]),
                     "calibrated": bool(bench_rep["calibrated"]),
+                },
+                "floor": None if floor_rep is None else {
+                    "summary": dict(floor_rep["summary"]),
+                    "records": int(floor_rep["records"]),
+                    "calibrated": bool(floor_rep["calibrated"]),
                 },
                 "mission": {
                     "ok": bool(mission_rep.get("ok")),
@@ -978,8 +1044,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--assigned-box", type=int, default=1, choices=[1, 2, 3], help="Assigned pit box.")
     ap.add_argument("--max-steps", type=int, default=120, help="200 Hz ticks for mission dry-run.")
     ap.add_argument("--skip-bench", action="store_true", help="Skip E02 bench dry-run.")
+    ap.add_argument("--skip-floor", action="store_true", help="Skip E03 straight floor dry-run.")
     ap.add_argument("--json-out", default=None, help="Optional output path for pico2-bundle-verify/1 JSON receipt.")
     ap.add_argument("--mission-log-out", default=None, help="Optional output path for mission-log-v1 JSONL.")
+    ap.add_argument("--e03-log-out", default=None, help="Optional output path for E03 telemetry-v1 JSONL.")
     ap.add_argument(
         "--stage-dir",
         default=None,
@@ -1001,7 +1069,9 @@ def main(argv: list[str] | None = None) -> int:
             assigned_box=int(args.assigned_box),
             max_steps=int(args.max_steps),
             run_bench=not bool(args.skip_bench),
+            run_floor=not bool(args.skip_floor),
             mission_log_out=pathlib.Path(args.mission_log_out) if args.mission_log_out else None,
+            e03_log_out=pathlib.Path(args.e03_log_out) if args.e03_log_out else None,
             verify_godot_replay=bool(args.verify_godot_replay),
             world_id=str(args.world),
             godot_bin=args.godot_bin,
@@ -1026,7 +1096,9 @@ def main(argv: list[str] | None = None) -> int:
                 assigned_box=int(args.assigned_box),
                 max_steps=int(args.max_steps),
                 run_bench=not bool(args.skip_bench),
+                run_floor=not bool(args.skip_floor),
                 mission_log_out=pathlib.Path(args.mission_log_out) if args.mission_log_out else None,
+                e03_log_out=pathlib.Path(args.e03_log_out) if args.e03_log_out else None,
                 stage_dir=pathlib.Path(args.stage_dir) if args.stage_dir else None,
                 verify_godot_replay=bool(args.verify_godot_replay),
                 world_id=str(args.world),
