@@ -257,6 +257,11 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	imp_bench.pressed.connect(func() -> void: _invoke_cb(refs, "on_import_bench_json"))
 	btn_row.add_child(imp_bench)
 
+	var load_file_btn := HudThemeHelpers.make_chip_button("Load File (.json/.jsonl)", "LoadLocalFileBtn", HudThemeHelpers.COL_EMERALD, false)
+	load_file_btn.tooltip_text = "Pick a local .json or .jsonl file (or drag-and-drop onto the simulator) to auto-import Save, Replay, RL Policy, Caliper/Motor Cal, E02 JSONL, or Mission Log"
+	load_file_btn.pressed.connect(func() -> void: _invoke_cb(refs, "on_load_local_file"))
+	btn_row.add_child(load_file_btn)
+
 	var json_text_edit := TextEdit.new()
 	json_text_edit.name = "SaveRlJsonTextEdit"
 	json_text_edit.custom_minimum_size = Vector2(40.0, 200.0)

@@ -2312,6 +2312,50 @@ def _hits_barriers(
     return False
 
 
+def _segment_crosses_straightaway_band(
+    prev_x: float, prev_y: float, cur_x: float, cur_y: float, band_y: float
+) -> bool:
+    dy0 = prev_y - band_y
+    dy1 = cur_y - band_y
+    if (dy0 < 0.0 and dy1 > 0.0) or (dy0 > 0.0 and dy1 < 0.0):
+        t_hit = abs(dy0) / max(1e-9, abs(dy0) + abs(dy1))
+        x_hit = prev_x + (cur_x - prev_x) * t_hit
+        return 44.0 <= x_hit <= 80.0
+    return False
+
+
+def _eval_straightaway_lv_step(
+    prev_x: float,
+    prev_y: float,
+    cur_x: float,
+    cur_y: float,
+    was_white: bool,
+    outer_ring: list[tuple[float, float]],
+    inner_ring: list[tuple[float, float]],
+    outer_y_lo: float,
+    outer_y_hi: float,
+    inner_y_lo: float,
+    inner_y_hi: float,
+    lv_margin_in: float = 0.0,
+) -> tuple[bool, bool]:
+    """Return (violated_this_step, now_white) matching mission_controller.gd:2857-2886."""
+    on_straight = (44.0 <= cur_x <= 80.0) or (44.0 <= prev_x <= 80.0)
+    if not on_straight:
+        return False, False
+    if lv_margin_in > 0.0:
+        in_outer = (outer_y_lo - lv_margin_in) <= cur_y <= (outer_y_hi + lv_margin_in)
+        in_inner = (inner_y_lo + lv_margin_in) <= cur_y <= (inner_y_hi - lv_margin_in)
+        now_white = in_outer and not in_inner
+    else:
+        now_white = _point_in_convex(cur_x, cur_y, outer_ring) and not _point_in_convex(cur_x, cur_y, inner_ring)
+    crossed = (
+        _segment_crosses_straightaway_band(prev_x, prev_y, cur_x, cur_y, 11.98)
+        or _segment_crosses_straightaway_band(prev_x, prev_y, cur_x, cur_y, 36.02)
+    )
+    violated = (crossed or now_white) and (not was_white)
+    return violated, now_white
+
+
 def run_episode(
     weights: list[float],
     world_inst: WorldInstance,
@@ -2325,6 +2369,7 @@ def run_episode(
     sensed_mode: bool = False,
     pico2_loop: bool = False,
     lv_penalty: float = 3.5,
+    lv_margin_in: float = 0.0,
 ) -> dict[str, float]:
     """Run one domain-randomized episode returning reward, score, progress, and stats."""
     rng = random.Random((noise_seed_offset * 1315423911 + int(world_inst.mu_scale * 1e6) + world_inst.assigned_box) & 0xFFFFFFFF)
@@ -2358,6 +2403,10 @@ def run_episode(
     vehicle_contacts = [0, 0, 0]
     line_violations = 0
     was_white = False
+    outer_y_lo = min((p[1] for p in world_inst.outer_ring), default=0.0)
+    outer_y_hi = max((p[1] for p in world_inst.outer_ring), default=0.0)
+    inner_y_lo = min((p[1] for p in world_inst.inner_ring), default=0.0)
+    inner_y_hi = max((p[1] for p in world_inst.inner_ring), default=0.0)
 
     has_pickup = bool(robot_cfg["has_pickup"])
     is_round = robot_cfg["chassis_shape"] == "round"
@@ -2608,9 +2657,14 @@ def run_episode(
             contact_cooldown_s = 1.5
         prev_in_contact = bool(wall_hit or veh_hit)
 
-        if world_inst.lane_rule == "enforced" and 44.0 <= x <= 80.0:
-            now_white = _point_in_convex(x, y, world_inst.outer_ring) and not _point_in_convex(x, y, world_inst.inner_ring)
-            if now_white and not was_white:
+        if world_inst.lane_rule == "enforced":
+            lv_hit, now_white = _eval_straightaway_lv_step(
+                prev_x, prev_y, x, y, was_white,
+                world_inst.outer_ring, world_inst.inner_ring,
+                outer_y_lo, outer_y_hi, inner_y_lo, inner_y_hi,
+                lv_margin_in=lv_margin_in,
+            )
+            if lv_hit:
                 line_violations += 1
             was_white = now_white
         else:
@@ -2773,6 +2827,7 @@ def run_episode(
         "finish_s": float(finish_s) if finish_s is not None else float(HARD_CAP_S),
         "wall_contacts": float(sum(wall_contacts)),
         "vehicle_contacts": float(sum(vehicle_contacts)),
+        "line_violations": float(line_violations),
     }
 
 
@@ -2859,6 +2914,7 @@ def _score_candidate_regimes(
     mix_regimes: bool,
     speed_bonus_scale: float = 0.25,
     lv_penalty: float = 3.5,
+    lv_margin_in: float = 0.0,
     worst_regime_weight: float = 0.35,
 ) -> float:
     is_mlp = (arch == "mlp")
@@ -2878,6 +2934,7 @@ def _score_candidate_regimes(
                 sensed_mode=s_flag,
                 pico2_loop=p2_flag,
                 lv_penalty=lv_penalty,
+                lv_margin_in=lv_margin_in,
             )["reward"]
             for idx, wi in enumerate(worlds)
         )
@@ -2901,6 +2958,7 @@ def _score_candidate_regimes(
                 sensed_mode=s_flag,
                 pico2_loop=p2_flag,
                 lv_penalty=lv_penalty,
+                lv_margin_in=lv_margin_in,
             )
             speed_bonus = speed_bonus_scale * max(0.0, 130.0 - res["finish_s"]) if res["completed"] > 0.5 else 0.0
             r_sum += res["reward"] + speed_bonus
@@ -2933,6 +2991,7 @@ def _eval_candidate_worker(weights: list[float]) -> float:
         mix_regimes=bool(_WORKER_EVAL_CTX.get("mix_regimes", False)),
         speed_bonus_scale=float(_WORKER_EVAL_CTX.get("speed_bonus_scale", 0.25)),
         lv_penalty=float(_WORKER_EVAL_CTX.get("lv_penalty", 3.5)),
+        lv_margin_in=float(_WORKER_EVAL_CTX.get("lv_margin_in", 0.0)),
         worst_regime_weight=float(_WORKER_EVAL_CTX.get("worst_regime_weight", 0.35)),
     )
 
@@ -2993,6 +3052,7 @@ def train_cem(
     mix_regimes: bool = False,
     speed_bonus_scale: float = 0.25,
     lv_penalty: float = 3.5,
+    lv_margin_in: float = 0.0,
     worst_regime_weight: float = 0.35,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, float]]:
     """Run deterministic domain-randomized CEM over train_seeds, then evaluate on EVAL_SEEDS."""
@@ -3057,6 +3117,7 @@ def train_cem(
             mix_regimes=mix_regimes,
             speed_bonus_scale=speed_bonus_scale,
             lv_penalty=lv_penalty,
+            lv_margin_in=lv_margin_in,
             worst_regime_weight=worst_regime_weight,
         )
 
@@ -3124,6 +3185,7 @@ def train_cem(
                 "mix_regimes": mix_regimes,
                 "speed_bonus_scale": speed_bonus_scale,
                 "lv_penalty": lv_penalty,
+                "lv_margin_in": lv_margin_in,
                 "worst_regime_weight": worst_regime_weight,
             },),
         )
@@ -3235,6 +3297,7 @@ def train_curriculum(
     init_std: float | None = None,
     speed_bonus_scale: float = 0.25,
     lv_penalty: float = 3.5,
+    lv_margin_in: float = 0.0,
     worst_regime_weight: float = 0.35,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, Any], list[dict[str, Any]]]:
     """3-stage curriculum: Stage 1 (nominal sensed) -> Stage 2 (+pico2 mix) -> Stage 3 (+G02 full mix)."""
@@ -3290,6 +3353,7 @@ def train_curriculum(
             mix_regimes=s_mix,
             speed_bonus_scale=speed_bonus_scale,
             lv_penalty=lv_penalty,
+            lv_margin_in=lv_margin_in,
             worst_regime_weight=worst_regime_weight,
         )
         for pt in s_curve:
@@ -3732,6 +3796,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Terminal enforced-lane white-line violation penalty per LV in [0.0, 50.0] (default: 3.5).",
     )
     parser.add_argument(
+        "--lv-margin-in",
+        type=float,
+        default=0.0,
+        help="Optional extra enforced-lane white-line guard margin in inches [0.0, 3.0] during training (default: 0.0).",
+    )
+    parser.add_argument(
         "--worst-regime-weight",
         type=float,
         default=0.35,
@@ -3760,6 +3830,9 @@ def main(argv: list[str] | None = None) -> int:
         lv_penalty = float(args.lv_penalty)
         if not (0.0 <= lv_penalty <= 50.0):
             raise ValidationError(f"--lv-penalty must be in [0.0, 50.0] (got {args.lv_penalty})")
+        lv_margin_in = float(args.lv_margin_in)
+        if not _is_finite_number(lv_margin_in) or not (0.0 <= lv_margin_in <= 3.0):
+            raise ValidationError(f"--lv-margin-in must be in [0.0, 3.0] (got {args.lv_margin_in})")
         worst_regime_weight = float(args.worst_regime_weight)
         if not (0.0 <= worst_regime_weight <= 2.0):
             raise ValidationError(f"--worst-regime-weight must be in [0.0, 2.0] (got {args.worst_regime_weight})")
@@ -3877,6 +3950,7 @@ def main(argv: list[str] | None = None) -> int:
                 init_std=init_std,
                 speed_bonus_scale=speed_bonus_scale,
                 lv_penalty=lv_penalty,
+                lv_margin_in=lv_margin_in,
                 worst_regime_weight=worst_regime_weight,
             )
         else:
@@ -3906,6 +3980,7 @@ def main(argv: list[str] | None = None) -> int:
                 mix_regimes=mix_regimes,
                 speed_bonus_scale=speed_bonus_scale,
                 lv_penalty=lv_penalty,
+                lv_margin_in=lv_margin_in,
                 worst_regime_weight=worst_regime_weight,
             )
 
@@ -3967,6 +4042,8 @@ def main(argv: list[str] | None = None) -> int:
             policy_payload["init_policy_id"] = init_policy_id
         if curriculum_stages is not None:
             policy_payload["curriculum_stages"] = curriculum_stages
+        if lv_margin_in > 0.0:
+            policy_payload["lv_margin_in"] = round(lv_margin_in, 4)
         if arch == "mlp":
             policy_payload["arch"] = "mlp"
             policy_payload["hidden_dim"] = hidden_dim

@@ -1191,6 +1191,33 @@ class TrainModularRlTests(unittest.TestCase):
             self.assertNotEqual(r_bad_std.returncode, 0)
             self.assertFalse(bad_init.exists())
 
+            # 4. Wave v21: --lv-margin-in validation & deterministic metadata emission
+            out_lvm = tmp / "lvm_ok.json"
+            r_lvm = _run_cli([
+                "--config", str(cfg_path),
+                "--world", "world-ccw-line-sq-enf-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0",
+                "--generations", "1",
+                "--population", "4",
+                "--max-steps", "80",
+                "--ego-symmetric",
+                "--lv-penalty", "20.0",
+                "--lv-margin-in", "0.6",
+                "--seed", "20261221",
+                "--out", str(out_lvm),
+            ])
+            self.assertEqual(r_lvm.returncode, 0, r_lvm.stderr)
+            pol_lvm = json.loads(out_lvm.read_text(encoding="utf-8"))
+            self.assertAlmostEqual(float(pol_lvm.get("lv_margin_in", 0.0)), 0.6, places=4)
+            r_bad_lvm = _run_cli([
+                "--config", str(cfg_path),
+                "--out", str(bad_init),
+                "--lv-margin-in", "4.0",
+            ])
+            self.assertNotEqual(r_bad_lvm.returncode, 0)
+            self.assertFalse(bad_init.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

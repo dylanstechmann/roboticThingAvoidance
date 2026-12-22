@@ -288,6 +288,48 @@
         display: none;
       }
     }
+
+    #drop-import-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1.5rem;
+      pointer-events: none;
+      background: rgba(11, 17, 26, 0.78);
+      backdrop-filter: blur(4px);
+    }
+
+    #drop-import-overlay[hidden] {
+      display: none;
+    }
+
+    .drop-import-card {
+      max-width: 460px;
+      padding: 1.35rem 1.75rem;
+      border-radius: 12px;
+      border: 2px dashed rgba(56, 189, 248, 0.8);
+      background: rgba(18, 26, 38, 0.96);
+      color: var(--text-main);
+      text-align: center;
+      box-shadow: 0 20px 56px rgba(0, 0, 0, 0.55);
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
+    }
+
+    .drop-import-card strong {
+      font-size: 1.05rem;
+      color: var(--accent-cyan);
+    }
+
+    .drop-import-card span {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      line-height: 1.4;
+    }
   </style>
 </head>
 <body>
@@ -321,6 +363,13 @@
   </div>
 
   <div id="runtime-mode-pill" aria-hidden="true"></div>
+  <input id="arena-file-input" type="file" accept=".json,.jsonl,.txt" hidden aria-label="Import Arena Sim JSON or JSONL file">
+  <div id="drop-import-overlay" role="status" aria-live="polite" hidden inert>
+    <div class="drop-import-card">
+      <strong>Drop file to import into Arena Sim</strong>
+      <span>Supports Save, Replay, RL Policy, Caliper/Motor JSON, Pico 2 E02 JSONL, and Mission Log JSONL (max 10 MiB).</span>
+    </div>
+  </div>
 
   <script>
     (function () {
@@ -338,6 +387,92 @@
       const errorEl = document.getElementById('boot-error');
       const runtimePillEl = document.getElementById('runtime-mode-pill');
       const canvasEl = document.getElementById('canvas');
+      const fileInputEl = document.getElementById('arena-file-input');
+      const dropOverlayEl = document.getElementById('drop-import-overlay');
+      const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
+      let dragDepth = 0;
+
+      function setDropOverlayVisible(visible) {
+        if (!dropOverlayEl) return;
+        dropOverlayEl.hidden = !visible;
+        dropOverlayEl.inert = !visible;
+      }
+
+      async function importLocalFile(file) {
+        if (!file || !window.__ARENA_SIM__ || typeof window.__ARENA_SIM__.importAutoDetectFile !== 'function') {
+          return { ok: false, error: 'Simulator bridge not ready for file import' };
+        }
+        if (file.size > MAX_IMPORT_BYTES) {
+          return { ok: false, error: 'Import file exceeds 10 MiB safety limit' };
+        }
+        try {
+          const text = await file.text();
+          return window.__ARENA_SIM__.importAutoDetectFile(text, file.name || '');
+        } catch (err) {
+          return { ok: false, error: err && err.message ? err.message : String(err) };
+        }
+      }
+
+      window.__ARENA_SIM_OPEN_FILE_PICKER__ = function () {
+        if (!fileInputEl) return false;
+        fileInputEl.value = '';
+        fileInputEl.click();
+        return true;
+      };
+
+      if (fileInputEl) {
+        fileInputEl.addEventListener('change', () => {
+          const file = fileInputEl.files && fileInputEl.files[0];
+          if (file) {
+            void importLocalFile(file);
+          }
+          fileInputEl.value = '';
+        });
+      }
+
+      function hasDraggedFiles(ev) {
+        const dt = ev && ev.dataTransfer;
+        if (!dt || !dt.types) return false;
+        for (let i = 0; i < dt.types.length; i += 1) {
+          if (dt.types[i] === 'Files') return true;
+        }
+        return false;
+      }
+
+      window.addEventListener('dragenter', (ev) => {
+        if (!hasDraggedFiles(ev)) return;
+        ev.preventDefault();
+        dragDepth += 1;
+        setDropOverlayVisible(true);
+      });
+
+      window.addEventListener('dragover', (ev) => {
+        if (!hasDraggedFiles(ev)) return;
+        ev.preventDefault();
+        if (ev.dataTransfer) {
+          ev.dataTransfer.dropEffect = 'copy';
+        }
+      });
+
+      window.addEventListener('dragleave', (ev) => {
+        if (dragDepth <= 0) return;
+        ev.preventDefault();
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) {
+          setDropOverlayVisible(false);
+        }
+      });
+
+      window.addEventListener('drop', (ev) => {
+        if (!hasDraggedFiles(ev)) return;
+        ev.preventDefault();
+        dragDepth = 0;
+        setDropOverlayVisible(false);
+        const files = ev.dataTransfer && ev.dataTransfer.files;
+        if (files && files.length > 0) {
+          void importLocalFile(files[0]);
+        }
+      });
 
       const ua = navigator.userAgent || '';
       const iosSafari =

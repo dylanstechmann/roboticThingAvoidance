@@ -359,6 +359,110 @@ class TestColabRlTrainerParity(unittest.TestCase):
             self.assertNotEqual(r_bad.returncode, 0)
             self.assertFalse(bad_out.exists())
 
+    def test_v21_enforced_lv_segment_crossing_and_penalty_forwarding(self) -> None:
+        # 1. Scalar segment-crossing catches fast 20 Hz step tunneling across y=11.98 and y=36.02
+        wi_enf = tmr.WorldInstance(
+            self.catalog, "world-ccw-line-sq-enf-align", self.cfg_sq,
+            tmr.evaluate_robot_gates(self.cfg_sq), seed=0, master_seed=20261221,
+            obstacle_preset="single_plush",
+        )
+        o_lo = min(p[1] for p in wi_enf.outer_ring)
+        o_hi = max(p[1] for p in wi_enf.outer_ring)
+        i_lo = min(p[1] for p in wi_enf.inner_ring)
+        i_hi = max(p[1] for p in wi_enf.inner_ring)
+        # Step tunnels straight from y=10.2 to y=13.8 across band y=11.98 at x=60 (neither endpoint on white)
+        hit_lo, now_w_lo = tmr._eval_straightaway_lv_step(
+            59.5, 10.2, 60.5, 13.8, False, wi_enf.outer_ring, wi_enf.inner_ring,
+            o_lo, o_hi, i_lo, i_hi, lv_margin_in=0.0,
+        )
+        self.assertTrue(hit_lo, "Segment crossing across y=11.98 must trigger LV even when endpoints miss white band")
+        self.assertFalse(now_w_lo)
+        # Step near white band outside raw ring triggers only when lv_margin_in > 0
+        hit_raw, _ = tmr._eval_straightaway_lv_step(
+            59.5, o_lo - 0.35, 60.5, o_lo - 0.35, False, wi_enf.outer_ring, wi_enf.inner_ring,
+            o_lo, o_hi, i_lo, i_hi, lv_margin_in=0.0,
+        )
+        hit_buf, _ = tmr._eval_straightaway_lv_step(
+            59.5, o_lo - 0.35, 60.5, o_lo - 0.35, False, wi_enf.outer_ring, wi_enf.inner_ring,
+            o_lo, o_hi, i_lo, i_hi, lv_margin_in=0.6,
+        )
+        self.assertFalse(hit_raw)
+        self.assertTrue(hit_buf, "lv_margin_in=0.6 must flag points within 0.35 in of enforced white band")
+
+        # 2. Verify run_batched_rollout forwards lv_penalty and lv_margin_in cleanly (regression test)
+        xp = crt._ArrayOps("numpy", None, "cpu", dtype_name="float64")
+        pw_enf = crt.PackedWorlds([("sensed_nom", False, False, 0.0, wi_enf)], self.cfg_sq, xp)
+        # Use bundled policy perturbed slightly toward the straightaway band so it reaches x in [44, 80] and triggers LV
+        bundled_sp = json.loads(
+            (REPO_ROOT / "arena_sim" / "project" / "data" / "rl_single_plush_cem.json").read_text(encoding="utf-8")
+        )
+        w_test = np.array([bundled_sp["weights"]], dtype=np.float64)
+        w_test[0, 2 * tmr.OBS_LEN + 1] += 0.25
+        r_low = crt.run_batched_rollout(
+            w_test, pw_enf, max_steps=600, noise_seed=42, rigid_walls=True,
+            arch="linear", hidden_dim=0, lv_penalty=3.5, lv_margin_in=2.0,
+        )
+        r_high = crt.run_batched_rollout(
+            w_test, pw_enf, max_steps=600, noise_seed=42, rigid_walls=True,
+            arch="linear", hidden_dim=0, lv_penalty=20.0, lv_margin_in=2.0,
+        )
+        lvs = float(r_low["line_violations"][0, 0])
+        self.assertGreater(lvs, 0.0, "Test rollout must cross enforced white band to verify lv_penalty forwarding")
+        self.assertAlmostEqual(
+            float(r_low["reward"][0, 0] - r_high["reward"][0, 0]),
+            (20.0 - 3.5) * lvs,
+            places=5,
+            msg="run_batched_rollout must forward lv_penalty to _run_batched_rollout_impl",
+        )
+        # Also verify scalar run_episode matches batched line_violations & lv_penalty delta
+        s_low = tmr.run_episode(
+            w_test[0].tolist(), wi_enf, self.cfg_sq, max_steps=600, noise_seed_offset=42,
+            rigid_walls=True, arch="linear", hidden_dim=0, sensed_mode=False, pico2_loop=False,
+            lv_penalty=3.5, lv_margin_in=2.0,
+        )
+        s_high = tmr.run_episode(
+            w_test[0].tolist(), wi_enf, self.cfg_sq, max_steps=600, noise_seed_offset=42,
+            rigid_walls=True, arch="linear", hidden_dim=0, sensed_mode=False, pico2_loop=False,
+            lv_penalty=20.0, lv_margin_in=2.0,
+        )
+        self.assertEqual(int(s_low["line_violations"]), int(lvs), "Scalar and batched line_violations must match")
+        self.assertAlmostEqual(s_low["reward"] - s_high["reward"], (20.0 - 3.5) * lvs, places=5)
+
+        # 3. CLI --lv-margin-in determinism & out-of-range rejection
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            sq_path = tmp / "sq202.json"
+            sq_path.write_text(json.dumps(self.cfg_sq, indent=2), encoding="utf-8")
+            out_a = tmp / "lvm_a.json"
+            out_b = tmp / "lvm_b.json"
+            cmd = [
+                "--config", str(sq_path),
+                "--world", "world-ccw-line-sq-enf-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0",
+                "--generations", "1",
+                "--population", "4",
+                "--max-steps", "80",
+                "--ego-symmetric",
+                "--lv-penalty", "20.0",
+                "--lv-margin-in", "0.6",
+                "--backend", "numpy",
+                "--seed", "20261221",
+                "--quiet",
+            ]
+            ra = _run_cli(cmd + ["--out", str(out_a)])
+            rb = _run_cli(cmd + ["--out", str(out_b)])
+            self.assertEqual(ra.returncode, 0, ra.stderr)
+            self.assertEqual(rb.returncode, 0, rb.stderr)
+            self.assertEqual(out_a.read_text(encoding="utf-8"), out_b.read_text(encoding="utf-8"))
+            pol = json.loads(out_a.read_text(encoding="utf-8"))
+            self.assertAlmostEqual(float(pol.get("lv_margin_in", 0.0)), 0.6, places=4)
+            bad_out = tmp / "bad_lvm.json"
+            for bad_v in ("-0.1", "3.5"):
+                r_bad = _run_cli(cmd + ["--lv-margin-in", bad_v, "--out", str(bad_out)])
+                self.assertNotEqual(r_bad.returncode, 0)
+            self.assertFalse(bad_out.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

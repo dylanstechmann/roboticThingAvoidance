@@ -262,6 +262,10 @@ func run(t: TestHarness) -> void:
 		t.assert_not_null(imp_bench_btn, "ImportBenchJsonBtn exists in HudSaveRlTab")
 		if imp_bench_btn != null:
 			t.assert_contains(imp_bench_btn.tooltip_text, "JSONL", "ImportBenchJsonBtn tooltip advertises raw E02 JSONL auto-fit")
+		var load_file_btn := main.hud.find_child("LoadLocalFileBtn", true, false) as Button
+		t.assert_not_null(load_file_btn, "LoadLocalFileBtn exists in HudSaveRlTab")
+		if load_file_btn != null:
+			t.assert_contains(load_file_btn.tooltip_text, ".jsonl", "LoadLocalFileBtn tooltip advertises JSON/JSONL auto-import")
 
 	# 8b. Direct E02 telemetry-v1 JSONL auto-fit import via Import Bench JSON and JS bridge
 	var raw_e02_jsonl: String = main.export_virtual_e02_jsonl()
@@ -277,6 +281,44 @@ func run(t: TestHarness) -> void:
 	t.assert_true((e02_js_imp is Dictionary) and bool((e02_js_imp as Dictionary).get("ok", false)), "invoke_bridge_method dispatches importE02TelemetryJsonl")
 	t.assert_gt(float(((e02_js_imp as Dictionary).get("robot_config", {}) as Dictionary).get("k_rpm_per_duty_l", 0.0)), 100.0, "importE02TelemetryJsonl applies fitted k_rpm_per_duty_l")
 	main.apply_robot_patch({"motor_id": "pololu_4754_70to1"})
+
+	# 8c. Unified smart file auto-detect import across all 6 formats + rejection paths
+	for _s in range(12):
+		await tree.physics_frame
+	var ad_save_json: String = main.export_save_json()
+	var ad_replay_json: String = main.export_replay_json()
+	var ad_caliper_json: String = main.export_caliper_bench_json()
+	var ad_mlog_jsonl: String = main.export_mission_log_jsonl()
+	var ad_rl_json: String = FileAccess.get_file_as_string("res://data/rl_single_plush_cem.json")
+	var ad_r_save: Dictionary = main.import_auto_detect_text(ad_save_json, "demo_save.json")
+	t.assert_true(bool(ad_r_save.get("ok", false)), "auto-detect imports arena-sim/save/1")
+	t.assert_eq(str(ad_r_save.get("detected_kind", "")), "arena_sim_save", "auto-detect tags arena_sim_save")
+	t.assert_eq(str(ad_r_save.get("filename", "")), "demo_save.json", "auto-detect echoes basename")
+	var ad_r_rep: Dictionary = main.import_auto_detect_text(ad_replay_json, "run_replay.json")
+	t.assert_true(bool(ad_r_rep.get("ok", false)), "auto-detect imports arena-sim/replay/1")
+	t.assert_eq(str(ad_r_rep.get("detected_kind", "")), "arena_sim_replay", "auto-detect tags arena_sim_replay")
+	main.set_replay_active(false)
+	var ad_r_rl: Dictionary = main.import_auto_detect_text(ad_rl_json, "rl_policy.json")
+	t.assert_true(bool(ad_r_rl.get("ok", false)), "auto-detect imports rl-policy/1")
+	t.assert_eq(str(ad_r_rl.get("detected_kind", "")), "rl_policy", "auto-detect tags rl_policy")
+	var ad_r_cal: Dictionary = main.import_auto_detect_text(ad_caliper_json, "caliper.json")
+	t.assert_true(bool(ad_r_cal.get("ok", false)), "auto-detect imports caliper-bench/1")
+	t.assert_eq(str(ad_r_cal.get("detected_kind", "")), "caliper_or_motor_bench", "auto-detect tags caliper_or_motor_bench")
+	var ad_r_e02: Variant = main.invoke_bridge_method("importAutoDetectFile", [raw_e02_jsonl, "dir/e02-1.jsonl"])
+	t.assert_true((ad_r_e02 is Dictionary) and bool((ad_r_e02 as Dictionary).get("ok", false)), "bridge importAutoDetectFile imports E02 JSONL")
+	t.assert_eq(str((ad_r_e02 as Dictionary).get("detected_kind", "")), "e02_telemetry_jsonl", "bridge importAutoDetectFile tags e02_telemetry_jsonl")
+	t.assert_eq(str((ad_r_e02 as Dictionary).get("filename", "")), "e02-1.jsonl", "bridge importAutoDetectFile strips directory prefix")
+	var ad_r_mlog: Dictionary = main.import_auto_detect_text(ad_mlog_jsonl, "mission-1.jsonl")
+	t.assert_true(bool(ad_r_mlog.get("ok", false)), "auto-detect imports mission-log-v1 JSONL")
+	t.assert_eq(str(ad_r_mlog.get("detected_kind", "")), "mission_log_v1", "auto-detect tags mission_log_v1")
+	main.set_replay_active(false)
+	var ad_r_empty: Dictionary = main.import_auto_detect_text("   ", "empty.json")
+	t.assert_false(bool(ad_r_empty.get("ok", true)), "auto-detect rejects empty text")
+	var ad_r_unk: Dictionary = main.import_auto_detect_text("{\"schema\":\"unknown/99\"}", "bad.json")
+	t.assert_false(bool(ad_r_unk.get("ok", true)), "auto-detect rejects unknown JSON schema")
+	var ad_r_garb: Dictionary = main.import_auto_detect_text("not json at all", "garbage.txt")
+	t.assert_false(bool(ad_r_garb.get("ok", true)), "auto-detect rejects non-JSON/JSONL garbage")
+	main.import_save_json(ad_save_json)
 
 	var qcard: Dictionary = main.get_qual_card_summary()
 	t.assert_false(str(qcard.get("rule_ref", "")).is_empty(), "Qual Card summary returned GM1 rule_ref")
@@ -296,6 +338,7 @@ func run(t: TestHarness) -> void:
 		"runVirtualBenchPreflight",
 		"runVirtualE02E03Bench",
 		"importE02TelemetryJsonl",
+		"importAutoDetectFile",
 	]:
 		t.assert_contains(MainJsBridge.WEB_BRIDGE_BOOTSTRAP_JS, js_tok, "WEB_BRIDGE_BOOTSTRAP_JS exposes %s" % js_tok)
 	var js_state: Dictionary = main._build_js_bridge_state()
