@@ -139,6 +139,7 @@ var _vault_has_saved: bool = false
 var _vault_last_status: String = "idle"
 var _vault_memory_cache: String = ""
 var _last_virtual_bench: Dictionary = {}
+var _last_virtual_e03_analysis: Dictionary = {}
 var _last_virtual_preflight: Dictionary = {}
 var _gamepad_gate_prev: bool = false
 
@@ -1777,6 +1778,10 @@ func export_virtual_e03_jsonl() -> String:
 	if _last_virtual_bench.is_empty() or str(_last_virtual_bench.get("e03_jsonl", "")).is_empty():
 		run_virtual_e02_e03_bench({})
 	return str(_last_virtual_bench.get("e03_jsonl", ""))
+
+
+func import_e03_drive_jsonl(jsonl_text: String = "", opts: Dictionary = {}) -> Dictionary:
+	return _export_facade.import_e03_drive_jsonl(self, jsonl_text, opts)
 
 
 func fit_and_apply_virtual_e02_motor_cal(jsonl_text: String = "") -> Dictionary:

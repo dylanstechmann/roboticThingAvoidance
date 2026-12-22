@@ -1431,3 +1431,11 @@ static func fit_motor_calibration_side(records: Array, side: String) -> Dictiona
 
 static func fit_motor_calibration_from_jsonl(jsonl_text: String) -> Dictionary:
 	return HardwareBridgeVirtualBench.fit_motor_calibration_from_jsonl(jsonl_text)
+
+
+static func analyze_e03_drive_jsonl(
+	jsonl_text: String,
+	cfg: RobotConfig,
+	opts: Dictionary = {}
+) -> Dictionary:
+	return HardwareBridgeVirtualBench.analyze_e03_drive_jsonl(jsonl_text, cfg, opts)

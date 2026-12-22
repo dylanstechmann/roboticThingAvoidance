@@ -807,3 +807,163 @@ static func fit_motor_calibration_from_jsonl(jsonl_text: String) -> Dictionary:
 		"summary": str(parsed.get("summary", "")),
 		"json": JSON.stringify(paired_payload, "  "),
 	}
+
+
+static func analyze_e03_drive_jsonl(
+	jsonl_text: String,
+	cfg: RobotConfig,
+	opts: Dictionary = {}
+) -> Dictionary:
+	## Mirrors arena_sim/tools/compare_bench_telemetry.py:_integrate_drive_odometry()
+	## for Pico 2 E03 telemetry-v1 JSONL logs ("mode":"DRIVE").
+	var drive_recs: Array = []
+	for raw_line in jsonl_text.split("\n"):
+		var line := raw_line.strip_edges()
+		if line.is_empty():
+			continue
+		var parser := JSON.new()
+		if parser.parse(line) != OK or not (parser.data is Dictionary):
+			return {"ok": false, "error": "Invalid JSONL telemetry line in E03 log"}
+		var rec := parser.data as Dictionary
+		if str(rec.get("mode", "")).strip_edges().to_upper() != "DRIVE":
+			continue
+		var enc_v: Variant = rec.get("enc", null)
+		var cmd_v: Variant = rec.get("cmd", null)
+		var rpm_v: Variant = rec.get("rpm", null)
+		if not (enc_v is Array) or (enc_v as Array).size() < 2:
+			return {"ok": false, "error": "E03 DRIVE record missing 2-element 'enc' array"}
+		if not (cmd_v is Array) or (cmd_v as Array).size() < 2:
+			return {"ok": false, "error": "E03 DRIVE record missing 2-element 'cmd' array"}
+		if not (rpm_v is Array) or (rpm_v as Array).size() < 2:
+			return {"ok": false, "error": "E03 DRIVE record missing 2-element 'rpm' array"}
+		if not rec.has("t_ms") or not HardwareBridge._is_finite_num(rec["t_ms"]):
+			return {"ok": false, "error": "E03 DRIVE record missing finite 't_ms'"}
+		var enc_a := enc_v as Array
+		var cmd_a := cmd_v as Array
+		var rpm_a := rpm_v as Array
+		if (
+			not HardwareBridge._is_finite_num(enc_a[0]) or not HardwareBridge._is_finite_num(enc_a[1])
+			or not HardwareBridge._is_finite_num(cmd_a[0]) or not HardwareBridge._is_finite_num(cmd_a[1])
+			or not HardwareBridge._is_finite_num(rpm_a[0]) or not HardwareBridge._is_finite_num(rpm_a[1])
+		):
+			return {"ok": false, "error": "E03 DRIVE record contains non-finite enc/cmd/rpm values"}
+		if rec.has("gyro_z") and rec["gyro_z"] != null and not HardwareBridge._is_finite_num(rec["gyro_z"]):
+			return {"ok": false, "error": "E03 DRIVE record contains non-finite 'gyro_z'"}
+		drive_recs.append(rec)
+
+	if drive_recs.size() < 2:
+		return {"ok": false, "error": "E03 JSONL log requires at least 2 DRIVE telemetry records"}
+
+	var c := cfg if cfg != null else RobotConfig.default_config(null)
+	var wheel_d_mm := c.wheel_diameter_mm
+	var track_mm := c.track_mm
+	var cpr_x1 := maxi(1, int(roundf(float(c.motor_output_cpr) * 0.25)))
+	var wheel_r_m := 0.5 * wheel_d_mm * 0.001
+	var track_m := maxf(0.05, track_mm * 0.001)
+	var m_per_count := (TAU * wheel_r_m) / maxf(1.0, float(cpr_x1))
+
+	var x := 0.0
+	var y := 0.0
+	var th := 0.0
+	var dist := 0.0
+	var straight_dist := 0.0
+	var straight_yaw_rad := 0.0
+	var spin_yaw_rad := 0.0
+	var gyro_yaw_rad := 0.0
+	var has_gyro := false
+
+	var r0 := drive_recs[0] as Dictionary
+	var prev_l := int(round(float((r0["enc"] as Array)[0])))
+	var prev_r := int(round(float((r0["enc"] as Array)[1])))
+	var prev_t_ms := float(r0["t_ms"])
+
+	var l_sq := 0.0
+	var r_sq := 0.0
+	for ri in range(drive_recs.size()):
+		var rec := drive_recs[ri] as Dictionary
+		var cmd_a := rec["cmd"] as Array
+		var rpm_a := rec["rpm"] as Array
+		var dl_err := float(rpm_a[0]) - float(cmd_a[0])
+		var dr_err := float(rpm_a[1]) - float(cmd_a[1])
+		l_sq += dl_err * dl_err
+		r_sq += dr_err * dr_err
+		if ri == 0:
+			continue
+		var enc_a := rec["enc"] as Array
+		var cl := int(round(float(enc_a[0])))
+		var cr := int(round(float(enc_a[1])))
+		var t_ms := float(rec["t_ms"])
+		var dt_s := clampf((t_ms - prev_t_ms) * 0.001, 0.0, 0.25)
+		prev_t_ms = t_ms
+		var dl := float(cl - prev_l) * m_per_count
+		var dr := float(cr - prev_r) * m_per_count
+		prev_l = cl
+		prev_r = cr
+		var ds := 0.5 * (dl + dr)
+		var dth := (dr - dl) / track_m
+		var mid := th + 0.5 * dth
+		x += ds * cos(mid)
+		y += ds * sin(mid)
+		th += dth
+		dist += absf(ds)
+		var cl_cmd := float(cmd_a[0])
+		var cr_cmd := float(cmd_a[1])
+		if cl_cmd * cr_cmd > 1e-6:
+			straight_dist += absf(ds)
+			straight_yaw_rad += dth
+		elif cl_cmd * cr_cmd < -1e-6:
+			spin_yaw_rad += dth
+		if rec.has("gyro_z") and rec["gyro_z"] != null:
+			has_gyro = true
+			gyro_yaw_rad += float(rec["gyro_z"]) * dt_s
+
+	var spin_deg := rad_to_deg(spin_yaw_rad)
+	var net_yaw_deg := rad_to_deg(th)
+	var straight_drift_deg := rad_to_deg(straight_yaw_rad)
+	var spin_err_360 := absf(absf(spin_deg) - 360.0) if absf(spin_yaw_rad) > 0.25 else 0.0
+	var n_f := float(drive_recs.size())
+
+	var out := {
+		"ok": true,
+		"schema": "arena-sim/e03-analysis/1",
+		"source_kind": "e03_drive_jsonl",
+		"disclaimer": "Synthetic or user-supplied E03 drive telemetry analysis — verify floor surface and measurements before competition.",
+		"drive_records": drive_recs.size(),
+		"wheel_diameter_mm": snappedf(wheel_d_mm, 0.01),
+		"track_mm": snappedf(track_mm, 0.01),
+		"distance_m": snappedf(dist, 0.0001),
+		"net_yaw_deg": snappedf(net_yaw_deg, 0.001),
+		"end_x_m": snappedf(x, 0.0001),
+		"end_y_m": snappedf(y, 0.0001),
+		"straight_distance_m": snappedf(straight_dist, 0.0001),
+		"straight_heading_drift_deg": snappedf(straight_drift_deg, 0.001),
+		"spin_net_yaw_deg": snappedf(spin_deg, 0.001),
+		"spin_yaw_error_vs_360_deg": snappedf(spin_err_360, 0.001),
+		"cmd_vs_meas_rms_rpm_l": snappedf(sqrt(l_sq / n_f), 0.001),
+		"cmd_vs_meas_rms_rpm_r": snappedf(sqrt(r_sq / n_f), 0.001),
+	}
+	if has_gyro:
+		var gyro_deg := rad_to_deg(gyro_yaw_rad)
+		out["gyro_integrated_yaw_deg"] = snappedf(gyro_deg, 0.001)
+		out["encoder_vs_gyro_yaw_diff_deg"] = snappedf(rad_to_deg(th - gyro_yaw_rad), 0.001)
+
+	var summ_parts: PackedStringArray = PackedStringArray([
+		"dist=%.3fm" % float(out["distance_m"]),
+		"str_drift=%+.2f°" % float(out["straight_heading_drift_deg"]),
+	])
+	if absf(spin_yaw_rad) > 0.25:
+		summ_parts.append("spin=%.1f° (err %.2f° vs 360°)" % [float(out["spin_net_yaw_deg"]), float(out["spin_yaw_error_vs_360_deg"])])
+	if has_gyro:
+		summ_parts.append("enc-gyro=%+.2f°" % float(out["encoder_vs_gyro_yaw_diff_deg"]))
+
+	if opts.has("reference_yaw_deg") and HardwareBridge._is_finite_num(opts["reference_yaw_deg"]):
+		var ref_deg := float(opts["reference_yaw_deg"])
+		out["reference_yaw_deg"] = snappedf(ref_deg, 0.001)
+		out["encoder_vs_reference_yaw_diff_deg"] = snappedf(net_yaw_deg - ref_deg, 0.001)
+		if absf(spin_deg) > 45.0 and absf(ref_deg) > 45.0:
+			var sug_track := snappedf(track_mm * (spin_deg / ref_deg), 0.01)
+			out["suggested_track_mm"] = sug_track
+			summ_parts.append("sug_track=%.2fmm" % sug_track)
+
+	out["summary"] = " · ".join(summ_parts)
+	return out
