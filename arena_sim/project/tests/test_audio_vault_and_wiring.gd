@@ -312,6 +312,18 @@ func run(t: TestHarness) -> void:
 	t.assert_true(bool(ad_r_mlog.get("ok", false)), "auto-detect imports mission-log-v1 JSONL")
 	t.assert_eq(str(ad_r_mlog.get("detected_kind", "")), "mission_log_v1", "auto-detect tags mission_log_v1")
 	main.set_replay_active(false)
+	var raw_e03_jsonl: String = main.export_virtual_e03_jsonl()
+	var track_before_e03 := float(main.get_robot_config().track_mm)
+	var ad_r_e03: Dictionary = main.import_auto_detect_text(raw_e03_jsonl, "e03-1.jsonl")
+	t.assert_true(bool(ad_r_e03.get("ok", false)), "auto-detect analyzes E03 DRIVE JSONL")
+	t.assert_eq(str(ad_r_e03.get("detected_kind", "")), "e03_drive_jsonl", "auto-detect tags e03_drive_jsonl")
+	t.assert_gt(float(ad_r_e03.get("straight_distance_m", 0.0)), 0.5, "E03 DRIVE analysis reports straight_distance_m")
+	t.assert_gt(absf(float(ad_r_e03.get("spin_net_yaw_deg", 0.0))), 180.0, "E03 DRIVE analysis reports spin_net_yaw_deg")
+	t.assert_near(float(main.get_robot_config().track_mm), track_before_e03, 0.001, "E03 auto-import does not mutate track_mm by default")
+	var e03_ref_res: Variant = main.invoke_bridge_method("importE03DriveJsonl", [raw_e03_jsonl, {"reference_yaw_deg": float(ad_r_e03.get("spin_net_yaw_deg", 360.0)), "apply_suggested_track": false}])
+	t.assert_true((e03_ref_res is Dictionary) and bool((e03_ref_res as Dictionary).get("ok", false)), "bridge importE03DriveJsonl handles reference_yaw_deg")
+	t.assert_true((e03_ref_res as Dictionary).has("suggested_track_mm"), "E03 analysis computes suggested_track_mm when reference_yaw_deg given")
+	t.assert_near(float((e03_ref_res as Dictionary).get("suggested_track_mm", 0.0)), track_before_e03, 0.25, "suggested_track_mm matches track_mm when reference equals spin yaw")
 	var ad_r_empty: Dictionary = main.import_auto_detect_text("   ", "empty.json")
 	t.assert_false(bool(ad_r_empty.get("ok", true)), "auto-detect rejects empty text")
 	var ad_r_unk: Dictionary = main.import_auto_detect_text("{\"schema\":\"unknown/99\"}", "bad.json")
@@ -338,6 +350,7 @@ func run(t: TestHarness) -> void:
 		"runVirtualBenchPreflight",
 		"runVirtualE02E03Bench",
 		"importE02TelemetryJsonl",
+		"importE03DriveJsonl",
 		"importAutoDetectFile",
 	]:
 		t.assert_contains(MainJsBridge.WEB_BRIDGE_BOOTSTRAP_JS, js_tok, "WEB_BRIDGE_BOOTSTRAP_JS exposes %s" % js_tok)

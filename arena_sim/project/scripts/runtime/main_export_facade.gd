@@ -1016,15 +1016,60 @@ func import_caliper_bench_json(main: Node, text: String) -> Dictionary:
 	return out
 
 
-func import_auto_detect_text(main: Node, text: String, filename: String = "") -> Dictionary:
+func import_e03_drive_jsonl(main: Node, text: String, opts: Dictionary = {}) -> Dictionary:
+	var cfg = main._robot_cfg
+	var res := HardwareBridge.analyze_e03_drive_jsonl(text, cfg, opts)
+	if not bool(res.get("ok", false)):
+		return res
+	var applied_track := false
+	if bool(opts.get("apply_suggested_track", false)) and res.has("suggested_track_mm"):
+		var sug := float(res["suggested_track_mm"])
+		if is_finite(sug) and sug >= 120.0 and sug <= 260.0:
+			var p_res: Dictionary = main.apply_robot_patch({"track_mm": sug})
+			applied_track = bool(p_res.get("ok", false))
+	var out := res.duplicate(true)
+	out["applied_suggested_track"] = applied_track
+	out["robot_config"] = main._robot_cfg.to_dict() if main._robot_cfg != null else {}
+	main._last_virtual_e03_analysis = out.duplicate(true)
+	if main.hud != null:
+		var lbl_e := main.hud.find_child("VirtualE02E03ResultLabel", true, false) as Label
+		if lbl_e != null:
+			lbl_e.text = "E03 Drive Analysis (%d recs): %s%s" % [
+				int(out.get("drive_records", 0)),
+				str(out.get("summary", "")),
+				" [track applied]" if applied_track else " [display-only]",
+			]
+			lbl_e.add_theme_color_override("font_color", HudThemeHelpers.COL_CYAN)
+		main.hud.show_toast("Analyzed E03 DRIVE log (%s)." % str(out.get("summary", "ok")), false)
+	return out
+
+
+func _notify_auto_import_ui(main: Node, ok: bool, msg: String, filename: String = "") -> void:
+	var prefix := ("[%s] " % filename) if not filename.is_empty() else ""
+	var full_msg := prefix + msg
+	if main.hud != null:
+		var lbl := main.hud._refs.get("lbl_save_status") as Label if (main.hud.get("_refs") is Dictionary) else null
+		if lbl != null:
+			lbl.text = full_msg
+		main.hud.show_toast(full_msg, not ok)
+
+
+func import_auto_detect_text(main: Node, text: String, filename: String = "", notify_ui: bool = true) -> Dictionary:
 	var base_name := filename.get_file()
 	var cleaned := text.strip_edges()
 	if cleaned.is_empty():
-		return {"ok": false, "detected_kind": "empty", "filename": base_name, "error": "Import file or text cannot be empty"}
+		var err_e := "Import file or text cannot be empty"
+		if notify_ui:
+			_notify_auto_import_ui(main, false, "Rejected: %s" % err_e, base_name)
+		return {"ok": false, "detected_kind": "empty", "filename": base_name, "error": err_e}
 	if cleaned.length() > 10 * 1024 * 1024:
-		return {"ok": false, "detected_kind": "oversized", "filename": base_name, "error": "Import file exceeds 10 MiB safety limit"}
+		var err_o := "Import file exceeds 10 MiB safety limit"
+		if notify_ui:
+			_notify_auto_import_ui(main, false, "Rejected: %s" % err_o, base_name)
+		return {"ok": false, "detected_kind": "oversized", "filename": base_name, "error": err_o}
 
 	var detected_kind := ""
+	var already_toasted := false
 	var res: Dictionary = {}
 	var jp := JSON.new()
 	if jp.parse(cleaned) == OK:
@@ -1032,6 +1077,7 @@ func import_auto_detect_text(main: Node, text: String, filename: String = "") ->
 		if parsed is Array:
 			detected_kind = "motor_calibration_v1"
 			res = main.import_caliper_bench_json(cleaned)
+			already_toasted = bool(res.get("ok", false))
 		elif parsed is Dictionary:
 			var d := parsed as Dictionary
 			var sch := str(d.get("schema", "")).strip_edges()
@@ -1053,19 +1099,26 @@ func import_auto_detect_text(main: Node, text: String, filename: String = "") ->
 			):
 				detected_kind = "caliper_or_motor_bench"
 				res = main.import_caliper_bench_json(cleaned)
+				already_toasted = bool(res.get("ok", false))
 			else:
+				var err_s := "Unsupported JSON schema '%s' for auto-import" % sch
+				if notify_ui:
+					_notify_auto_import_ui(main, false, "Rejected: %s" % err_s, base_name)
 				return {
 					"ok": false,
 					"detected_kind": "unknown",
 					"filename": base_name,
-					"error": "Unsupported JSON schema '%s' for auto-import" % sch,
+					"error": err_s,
 				}
 		else:
+			var err_r := "JSON root must be an object or motor-calibration array"
+			if notify_ui:
+				_notify_auto_import_ui(main, false, "Rejected: %s" % err_r, base_name)
 			return {
 				"ok": false,
 				"detected_kind": "unknown",
 				"filename": base_name,
-				"error": "JSON root must be an object or motor-calibration array",
+				"error": err_r,
 			}
 	else:
 		var first_line := ""
@@ -1077,23 +1130,37 @@ func import_auto_detect_text(main: Node, text: String, filename: String = "") ->
 		var jp0 := JSON.new()
 		if not first_line.is_empty() and jp0.parse(first_line) == OK and (jp0.data is Dictionary):
 			var d0 := jp0.data as Dictionary
+			var mode0 := str(d0.get("mode", "")).strip_edges().to_upper()
 			if int(d0.get("v", 0)) == 1 and str(d0.get("log", "")) == "mission":
 				detected_kind = "mission_log_v1"
 				res = main.import_mission_log_jsonl(cleaned)
-			elif int(d0.get("v", 0)) == 1 and ((d0.has("cmd") and d0.has("rpm")) or (d0.has("duty_l") and d0.has("rpm_l"))):
+			elif int(d0.get("v", 0)) == 1 and mode0 == "DRIVE" and d0.has("enc") and d0.has("cmd") and d0.has("rpm"):
+				detected_kind = "e03_drive_jsonl"
+				res = main.import_e03_drive_jsonl(cleaned, {})
+				already_toasted = bool(res.get("ok", false))
+			elif int(d0.get("v", 0)) == 1 and ((mode0 == "BENCH") or (d0.has("cmd") and d0.has("rpm")) or (d0.has("duty_l") and d0.has("rpm_l"))):
 				detected_kind = "e02_telemetry_jsonl"
 				res = main.import_caliper_bench_json(cleaned)
+				already_toasted = bool(res.get("ok", false))
 		if detected_kind.is_empty():
+			var err_u := "Unrecognized JSON or JSONL file format (expected save, replay, rl-policy, caliper/motor-cal, E02 BENCH JSONL, E03 DRIVE JSONL, or mission-log-v1)"
+			if notify_ui:
+				_notify_auto_import_ui(main, false, "Rejected: %s" % err_u, base_name)
 			return {
 				"ok": false,
 				"detected_kind": "unknown",
 				"filename": base_name,
-				"error": "Unrecognized JSON or JSONL file format (expected save, replay, rl-policy, caliper/motor-cal, E02 telemetry-v1, or mission-log-v1)",
+				"error": err_u,
 			}
 
 	var out := res.duplicate(true)
 	out["detected_kind"] = detected_kind
 	out["filename"] = base_name
+	if notify_ui and not already_toasted:
+		if bool(out.get("ok", false)):
+			_notify_auto_import_ui(main, true, "Auto-imported %s cleanly." % detected_kind, base_name)
+		else:
+			_notify_auto_import_ui(main, false, "Rejected %s: %s" % [detected_kind, str(out.get("error", "import failed"))], base_name)
 	return out
 
 

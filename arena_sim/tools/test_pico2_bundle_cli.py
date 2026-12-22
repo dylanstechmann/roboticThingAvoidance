@@ -34,6 +34,7 @@ class TestPico2BundleCli(unittest.TestCase):
             # 10-entry default bundle -> auto route mode + --stage-dir + --verify-godot-replay
             r10_json = tmp / "receipt_10.json"
             r10_log = tmp / "mission_10.jsonl"
+            r10_e03 = tmp / "e03_10.jsonl"
             stage10 = tmp / "stage_10"
             p10 = subprocess.run(
                 [
@@ -43,6 +44,7 @@ class TestPico2BundleCli(unittest.TestCase):
                     "--max-steps", "60",
                     "--json-out", str(r10_json),
                     "--mission-log-out", str(r10_log),
+                    "--e03-log-out", str(r10_e03),
                     "--stage-dir", str(stage10),
                     "--verify-godot-replay",
                 ],
@@ -62,6 +64,15 @@ class TestPico2BundleCli(unittest.TestCase):
             self.assertTrue(rec10["lint_ok"])
             self.assertEqual(len(rec10["preflight"]["passed"]), 5)
             self.assertEqual(rec10["bench"]["outcome"], "completed")
+            self.assertIsInstance(rec10.get("floor"), dict)
+            self.assertEqual(rec10["floor"]["summary"]["result"], "completed")
+            self.assertGreater(rec10["floor"]["records"], 5)
+            self.assertTrue(r10_e03.is_file())
+            from arena_sim.tools import compare_bench_telemetry as cbt
+            e03_recs, e03_srcs = cbt.load_validated_telemetry([r10_e03])
+            self.assertGreater(len(e03_recs), 5)
+            self.assertEqual(e03_recs[0].get("mode"), "DRIVE")
+            self.assertEqual(len(e03_srcs), 1)
             self.assertGreater(rec10["mission"]["mission_log_records"], 2)
             self.assertTrue(r10_log.is_file())
             ml_hdr = json.loads(r10_log.read_text(encoding="utf-8").splitlines()[0])
@@ -93,6 +104,7 @@ class TestPico2BundleCli(unittest.TestCase):
             self.assertEqual(m10["file_count"], len(m10["files"]))
             self.assertGreaterEqual(m10["file_count"], 30)
             self.assertIn("mpremote", m10["quickstart_commands"]["copy_to_pico2"])
+            self.assertIn("main_v2.floor", m10["quickstart_commands"]["floor_e03_repl"])
             self.assertIn("main_v2.mission", m10["quickstart_commands"]["mission_repl"])
             staged_paths10 = {f["path"] for f in m10["files"]}
             self.assertIn("main_v2.py", staged_paths10)
@@ -161,6 +173,7 @@ class TestPico2BundleCli(unittest.TestCase):
             ):
                 sv_json = tmp / f"stage_verify_{exp_mode}.json"
                 sv_log = tmp / f"stage_mission_{exp_mode}.jsonl"
+                sv_e03 = tmp / f"stage_e03_{exp_mode}.jsonl"
                 p_sv = subprocess.run(
                     [
                         sys.executable, "-B", str(CLI_SCRIPT),
@@ -169,6 +182,7 @@ class TestPico2BundleCli(unittest.TestCase):
                         "--max-steps", "60",
                         "--json-out", str(sv_json),
                         "--mission-log-out", str(sv_log),
+                        "--e03-log-out", str(sv_e03),
                         "--verify-godot-replay",
                     ],
                     cwd=str(REPO_ROOT),
@@ -191,6 +205,12 @@ class TestPico2BundleCli(unittest.TestCase):
                 self.assertTrue(sv_rec["lint_ok"])
                 self.assertEqual(len(sv_rec["preflight"]["passed"]), exp_pf_cnt)
                 self.assertEqual(sv_rec["bench"]["outcome"], "completed")
+                self.assertIsInstance(sv_rec.get("floor"), dict)
+                self.assertEqual(sv_rec["floor"]["summary"]["result"], "completed")
+                self.assertGreater(sv_rec["floor"]["records"], 5)
+                self.assertTrue(sv_e03.is_file())
+                sv_e03_recs, _ = cbt.load_validated_telemetry([sv_e03])
+                self.assertEqual(sv_e03_recs[0].get("mode"), "DRIVE")
                 self.assertTrue(sv_rec["mission"]["ok"])
                 self.assertTrue(sv_rec["godot_replay"]["ok"])
                 self.assertGreaterEqual(sv_rec["godot_replay"]["frames"], 2)

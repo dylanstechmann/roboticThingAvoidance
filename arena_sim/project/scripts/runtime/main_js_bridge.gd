@@ -255,6 +255,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     exportVirtualE03Jsonl: function() { return this._call("exportVirtualE03Jsonl", []); },
     fitAndApplyVirtualE02MotorCal: function(jsonlText) { return this._call("fitAndApplyVirtualE02MotorCal", [jsonlText === undefined ? "" : String(jsonlText)]); },
     importE02TelemetryJsonl: function(jsonlText) { return this._call("importE02TelemetryJsonl", [jsonlText === undefined ? "" : String(jsonlText)]); },
+    importE03DriveJsonl: function(jsonlText, optsObj) { return this._call("importE03DriveJsonl", [jsonlText === undefined ? "" : String(jsonlText), optsObj || {}]); },
     importAutoDetectFile: function(text, filename) { return this._call("importAutoDetectFile", [text === undefined ? "" : String(text), filename === undefined ? "" : String(filename)]); },
     getQualCardSummary: function() { return this._call("getQualCardSummary", []); },
     saveWorkspaceToVault: function() { return this._call("saveWorkspaceToVault", []); },
@@ -744,6 +745,9 @@ func invoke_bridge_method(
 			result = main.fit_and_apply_virtual_e02_motor_cal(arg_str(args, 0, ""))
 		"importE02TelemetryJsonl":
 			result = main.fit_and_apply_virtual_e02_motor_cal(arg_str(args, 0, ""))
+		"importE03DriveJsonl":
+			var e03_opts: Variant = parse_dict_arg(args[1]) if args.size() > 1 else {}
+			result = main.import_e03_drive_jsonl(arg_str(args, 0, ""), e03_opts as Dictionary if (e03_opts is Dictionary) else {})
 		"importAutoDetectFile":
 			result = main.import_auto_detect_text(arg_str(args, 0, ""), arg_str(args, 1, ""))
 		"getQualCardSummary":
