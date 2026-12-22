@@ -564,18 +564,7 @@ func _on_load_local_file_pressed() -> void:
 	var edit := _json_edit()
 	if _main == null or not _main.has_method("import_auto_detect_text") or edit == null:
 		return
-	var res: Dictionary = _main.call("import_auto_detect_text", edit.text, "")
-	var lbl := _save_status_lbl()
-	if bool(res.get("ok", false)):
-		var kind := str(res.get("detected_kind", "file"))
-		if lbl != null:
-			lbl.text = "Auto-imported %s cleanly." % kind
-		show_toast("Auto-imported %s cleanly." % kind, false)
-	else:
-		var err := str(res.get("error", "Auto-import rejected"))
-		if lbl != null:
-			lbl.text = "Rejected: %s" % err
-		show_toast("Auto-import rejected: %s" % err, true)
+	_main.call("import_auto_detect_text", edit.text, "")
 
 
 func _on_export_robot_config_pressed() -> void:

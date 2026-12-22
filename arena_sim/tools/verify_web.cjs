@@ -2169,17 +2169,26 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       })}`
     );
 
-    // Wave v21: Unified browser file picker + drag-and-drop overlay + importAutoDetectFile round-trip
+    // Wave v21/v22: Unified browser file picker + drag-and-drop overlay + error toast + Escape cleanup + importAutoDetectFile round-trip
     const autoImportRes = await page.evaluate(() => {
       const overlay = document.getElementById('drop-import-overlay');
+      const errToast = document.getElementById('import-error-toast');
       const fileInput = document.getElementById('arena-file-input');
       const hasOpenPicker = typeof window.__ARENA_SIM_OPEN_FILE_PICKER__ === 'function';
       const saveSnap = window.__ARENA_SIM__.exportSaveJson();
       const repSnap = window.__ARENA_SIM__.exportReplayJson();
       const calSnap = window.__ARENA_SIM__.exportCaliperBenchJson();
       const e02Snap = window.__ARENA_SIM__.exportVirtualE02Jsonl();
+      const e03Snap = window.__ARENA_SIM__.exportVirtualE03Jsonl();
       const mlogSnap = window.__ARENA_SIM__.exportMissionLogJsonl();
+      const trackBefore = Number(window.__ARENA_SIM__.getDiagnostics().robot_config.track_mm);
       const rE02 = window.__ARENA_SIM__.importAutoDetectFile(e02Snap, 'bench-e02.jsonl');
+      const rE03 = window.__ARENA_SIM__.importAutoDetectFile(e03Snap, 'floor-e03.jsonl');
+      const trackAfterE03 = Number(window.__ARENA_SIM__.getDiagnostics().robot_config.track_mm);
+      const rE03Ref = window.__ARENA_SIM__.importE03DriveJsonl(e03Snap, {
+        reference_yaw_deg: Number(rE03 && rE03.spin_net_yaw_deg ? rE03.spin_net_yaw_deg : 360),
+        apply_suggested_track: false,
+      });
       const rCal = window.__ARENA_SIM__.importAutoDetectFile(calSnap, 'caliper.json');
       const rRep = window.__ARENA_SIM__.importAutoDetectFile(repSnap, 'run-replay.json');
       window.__ARENA_SIM__.setReplayActive(false);
@@ -2187,11 +2196,37 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       window.__ARENA_SIM__.setReplayActive(false);
       const rSave = window.__ARENA_SIM__.importAutoDetectFile(saveSnap, 'arena-save.json');
       const rBad = window.__ARENA_SIM__.importAutoDetectFile('{not_valid_json', 'corrupt.json');
+      // Escape key cleanup check when drop overlay becomes visible
+      let escHidOverlay = false;
+      if (overlay) {
+        overlay.hidden = false;
+        overlay.inert = false;
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        escHidOverlay = overlay.hidden === true && overlay.inert === true;
+      }
       return {
         overlayHidden: Boolean(overlay && overlay.hidden === true && overlay.inert === true),
+        errToastReady: Boolean(
+          errToast &&
+            errToast.hidden === true &&
+            errToast.inert === true &&
+            errToast.getAttribute('role') === 'alert' &&
+            errToast.getAttribute('aria-live') === 'assertive'
+        ),
+        escHidOverlay,
         fileInputReady: Boolean(fileInput && fileInput.type === 'file' && fileInput.hidden === true),
         hasOpenPicker,
         rE02Ok: Boolean(rE02 && rE02.ok && rE02.detected_kind === 'e02_telemetry_jsonl' && rE02.filename === 'bench-e02.jsonl'),
+        rE03Ok: Boolean(
+          rE03 &&
+            rE03.ok &&
+            rE03.detected_kind === 'e03_drive_jsonl' &&
+            rE03.filename === 'floor-e03.jsonl' &&
+            Number(rE03.straight_distance_m) > 0.5 &&
+            Math.abs(Number(rE03.spin_net_yaw_deg)) > 180.0
+        ),
+        rE03NoMutate: Math.abs(trackAfterE03 - trackBefore) < 0.01,
+        rE03SugOk: Boolean(rE03Ref && rE03Ref.ok && typeof rE03Ref.suggested_track_mm === 'number'),
         rCalOk: Boolean(rCal && rCal.ok && rCal.detected_kind === 'caliper_or_motor_bench'),
         rRepOk: Boolean(rRep && rRep.ok && rRep.detected_kind === 'arena_sim_replay'),
         rMlogOk: Boolean(rMlog && rMlog.ok && rMlog.detected_kind === 'mission_log_v1'),
@@ -2201,15 +2236,20 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
     });
     assert(
       autoImportRes.overlayHidden &&
+        autoImportRes.errToastReady &&
+        autoImportRes.escHidOverlay &&
         autoImportRes.fileInputReady &&
         autoImportRes.hasOpenPicker &&
         autoImportRes.rE02Ok &&
+        autoImportRes.rE03Ok &&
+        autoImportRes.rE03NoMutate &&
+        autoImportRes.rE03SugOk &&
         autoImportRes.rCalOk &&
         autoImportRes.rRepOk &&
         autoImportRes.rMlogOk &&
         autoImportRes.rSaveOk &&
         autoImportRes.rBadRejected,
-      `Pass 3: browser smart file picker / importAutoDetectFile check failed: ${JSON.stringify(autoImportRes)}`
+      `Pass 3: browser smart file picker / E03 / error toast / importAutoDetectFile check failed: ${JSON.stringify(autoImportRes)}`
     );
 
     // Wave 48: non-blocking frame-budgeted Browser Batch Sweep Lab (2 seeds) + CSV/MD export

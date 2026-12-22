@@ -330,6 +330,27 @@
       color: var(--text-muted);
       line-height: 1.4;
     }
+    #import-error-toast {
+      position: fixed;
+      left: 50%;
+      bottom: max(18px, env(safe-area-inset-bottom, 0px));
+      transform: translateX(-50%);
+      z-index: 45;
+      max-width: min(520px, calc(100vw - 2rem));
+      padding: 0.7rem 1.05rem;
+      border-radius: 10px;
+      border: 1px solid rgba(239, 68, 68, 0.65);
+      background: rgba(34, 15, 19, 0.96);
+      color: #fecaca;
+      font-size: 0.84rem;
+      line-height: 1.35;
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
+      pointer-events: none;
+    }
+
+    #import-error-toast[hidden] {
+      display: none;
+    }
   </style>
 </head>
 <body>
@@ -367,9 +388,10 @@
   <div id="drop-import-overlay" role="status" aria-live="polite" hidden inert>
     <div class="drop-import-card">
       <strong>Drop file to import into Arena Sim</strong>
-      <span>Supports Save, Replay, RL Policy, Caliper/Motor JSON, Pico 2 E02 JSONL, and Mission Log JSONL (max 10 MiB).</span>
+      <span>Supports Save, Replay, RL Policy, Caliper/Motor JSON, Pico 2 E02/E03 JSONL, and Mission Log JSONL (max 10 MiB).</span>
     </div>
   </div>
+  <div id="import-error-toast" role="alert" aria-live="assertive" hidden inert></div>
 
   <script>
     (function () {
@@ -389,8 +411,10 @@
       const canvasEl = document.getElementById('canvas');
       const fileInputEl = document.getElementById('arena-file-input');
       const dropOverlayEl = document.getElementById('drop-import-overlay');
+      const importErrorToastEl = document.getElementById('import-error-toast');
       const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
       let dragDepth = 0;
+      let importToastTimer = null;
 
       function setDropOverlayVisible(visible) {
         if (!dropOverlayEl) return;
@@ -398,18 +422,43 @@
         dropOverlayEl.inert = !visible;
       }
 
+      function showImportErrorToast(message) {
+        if (!importErrorToastEl) return;
+        importErrorToastEl.textContent = String(message || 'File import failed.');
+        importErrorToastEl.hidden = false;
+        importErrorToastEl.inert = false;
+        if (importToastTimer !== null) {
+          clearTimeout(importToastTimer);
+        }
+        importToastTimer = setTimeout(() => {
+          importErrorToastEl.hidden = true;
+          importErrorToastEl.inert = true;
+          importToastTimer = null;
+        }, 5000);
+      }
+
       async function importLocalFile(file) {
         if (!file || !window.__ARENA_SIM__ || typeof window.__ARENA_SIM__.importAutoDetectFile !== 'function') {
-          return { ok: false, error: 'Simulator bridge not ready for file import' };
+          const msg = 'Simulator bridge not ready for file import.';
+          showImportErrorToast(msg);
+          return { ok: false, error: msg };
         }
         if (file.size > MAX_IMPORT_BYTES) {
-          return { ok: false, error: 'Import file exceeds 10 MiB safety limit' };
+          const msg = 'Import file exceeds 10 MiB safety limit.';
+          showImportErrorToast(msg);
+          return { ok: false, error: msg };
         }
         try {
           const text = await file.text();
-          return window.__ARENA_SIM__.importAutoDetectFile(text, file.name || '');
+          const res = window.__ARENA_SIM__.importAutoDetectFile(text, file.name || '');
+          if (res && res.ok === false && res.error) {
+            showImportErrorToast(res.error);
+          }
+          return res;
         } catch (err) {
-          return { ok: false, error: err && err.message ? err.message : String(err) };
+          const msg = err && err.message ? err.message : String(err);
+          showImportErrorToast('Could not read file: ' + msg);
+          return { ok: false, error: msg };
         }
       }
 
@@ -471,6 +520,18 @@
         const files = ev.dataTransfer && ev.dataTransfer.files;
         if (files && files.length > 0) {
           void importLocalFile(files[0]);
+        }
+      });
+
+      window.addEventListener('dragend', () => {
+        dragDepth = 0;
+        setDropOverlayVisible(false);
+      });
+
+      window.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape' && dropOverlayEl && !dropOverlayEl.hidden) {
+          dragDepth = 0;
+          setDropOverlayVisible(false);
         }
       });
 
