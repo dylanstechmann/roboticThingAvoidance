@@ -341,6 +341,38 @@ func _init() -> void:
         )
         self.assertNotIn("suggested_track_mm", rep_straight["e03_drive_odometry"])
 
+        # Opposite-sign reference yaw (-353.5 vs +355.0 spin) must NOT emit negative suggested_track_mm
+        rep_opp, _ = cbt.analyze_bench_telemetry(
+            recs,
+            self.cfg,
+            sources=[{"filename": "e03_opp.jsonl", "sha256": "0" * 64, "record_count": str(len(recs))}],
+            robot_config_sha256=self.catalog_sha256,
+            reference_yaw_deg=-353.5,
+        )
+        self.assertNotIn("suggested_track_mm", rep_opp["e03_drive_odometry"])
+
+        # Mixed IDLE/DRIVE log with seq gap (0, 1, 2, 4 -> 1 gap) and ESTOP fault
+        fault_recs = [
+            {
+                "v": 1, "seq": 0, "t_ms": 0, "mode": "IDLE",
+                "enc": [0, 0], "cmd": [0.0, 0.0], "pwm": [0.0, 0.0],
+                "rpm": [0.0, 0.0], "i_a": [0.1, 0.1], "vbat": 12.0,
+                "estop": False, "stop_reason": "  ", "loop_us": 400,
+            },
+            {**straight_recs[0], "seq": 1, "t_ms": 20},
+            {**straight_recs[1], "seq": 2, "t_ms": 40},
+            {**straight_recs[2], "seq": 4, "t_ms": 80, "estop": True, "stop_reason": "ESTOP_PRESSED"},
+        ]
+        rep_fault, _ = cbt.analyze_bench_telemetry(
+            fault_recs,
+            self.cfg,
+            sources=[{"filename": "e03_fault.jsonl", "sha256": "0" * 64, "record_count": str(len(fault_recs))}],
+            robot_config_sha256=self.catalog_sha256,
+        )
+        self.assertEqual(rep_fault["safety"]["seq_gaps"], 1)
+        self.assertTrue(rep_fault["safety"]["estop_triggered"])
+        self.assertEqual(rep_fault["safety"]["stop_reasons"], ["ESTOP_PRESSED"])
+
         godot_bin = subprocess.check_output(["bash", str(INSTALL_GODOT), "--print-bin"], text=True).strip()
         with tempfile.TemporaryDirectory(prefix="bench_e03_parity_") as tmp_dir:
             tmp = pathlib.Path(tmp_dir)
@@ -348,12 +380,14 @@ func _init() -> void:
             spin_path = tmp / "e03_straight_spin.jsonl"
             gyro_path = tmp / "e03_gyro.jsonl"
             straight_path = tmp / "e03_straight.jsonl"
+            fault_path = tmp / "e03_fault.jsonl"
             check_gd = tmp / "check_e03_parity.gd"
 
             cfg_path.write_text(json.dumps(self.cfg), encoding="utf-8")
             spin_path.write_text("\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
             gyro_path.write_text("\n".join(json.dumps(r) for r in recs_with_gyro) + "\n", encoding="utf-8")
             straight_path.write_text(straight_txt, encoding="utf-8")
+            fault_path.write_text("\n".join(json.dumps(r) for r in fault_recs) + "\n", encoding="utf-8")
 
             check_gd.write_text(
                 f"""extends SceneTree
@@ -367,10 +401,12 @@ func _init() -> void:
 \t\treturn
 \tvar cfg := cfg_res["config"] as RobotConfig
 \tvar r_spin := HardwareBridge.analyze_e03_drive_jsonl(FileAccess.get_file_as_string("{spin_path.as_posix()}"), cfg, {{"reference_yaw_deg": 353.5}})
+\tvar r_opp := HardwareBridge.analyze_e03_drive_jsonl(FileAccess.get_file_as_string("{spin_path.as_posix()}"), cfg, {{"reference_yaw_deg": -353.5}})
 \tvar r_gyro := HardwareBridge.analyze_e03_drive_jsonl(FileAccess.get_file_as_string("{gyro_path.as_posix()}"), cfg, {{}})
 \tvar r_straight := HardwareBridge.analyze_e03_drive_jsonl(FileAccess.get_file_as_string("{straight_path.as_posix()}"), cfg, {{"reference_yaw_deg": 353.5}})
-\tprint("E03_PARITY_JSON:" + JSON.stringify({{"spin": r_spin, "gyro": r_gyro, "straight": r_straight}}))
-\tquit(0 if (bool(r_spin.get("ok", false)) and bool(r_gyro.get("ok", false)) and bool(r_straight.get("ok", false))) else 1)
+\tvar r_fault := HardwareBridge.analyze_e03_drive_jsonl(FileAccess.get_file_as_string("{fault_path.as_posix()}"), cfg, {{}})
+\tprint("E03_PARITY_JSON:" + JSON.stringify({{"spin": r_spin, "opp": r_opp, "gyro": r_gyro, "straight": r_straight, "fault": r_fault}}))
+\tquit(0 if (bool(r_spin.get("ok", false)) and bool(r_opp.get("ok", false)) and bool(r_gyro.get("ok", false)) and bool(r_straight.get("ok", false)) and bool(r_fault.get("ok", false))) else 1)
 """,
                 encoding="utf-8",
             )
@@ -416,7 +452,14 @@ func _init() -> void:
             self.assertEqual(gd_spin["safety"]["estop_triggered"], rep_spin["safety"]["estop_triggered"])
             self.assertEqual(gd_spin["safety"]["stop_reasons"], rep_spin["safety"]["stop_reasons"])
 
-            # 2) Gyro-augmented E03 log
+            # 2) Opposite-sign reference_yaw_deg=-353.5 parity (both omit suggested_track_mm)
+            gd_opp = gd_all["opp"]
+            py_opp = rep_opp["e03_drive_odometry"]
+            self.assertTrue(gd_opp["ok"])
+            self.assertAlmostEqual(float(gd_opp["reference_yaw_deg"]), float(py_opp["reference_yaw_deg"]), delta=0.01)
+            self.assertNotIn("suggested_track_mm", gd_opp)
+
+            # 3) Gyro-augmented E03 log
             gd_gyro = gd_all["gyro"]
             py_gyro = rep_gyro["e03_drive_odometry"]
             self.assertTrue(gd_gyro["ok"])
@@ -424,22 +467,88 @@ func _init() -> void:
                 self.assertIn(key, gd_gyro)
                 self.assertAlmostEqual(float(gd_gyro[key]), float(py_gyro[key]), delta=0.01, msg=key)
 
-            # 3) Straight-only E03 log omits suggested_track_mm even when reference_yaw_deg is supplied
+            # 4) Straight-only E03 log omits suggested_track_mm even when reference_yaw_deg is supplied
             gd_straight = gd_all["straight"]
             self.assertTrue(gd_straight["ok"])
             self.assertNotIn("suggested_track_mm", gd_straight)
+
+            # 5) Fault-bearing mixed IDLE/DRIVE parity
+            gd_fault = gd_all["fault"]
+            py_fault = rep_fault["e03_drive_odometry"]
+            self.assertTrue(gd_fault["ok"])
+            self.assertEqual(int(gd_fault["drive_records"]), int(py_fault["drive_records"]))
+            self.assertAlmostEqual(float(gd_fault["distance_m"]), float(py_fault["distance_m"]), delta=1e-3)
+            self.assertAlmostEqual(float(gd_fault["net_yaw_deg"]), float(py_fault["net_yaw_deg"]), delta=0.01)
+            self.assertEqual(int(gd_fault["seq_gaps"]), int(rep_fault["safety"]["seq_gaps"]))
+            self.assertEqual(gd_fault["safety"]["estop_triggered"], rep_fault["safety"]["estop_triggered"])
+            self.assertEqual(gd_fault["safety"]["stop_reasons"], rep_fault["safety"]["stop_reasons"])
 
     def test_rejects_corrupt_telemetry_without_writing_outputs(self) -> None:
         with tempfile.TemporaryDirectory(prefix="bench_cmp_bad_") as tmp_dir:
             tmp = pathlib.Path(tmp_dir)
             cfg_path = tmp / "cfg.json"
             bad_path = tmp / "bad.jsonl"
+            valid_path = tmp / "valid.jsonl"
             out_r = tmp / "rep.json"
+            out_c = tmp / "cal.json"
             cfg_path.write_text(json.dumps(self.cfg, indent=2), encoding="utf-8")
             bad_path.write_text('{"v": 99, "bad": true}\n', encoding="utf-8")
-            res = _run_cli(["--telemetry", str(bad_path), "--config", str(cfg_path), "--out-report", str(out_r)])
+            valid_path.write_text(_synth_e03_drive_jsonl(80.0, 202.0), encoding="utf-8")
+            res = _run_cli(["--telemetry", str(bad_path), "--config", str(cfg_path), "--out-report", str(out_r), "--out-caliper", str(out_c)])
             self.assertNotEqual(res.returncode, 0)
             self.assertFalse(out_r.exists())
+            self.assertFalse(out_c.exists())
+
+            res_nan = _run_cli([
+                "--telemetry", str(valid_path),
+                "--config", str(cfg_path),
+                "--reference-yaw-deg", "nan",
+                "--out-report", str(out_r),
+                "--out-caliper", str(out_c),
+            ])
+            self.assertEqual(res_nan.returncode, 2)
+            self.assertFalse(out_r.exists())
+            self.assertFalse(out_c.exists())
+
+            # Schema-valid null items in cmd/rpm/pwm pairs and non-standard JSON NaN/Infinity must fail with ValidationError (rc=2)
+            base_rec = {
+                "v": 1, "seq": 0, "t_ms": 0, "mode": "DRIVE",
+                "enc": [0, 0], "cmd": [0.4, 0.4], "pwm": [0.4, 0.4],
+                "rpm": [60.0, 60.0], "i_a": [0.4, 0.4], "vbat": 12.0,
+                "estop": False, "stop_reason": None, "loop_us": 420,
+            }
+            rec2 = {**base_rec, "seq": 1, "t_ms": 20, "enc": [10, 10]}
+
+            for case_name, bad_jsonl in (
+                ("null_cmd", json.dumps({**base_rec, "cmd": [None, 0.4]}) + "\n" + json.dumps(rec2) + "\n"),
+                ("null_rpm", json.dumps({**base_rec, "rpm": [60.0, None]}) + "\n" + json.dumps(rec2) + "\n"),
+                ("null_pwm", json.dumps({**base_rec, "pwm": [None, 0.4]}) + "\n" + json.dumps(rec2) + "\n"),
+                ("json_nan_cmd", json.dumps(base_rec).replace('"cmd": [0.4, 0.4]', '"cmd": [NaN, 0.4]') + "\n" + json.dumps(rec2) + "\n"),
+                ("json_inf_rpm", json.dumps(base_rec).replace('"rpm": [60.0, 60.0]', '"rpm": [Infinity, 60.0]') + "\n" + json.dumps(rec2) + "\n"),
+                ("json_neginf_vbat", json.dumps(base_rec).replace('"vbat": 12.0', '"vbat": -Infinity') + "\n" + json.dumps(rec2) + "\n"),
+            ):
+                p = tmp / f"{case_name}.jsonl"
+                p.write_text(bad_jsonl, encoding="utf-8")
+                with self.assertRaises(tmr.ValidationError, msg=case_name):
+                    cbt.load_validated_telemetry([p])
+                cli_res = _run_cli([
+                    "--telemetry", str(p),
+                    "--config", str(cfg_path),
+                    "--out-report", str(out_r),
+                    "--out-caliper", str(out_c),
+                ])
+                self.assertEqual(cli_res.returncode, 2, f"{case_name}: {cli_res.stderr}")
+                self.assertFalse(out_r.exists(), f"{case_name} wrote --out-report")
+                self.assertFalse(out_c.exists(), f"{case_name} wrote --out-caliper")
+
+            # Direct Python API call with null cmd item must also raise ValidationError rather than TypeError
+            with self.assertRaises(tmr.ValidationError):
+                cbt.analyze_bench_telemetry(
+                    [{**base_rec, "cmd": [None, 0.4]}, rec2],
+                    self.cfg,
+                    sources=[{"filename": "mem.jsonl", "sha256": "0" * 64, "record_count": "2"}],
+                    robot_config_sha256=self.catalog_sha256,
+                )
 
 
 if __name__ == "__main__":

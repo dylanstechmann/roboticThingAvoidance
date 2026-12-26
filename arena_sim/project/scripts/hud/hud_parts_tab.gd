@@ -706,3 +706,13 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 			spin_bench_mu.set_value_no_signal(float(rc.get("surface_mu", 0.35)))
 		if spin_bench_mass != null:
 			spin_bench_mass.set_value_no_signal(float(rc.get("chassis_mass_kg", 0.32)))
+
+	var e03_raw: Variant = diag.get("virtual_e03_analysis", {})
+	var has_e03 := (e03_raw is Dictionary) and not (e03_raw as Dictionary).is_empty()
+	var had_e03 := bool(refs.get("has_virtual_e03_analysis", false))
+	refs["has_virtual_e03_analysis"] = has_e03
+	if had_e03 and not has_e03:
+		var lbl_e02_e03_res := refs.get("lbl_e02_e03_res") as Label
+		if lbl_e02_e03_res != null:
+			lbl_e02_e03_res.text = "Virtual E02/E03 Bench: click Run Virtual E02/E03 Lab to inspect synthetic KV & mu."
+			lbl_e02_e03_res.add_theme_color_override("font_color", HudThemeHelpers.COL_MUTED)

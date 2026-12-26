@@ -4,6 +4,8 @@ extends RefCounted
 ## MicroPython RL policy export formatting, and synthetic bench preflight
 ## checks (mirroring firmware/pico2/preflight_v2.py) for HardwareBridge.
 
+const MAX_E03_STOP_REASONS := 16
+
 
 static func format_pico2_rl_policy_py(policy_spec: Dictionary) -> String:
 	var schema_s := str(policy_spec.get("schema", "rl-policy/1"))
@@ -775,7 +777,7 @@ static func fit_motor_calibration_from_jsonl(jsonl_text: String) -> Dictionary:
 		if not (parser.data is Dictionary):
 			return {"ok": false, "error": "Invalid JSONL telemetry at line %d (expected JSON object)" % line_no}
 		var rec := parser.data as Dictionary
-		if rec.has("v") and (not HardwareBridge._is_finite_num(rec["v"]) or int(rec["v"]) != 1 or not is_equal_approx(float(rec["v"]), 1.0)):
+		if rec.has("v") and not HardwareBridge.is_telemetry_v1_record(rec):
 			return {"ok": false, "error": "Invalid telemetry-v1 version at line %d (expected v=1)" % line_no}
 		if rec.has("mode") and str(rec["mode"]).strip_edges().to_upper() != "BENCH":
 			continue
@@ -863,6 +865,8 @@ static func analyze_e03_drive_jsonl(
 	var skipped_non_drive_records := 0
 	var estop_triggered := false
 	var stop_reasons: Array[String] = []
+	var stop_reason_set: Dictionary = {}
+	var stop_reason_overflow := 0
 	var seq_gaps := 0
 	var has_prev_seq := false
 	var prev_seq := 0
@@ -885,15 +889,20 @@ static func analyze_e03_drive_jsonl(
 		if not (parser.data is Dictionary):
 			return {"ok": false, "error": "Invalid JSONL telemetry at line %d (expected JSON object)" % line_no}
 		var rec := parser.data as Dictionary
-		if not rec.has("v") or not HardwareBridge._is_finite_num(rec["v"]) or int(rec["v"]) != 1 or not is_equal_approx(float(rec["v"]), 1.0):
+		if not HardwareBridge.is_telemetry_v1_record(rec):
 			return {"ok": false, "error": "Invalid telemetry-v1 version at line %d (expected v=1)" % line_no}
 
 		if bool(rec.get("estop", false)):
 			estop_triggered = true
-		if rec.has("stop_reason") and rec["stop_reason"] != null:
-			var sr := str(rec["stop_reason"]).strip_edges()
-			if not sr.is_empty() and not (sr in stop_reasons):
-				stop_reasons.append(sr)
+		var raw_sr: Variant = rec.get("stop_reason", null)
+		if raw_sr is String:
+			var sr := HardwareBridge.sanitize_echo_token(raw_sr as String, 64)
+			if not sr.is_empty() and not stop_reason_set.has(sr):
+				if stop_reasons.size() < MAX_E03_STOP_REASONS:
+					stop_reason_set[sr] = true
+					stop_reasons.append(sr)
+				else:
+					stop_reason_overflow += 1
 		if rec.has("seq") and HardwareBridge._is_finite_num(rec["seq"]):
 			var cur_seq := int(round(float(rec["seq"])))
 			if has_prev_seq and cur_seq != prev_seq + 1:
@@ -1002,6 +1011,8 @@ static func analyze_e03_drive_jsonl(
 		"cmd_vs_meas_rms_rpm_l": snappedf(sqrt(l_sq / n_f), 0.001),
 		"cmd_vs_meas_rms_rpm_r": snappedf(sqrt(r_sq / n_f), 0.001),
 	}
+	if stop_reason_overflow > 0:
+		(out["safety"] as Dictionary)["stop_reason_overflow"] = stop_reason_overflow
 	if has_gyro:
 		var gyro_deg := rad_to_deg(gyro_yaw_rad)
 		out["gyro_integrated_yaw_deg"] = snappedf(gyro_deg, 0.001)
@@ -1013,6 +1024,8 @@ static func analyze_e03_drive_jsonl(
 	])
 	if absf(spin_yaw_rad) > 0.25:
 		summ_parts.append("spin=%.1f° (err %.2f° vs 360°)" % [float(out["spin_net_yaw_deg"]), float(out["spin_yaw_error_vs_360_deg"])])
+	if stop_reason_overflow > 0:
+		(out["safety"] as Dictionary)["stop_reason_overflow"] = stop_reason_overflow
 	if has_gyro:
 		summ_parts.append("enc-gyro=%+.2f°" % float(out["encoder_vs_gyro_yaw_diff_deg"]))
 
@@ -1025,10 +1038,13 @@ static func analyze_e03_drive_jsonl(
 			out["suggested_track_mm"] = sug_track
 			summ_parts.append("sug_track=%.2fmm" % sug_track)
 
-	if estop_triggered or not stop_reasons.is_empty():
-		summ_parts.append("WARN: estop=%s stops=[%s]" % ["true" if estop_triggered else "false", ",".join(stop_reasons)])
 	if seq_gaps > 0:
 		summ_parts.append("WARN: seq_gaps=%d" % seq_gaps)
+	if estop_triggered or not stop_reasons.is_empty() or stop_reason_overflow > 0:
+		var stops_joined := ",".join(stop_reasons)
+		if stop_reason_overflow > 0:
+			stops_joined = ("%s,+%d more" % [stops_joined, stop_reason_overflow]) if not stops_joined.is_empty() else ("+%d more" % stop_reason_overflow)
+		summ_parts.append("WARN: estop=%s stops=[%s]" % ["true" if estop_triggered else "false", stops_joined])
 
 	out["summary"] = " · ".join(summ_parts)
 	return out

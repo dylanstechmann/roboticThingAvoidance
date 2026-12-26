@@ -20,6 +20,7 @@ const COL_MUTED := Color(0.64, 0.72, 0.81, 1.0)
 const COL_EMERALD := Color(0.14, 0.80, 0.46, 1.0)
 const COL_AMBER := Color(0.96, 0.66, 0.12, 1.0)
 const COL_RED := Color(0.93, 0.26, 0.26, 1.0)
+const COL_RED_TEXT := Color(1.0, 0.72, 0.72, 1.0)
 const COL_CYAN := Color(0.22, 0.78, 0.98, 1.0)
 
 

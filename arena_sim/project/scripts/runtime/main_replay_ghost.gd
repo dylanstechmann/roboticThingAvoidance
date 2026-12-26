@@ -29,6 +29,8 @@ func export_replay_json(main: Node) -> String:
 func import_replay_json(main: Node, json_text: String) -> Dictionary:
 	if main._replay == null:
 		return {"ok": false, "error": "Replay recorder unavailable"}
+	if json_text.length() > HardwareBridge.MAX_IMPORT_BYTES:
+		return {"ok": false, "error": "Replay JSON exceeds 10 MiB safety limit"}
 	var cleaned := json_text.strip_edges()
 	if cleaned.is_empty():
 		return {"ok": false, "error": "Replay JSON text cannot be empty"}
@@ -58,6 +60,8 @@ func import_replay_json(main: Node, json_text: String) -> Dictionary:
 func import_mission_log_jsonl(main: Node, jsonl_text: String) -> Dictionary:
 	if main._replay == null:
 		return {"ok": false, "error": "Replay recorder unavailable"}
+	if jsonl_text.length() > HardwareBridge.MAX_IMPORT_BYTES:
+		return {"ok": false, "error": "Mission log JSONL exceeds 10 MiB safety limit"}
 	var imported_rep := MatchReplay.new()
 	var res: Dictionary = imported_rep.import_mission_log_jsonl(jsonl_text, main._robot_cfg, main._world)
 	if not bool(res.get("ok", false)):

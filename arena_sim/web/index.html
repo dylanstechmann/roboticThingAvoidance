@@ -351,7 +351,7 @@
       max-width: 520px;
       margin-inline: auto;
       max-height: 40vh;
-      overflow: hidden;
+      overflow-y: auto;
       overflow-wrap: anywhere;
       display: flex;
       align-items: flex-start;
@@ -399,8 +399,8 @@
 
     @media (pointer: coarse) {
       #import-error-toast-close {
-        min-block-size: 36px;
-        min-inline-size: 36px;
+        min-block-size: 44px;
+        min-inline-size: 44px;
       }
     }
 
@@ -448,7 +448,13 @@
     </div>
   </div>
   <div id="import-sr-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-  <div id="import-error-toast" role="alert" aria-live="assertive" aria-atomic="true" hidden inert><span id="import-error-toast-text"></span><button id="import-error-toast-close" type="button" aria-label="Dismiss import error"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
+  <div id="import-sr-alert" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
+  <div id="import-error-toast" role="alert" aria-live="assertive" hidden inert>
+    <span id="import-error-toast-text"></span>
+    <button id="import-error-toast-close" type="button" aria-label="Dismiss import error">
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+    </button>
+  </div>
 
   <script>
     (function () {
@@ -472,26 +478,14 @@
       const toastTextEl = document.getElementById('import-error-toast-text');
       const toastCloseEl = document.getElementById('import-error-toast-close');
       const srAnnouncerEl = document.getElementById('import-sr-announcer');
+      const srAlertEl = document.getElementById('import-sr-alert');
       const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
       const MAX_TOAST_CHARS = 240;
-      const AUTO_IMPORT_KIND_LABELS = {
-        arena_sim_save: 'Arena Sim Save',
-        arena_sim_replay: 'Arena Sim Replay',
-        rl_policy: 'RL Policy',
-        caliper_or_motor_bench: 'Caliper/Motor Bench',
-        motor_calibration_v1: 'Motor Calibration',
-        e02_telemetry_jsonl: 'E02 Bench Telemetry',
-        e03_drive_jsonl: 'E03 Floor Drive Telemetry',
-        mission_log_v1: 'Mission Log',
-      };
       let dragDepth = 0;
       let importToastTimer = null;
       let importToastRaf = null;
-      let toastSeq = 0;
       let srAnnounceRaf = null;
-      let srAnnounceSeq = 0;
       let importInFlight = false;
-      let isToastHoverOrFocus = false;
 
       function setDropOverlayVisible(visible) {
         if (!dropOverlayEl) return;
@@ -519,7 +513,8 @@
 
       function scheduleImportToastHide() {
         clearImportToastTimer();
-        if (!importErrorToastEl || importErrorToastEl.hidden || isToastHoverOrFocus) return;
+        if (!importErrorToastEl || importErrorToastEl.hidden) return;
+        if (importErrorToastEl.matches(':hover, :focus-within')) return;
         importToastTimer = setTimeout(() => {
           importToastTimer = null;
           hideImportErrorToast();
@@ -532,14 +527,13 @@
           cancelAnimationFrame(importToastRaf);
           importToastRaf = null;
         }
-        toastSeq += 1;
-        isToastHoverOrFocus = false;
+        if (srAlertEl) {
+          srAlertEl.textContent = '';
+        }
         if (!importErrorToastEl) return;
         const shouldRestoreCanvasFocus = importErrorToastEl.contains(document.activeElement);
         if (toastTextEl) {
           toastTextEl.textContent = '';
-        } else {
-          importErrorToastEl.textContent = '';
         }
         importErrorToastEl.hidden = true;
         importErrorToastEl.inert = true;
@@ -549,32 +543,28 @@
       }
 
       function showImportErrorToast(message) {
-        if (!importErrorToastEl) return;
+        if (!importErrorToastEl || !toastTextEl) return;
         clearImportToastTimer();
         if (importToastRaf !== null) {
           cancelAnimationFrame(importToastRaf);
           importToastRaf = null;
         }
-        toastSeq += 1;
-        const seq = toastSeq;
-        if (toastTextEl) {
-          toastTextEl.textContent = '';
-        } else {
-          importErrorToastEl.textContent = '';
+        toastTextEl.textContent = '';
+        if (srAlertEl) {
+          srAlertEl.textContent = '';
         }
         importErrorToastEl.hidden = false;
         importErrorToastEl.inert = false;
         const clamped = clampToastText(message);
         importToastRaf = requestAnimationFrame(() => {
           importToastRaf = null;
-          if (seq !== toastSeq || !importErrorToastEl || importErrorToastEl.hidden) return;
-          if (toastTextEl) {
-            toastTextEl.textContent = clamped;
-          } else {
-            importErrorToastEl.textContent = clamped;
+          if (!importErrorToastEl || importErrorToastEl.hidden) return;
+          toastTextEl.textContent = clamped;
+          if (srAlertEl) {
+            srAlertEl.textContent = clamped;
           }
+          scheduleImportToastHide();
         });
-        scheduleImportToastHide();
       }
 
       function announceImportSuccess(res, filename) {
@@ -583,10 +573,9 @@
           cancelAnimationFrame(srAnnounceRaf);
           srAnnounceRaf = null;
         }
-        srAnnounceSeq += 1;
-        const seq = srAnnounceSeq;
+        const rawLabel = res && res.detected_kind_label ? String(res.detected_kind_label) : '';
         const rawKind = res && res.detected_kind ? String(res.detected_kind) : '';
-        const kindLabel = AUTO_IMPORT_KIND_LABELS[rawKind] || sanitizeToken(rawKind, 64) || 'Arena Sim file';
+        const kindLabel = sanitizeToken(rawLabel || rawKind, 64) || 'Arena Sim file';
         const rawName = (res && res.filename) ? String(res.filename) : String(filename || '');
         const baseName = rawName.split(/[\\/]/).pop() || '';
         const safeName = sanitizeToken(baseName, 64);
@@ -594,7 +583,7 @@
         srAnnouncerEl.textContent = '';
         srAnnounceRaf = requestAnimationFrame(() => {
           srAnnounceRaf = null;
-          if (seq !== srAnnounceSeq || !srAnnouncerEl) return;
+          if (!srAnnouncerEl) return;
           srAnnouncerEl.textContent = msg;
         });
       }
@@ -607,32 +596,26 @@
 
       if (importErrorToastEl) {
         importErrorToastEl.addEventListener('mouseenter', () => {
-          isToastHoverOrFocus = true;
           clearImportToastTimer();
         });
         importErrorToastEl.addEventListener('mouseleave', () => {
-          if (!importErrorToastEl.matches(':focus-within')) {
-            isToastHoverOrFocus = false;
-            scheduleImportToastHide();
-          }
+          scheduleImportToastHide();
         });
         importErrorToastEl.addEventListener('focusin', () => {
-          isToastHoverOrFocus = true;
           clearImportToastTimer();
         });
-        importErrorToastEl.addEventListener('focusout', (ev) => {
-          if (!importErrorToastEl.contains(ev.relatedTarget)) {
-            isToastHoverOrFocus = false;
-            if (!importErrorToastEl.matches(':hover')) {
-              scheduleImportToastHide();
-            }
-          }
+        importErrorToastEl.addEventListener('focusout', () => {
+          queueMicrotask(() => {
+            scheduleImportToastHide();
+          });
         });
       }
 
       async function importLocalFile(file) {
         if (importInFlight) {
-          return { ok: false, error: 'Import already in progress.' };
+          const msg = 'Import already in progress.';
+          showImportErrorToast(msg);
+          return { ok: false, error: msg };
         }
         if (!file || !window.__ARENA_SIM__ || typeof window.__ARENA_SIM__.importAutoDetectFile !== 'function') {
           const msg = 'Simulator bridge not ready for file import.';
@@ -640,23 +623,48 @@
           return { ok: false, error: msg };
         }
         if (file.size > MAX_IMPORT_BYTES) {
-          const msg = 'Import file exceeds 10 MiB safety limit.';
+          const rawName = String(file.name || '');
+          const baseName = rawName.split(/[\\/]/).pop() || '';
+          const safeName = sanitizeToken(baseName, 64);
+          const msg = safeName
+            ? `Import file (${safeName}) exceeds 10 MiB safety limit.`
+            : 'Import file exceeds 10 MiB safety limit.';
           showImportErrorToast(msg);
+          try {
+            window.__ARENA_SIM__.importAutoDetectFile('', rawName, {
+              suppressErrorToast: true,
+              oversizedBytes: file.size,
+            });
+          } catch (_) {
+            // Ignore secondary status update errors when bridge is unavailable.
+          }
           return { ok: false, error: msg };
         }
         importInFlight = true;
         try {
           const text = await file.text();
-          if (text.length > MAX_IMPORT_BYTES) {
-            const msg = 'Import file exceeds 10 MiB safety limit.';
-            showImportErrorToast(msg);
-            return { ok: false, error: msg };
-          }
           const res = window.__ARENA_SIM__.importAutoDetectFile(text, file.name || '', {
             suppressErrorToast: true,
           });
+          const isFaultedE03 = Boolean(
+            res &&
+            res.ok === true &&
+            res.detected_kind === 'e03_drive_jsonl' &&
+            (
+              res.has_fault_or_gap ||
+              Number(res.seq_gaps || 0) > 0 ||
+              (res.safety && (res.safety.estop_triggered || (Array.isArray(res.safety.stop_reasons) && res.safety.stop_reasons.length > 0)))
+            )
+          );
           if (!res || res.ok !== true) {
             showImportErrorToast(res && res.error ? res.error : 'File import failed.');
+          } else if (isFaultedE03) {
+            const e03Summary = res.summary ? sanitizeToken(res.summary, 180) : 'safety fault or sequence gap detected';
+            const e03Name = sanitizeToken(res.filename || String(file.name || '').split(/[\\/]/).pop() || '', 40);
+            const warnMsg = e03Name
+              ? `E03 warning (${e03Name}): ${e03Summary}`
+              : `E03 warning: ${e03Summary}`;
+            showImportErrorToast(warnMsg);
           } else {
             hideImportErrorToast();
             announceImportSuccess(res, file.name || '');
@@ -716,8 +724,15 @@
         if (dragDepth <= 0 && (!dropOverlayEl || dropOverlayEl.hidden)) return;
         ev.preventDefault();
         if (!ev.relatedTarget) {
-          dragDepth = 0;
-          setDropOverlayVisible(false);
+          const outOfViewport =
+            ev.clientX <= 0 ||
+            ev.clientY <= 0 ||
+            ev.clientX >= window.innerWidth ||
+            ev.clientY >= window.innerHeight;
+          if (outOfViewport) {
+            dragDepth = 0;
+            setDropOverlayVisible(false);
+          }
           return;
         }
         dragDepth = Math.max(0, dragDepth - 1);
@@ -764,6 +779,8 @@
           return;
         }
         if (importErrorToastEl && !importErrorToastEl.hidden) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
           hideImportErrorToast();
         }
       }, { capture: true });

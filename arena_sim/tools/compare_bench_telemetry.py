@@ -46,6 +46,39 @@ def _load_mod(name: str, path: pathlib.Path) -> Any:
     return mod
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"Non-standard JSON constant {token!r} is not permitted")
+
+
+def _is_finite_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
+def _require_finite_pair(rec: dict[str, Any], key: str, ctx: str) -> tuple[float, float]:
+    pair = rec.get(key)
+    if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+        raise tmr.ValidationError(f"Invalid telemetry-v1 record ({ctx}): missing 2-element '{key}' array")
+    if not _is_finite_number(pair[0]) or not _is_finite_number(pair[1]):
+        raise tmr.ValidationError(f"Invalid telemetry-v1 record ({ctx}): '{key}' entries must be finite numbers")
+    return float(pair[0]), float(pair[1])
+
+
+def _validate_record_numbers(rec: dict[str, Any], ctx: str, *, require_pwm: bool = True) -> None:
+    if not isinstance(rec, dict):
+        raise tmr.ValidationError(f"Invalid telemetry-v1 record ({ctx}): expected JSON object")
+    if not _is_finite_number(rec.get("t_ms")):
+        raise tmr.ValidationError(f"Invalid telemetry-v1 record ({ctx}): 't_ms' must be a finite number")
+    _require_finite_pair(rec, "enc", ctx)
+    _require_finite_pair(rec, "cmd", ctx)
+    _require_finite_pair(rec, "rpm", ctx)
+    if require_pwm or "pwm" in rec:
+        _require_finite_pair(rec, "pwm", ctx)
+    if rec.get("gyro_z") is not None and not _is_finite_number(rec["gyro_z"]):
+        raise tmr.ValidationError(f"Invalid telemetry-v1 record ({ctx}): 'gyro_z' must be a finite number")
+    if rec.get("vbat") is not None and not _is_finite_number(rec["vbat"]):
+        raise tmr.ValidationError(f"Invalid telemetry-v1 record ({ctx}): 'vbat' must be a finite number")
+
+
 def load_validated_telemetry(paths: list[pathlib.Path]) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     telem_schema = _load_mod("telemetry_schema_cmp", TELEMETRY_SCHEMA_PATH)
     records: list[dict[str, Any]] = []
@@ -58,11 +91,19 @@ def load_validated_telemetry(paths: list[pathlib.Path]) -> tuple[list[dict[str, 
         lines = [ln for ln in text.splitlines() if ln.strip()]
         if not lines:
             raise tmr.ValidationError(f"Telemetry file is empty: {p.name}")
+        file_records: list[dict[str, Any]] = []
+        for idx, ln in enumerate(lines, start=1):
+            try:
+                rec = json.loads(ln, parse_constant=_reject_json_constant)
+            except ValueError as exc:
+                raise tmr.ValidationError(f"Invalid JSON in {p.name} line {idx}: {exc}") from exc
+            file_records.append(rec)
         problems = telem_schema.validate_lines(lines)
         if problems:
             raise tmr.ValidationError(f"Invalid telemetry-v1 record in {p.name}: {problems[0]}")
-        for ln in lines:
-            records.append(json.loads(ln))
+        for idx, rec in enumerate(file_records, start=1):
+            _validate_record_numbers(rec, f"{p.name} line {idx}", require_pwm=True)
+        records.extend(file_records)
         sources.append({
             "filename": p.name,
             "sha256": hashlib.sha256(raw_bytes).hexdigest(),
@@ -112,6 +153,8 @@ def _integrate_drive_odometry(
     track_mm: float,
     counts_per_rev_x1: int,
 ) -> dict[str, float]:
+    for idx, rec in enumerate(records, start=1):
+        _validate_record_numbers(rec, f"drive record #{idx}", require_pwm=False)
     if len(records) < 2:
         return {"distance_m": 0.0, "net_yaw_deg": 0.0, "end_x_m": 0.0, "end_y_m": 0.0, "drive_records": float(len(records))}
     wheel_r_m = 0.5 * wheel_diameter_mm * 0.001
@@ -182,6 +225,10 @@ def analyze_bench_telemetry(
     source_kind: str = "synthetic_virtual_bench",
     reference_yaw_deg: float | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    for idx, rec in enumerate(records, start=1):
+        _validate_record_numbers(rec, f"record #{idx}", require_pwm=False)
+    if reference_yaw_deg is not None and not _is_finite_number(reference_yaw_deg):
+        raise tmr.ValidationError(f"reference_yaw_deg must be finite (got {reference_yaw_deg!r})")
     fit_motor = _load_mod("fit_motor_cmp", FIT_MOTOR_PATH)
     bench_recs = [r for r in records if r.get("mode") == "BENCH"]
     drive_recs = [r for r in records if r.get("mode") == "DRIVE"]
@@ -274,16 +321,36 @@ def analyze_bench_telemetry(
         drive_summary["cmd_vs_meas_rms_rpm_r"] = round(r_err, 3)
         if reference_yaw_deg is not None:
             ref_deg = float(reference_yaw_deg)
-            drive_summary["reference_yaw_deg"] = round(ref_deg, 3)
-            drive_summary["encoder_vs_reference_yaw_diff_deg"] = round(
-                float(drive_summary["net_yaw_deg"]) - ref_deg, 3
-            )
-            spin_deg = float(drive_summary.get("spin_net_yaw_deg", 0.0))
-            if abs(spin_deg) > 45.0 and abs(ref_deg) > 45.0:
-                drive_summary["suggested_track_mm"] = round(track_mm * (spin_deg / ref_deg), 2)
+            if math.isfinite(ref_deg):
+                drive_summary["reference_yaw_deg"] = round(ref_deg, 3)
+                drive_summary["encoder_vs_reference_yaw_diff_deg"] = round(
+                    float(drive_summary["net_yaw_deg"]) - ref_deg, 3
+                )
+                spin_deg = float(drive_summary.get("spin_net_yaw_deg", 0.0))
+                if abs(spin_deg) > 45.0 and abs(ref_deg) > 45.0 and (spin_deg * ref_deg > 0.0):
+                    drive_summary["suggested_track_mm"] = round(track_mm * (spin_deg / ref_deg), 2)
 
-    stop_reasons = sorted({str(r["stop_reason"]) for r in records if r.get("stop_reason") is not None})
-    estop_triggered = any(bool(r.get("estop", False)) for r in records)
+    stop_reason_set: set[str] = set()
+    estop_triggered = False
+    seq_gaps = 0
+    has_prev_seq = False
+    prev_seq = 0
+    for r in records:
+        if bool(r.get("estop", False)):
+            estop_triggered = True
+        sr_val = r.get("stop_reason")
+        if isinstance(sr_val, str):
+            sr_clean = sr_val.strip()
+            if sr_clean:
+                stop_reason_set.add(sr_clean)
+        seq_val = r.get("seq")
+        if isinstance(seq_val, (int, float)) and not isinstance(seq_val, bool) and math.isfinite(float(seq_val)):
+            cur_seq = int(round(float(seq_val)))
+            if has_prev_seq and cur_seq != prev_seq + 1:
+                seq_gaps += 1
+            prev_seq = cur_seq
+            has_prev_seq = True
+    stop_reasons = sorted(stop_reason_set)
 
     disclaimer = (
         "Synthetic virtual-bench comparison — not physical Pico 2 hardware validation."
@@ -305,6 +372,7 @@ def analyze_bench_telemetry(
         "safety": {
             "estop_triggered": estop_triggered,
             "stop_reasons": stop_reasons,
+            "seq_gaps": seq_gaps,
         },
         "motor_calibration": motor_cal_sides,
         "lr_asymmetry": asymmetry,
@@ -364,6 +432,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     try:
         args = _parse_args(argv)
+        if args.reference_yaw_deg is not None and not math.isfinite(float(args.reference_yaw_deg)):
+            raise tmr.ValidationError(f"--reference-yaw-deg must be finite (got {args.reference_yaw_deg!r})")
         catalog, cat_sha = tmr.load_catalog(pathlib.Path(args.catalog))
         robot_cfg, cfg_sha = tmr.load_and_validate_robot_config(pathlib.Path(args.config), catalog, cat_sha)
         records, sources = load_validated_telemetry([pathlib.Path(p) for p in args.telemetry])
@@ -376,7 +446,7 @@ def main(argv: list[str] | None = None) -> int:
             reference_yaw_deg=args.reference_yaw_deg,
         )
 
-        rep_text = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
+        rep_text = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
         tmr._assert_no_forbidden_tokens(rep_text, "bench comparison report")
         if args.out_report:
             out_r = pathlib.Path(args.out_report)
@@ -384,7 +454,7 @@ def main(argv: list[str] | None = None) -> int:
             out_r.write_text(rep_text, encoding="utf-8")
 
         if args.out_caliper:
-            cal_text = json.dumps(caliper, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
+            cal_text = json.dumps(caliper, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
             tmr._assert_no_forbidden_tokens(cal_text, "caliper-bench/1 JSON")
             out_c = pathlib.Path(args.out_caliper)
             out_c.parent.mkdir(parents=True, exist_ok=True)

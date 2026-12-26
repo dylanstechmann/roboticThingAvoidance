@@ -5,8 +5,10 @@ from __future__ import annotations
 from unittest import mock
 import hashlib
 import json
+import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -67,6 +69,7 @@ class TestPico2BundleCli(unittest.TestCase):
             self.assertTrue(rec10["lint_ok"])
             self.assertEqual(len(rec10["preflight"]["passed"]), 5)
             self.assertEqual(rec10["bench"]["outcome"], "completed")
+            self.assertEqual(rec10["bench"]["dropped"], 0)
             self.assertIsInstance(rec10.get("floor"), dict)
             self.assertEqual(rec10["floor"]["summary"]["result"], "completed")
             self.assertGreater(rec10["floor"]["records"], 5)
@@ -77,7 +80,7 @@ class TestPico2BundleCli(unittest.TestCase):
             self.assertGreater(len(e03_recs), 5)
             self.assertEqual(e03_recs[0].get("mode"), "DRIVE")
             self.assertEqual(len(e03_srcs), 1)
-            e03_odo = cbt._integrate_drive_odometry(e03_recs, 80.0, 202.0, 1120)
+            e03_odo = cbt._integrate_drive_odometry(e03_recs, 80.0, 190.0, 1120)
             self.assertGreaterEqual(e03_odo["distance_m"], 0.10)
             self.assertLessEqual(e03_odo["distance_m"], 0.25)
 
@@ -290,6 +293,7 @@ func _init() -> void:
                 self.assertTrue(sv_rec["lint_ok"])
                 self.assertEqual(len(sv_rec["preflight"]["passed"]), exp_pf_cnt)
                 self.assertEqual(sv_rec["bench"]["outcome"], "completed")
+                self.assertEqual(sv_rec["bench"]["dropped"], 0)
                 self.assertIsInstance(sv_rec.get("floor"), dict)
                 self.assertEqual(sv_rec["floor"]["summary"]["result"], "completed")
                 self.assertGreater(sv_rec["floor"]["records"], 5)
@@ -506,6 +510,392 @@ func _init() -> void:
             self.assertFalse(rep["ok"])
             self.assertFalse(rep["lint_ok"])
             self.assertTrue(any("Missing required bundle entries" in e for e in rep["errors"]))
+
+    def test_resolve_confined_child_file_rejects_traversal_and_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            parent = tmp / "run_out"
+            parent.mkdir()
+            valid = parent / "e03-1.jsonl"
+            valid.write_text('{"v":1}\n', encoding="utf-8")
+            sub = parent / "sub"
+            sub.mkdir()
+            (sub / "nested.txt").write_text("x", encoding="utf-8")
+            outside = tmp / "secret.txt"
+            outside.write_text("secret", encoding="utf-8")
+            link_out = parent / "escape.jsonl"
+            link_out.symlink_to(outside)
+            link_in = parent / "alias.jsonl"
+            link_in.symlink_to(valid)
+
+            self.assertEqual(cli._resolve_confined_child_file("e03-1.jsonl", parent), valid)
+            for bad_name in ("", ".", "..", "../secret.txt", "/etc/passwd", "sub/nested.txt", "sub\\nested.txt", "missing.jsonl", "escape.jsonl", "alias.jsonl"):
+                self.assertIsNone(cli._resolve_confined_child_file(bad_name, parent), f"Expected None for {bad_name!r}")
+
+    def test_pep263_coding_cookie_and_bom_rejected(self) -> None:
+        for bad_bytes in (
+            b"# -*- coding: latin-1 -*-\nX = 1\n",
+            b"# coding: utf-8\nX = 1\n",
+            b"\n# coding=utf-8\nX = 1\n",
+            b"\xef\xbb\xbfX = 1\n",
+        ):
+            errs = cli._validate_sim_export_ast(pathlib.Path("config_sim_export.py"), bad_bytes)
+            self.assertTrue(errs, f"Expected PEP 263 / BOM failure for {bad_bytes!r}")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cookie_zip = tmp / "cookie.zip"
+            with zipfile.ZipFile(cookie_zip, "w") as zf:
+                for entry in cli.BASE_BUNDLE_ENTRIES:
+                    if entry == "config_sim_export.py":
+                        zf.writestr(entry, "# -*- coding: utf-7 -*-\nX = 1\n")
+                    elif entry == "field_tables_sim_export.py":
+                        zf.writestr(entry, "COUNTS_PER_REV = 280\n")
+                    else:
+                        zf.writestr(entry, "RT10dummy")
+
+            with mock.patch.object(cli, "_run_isolated_dry_run", side_effect=AssertionError("must not invoke dry-run")):
+                rep = cli.verify_flash_bundle_zip(cookie_zip)
+            self.assertFalse(rep["ok"])
+            self.assertTrue(any("coding cookie" in e.lower() for e in rep["errors"]), rep["errors"])
+
+    def test_11_entry_impure_rl_policy_rejected_in_zip_and_stage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            rl_zip = tmp / "impure_rl.zip"
+            with zipfile.ZipFile(rl_zip, "w") as zf:
+                for entry in (*cli.BASE_BUNDLE_ENTRIES, cli.RL_BUNDLE_ENTRY):
+                    if entry == cli.RL_BUNDLE_ENTRY:
+                        zf.writestr(entry, "POLICY = __import__('os').getpid()\n")
+                    elif entry.endswith(".py"):
+                        zf.writestr(entry, "VAL = 1\n")
+                    else:
+                        zf.writestr(entry, "RT10dummy")
+
+            with mock.patch.object(cli, "_run_isolated_dry_run", side_effect=AssertionError("must not invoke dry-run")):
+                rep_zip = cli.verify_flash_bundle_zip(rl_zip, mode="rl")
+            self.assertFalse(rep_zip["ok"])
+            self.assertTrue(any("non-constant expression" in e for e in rep_zip["errors"]), rep_zip["errors"])
+
+            stage_dir = tmp / "impure_rl_stage"
+            stage_dir.mkdir()
+            (stage_dir / "routes").mkdir()
+            manifest_files = []
+            fw_entries = {p.name: p.read_bytes() for p in cli.PICO2_DIR.glob("*.py") if p.is_file()}
+            for entry in (*cli.BASE_BUNDLE_ENTRIES, cli.RL_BUNDLE_ENTRY):
+                fp = stage_dir / entry
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                if entry == cli.RL_BUNDLE_ENTRY:
+                    raw = b"import os\nPOLICY = {}\n"
+                elif entry.endswith(".py"):
+                    raw = b"VAL = 1\n"
+                else:
+                    raw = b"RT10dummy"
+                fp.write_bytes(raw)
+                manifest_files.append({
+                    "path": entry,
+                    "bytes": len(raw),
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                    "origin": "bundle",
+                })
+            for name, raw in sorted(fw_entries.items()):
+                (stage_dir / name).write_bytes(raw)
+                manifest_files.append({
+                    "path": name,
+                    "bytes": len(raw),
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                    "origin": "firmware/pico2",
+                })
+            (stage_dir / "flash_manifest.json").write_text(
+                json.dumps({"schema": cli.FLASH_STAGE_SCHEMA, "file_count": len(manifest_files), "files": manifest_files}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(cli, "_run_isolated_dry_run", side_effect=AssertionError("must not invoke dry-run")):
+                rep_stage = cli.verify_staged_flash_dir(stage_dir, mode="rl")
+            self.assertFalse(rep_stage["ok"])
+            self.assertTrue(any("rl_policy_sim_export.py" in e for e in rep_stage["errors"]), rep_stage["errors"])
+
+    def _build_valid_stage_dir(self, stage_dir: pathlib.Path) -> list[dict]:
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        (stage_dir / "routes").mkdir(exist_ok=True)
+        manifest_files = []
+        for entry in cli.BASE_BUNDLE_ENTRIES:
+            fp = stage_dir / entry
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            raw = b"VAL = 1\n" if entry.endswith(".py") else b"RT10dummy"
+            fp.write_bytes(raw)
+            manifest_files.append({
+                "path": entry,
+                "bytes": len(raw),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "origin": "bundle",
+            })
+        for src in sorted(cli.PICO2_DIR.glob("*.py")):
+            if src.is_file():
+                raw = src.read_bytes()
+                (stage_dir / src.name).write_bytes(raw)
+                manifest_files.append({
+                    "path": src.name,
+                    "bytes": len(raw),
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                    "origin": "firmware/pico2",
+                })
+        (stage_dir / "flash_manifest.json").write_text(
+            json.dumps({"schema": cli.FLASH_STAGE_SCHEMA, "file_count": len(manifest_files), "files": manifest_files}),
+            encoding="utf-8",
+        )
+        return manifest_files
+
+    def test_verify_stage_rejects_symlinks_unexpected_dirs_and_tampered_firmware(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            stage = tmp / "stage"
+            manifest_files = self._build_valid_stage_dir(stage)
+
+            # 1) Symlinked stage_dir itself
+            stage_link = tmp / "stage_link"
+            stage_link.symlink_to(stage)
+            rep_slink = cli.verify_staged_flash_dir(stage_link, run_bench=False, run_floor=False)
+            self.assertFalse(rep_slink["ok"])
+            self.assertTrue(any("symlink" in e.lower() for e in rep_slink["errors"]), rep_slink["errors"])
+
+            # 2) Symlinked flash_manifest.json
+            real_manifest = tmp / "real_manifest.json"
+            shutil.move(str(stage / "flash_manifest.json"), str(real_manifest))
+            (stage / "flash_manifest.json").symlink_to(real_manifest)
+            rep_mlink = cli.verify_staged_flash_dir(stage, run_bench=False, run_floor=False)
+            self.assertFalse(rep_mlink["ok"])
+            self.assertTrue(any("symlink" in e.lower() for e in rep_mlink["errors"]), rep_mlink["errors"])
+            (stage / "flash_manifest.json").unlink()
+            shutil.move(str(real_manifest), str(stage / "flash_manifest.json"))
+
+            # 3) Symlinked directory inside stage_dir (cannot be traversed)
+            outside_dir = tmp / "outside"
+            outside_dir.mkdir()
+            (outside_dir / "secret.py").write_text("SECRET = 1\n", encoding="utf-8")
+            (stage / "host_tests").symlink_to(outside_dir)
+            rep_dlink = cli.verify_staged_flash_dir(stage, run_bench=False, run_floor=False)
+            (stage / "host_tests").unlink()
+            self.assertFalse(rep_dlink["ok"])
+            self.assertTrue(any("symlink not permitted" in e.lower() for e in rep_dlink["errors"]), rep_dlink["errors"])
+
+            # 4) Tampered firmware module even when flash_manifest.json SHA-256 is updated to match
+            tampered = b"# modified firmware\nX = 1\n"
+            (stage / "main_v2.py").write_bytes(tampered)
+            for item in manifest_files:
+                if item["path"] == "main_v2.py":
+                    item["bytes"] = len(tampered)
+                    item["sha256"] = hashlib.sha256(tampered).hexdigest()
+            (stage / "flash_manifest.json").write_text(
+                json.dumps({"schema": cli.FLASH_STAGE_SCHEMA, "file_count": len(manifest_files), "files": manifest_files}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(cli, "_run_isolated_dry_run", side_effect=AssertionError("must not invoke dry-run")):
+                rep_fw = cli.verify_staged_flash_dir(stage, run_bench=False, run_floor=False)
+            self.assertFalse(rep_fw["ok"])
+            self.assertTrue(any("differs from firmware/pico2/main_v2.py" in e for e in rep_fw["errors"]), rep_fw["errors"])
+
+    def test_zip_streaming_caps_and_unsafe_entries_and_godot_id_validation(self) -> None:
+        with self.assertRaises(ValueError):
+            cli.generate_flash_bundle_from_godot(pathlib.Path("/tmp/unused.zip"), world_id='bad"; push_error("x")')
+        with self.assertRaises(ValueError):
+            cli.generate_flash_bundle_from_godot(pathlib.Path("/tmp/unused.zip"), controller_mode="bad\nmode")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            dup_zip = tmp / "dup.zip"
+            with zipfile.ZipFile(dup_zip, "w") as zf:
+                for entry in cli.BASE_BUNDLE_ENTRIES:
+                    zf.writestr(entry, "VAL = 1\n" if entry.endswith(".py") else "RT10")
+                zf.writestr("config_sim_export.py", "VAL = 2\n")
+            rep_dup = cli.verify_flash_bundle_zip(dup_zip)
+            self.assertFalse(rep_dup["ok"])
+            self.assertTrue(any("Duplicate ZIP entry" in e for e in rep_dup["errors"]), rep_dup["errors"])
+
+            sym_zip = tmp / "sym.zip"
+            with zipfile.ZipFile(sym_zip, "w") as zf:
+                for entry in cli.BASE_BUNDLE_ENTRIES:
+                    if entry == "config_sim_export.py":
+                        zi = zipfile.ZipInfo(entry)
+                        zi.create_system = 3
+                        zi.external_attr = (stat.S_IFLNK | 0o777) << 16
+                        zf.writestr(zi, "/etc/passwd")
+                    else:
+                        zf.writestr(entry, "VAL = 1\n" if entry.endswith(".py") else "RT10")
+            rep_sym = cli.verify_flash_bundle_zip(sym_zip)
+            self.assertFalse(rep_sym["ok"])
+            self.assertTrue(any("Symlink ZIP entry" in e for e in rep_sym["errors"]), rep_sym["errors"])
+
+            big_zip = tmp / "big.zip"
+            with zipfile.ZipFile(big_zip, "w") as zf:
+                for entry in cli.BASE_BUNDLE_ENTRIES:
+                    if entry == "config_sim_export.py":
+                        zf.writestr(entry, "X = '" + ("a" * (cli.MAX_ZIP_ENTRY_BYTES + 100)) + "'\n")
+                    else:
+                        zf.writestr(entry, "VAL = 1\n" if entry.endswith(".py") else "RT10")
+            rep_big = cli.verify_flash_bundle_zip(big_zip)
+            self.assertFalse(rep_big["ok"])
+            self.assertTrue(any("byte limit" in e for e in rep_big["errors"]), rep_big["errors"])
+
+    def test_staging_gate_and_stale_file_pruning_and_missing_receipts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            good_zip = tmp / "good_10.zip"
+            with zipfile.ZipFile(good_zip, "w") as zf:
+                for entry in cli.BASE_BUNDLE_ENTRIES:
+                    zf.writestr(entry, "VAL = 1\n" if entry.endswith(".py") else "RT10")
+
+            # 1) Failed dry-run must NOT populate --stage-dir
+            gated_stage = tmp / "gated_stage"
+            failed_dry = {
+                "ok": False,
+                "isolated_stage_import": True,
+                "preflight": {"ok": False, "passed": [], "failed": ["nudge"], "skipped": [], "summary": "FAIL"},
+                "bench": None,
+                "floor": None,
+                "mission": {"ok": False, "mode": "route", "state": "STOPPED", "steps": 0, "telemetry_records": 0, "mission_log_records": 0},
+                "godot_replay": None,
+                "errors": ["Preflight failed: nudge"],
+            }
+            with mock.patch.object(cli, "_run_isolated_dry_run", return_value=failed_dry):
+                rep_gated = cli.verify_flash_bundle_zip(good_zip, stage_dir=gated_stage)
+            self.assertFalse(rep_gated["ok"])
+            self.assertIsNone(rep_gated["stage"])
+            self.assertFalse(gated_stage.exists())
+
+            # 2) Reused stage_dir prunes stale files and stale directories before writing flash_manifest.json
+            reused_stage = tmp / "reused_stage"
+            unpacked = tmp / "unpacked"
+            unpacked.mkdir()
+            (unpacked / "routes").mkdir()
+            for entry in cli.BASE_BUNDLE_ENTRIES:
+                fp = unpacked / entry
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_text("VAL = 1\n" if entry.endswith(".py") else "RT10", encoding="utf-8")
+            reused_stage.mkdir()
+            (reused_stage / cli.RL_BUNDLE_ENTRY).write_text("POLICY = {}\n", encoding="utf-8")
+            (reused_stage / "stale_dir").mkdir()
+            (reused_stage / "stale_dir" / "old.txt").write_text("old", encoding="utf-8")
+
+            s_rep = cli.stage_flash_directory(unpacked, reused_stage, mode="route", assigned_box=1, has_rl_policy=False)
+            self.assertTrue(s_rep["ok"])
+            self.assertFalse((reused_stage / cli.RL_BUNDLE_ENTRY).exists())
+            self.assertFalse((reused_stage / "stale_dir").exists())
+
+            # 3) Missing bench/floor receipt when run_bench/run_floor is True fails cleanly
+            import_dir = tmp / "imp"
+            import_dir.mkdir()
+
+            def _null_bench_subproc(cmd, *, cwd=None, capture_output=None, text=None, check=None, timeout=None):
+                cfg = json.loads(pathlib.Path(cmd[-1]).read_text(encoding="utf-8"))
+                payload = {
+                    "ok": True,
+                    "import_errors": [],
+                    "isolated_stage_import": True,
+                    "preflight": {"ok": True, "passed": ["battery_voltage"], "failed": [], "skipped": [], "summary": "PASS"},
+                    "bench": None,
+                    "floor": None,
+                    "mission": {"ok": True, "reason": "done", "mode": "route", "state": "DONE", "steps": 5, "telemetry_records": 5, "mission_log_records": 2},
+                    "mission_log_name": "",
+                    "e03_log_name": "",
+                }
+                pathlib.Path(cfg["result_path"]).write_text(json.dumps(payload), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch.object(cli.subprocess, "run", side_effect=_null_bench_subproc):
+                res_missing = cli._run_isolated_dry_run(
+                    import_dir,
+                    mode="route",
+                    assigned_box=1,
+                    max_steps=10,
+                    run_bench=True,
+                    has_rl=False,
+                    run_floor=True,
+                    check_stage_isolation=False,
+                )
+            self.assertFalse(res_missing["ok"])
+            self.assertTrue(any("E02 bench dry-run did not return a valid receipt" in e for e in res_missing["errors"]))
+            self.assertTrue(any("E03 floor dry-run did not return a valid receipt" in e for e in res_missing["errors"]))
+
+    def test_max_steps_bounds_missing_log_outs_and_bench_dropped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            dummy_zip = tmp / "dummy.zip"
+            dummy_zip.write_bytes(b"")
+            for bad_steps in (0, -1, cli.MAX_DRY_RUN_STEPS + 1):
+                with self.assertRaises(ValueError):
+                    cli.verify_flash_bundle_zip(dummy_zip, max_steps=bad_steps)
+                with self.assertRaises(ValueError):
+                    cli.verify_staged_flash_dir(tmp, max_steps=bad_steps)
+                p = subprocess.run(
+                    [sys.executable, "-B", str(CLI_SCRIPT), "--bundle", str(dummy_zip), "--max-steps", str(bad_steps)],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("--max-steps", p.stderr)
+
+            import_dir = tmp / "imp"
+            import_dir.mkdir()
+
+            def _dropped_subproc(cmd, *, cwd=None, capture_output=None, text=None, check=None, timeout=None):
+                cfg = json.loads(pathlib.Path(cmd[-1]).read_text(encoding="utf-8"))
+                payload = {
+                    "ok": True,
+                    "import_errors": [],
+                    "isolated_stage_import": True,
+                    "preflight": {"ok": True, "passed": ["battery_voltage"], "failed": [], "skipped": [], "summary": "PASS"},
+                    "bench": {"outcome": "completed", "records": 10, "dropped": 2, "calibrated": False},
+                    "floor": {"summary": {"result": "completed"}, "records": 10, "dropped": 0, "calibrated": False},
+                    "mission": {"ok": True, "reason": "done", "mode": "route", "state": "DONE", "steps": 5, "telemetry_records": 5, "mission_log_records": 2},
+                    "mission_log_name": "",
+                    "e03_log_name": "",
+                }
+                pathlib.Path(cfg["result_path"]).write_text(json.dumps(payload), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch.object(cli.subprocess, "run", side_effect=_dropped_subproc):
+                res = cli._run_isolated_dry_run(
+                    import_dir,
+                    mode="route",
+                    assigned_box=1,
+                    max_steps=10,
+                    run_bench=True,
+                    has_rl=False,
+                    run_floor=True,
+                    check_stage_isolation=False,
+                    mission_log_out=tmp / "ml.jsonl",
+                    e03_log_out=tmp / "e03.jsonl",
+                )
+            self.assertFalse(res["ok"])
+            self.assertTrue(any("dropped=2" in e for e in res["errors"]), res["errors"])
+            self.assertTrue(any("--mission-log-out" in e for e in res["errors"]), res["errors"])
+            self.assertTrue(any("--e03-log-out" in e for e in res["errors"]), res["errors"])
+
+    def test_resolve_godot_bin_probes_print_bin_and_path_before_install(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            fake_bin = pathlib.Path(tmp_dir) / "godot_fake"
+            fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(fake_bin, 0o755)
+            calls: list[list[str]] = []
+
+            def _fake_run(cmd, *, capture_output=None, text=None, check=None, timeout=None):
+                calls.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 0, stdout=f"{fake_bin}\n", stderr="")
+
+            with mock.patch.object(cli.subprocess, "run", side_effect=_fake_run):
+                resolved = cli._resolve_godot_bin()
+            self.assertEqual(resolved, str(fake_bin))
+            self.assertEqual(len(calls), 1)
+            self.assertIn("--print-bin", calls[0])
+
+            # Test _format_proc_failure combines both streams and redacts roots
+            proc = subprocess.CompletedProcess(["cmd"], 1, stdout="STDOUT_INFO /tmp/root/a", stderr="STDERR_INFO /tmp/root/b")
+            formatted = cli._format_proc_failure(proc, pathlib.Path("/tmp/root"))
+            self.assertIn("STDERR_INFO <redacted>/b", formatted)
+            self.assertIn("STDOUT_INFO <redacted>/a", formatted)
 
 
 if __name__ == "__main__":

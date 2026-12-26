@@ -64,6 +64,34 @@ static func _is_finite_num(v: Variant) -> bool:
 	return (typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT) and is_finite(float(v))
 
 
+static func is_telemetry_v1_record(d: Dictionary) -> bool:
+	return d.has("v") and _is_finite_num(d["v"]) and int(d["v"]) == 1 and is_equal_approx(float(d["v"]), 1.0)
+
+
+static func sanitize_echo_token(raw: String, max_len: int = 64) -> String:
+	if max_len <= 0 or raw.is_empty():
+		return ""
+	var n := raw.length()
+	var i := 0
+	while i < n:
+		var cp0 := raw.unicode_at(i)
+		if cp0 <= 32 or cp0 == 127:
+			i += 1
+		else:
+			break
+	if i >= n:
+		return ""
+	var parts := PackedStringArray()
+	while i < n and parts.size() < max_len:
+		var cp := raw.unicode_at(i)
+		if cp < 32 or cp == 127:
+			parts.append(" ")
+		else:
+			parts.append(raw[i])
+		i += 1
+	return "".join(parts).strip_edges()
+
+
 static func sample_caliper_bench_json() -> String:
 	var sample := {
 		"schema": CALIPER_BENCH_SCHEMA,
@@ -147,7 +175,7 @@ static func classify_telemetry_jsonl(text: String) -> String:
 			return ""
 		var d := parser.data as Dictionary
 		var has_v := d.has("v")
-		var is_v1 := has_v and _is_finite_num(d["v"]) and int(d["v"]) == 1 and is_equal_approx(float(d["v"]), 1.0)
+		var is_v1 := is_telemetry_v1_record(d)
 		if is_v1 and str(d.get("log", "")) == "mission":
 			return "mission_log_v1"
 		var mode_u := str(d.get("mode", "")).strip_edges().to_upper()
@@ -160,6 +188,37 @@ static func classify_telemetry_jsonl(text: String) -> String:
 				return "e02_telemetry_jsonl"
 		return ""
 	return ""
+
+
+static func apply_e02_telemetry_jsonl(cleaned: String, current_cfg: RobotConfig = null) -> Dictionary:
+	var fit_res := HardwareBridgeVirtualBench.fit_motor_calibration_from_jsonl(cleaned)
+	if not bool(fit_res.get("ok", false)):
+		return fit_res
+	var e02_patch: Dictionary = (fit_res.get("robot_patch", {}) as Dictionary).duplicate(true)
+	var e02_mc: Dictionary = (fit_res.get("motor_calibration", {}) as Dictionary).duplicate(true)
+	if e02_mc.has("robot_config_patch") and (e02_mc["robot_config_patch"] is Dictionary):
+		var lr_ep := e02_mc["robot_config_patch"] as Dictionary
+		for lr_k in lr_ep.keys():
+			e02_patch[lr_k] = lr_ep[lr_k]
+	if not e02_patch.is_empty() and current_cfg != null:
+		var probe_e02_res := RobotConfig.from_dict(current_cfg.to_dict(), null)
+		var probe_e02 := probe_e02_res.get("config", null) as RobotConfig
+		if probe_e02 != null:
+			var check_e02 := probe_e02.apply_patch(e02_patch)
+			if not bool(check_e02.get("ok", false)):
+				return {"ok": false, "error": "Invalid E02 fitted motor patch: %s" % str(check_e02.get("error", "rejected"))}
+	return {
+		"ok": true,
+		"error": "",
+		"schema": MOTOR_CALIBRATION_SCHEMA,
+		"source_kind": "e02_telemetry_jsonl",
+		"robot_patch": e02_patch,
+		"motor_calibration": e02_mc,
+		"obstacle_size_in": null,
+		"summary": "E02 telemetry-v1 auto-fit: %s" % str(fit_res.get("summary", "")),
+		"left": fit_res.get("left", {}),
+		"right": fit_res.get("right", {}),
+	}
 
 
 static func parse_caliper_or_bench_json(json_text: String, current_cfg: RobotConfig = null) -> Dictionary:
@@ -178,34 +237,7 @@ static func parse_caliper_or_bench_json(json_text: String, current_cfg: RobotCon
 				"error": "Detected E03 DRIVE telemetry-v1 log (mode='DRIVE'). Use Load File (.json/.jsonl), Auto-Import Editor Text, or window.__ARENA_SIM__.importE03DriveJsonl() to analyze E03 floor odometry.",
 			}
 		if j_kind == "e02_telemetry_jsonl":
-			var fit_res := HardwareBridgeVirtualBench.fit_motor_calibration_from_jsonl(cleaned)
-			if not bool(fit_res.get("ok", false)):
-				return fit_res
-			var e02_patch: Dictionary = (fit_res.get("robot_patch", {}) as Dictionary).duplicate(true)
-			var e02_mc: Dictionary = (fit_res.get("motor_calibration", {}) as Dictionary).duplicate(true)
-			if e02_mc.has("robot_config_patch") and (e02_mc["robot_config_patch"] is Dictionary):
-				var lr_ep := e02_mc["robot_config_patch"] as Dictionary
-				for lr_k in lr_ep.keys():
-					e02_patch[lr_k] = lr_ep[lr_k]
-			if not e02_patch.is_empty() and current_cfg != null:
-				var probe_e02_res := RobotConfig.from_dict(current_cfg.to_dict(), null)
-				var probe_e02 := probe_e02_res.get("config", null) as RobotConfig
-				if probe_e02 != null:
-					var check_e02 := probe_e02.apply_patch(e02_patch)
-					if not bool(check_e02.get("ok", false)):
-						return {"ok": false, "error": "Invalid E02 fitted motor patch: %s" % str(check_e02.get("error", "rejected"))}
-			return {
-				"ok": true,
-				"error": "",
-				"schema": MOTOR_CALIBRATION_SCHEMA,
-				"source_kind": "e02_telemetry_jsonl",
-				"robot_patch": e02_patch,
-				"motor_calibration": e02_mc,
-				"obstacle_size_in": null,
-				"summary": "E02 telemetry-v1 auto-fit: %s" % str(fit_res.get("summary", "")),
-				"left": fit_res.get("left", {}),
-				"right": fit_res.get("right", {}),
-			}
+			return apply_e02_telemetry_jsonl(cleaned, current_cfg)
 		return {
 			"ok": false,
 			"error": "Invalid bench JSON at line %d: %s" % [json.get_error_line(), json.get_error_message()],
@@ -869,7 +901,7 @@ static func format_pico2_bench_checklist_md(cfg: RobotConfig) -> String:
 		"## 4. E03 Motor Identification & Floor Calibration",
 		"- [ ] Run `tools/bench/fit_motor.py` on wheel-elevated step response logs to produce `motor-calibration/v1` JSON (or `arena_sim/tools/compare_bench_telemetry.py` for sim-vs-bench residuals + `caliper-bench/1` export).",
 		"- [ ] Measure physical `wheel_diameter_mm`, `track_mm`, `surface_mu`, and battery sag under load, then import back into Arena Sim (`Swap Parts` -> `Workbench Calibration Overrides` or `Save & RL` -> `Import Bench JSON`).",
-		"- [ ] Analyze E03 `\"mode\":\"DRIVE\"` floor JSONL via `Save & RL` -> `Load File (.json/.jsonl)` or `Auto-Import Editor Text` (web also supports drag-and-drop with `#import-error-toast` error feedback) or `window.__ARENA_SIM__.importE03DriveJsonl(jsonlText, opts)` (`reference_yaw_deg`, `apply_suggested_track`; `suggested_track_mm` requires `|spin| > 45 deg`, `|ref| > 45 deg`, and same sign, clamped to `[120, 260] mm` when applied). View readouts in `Swap Parts` -> `Workbench Calibration Overrides` -> `Show Bench Fit Editor` (`VirtualE02E03ResultLabel`), `get_diagnostics().virtual_e03_analysis`, and `window.__ARENA_SIM__.virtualE03Analysis` (`track_apply_reason`, `safety`, `seq_gaps`, `skipped_non_drive_records`).",
+		"- [ ] Analyze E03 `\"mode\":\"DRIVE\"` floor JSONL via `Save & RL` -> `Load File (.json/.jsonl)` or `Auto-Import Editor Text` (web also supports drag-and-drop with `#import-error-toast` error feedback) or `window.__ARENA_SIM__.importE03DriveJsonl(jsonlText, opts)` (`reference_yaw_deg`, `apply_suggested_track`; `suggested_track_mm` requires `|spin| > 45 deg`, `|ref| > 45 deg`, and same sign, skipped with `track_apply_reason='out_of_range'` when outside `[120, 260] mm`). View readouts in `Swap Parts` -> `Workbench Calibration Overrides` -> `Show Bench Fit Editor` (`VirtualE02E03ResultLabel`), `get_diagnostics().virtual_e03_analysis`, and `window.__ARENA_SIM__.virtualE03Analysis` (`track_apply_reason`, `safety`, `seq_gaps`, `skipped_non_drive_records`).",
 		"",
 		"## 5. Additive MicroPython Parity Modules (Optional Bench Testing — Not Flashed)",
 		"- [ ] Before copying onto Pico 2 flash, dry-run and stage the downloaded ZIP on your host machine: `python3 -B arena_sim/tools/pico2_bundle_cli.py --bundle pico2_flash_bundle.zip --stage-dir /tmp/pico2_stage` (runs `micropython_lint.py`, pure-constant AST checks on `*_sim_export.py`, and a synthetic `FakeHal` `main_v2` preflight + E02 + `main_v2.floor()` E03 + mission dry-run; pass `--skip-floor` to omit E03 or `--e03-log-out <path>` to save the E03 JSONL). Re-audit any staged folder later with `--verify-stage /tmp/pico2_stage`.",

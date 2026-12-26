@@ -1857,10 +1857,6 @@ func _update_supervisor_and_exchange(
 	MissionSupervisor.update_supervisor_and_exchange(self, state, nav_pose, true_pose, lift_m, gate_open, cam_read, dt)
 
 
-func _step_exchange_machine(state: Dictionary, pose_in: Vector3, lift_m: float, gate_open: float, dt: float) -> void:
-	MissionSupervisor.step_exchange_machine(self, state, pose_in, lift_m, gate_open, dt)
-
-
 func _compute_command(
 	state: Dictionary,
 	pose_in: Vector3,

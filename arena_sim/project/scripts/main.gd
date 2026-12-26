@@ -418,8 +418,7 @@ func apply_headless_sweep_config(opts: Dictionary) -> Dictionary:
 	_layout = ArenaLayoutModel.from_world(_world)
 	_robot_cfg = candidate_cfg
 	_hardware_noise_profile = norm_noise
-	_last_virtual_bench.clear()
-	_last_virtual_e03_analysis.clear()
+	clear_virtual_bench_caches()
 	if opts.has("physical_exchange"):
 		_physical_exchange = bool(opts["physical_exchange"])
 	if opts.has("movable_plush"):
@@ -682,6 +681,7 @@ func set_world(
 	_obstacle_preset = eff_preset
 	_world = next_world
 	_layout = ArenaLayoutModel.from_world(_world)
+	clear_virtual_bench_caches()
 	if build_mode != null:
 		build_mode.clear_undo_history()
 	_rebuild_simulation_state(true, true, true)
@@ -846,8 +846,7 @@ func set_sensor_realism_options(opts: Dictionary) -> Dictionary:
 		_reflectance_scuff_dropout = bool(opts["reflectance_scuff_dropout"])
 	if opts.has("realistic_i2c_tof"):
 		_realistic_i2c_tof = bool(opts["realistic_i2c_tof"])
-	_last_virtual_bench.clear()
-	_last_virtual_e03_analysis.clear()
+	clear_virtual_bench_caches()
 	_rebuild_simulation_state(false, true, true)
 	return {
 		"ok": true,
@@ -947,8 +946,7 @@ func apply_robot_patch(patch: Dictionary) -> Dictionary:
 	var res := _robot_cfg.apply_patch(patch)
 	if not bool(res.get("ok", false)):
 		return res
-	_last_virtual_bench.clear()
-	_last_virtual_e03_analysis.clear()
+	clear_virtual_bench_caches()
 	if mujoco_bridge != null:
 		mujoco_bridge.update_robot_config(_robot_cfg)
 	_rebuild_simulation_state(true, true, true)
@@ -1481,8 +1479,7 @@ func set_hardware_noise_profile(profile_id: String) -> Dictionary:
 		return {"ok": false, "error": "Unknown hardware noise profile '%s'" % profile_id}
 	var clean := HardwareNoiseProfile.normalize_profile_id(profile_id)
 	_hardware_noise_profile = clean
-	_last_virtual_bench.clear()
-	_last_virtual_e03_analysis.clear()
+	clear_virtual_bench_caches()
 	_rebuild_simulation_state(true, true, true)
 	return {
 		"ok": true,
@@ -1599,11 +1596,18 @@ func export_virtual_e03_jsonl() -> String:
 	return str(_last_virtual_bench.get("e03_jsonl", ""))
 
 
-func import_e03_drive_jsonl(jsonl_text: String, opts: Dictionary = {}) -> Dictionary:
+func clear_virtual_bench_caches() -> void:
+	_last_virtual_bench.clear()
+	_last_virtual_e03_analysis.clear()
+
+
+func import_e03_drive_jsonl(jsonl_text: String = "", opts: Dictionary = {}) -> Dictionary:
 	return _export_facade.import_e03_drive_jsonl(self, jsonl_text, opts)
 
 
 func fit_and_apply_virtual_e02_motor_cal(jsonl_text: String = "") -> Dictionary:
+	if jsonl_text.length() > HardwareBridge.MAX_IMPORT_BYTES:
+		return {"ok": false, "error": "E02 JSONL log exceeds 10 MiB safety limit"}
 	var src_jsonl := jsonl_text.strip_edges()
 	if src_jsonl.is_empty():
 		src_jsonl = export_virtual_e02_jsonl()

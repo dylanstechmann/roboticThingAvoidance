@@ -3,16 +3,20 @@
 
 Supports three verification modes:
   * ``--bundle`` / ``--generate-from-godot``: unpacks any 10-entry (route) or 11-entry
-    (+ ``rl_policy_sim_export.py``) Pico 2 Flash Bundle ZIP in an isolated temp workspace,
-    validates PKZIP entries, enforces pure constant-assignment AST checks on
-    ``*_sim_export.py``, runs ``tools/micropython_lint.py``, optionally writes a
-    self-contained ``--stage-dir`` (with ``flash_manifest.json`` SHA-256 digests), and
+    (+ ``rl_policy_sim_export.py``) Pico 2 Flash Bundle ZIP (<=1 MiB/entry, <=10 MiB
+    total) in an isolated temp workspace, validates PKZIP entries without symlinks or
+    traversal, enforces UTF-8 pure constant-assignment AST checks on ``*_sim_export.py``,
+    runs ``tools/micropython_lint.py``, optionally writes a self-contained ``--stage-dir``
+    (with ``flash_manifest.json`` SHA-256 digests) only when verification passes, and
     executes an isolated synthetic host ``FakeHal`` dry-run through
     ``firmware/pico2/main_v2.py`` (preflight -> E02 bench -> E03 ``main_v2.floor()`` ->
-    mission), emitting a ``pico2-bundle-verify/1`` JSON receipt.
-  * ``--verify-stage``: verifies an existing ``--stage-dir`` (SHA-256 digests, no
-    unexpected files including bytecode, MicroPython lint, pure constant-assignment AST
-    checks on ``*_sim_export.py``, and isolated ``FakeHal`` dry-run without
+    mission, ``--max-steps`` in [1, 36000] defaulting to 120), emitting a
+    ``pico2-bundle-verify/1`` JSON receipt.
+  * ``--verify-stage``: verifies an existing ``--stage-dir`` (rejects symlinks and
+    unexpected directories/files including bytecode, checks ``flash_manifest.json`` and
+    firmware SHA-256 digests against ``firmware/pico2/*.py``, runs MicroPython lint and
+    pure constant-assignment AST checks on ``*_sim_export.py``, and executes an isolated
+    ``FakeHal`` dry-run importing ``host_tests.fakes`` before ``--verify-stage`` without
     ``firmware/pico2`` on ``sys.path``), emitting a ``pico2-stage-verify/1`` JSON receipt.
 
 AI-agent-run synthetic host simulation only — NOT physical Pico 2 hardware, flashed
@@ -24,12 +28,17 @@ import argparse
 import ast
 import base64
 import hashlib
+import io
 import json
+import os
 import pathlib
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import tokenize
 import zipfile
 from typing import Any
 
@@ -59,7 +68,13 @@ RL_BUNDLE_ENTRY = "rl_policy_sim_export.py"
 
 
 SUBPROCESS_TIMEOUT_S = 60
+INSTALL_GODOT_TIMEOUT_S = 600
 MAX_DRY_RUN_STEPS = 36000
+MAX_ZIP_ENTRY_BYTES = 1 * 1024 * 1024
+MAX_ZIP_TOTAL_BYTES = 10 * 1024 * 1024
+
+_CODING_COOKIE_RE = re.compile(rb"^[ \t\f]*#.*?coding[:=][ \t]*([-_.a-zA-Z0-9]+)")
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 def _sanitize_host_paths(text: str, *roots: pathlib.Path) -> str:
@@ -72,8 +87,28 @@ def _sanitize_host_paths(text: str, *roots: pathlib.Path) -> str:
 
 
 def _format_proc_failure(proc: subprocess.CompletedProcess[str], *roots: pathlib.Path) -> str:
-    raw = proc.stderr.strip() if proc.stderr and proc.stderr.strip() else (proc.stdout or "").strip()
+    parts = [s.strip() for s in (proc.stderr, proc.stdout) if s and s.strip()]
+    raw = "\n".join(parts)
     return _sanitize_host_paths(raw, *roots)[-400:]
+
+
+def _run_micropython_lint(
+    target_dir: pathlib.Path, *redact_roots: pathlib.Path
+) -> tuple[bool, str | None]:
+    try:
+        lres = subprocess.run(
+            [sys.executable, "-I", str(LINT_SCRIPT), str(target_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=SUBPROCESS_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"MicroPython lint timed out after {SUBPROCESS_TIMEOUT_S}s"
+    if lres.returncode == 0:
+        return True, None
+    detail = _format_proc_failure(lres, target_dir, *redact_roots, REPO_ROOT)
+    return False, f"MicroPython lint failed: {detail}" if detail else "MicroPython lint failed"
 
 
 def _is_pure_const_expr(node: ast.AST, defined_names: set[str]) -> bool:
@@ -98,10 +133,23 @@ def _is_pure_const_expr(node: ast.AST, defined_names: set[str]) -> bool:
     return False
 
 
-def _validate_sim_export_ast(py_path: pathlib.Path, source: str) -> list[str]:
-    """Enforce pure top-level constant assignments on *_sim_export.py before importing."""
+def _validate_sim_export_ast(py_path: pathlib.Path, source: str | bytes) -> list[str]:
+    """Enforce UTF-8 without PEP 263 cookies and pure top-level constant assignments on *_sim_export.py."""
+    raw = source.encode("utf-8") if isinstance(source, str) else bytes(source)
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return [f"{py_path.name}: UTF-8 BOM is not permitted in sim export module"]
+    for line_idx, line in enumerate(raw.splitlines()[:2], start=1):
+        if _CODING_COOKIE_RE.match(line):
+            return [f"{py_path.name}: PEP 263 coding cookie is not permitted (line {line_idx})"]
     try:
-        tree = ast.parse(source, filename=py_path.name)
+        enc, _ = tokenize.detect_encoding(io.BytesIO(raw).readline)
+        if enc != "utf-8":
+            return [f"{py_path.name}: disallowed source encoding {enc!r}; expected 'utf-8'"]
+        raw.decode("utf-8")
+    except (SyntaxError, UnicodeDecodeError) as exc:
+        return [f"{py_path.name}: invalid UTF-8 source encoding: {exc}"]
+    try:
+        tree = ast.parse(raw, filename=py_path.name)
     except SyntaxError as exc:
         return [f"{py_path.name}: syntax error at line {exc.lineno or 0}: {exc.msg}"]
     if not isinstance(tree, ast.Module):
@@ -139,11 +187,11 @@ def _validate_sim_exports_in_dir(export_dir: pathlib.Path, has_rl: bool) -> list
             errors.append(f"Missing or symlinked export module: {name}")
             continue
         try:
-            src = fp.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
+            raw = fp.read_bytes()
+        except OSError as exc:
             errors.append(f"Failed to read {name}: {exc}")
             continue
-        errors.extend(_validate_sim_export_ast(fp, src))
+        errors.extend(_validate_sim_export_ast(fp, raw))
     return errors
 
 
@@ -166,22 +214,41 @@ def _resolve_godot_bin(explicit: str | None = None) -> str:
     installer = ARENA_SIM_DIR / "tools" / "install_godot.sh"
     if installer.is_file():
         try:
+            probe = subprocess.run(
+                ["bash", str(installer), "--print-bin"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+        except subprocess.TimeoutExpired:
+            probe = None
+        if probe is not None and probe.returncode == 0:
+            lines = [ln.strip() for ln in probe.stdout.splitlines() if ln.strip()]
+            if lines:
+                cand = pathlib.Path(lines[-1])
+                if cand.is_file() and os.access(cand, os.X_OK):
+                    return str(cand)
+    found = shutil.which("godot") or shutil.which("godot4")
+    if found:
+        return found
+    if installer.is_file():
+        try:
             res = subprocess.run(
                 ["bash", str(installer)],
                 capture_output=True,
                 text=True,
                 check=False,
-                timeout=SUBPROCESS_TIMEOUT_S,
+                timeout=INSTALL_GODOT_TIMEOUT_S,
             )
         except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(f"install_godot.sh timed out after {SUBPROCESS_TIMEOUT_S}s") from exc
+            raise RuntimeError(f"install_godot.sh timed out after {INSTALL_GODOT_TIMEOUT_S}s") from exc
         if res.returncode == 0:
             lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
-            if lines and pathlib.Path(lines[-1]).is_file():
-                return lines[-1]
-    found = shutil.which("godot") or shutil.which("godot4")
-    if found:
-        return found
+            if lines:
+                cand = pathlib.Path(lines[-1])
+                if cand.is_file() and os.access(cand, os.X_OK):
+                    return str(cand)
     raise FileNotFoundError("Could not locate Godot 4.7.2 binary; pass --godot-bin")
 
 
@@ -194,15 +261,21 @@ def generate_flash_bundle_from_godot(
     godot_bin: str | None = None,
 ) -> pathlib.Path:
     """Invoke headless Godot to emit a live HardwareBridge Pico 2 Flash Bundle ZIP."""
+    if not _SAFE_ID_RE.fullmatch(world_id):
+        raise ValueError(f"Invalid world_id {world_id!r}; expected [A-Za-z0-9_-]+")
+    if not _SAFE_ID_RE.fullmatch(controller_mode):
+        raise ValueError(f"Invalid controller_mode {controller_mode!r}; expected [A-Za-z0-9_-]+")
     gbin = _resolve_godot_bin(godot_bin)
+    world_lit = json.dumps(world_id)
+    ctrl_lit = json.dumps(controller_mode)
     script_src = f"""extends SceneTree
 func _init() -> void:
 \tvar cat := ArenaCatalog.load_default()
-\tvar w := RulesetWorld.build(cat, "{world_id}", "cad_1x1", 1.0, 100, "single_plush")
+\tvar w := RulesetWorld.build(cat, {world_lit}, "cad_1x1", 1.0, 100, "single_plush")
 \tvar cfg := RobotConfig.default_config(cat)
 \tvar lay := ArenaLayoutModel.from_world(w)
 \tvar mc := MissionController.new()
-\tmc.reset(w, cfg, lay, {{"controller_mode": "{controller_mode}"}})
+\tmc.reset(w, cfg, lay, {{"controller_mode": {ctrl_lit}}})
 \tvar b64 := HardwareBridge.build_pico2_flash_bundle_zip_base64(
 \t\tw, cfg, mc, "nominal", w.catalog_sha256, {"true" if include_rl_policy else "false"}
 \t)
@@ -307,7 +380,7 @@ func _init() -> void:
             }
     return {
         "ok": False,
-        "error": f"Godot MatchReplay check failed (rc={res.returncode}): {_format_proc_failure(res, GODOT_PROJECT, REPO_ROOT)}",
+        "error": f"Godot MatchReplay check failed (rc={res.returncode}): {_format_proc_failure(res, mission_log_path.parent, GODOT_PROJECT, REPO_ROOT)}",
         "frames": 0,
         "final_phase": "",
     }
@@ -322,35 +395,61 @@ def stage_flash_directory(
     has_rl_policy: bool,
 ) -> dict[str, Any]:
     """Assemble a self-contained Pico 2 flash staging dir with SHA-256 manifest & full MicroPython lint."""
+    if stage_dir.is_symlink():
+        raise ValueError(f"Refusing to stage into symlinked directory: {stage_dir.name}")
+    if stage_dir.exists():
+        if not stage_dir.is_dir():
+            raise ValueError(f"Stage target exists and is not a directory: {stage_dir.name}")
+        for root_str, dirnames, filenames in os.walk(stage_dir, followlinks=False):
+            root_p = pathlib.Path(root_str)
+            for dname in dirnames:
+                dp = root_p / dname
+                if dp.is_symlink():
+                    raise ValueError(f"Refusing to stage through existing symlinked directory: {dp.relative_to(stage_dir).as_posix()}")
+            for fname in filenames:
+                fp = root_p / fname
+                if fp.is_symlink():
+                    raise ValueError(f"Refusing to stage through existing symlinked file: {fp.relative_to(stage_dir).as_posix()}")
+
     stage_dir.mkdir(parents=True, exist_ok=True)
     origin_map: dict[str, str] = {}
 
     # Copy firmware/pico2/*.py read-only (never mutating repo files)
-    for src_py in sorted(p for p in PICO2_DIR.glob("*.py") if p.is_file()):
+    for src_py in sorted(p for p in PICO2_DIR.glob("*.py") if not p.is_symlink() and p.is_file()):
         dst = stage_dir / src_py.name
+        if dst.is_symlink():
+            raise ValueError(f"Refusing to overwrite symlinked file: {src_py.name}")
         shutil.copyfile(src_py, dst)
         origin_map[src_py.name] = "firmware/pico2"
 
     # Copy unpacked bundle routes/*.rt and *_sim_export.py modules
-    for src_b in sorted(p for p in unpacked_bundle_dir.rglob("*") if p.is_file()):
+    for src_b in sorted(p for p in unpacked_bundle_dir.rglob("*") if not p.is_symlink() and p.is_file()):
         rel = src_b.relative_to(unpacked_bundle_dir).as_posix()
         dst = stage_dir / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.is_symlink():
+            raise ValueError(f"Refusing to overwrite symlinked file: {rel}")
         shutil.copyfile(src_b, dst)
         origin_map[rel] = "bundle"
 
+    # Prune any stale files/directories from a reused stage directory before lint & manifest generation
+    keep_files = set(origin_map.keys()) | {"flash_manifest.json"}
+    keep_dirs = {"routes"}
+    for root_str, dirnames, filenames in os.walk(stage_dir, topdown=False, followlinks=False):
+        root_p = pathlib.Path(root_str)
+        for fname in filenames:
+            fp = root_p / fname
+            rel_f = fp.relative_to(stage_dir).as_posix()
+            if rel_f not in keep_files:
+                fp.unlink()
+        for dname in dirnames:
+            dp = root_p / dname
+            rel_d = dp.relative_to(stage_dir).as_posix()
+            if rel_d not in keep_dirs:
+                shutil.rmtree(dp)
+
     # Run MicroPython lint across the entire staged directory
-    try:
-        lres = subprocess.run(
-            [sys.executable, "-I", str(LINT_SCRIPT), str(stage_dir)],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=SUBPROCESS_TIMEOUT_S,
-        )
-        stage_lint_ok = (lres.returncode == 0)
-    except subprocess.TimeoutExpired:
-        stage_lint_ok = False
+    stage_lint_ok, lint_error = _run_micropython_lint(stage_dir)
 
     file_entries: list[dict[str, Any]] = []
     total_bytes = 0
@@ -394,6 +493,7 @@ def stage_flash_directory(
         "ok": stage_lint_ok,
         "schema": FLASH_STAGE_SCHEMA,
         "lint_ok": stage_lint_ok,
+        "lint_error": lint_error,
         "file_count": len(file_entries),
         "total_bytes": total_bytes,
         "manifest_file": "flash_manifest.json",
@@ -403,10 +503,12 @@ def stage_flash_directory(
 
 _ISOLATED_DRY_RUN_SCRIPT = r"""
 import contextlib
+import importlib
 import io
 import json
 import pathlib
 import sys
+import traceback
 
 cfg_path = pathlib.Path(sys.argv[1]).resolve()
 cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -417,17 +519,15 @@ run_out = pathlib.Path(cfg["run_out"]).resolve()
 result_path = pathlib.Path(cfg["result_path"]).resolve()
 eff_mode = str(cfg["mode"])
 assigned_box = int(cfg["assigned_box"])
-max_steps = max(1, min(int(cfg["max_steps"]), 36000))
 run_bench = bool(cfg["run_bench"])
 has_rl = bool(cfg["has_rl"])
 run_floor = bool(cfg["run_floor"])
 check_stage_isolation = bool(cfg["check_stage_isolation"])
 
 pico2_resolved = (fw_dir / "pico2").resolve()
-clean_sys_path = [str(import_dir)]
+init_sys_path = [str(fw_dir)]
 if not check_stage_isolation:
-    clean_sys_path.append(str(pico2_resolved))
-clean_sys_path.append(str(fw_dir))
+    init_sys_path.append(str(pico2_resolved))
 for entry in sys.path:
     if not entry:
         continue
@@ -437,12 +537,36 @@ for entry in sys.path:
         continue
     if ep in (import_dir, fw_dir, pico2_resolved):
         continue
-    clean_sys_path.append(entry)
-sys.path[:] = clean_sys_path
+    init_sys_path.append(entry)
+sys.path[:] = init_sys_path
 
+stage = "init"
 try:
-    import main_v2
+    max_steps = int(cfg["max_steps"])
+    if max_steps < 1 or max_steps > 36000:
+        raise ValueError(f"max_steps must be in [1, 36000] (got {max_steps})")
+    stage = "import_fakes"
     from host_tests.fakes import FakeHal
+    fakes_mod = sys.modules.get("host_tests.fakes")
+    fakes_file = getattr(fakes_mod, "__file__", None) if fakes_mod is not None else None
+    if not fakes_file or not pathlib.Path(fakes_file).resolve().is_relative_to(fw_dir):
+        raise ImportError("host_tests.fakes resolved outside firmware directory")
+
+    stage = "import_main_v2"
+    if check_stage_isolation:
+        # host_tests/__init__.py prepends firmware/pico2 and fakes.py imports config from it;
+        # strip pico2 and reload config from stage_dir once FakeHal is safely imported.
+        sys.path[:] = [
+            e for e in sys.path
+            if e and pathlib.Path(e).resolve() != pico2_resolved
+        ]
+        sys.modules.pop("config", None)
+    sys.path.insert(0, str(import_dir))
+    importlib.invalidate_caches()
+    if check_stage_isolation:
+        import config as _stage_config
+        fakes_mod.config = _stage_config
+    import main_v2
 
     class _DryRunHal(FakeHal):
         def __init__(self) -> None:
@@ -457,10 +581,12 @@ try:
     routes_dir = str(import_dir / "routes")
     captured_out = io.StringIO()
     with contextlib.redirect_stdout(captured_out):
+        stage = "preflight"
         pf_rep = main_v2.preflight(routes_dir=routes_dir, include_rl=has_rl, hal=_DryRunHal())
 
         bench_rep = None
         if run_bench:
+            stage = "bench"
             bench_rep = main_v2.bench(
                 motor="both",
                 run_id=1,
@@ -473,6 +599,7 @@ try:
 
         floor_rep = None
         if run_floor:
+            stage = "floor"
             floor_rep = main_v2.floor(
                 trial="straight",
                 speed_in_s=8.0,
@@ -489,6 +616,7 @@ try:
                 "observations": {"flag": True} if step_idx == 0 else {},
             }
 
+        stage = "mission"
         mission_rep = main_v2.mission(
             mode=eff_mode,
             routes_dir=routes_dir,
@@ -501,6 +629,7 @@ try:
             sensor_step_fn=_sensor_feed,
         )
 
+    stage = "verify_imports"
     export_mods = ["config_sim_export", "field_tables_sim_export"]
     if has_rl:
         export_mods.append("rl_policy_sim_export")
@@ -546,6 +675,7 @@ try:
         "bench": None if bench_rep is None else {
             "outcome": bench_rep["outcome"],
             "records": int(bench_rep["records"]),
+            "dropped": int(bench_rep.get("dropped", 0)),
             "calibrated": bool(bench_rep["calibrated"]),
         },
         "floor": None if floor_rep is None else {
@@ -566,15 +696,19 @@ try:
         "mission_log_name": ml_name,
         "e03_log_name": e03_name,
     }
+    result_path.write_text(json.dumps(result, sort_keys=True), encoding="utf-8")
 except Exception as exc:
+    tb = traceback.extract_tb(exc.__traceback__)
+    loc = f" ({pathlib.Path(tb[-1].filename).name}:{tb[-1].lineno} in {tb[-1].name})" if tb else ""
     result = {
         "ok": False,
-        "error": f"{type(exc).__name__}: {exc}",
+        "stage": stage,
+        "error": f"[{stage}] {type(exc).__name__}: {exc}{loc}",
         "import_errors": [],
         "isolated_stage_import": False,
     }
-
-result_path.write_text(json.dumps(result, sort_keys=True), encoding="utf-8")
+    result_path.write_text(json.dumps(result, sort_keys=True), encoding="utf-8")
+    sys.exit(1)
 """
 
 
@@ -595,7 +729,8 @@ def _run_isolated_dry_run(
     godot_bin: str | None = None,
 ) -> dict[str, Any]:
     """Run main_v2 preflight/bench/floor/mission inside an isolated subprocess using file IPC."""
-    bounded_steps = max(1, min(int(max_steps), MAX_DRY_RUN_STEPS))
+    if max_steps < 1 or max_steps > MAX_DRY_RUN_STEPS:
+        raise ValueError(f"max_steps must be in [1, {MAX_DRY_RUN_STEPS}] (got {max_steps})")
     with tempfile.TemporaryDirectory() as tmp_run_str:
         tmp_run = pathlib.Path(tmp_run_str)
         run_out = tmp_run / "run_out"
@@ -609,7 +744,7 @@ def _run_isolated_dry_run(
             "result_path": str(result_path.resolve()),
             "mode": mode,
             "assigned_box": int(assigned_box),
-            "max_steps": bounded_steps,
+            "max_steps": int(max_steps),
             "run_bench": bool(run_bench),
             "has_rl": bool(has_rl),
             "run_floor": bool(run_floor),
@@ -684,36 +819,58 @@ def _run_isolated_dry_run(
             errors.append("Preflight failed: " + ", ".join(pf_rep.get("failed", [])))
 
         bench_ok = True
-        if bench_rep is not None:
-            bench_ok = bench_rep.get("outcome") == "completed"
-            if not bench_ok:
-                errors.append(f"E02 bench dry-run failed: outcome={bench_rep.get('outcome')!r}")
+        if run_bench:
+            if not isinstance(bench_rep, dict):
+                bench_ok = False
+                errors.append("E02 bench dry-run did not return a valid receipt")
+            else:
+                bench_records = int(bench_rep.get("records", 0))
+                bench_dropped = int(bench_rep.get("dropped", 0))
+                bench_ok = (
+                    bench_rep.get("outcome") == "completed"
+                    and bench_records > 0
+                    and bench_dropped == 0
+                )
+                if not bench_ok:
+                    errors.append(
+                        f"E02 bench dry-run failed: outcome={bench_rep.get('outcome')!r}, records={bench_records}, dropped={bench_dropped}"
+                    )
 
         floor_ok = True
-        if floor_rep is not None:
-            floor_summary = floor_rep.get("summary") or {}
-            floor_records = int(floor_rep.get("records", 0))
-            floor_dropped = int(floor_rep.get("dropped", 0))
-            floor_ok = (
-                floor_summary.get("result") == "completed"
-                and floor_records > 0
-                and floor_dropped == 0
-            )
-            if not floor_ok:
-                errors.append(
-                    f"E03 floor dry-run failed: result={floor_summary.get('result')!r}, records={floor_records}, dropped={floor_dropped}"
+        if run_floor:
+            if not isinstance(floor_rep, dict):
+                floor_ok = False
+                errors.append("E03 floor dry-run did not return a valid receipt")
+            else:
+                floor_summary = floor_rep.get("summary") or {}
+                floor_records = int(floor_rep.get("records", 0))
+                floor_dropped = int(floor_rep.get("dropped", 0))
+                floor_ok = (
+                    floor_summary.get("result") == "completed"
+                    and floor_records > 0
+                    and floor_dropped == 0
                 )
+                if not floor_ok:
+                    errors.append(
+                        f"E03 floor dry-run failed: result={floor_summary.get('result')!r}, records={floor_records}, dropped={floor_dropped}"
+                    )
 
         if not mission_rep.get("ok"):
             errors.append(f"Mission dry-run failed: {mission_rep.get('reason', '')}")
 
-        if mission_log_out is not None and mission_rep.get("ok") and ml_path is not None:
-            mission_log_out.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ml_path, mission_log_out)
+        if mission_log_out is not None and mission_rep.get("ok"):
+            if ml_path is not None:
+                mission_log_out.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ml_path, mission_log_out)
+            else:
+                errors.append("Requested --mission-log-out was not produced by passing mission dry-run")
 
-        if e03_log_out is not None and run_floor and floor_ok and e03_path is not None:
-            e03_log_out.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(e03_path, e03_log_out)
+        if e03_log_out is not None and run_floor and floor_ok:
+            if e03_path is not None:
+                e03_log_out.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(e03_path, e03_log_out)
+            else:
+                errors.append("Requested --e03-log-out was not produced by passing E03 floor dry-run")
 
         godot_replay_rep: dict[str, Any] | None = None
         if verify_godot_replay:
@@ -781,27 +938,29 @@ def verify_staged_flash_dir(
         raise ValueError(f"Unsupported mode {mode!r}; expected auto|route|rl")
     if assigned_box not in (1, 2, 3):
         raise ValueError(f"assigned_box must be 1, 2, or 3 (got {assigned_box})")
+    if max_steps < 1 or max_steps > MAX_DRY_RUN_STEPS:
+        raise ValueError(f"max_steps must be in [1, {MAX_DRY_RUN_STEPS}] (got {max_steps})")
 
     errors: list[str] = []
-    if not stage_dir.is_dir():
+    if stage_dir.is_symlink() or not stage_dir.is_dir():
         return {
             "schema": STAGE_VERIFY_SCHEMA,
             "ok": False,
             "synthetic_host_only": True,
             "not_flashed_on_hardware": True,
             "isolated_stage_import": False,
-            "errors": [f"Staged directory not found: {stage_dir.name}"],
+            "errors": [f"Staged directory not found or is a symlink: {stage_dir.name}"],
         }
 
     manifest_path = stage_dir / "flash_manifest.json"
-    if not manifest_path.is_file():
+    if manifest_path.is_symlink() or not manifest_path.is_file():
         return {
             "schema": STAGE_VERIFY_SCHEMA,
             "ok": False,
             "synthetic_host_only": True,
             "not_flashed_on_hardware": True,
             "isolated_stage_import": False,
-            "errors": ["Missing flash_manifest.json in staged directory"],
+            "errors": ["Missing or symlinked flash_manifest.json in staged directory"],
         }
 
     try:
@@ -826,6 +985,33 @@ def verify_staged_flash_dir(
         errors.append("flash_manifest.json missing non-empty 'files' list")
         files_list = []
 
+    fw_sources = {
+        p.name: p
+        for p in sorted(PICO2_DIR.glob("*.py"))
+        if not p.is_symlink() and p.is_file()
+    }
+    allowed_stage_entries = set(BASE_BUNDLE_ENTRIES) | {RL_BUNDLE_ENTRY} | set(fw_sources.keys())
+
+    walk_files: set[str] = set()
+    for root_str, dirnames, filenames in os.walk(stage_dir, followlinks=False):
+        root_p = pathlib.Path(root_str)
+        for dname in list(dirnames):
+            dp = root_p / dname
+            rel_d = dp.relative_to(stage_dir).as_posix()
+            if dp.is_symlink():
+                errors.append(f"Symlink not permitted in staged directory: {rel_d}")
+                dirnames.remove(dname)
+                continue
+            if rel_d != "routes":
+                errors.append(f"Unexpected directory in staged directory: {rel_d}")
+        for fname in filenames:
+            fp = root_p / fname
+            rel_f = fp.relative_to(stage_dir).as_posix()
+            if fp.is_symlink():
+                errors.append(f"Symlink not permitted in staged directory: {rel_f}")
+                continue
+            walk_files.add(rel_f)
+
     stage_resolved = stage_dir.resolve()
     expected_paths: set[str] = set()
     verified_files = 0
@@ -836,14 +1022,21 @@ def verify_staged_flash_dir(
             errors.append(f"Manifest entry #{idx} is not an object")
             continue
         rel = str(entry.get("path", ""))
-        if not rel or rel.startswith("/") or ".." in pathlib.PurePosixPath(rel).parts:
+        if not rel or "\\" in rel or rel.startswith("/") or ".." in pathlib.PurePosixPath(rel).parts:
             errors.append(f"Unsafe manifest path at index {idx}: {rel!r}")
+            continue
+        if rel not in allowed_stage_entries:
+            errors.append(f"Disallowed manifest entry: {rel}")
             continue
         if rel in expected_paths:
             errors.append(f"Duplicate manifest entry: {rel}")
             continue
         expected_paths.add(rel)
-        fp = (stage_dir / rel).resolve()
+        raw_fp = stage_dir / rel
+        if raw_fp.is_symlink() or raw_fp.parent.is_symlink():
+            errors.append(f"Symlinked manifest path not permitted: {rel}")
+            continue
+        fp = raw_fp.resolve()
         if stage_resolved not in fp.parents:
             errors.append(f"Manifest path escapes stage directory: {rel}")
             continue
@@ -854,12 +1047,17 @@ def verify_staged_flash_dir(
         exp_bytes = entry.get("bytes")
         exp_sha = str(entry.get("sha256", ""))
         act_sha = hashlib.sha256(raw).hexdigest()
-        if not isinstance(exp_bytes, int) or len(raw) != exp_bytes:
+        if not isinstance(exp_bytes, int) or isinstance(exp_bytes, bool) or len(raw) != exp_bytes:
             errors.append(f"Byte-size mismatch for {rel}: expected {exp_bytes}, actual {len(raw)}")
             continue
         if act_sha != exp_sha:
             errors.append(f"SHA-256 mismatch for {rel}: expected {exp_sha}, actual {act_sha}")
             continue
+        if rel in fw_sources:
+            fw_raw = fw_sources[rel].read_bytes()
+            if raw != fw_raw:
+                errors.append(f"Staged firmware module differs from firmware/pico2/{rel}")
+                continue
         verified_files += 1
         total_bytes += len(raw)
 
@@ -870,16 +1068,13 @@ def verify_staged_flash_dir(
             )
 
     # Reject any unexpected extra files inside the staged directory (including __pycache__ / *.pyc)
-    for p in sorted(stage_dir.rglob("*")):
-        if not p.is_file():
-            continue
-        rel = p.relative_to(stage_dir).as_posix()
+    for rel in sorted(walk_files):
         if rel == "flash_manifest.json":
             continue
         if rel not in expected_paths:
             errors.append(f"Unexpected extra file in staged directory: {rel}")
 
-    missing_req = [e for e in (*BASE_BUNDLE_ENTRIES, "main_v2.py", "config.py") if e not in expected_paths]
+    missing_req = [e for e in (*BASE_BUNDLE_ENTRIES, *sorted(fw_sources.keys())) if e not in expected_paths]
     if missing_req:
         errors.append("Missing required staged entries: " + ", ".join(missing_req))
 
@@ -892,20 +1087,9 @@ def verify_staged_flash_dir(
     errors.extend(_validate_sim_exports_in_dir(stage_dir, has_rl))
 
     # Re-run MicroPython lint across the staged directory
-    try:
-        lres = subprocess.run(
-            [sys.executable, "-I", str(LINT_SCRIPT), str(stage_dir)],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=SUBPROCESS_TIMEOUT_S,
-        )
-        lint_ok = (lres.returncode == 0)
-        if not lint_ok:
-            errors.append(f"MicroPython lint failed: {_format_proc_failure(lres, stage_dir, REPO_ROOT)}")
-    except subprocess.TimeoutExpired:
-        lint_ok = False
-        errors.append(f"MicroPython lint timed out after {SUBPROCESS_TIMEOUT_S}s")
+    lint_ok, lint_error = _run_micropython_lint(stage_dir)
+    if lint_error:
+        errors.append(lint_error)
 
     if errors:
         return {
@@ -1000,6 +1184,8 @@ def verify_flash_bundle_zip(
         raise ValueError(f"Unsupported mode {mode!r}; expected auto|route|rl")
     if assigned_box not in (1, 2, 3):
         raise ValueError(f"assigned_box must be 1, 2, or 3 (got {assigned_box})")
+    if max_steps < 1 or max_steps > MAX_DRY_RUN_STEPS:
+        raise ValueError(f"max_steps must be in [1, {MAX_DRY_RUN_STEPS}] (got {max_steps})")
 
     errors: list[str] = []
     if not bundle_zip.is_file():
@@ -1014,14 +1200,87 @@ def verify_flash_bundle_zip(
         tmp = pathlib.Path(tmp_dir)
         unpacked = tmp / "bundle"
         unpacked.mkdir(parents=True, exist_ok=True)
+        names: list[str] = []
+        has_rl = False
         try:
             with zipfile.ZipFile(bundle_zip, "r") as zf:
-                names = zf.namelist()
-                for member in zf.infolist():
-                    if member.filename.startswith("/") or ".." in pathlib.PurePosixPath(member.filename).parts:
-                        errors.append(f"Unsafe ZIP entry path: {member.filename}")
+                infos = zf.infolist()
+                raw_names = [m.filename for m in infos]
+                has_rl = RL_BUNDLE_ENTRY in raw_names
+                expected_set = set(BASE_BUNDLE_ENTRIES) | ({RL_BUNDLE_ENTRY} if has_rl else set())
+                seen_names: set[str] = set()
+                unexpected: list[str] = []
+                valid_infos: list[zipfile.ZipInfo] = []
+                declared_total = 0
+
+                for member in infos:
+                    fname = member.filename
+                    if fname in seen_names:
+                        errors.append(f"Duplicate ZIP entry: {fname}")
+                        continue
+                    seen_names.add(fname)
+                    names.append(fname)
+                    if member.is_dir() or fname.endswith("/"):
+                        errors.append(f"Directory ZIP entry not permitted: {fname}")
+                        continue
+                    if "\\" in fname or fname.startswith("/") or ".." in pathlib.PurePosixPath(fname).parts:
+                        errors.append(f"Unsafe ZIP entry path: {fname}")
+                        continue
+                    if stat.S_ISLNK((member.external_attr >> 16) & 0xFFFF):
+                        errors.append(f"Symlink ZIP entry not permitted: {fname}")
+                        continue
+                    if fname not in expected_set:
+                        unexpected.append(fname)
+                        continue
+                    if member.file_size < 0 or member.file_size > MAX_ZIP_ENTRY_BYTES:
+                        errors.append(
+                            f"ZIP entry exceeds {MAX_ZIP_ENTRY_BYTES} byte limit: {fname} ({member.file_size} bytes)"
+                        )
+                        continue
+                    declared_total += member.file_size
+                    if declared_total > MAX_ZIP_TOTAL_BYTES:
+                        errors.append(
+                            f"ZIP total uncompressed size exceeds {MAX_ZIP_TOTAL_BYTES} byte limit"
+                        )
+                        break
+                    valid_infos.append(member)
+
+                missing_base = [e for e in BASE_BUNDLE_ENTRIES if e not in seen_names]
+                if missing_base:
+                    errors.append("Missing required bundle entries: " + ", ".join(missing_base))
+                if unexpected:
+                    errors.append("Unexpected ZIP entries: " + ", ".join(unexpected))
+
                 if not errors:
-                    zf.extractall(unpacked)
+                    unpacked_resolved = unpacked.resolve()
+                    actual_total = 0
+                    for member in valid_infos:
+                        dst = unpacked / member.filename
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        if not dst.resolve().is_relative_to(unpacked_resolved):
+                            errors.append(f"ZIP entry escapes bundle directory: {member.filename}")
+                            break
+                        entry_bytes = 0
+                        with zf.open(member, "r") as src_f, dst.open("wb") as out_f:
+                            while True:
+                                chunk = src_f.read(65536)
+                                if not chunk:
+                                    break
+                                entry_bytes += len(chunk)
+                                actual_total += len(chunk)
+                                if entry_bytes > MAX_ZIP_ENTRY_BYTES:
+                                    errors.append(
+                                        f"ZIP entry exceeded {MAX_ZIP_ENTRY_BYTES} byte limit during extraction: {member.filename}"
+                                    )
+                                    break
+                                if actual_total > MAX_ZIP_TOTAL_BYTES:
+                                    errors.append(
+                                        f"ZIP total decompressed size exceeded {MAX_ZIP_TOTAL_BYTES} byte limit"
+                                    )
+                                    break
+                                out_f.write(chunk)
+                        if errors:
+                            break
         except Exception as exc:
             return {
                 "schema": SCHEMA_VERSION,
@@ -1029,15 +1288,6 @@ def verify_flash_bundle_zip(
                 "synthetic_host_only": True,
                 "errors": [f"Failed to read ZIP archive: {exc}"],
             }
-
-        missing_base = [e for e in BASE_BUNDLE_ENTRIES if e not in names]
-        if missing_base:
-            errors.append("Missing required bundle entries: " + ", ".join(missing_base))
-        has_rl = RL_BUNDLE_ENTRY in names
-        expected_set = set(BASE_BUNDLE_ENTRIES) | ({RL_BUNDLE_ENTRY} if has_rl else set())
-        unexpected = [n for n in names if n not in expected_set]
-        if unexpected:
-            errors.append("Unexpected ZIP entries: " + ", ".join(unexpected))
 
         eff_mode = ("rl" if has_rl else "route") if mode == "auto" else mode
         if eff_mode == "rl" and not has_rl:
@@ -1047,23 +1297,12 @@ def verify_flash_bundle_zip(
         py_files = [str(unpacked / p) for p in sorted(names) if p.endswith(".py") and (unpacked / p).is_file()]
         lint_ok = False
         if py_files:
-            try:
-                lres = subprocess.run(
-                    [sys.executable, "-I", str(LINT_SCRIPT), str(unpacked)],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=SUBPROCESS_TIMEOUT_S,
-                )
-                lint_ok = (lres.returncode == 0)
-                if not lint_ok:
-                    errors.append(f"MicroPython lint failed: {_format_proc_failure(lres, unpacked, REPO_ROOT)}")
-            except subprocess.TimeoutExpired:
-                lint_ok = False
-                errors.append(f"MicroPython lint timed out after {SUBPROCESS_TIMEOUT_S}s")
+            lint_ok, lint_error = _run_micropython_lint(unpacked)
+            if lint_error:
+                errors.append(lint_error)
 
         # Enforce pure constant-assignment AST check on *_sim_export.py before importing in dry-run subprocess
-        if not missing_base:
+        if not missing_base and all((unpacked / e).is_file() for e in ("config_sim_export.py", "field_tables_sim_export.py")):
             errors.extend(_validate_sim_exports_in_dir(unpacked, has_rl))
 
         if errors:
@@ -1107,7 +1346,7 @@ def verify_flash_bundle_zip(
             }
 
         stage_rep: dict[str, Any] | None = None
-        if stage_dir is not None:
+        if stage_dir is not None and bool(dry_res["ok"]) and lint_ok:
             stage_rep = stage_flash_directory(
                 unpacked,
                 stage_dir,
@@ -1116,7 +1355,7 @@ def verify_flash_bundle_zip(
                 has_rl_policy=has_rl,
             )
             if not stage_rep.get("ok"):
-                all_errors.append("Staged flash directory failed MicroPython lint")
+                all_errors.append(stage_rep.get("lint_error") or "Staged flash directory failed MicroPython lint")
 
         ok = (
             bool(dry_res["ok"])
@@ -1151,7 +1390,10 @@ def main(argv: list[str] | None = None) -> int:
         description="Pre-flash lint + synthetic FakeHal dry-run verifier for Pico 2 Flash Bundle ZIPs."
     )
     src = ap.add_mutually_exclusive_group(required=True)
-    src.add_argument("--bundle", help="Path to an exported pico2_flash_bundle.zip file.")
+    src.add_argument(
+        "--bundle",
+        help="Path to an exported pico2_flash_bundle.zip file (10- or 11-entry, <=1 MiB/entry, <=10 MiB total).",
+    )
     src.add_argument(
         "--generate-from-godot",
         action="store_true",
@@ -1160,7 +1402,7 @@ def main(argv: list[str] | None = None) -> int:
     src.add_argument(
         "--verify-stage",
         default=None,
-        help="Path to an existing --stage-dir directory to verify SHA-256 digests, lint, and isolated FakeHal dry-run.",
+        help="Path to an existing --stage-dir directory to verify firmware/bundle SHA-256 digests, reject symlinks/extra files, lint, and run an isolated FakeHal dry-run (cannot be combined with --stage-dir).",
     )
     ap.add_argument("--include-rl-policy", action="store_true", help="Include rl_policy_sim_export.py when generating.")
     ap.add_argument("--controller", default="rl_mlp_sensed_pico2_policy", help="Controller mode when generating.")
@@ -1168,7 +1410,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--godot-bin", default=None, help="Optional explicit Godot binary path.")
     ap.add_argument("--mode", choices=["auto", "route", "rl"], default="auto", help="Dry-run mission mode.")
     ap.add_argument("--assigned-box", type=int, default=1, choices=[1, 2, 3], help="Assigned pit box.")
-    ap.add_argument("--max-steps", type=int, default=120, help="200 Hz ticks for mission dry-run.")
+    ap.add_argument(
+        "--max-steps",
+        type=int,
+        default=120,
+        help=f"200 Hz ticks for mission dry-run ([1, {MAX_DRY_RUN_STEPS}], default 120).",
+    )
     ap.add_argument("--skip-bench", action="store_true", help="Skip E02 bench dry-run.")
     ap.add_argument("--skip-floor", action="store_true", help="Skip E03 straight floor dry-run.")
     ap.add_argument(
@@ -1177,11 +1424,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional output path for pico2-bundle-verify/1 or pico2-stage-verify/1 JSON receipt.",
     )
     ap.add_argument("--mission-log-out", default=None, help="Optional output path for mission-log-v1 JSONL.")
-    ap.add_argument("--e03-log-out", default=None, help="Optional output path for E03 telemetry-v1 JSONL.")
+    ap.add_argument(
+        "--e03-log-out",
+        default=None,
+        help="Optional output path for E03 telemetry-v1 JSONL (cannot be combined with --skip-floor).",
+    )
     ap.add_argument(
         "--stage-dir",
         default=None,
-        help="Optional directory to stage firmware/pico2/*.py + unpacked bundle + flash_manifest.json.",
+        help="Optional directory to stage firmware/pico2/*.py + unpacked bundle + flash_manifest.json when verification passes (cannot be combined with --verify-stage).",
     )
     ap.add_argument(
         "--verify-godot-replay",
@@ -1189,6 +1440,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Import emitted mission-log-v1 JSONL back into headless Godot MatchReplay.",
     )
     args = ap.parse_args(argv)
+
+    if args.max_steps < 1 or args.max_steps > MAX_DRY_RUN_STEPS:
+        ap.error(f"--max-steps must be between 1 and {MAX_DRY_RUN_STEPS} (got {args.max_steps})")
 
     if args.skip_floor and args.e03_log_out:
         ap.error("--e03-log-out cannot be combined with --skip-floor")

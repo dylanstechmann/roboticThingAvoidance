@@ -86,6 +86,29 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     },
     _call: function(name, args) {
       this._lastResult = null;
+      var arr = Array.isArray(args) ? args : [];
+      for (var i = 0; i < arr.length; i++) {
+        if (typeof arr[i] === "string" && arr[i].length > 10 * 1024 * 1024) {
+          var errRes = { ok: false, error: "Import file exceeds 10 MiB safety limit" };
+          if (name === "importAutoDetectFile") {
+            var rawName = typeof arr[1] === "string" ? arr[1] : "";
+            var slashIdx = Math.max(rawName.lastIndexOf("/"), rawName.lastIndexOf(String.fromCharCode(92)));
+            var baseRaw = slashIdx >= 0 ? rawName.slice(slashIdx + 1) : rawName;
+            var cIdx = 0;
+            while (cIdx < baseRaw.length && (baseRaw.charCodeAt(cIdx) <= 32 || baseRaw.charCodeAt(cIdx) === 127)) cIdx++;
+            var base = "";
+            for (; cIdx < baseRaw.length && base.length < 64; cIdx++) {
+              var code = baseRaw.charCodeAt(cIdx);
+              base += (code < 32 || code === 127) ? " " : baseRaw.charAt(cIdx);
+            }
+            errRes.detected_kind = "oversized";
+            errRes.detected_kind_label = "Oversized File";
+            errRes.filename = base.trim();
+          }
+          this._lastResult = errRes;
+          return errRes;
+        }
+      }
       if (this._dispatch) {
         this._dispatch(name, JSON.stringify(args || []));
       }
@@ -432,13 +455,6 @@ func invoke_bridge_method(
 	cem_ticks_per_frame: int
 ) -> Variant:
 	var result: Variant = null
-	if (method_name in IMPORT_BRIDGE_METHODS) and args.size() > 0 and args[0] is String and (args[0] as String).length() > HardwareBridge.MAX_IMPORT_BYTES:
-		result = {"ok": false, "error": "Import file exceeds 10 MiB safety limit"}
-		if method_name == "importAutoDetectFile":
-			(result as Dictionary)["detected_kind"] = "oversized"
-			(result as Dictionary)["filename"] = MainExportFacade._sanitize_echo_token(arg_str(args, 1, "").get_file())
-		main._push_js_bridge_state()
-		return result
 	match method_name:
 		"getDiagnostics", "getState":
 			result = main.get_diagnostics()
@@ -791,7 +807,9 @@ func invoke_bridge_method(
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}
 
-	main._push_js_bridge_state()
+	var skip_push := (method_name in IMPORT_BRIDGE_METHODS) and (result is Dictionary) and not bool((result as Dictionary).get("ok", false))
+	if not skip_push:
+		main._push_js_bridge_state()
 	return result
 
 
@@ -817,14 +835,18 @@ func on_js_bridge_dispatch(
 ) -> void:
 	var method_name := str(js_args[0]) if js_args.size() > 0 else ""
 	var raw_args_json := str(js_args[1]) if js_args.size() > 1 else "[]"
-	var parsed_args: Array = []
-	var parsed: Variant = JSON.parse_string(raw_args_json)
-	if parsed is Array:
-		parsed_args = parsed
+	var result: Variant
+	if raw_args_json.length() > HardwareBridge.MAX_IMPORT_BYTES * 2 + 262144:
+		result = {"ok": false, "error": "Import payload exceeds 10 MiB safety limit"}
+	else:
+		var parsed_args: Array = []
+		var parsed: Variant = JSON.parse_string(raw_args_json)
+		if parsed is Array:
+			parsed_args = parsed
 
-	var result: Variant = invoke_bridge_method(
-		main, method_name, parsed_args, batch_ticks_per_frame, cem_ticks_per_frame
-	)
+		result = invoke_bridge_method(
+			main, method_name, parsed_args, batch_ticks_per_frame, cem_ticks_per_frame
+		)
 	var result_json := JSON.stringify(to_json_safe(result))
 
 	var win := JavaScriptBridge.get_interface("window")

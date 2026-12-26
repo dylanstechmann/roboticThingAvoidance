@@ -330,13 +330,19 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 			if on
 			else "Download turnkey Pico 2 MicroPython flash bundle ZIP (10 files: routes/*.rt, field_tables_sim_export.py, config_sim_export.py)"
 		)
-		var st_lbl := refs.get("lbl_save_status") as Label
-		if st_lbl != null:
-			st_lbl.text = (
-				"Pico 2 Flash Bundle set to 11 files (+ rl_policy_sim_export.py when RL controller is active)."
-				if on
-				else "Pico 2 Flash Bundle set to standard 10 files (routes + field tables + config)."
-			)
+		var status_msg := (
+			"Pico 2 Flash Bundle set to 11 files (+ rl_policy_sim_export.py when RL controller is active)."
+			if on
+			else "Pico 2 Flash Bundle set to standard 10 files (routes + field tables + config)."
+		)
+		var set_status_cb: Variant = refs.get("set_save_status_text")
+		if set_status_cb is Callable:
+			(set_status_cb as Callable).call(status_msg, false)
+		else:
+			var st_lbl := refs.get("lbl_save_status") as Label
+			if st_lbl != null:
+				st_lbl.text = status_msg
+				st_lbl.add_theme_color_override("font_color", HudThemeHelpers.COL_CYAN)
 	)
 	act_card.add_child(chk_pico2_rl)
 	refs["chk_pico2_include_rl"] = chk_pico2_rl

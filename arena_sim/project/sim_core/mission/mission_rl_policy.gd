@@ -217,6 +217,8 @@ func get_bundled_summary() -> Dictionary:
 
 
 func load_custom_policy_json(json_text: String) -> Dictionary:
+	if json_text.length() > HardwareBridge.MAX_IMPORT_BYTES:
+		return {"ok": false, "error": "Policy JSON exceeds 10 MiB safety limit"}
 	if json_text.strip_edges().is_empty():
 		return {"ok": false, "error": "Policy JSON text cannot be empty"}
 
