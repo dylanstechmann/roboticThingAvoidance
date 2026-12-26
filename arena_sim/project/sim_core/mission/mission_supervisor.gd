@@ -1,7 +1,7 @@
 class_name MissionSupervisor
 extends RefCounted
-## Extracted mission phase state machine, match-start / box-resolution / stop
-## handlers, and straightaway line-violation checks for MissionController.
+## Extracted mission phase state machine, exchange machine dispatch, match-start /
+## box-resolution / stop handlers, and straightaway line-violation checks for MissionController.
 ##
 ## Keeps all state on MissionController for 100% backward compatibility and
 ## bitwise 120 Hz Jolt parity while reducing mission_controller.gd complexity.
@@ -150,7 +150,7 @@ static func update_supervisor_and_exchange(
 				mc._phase = "EXCHANGE"
 
 	elif mc._phase == "EXCHANGE":
-		mc._step_exchange_machine(state, nav_pose, lift_m, gate_open, dt)
+		step_exchange_machine(mc, state, nav_pose, lift_m, gate_open, dt)
 
 	elif mc._phase == "EXIT_PIT":
 		if mc._route_done or bool(state.get("checker_crossing", false)):
@@ -332,6 +332,58 @@ static func update_supervisor_and_exchange(
 
 	if mc._phase != prev_phase or mc._route_name.is_empty():
 		mc._set_route_for_phase(mc._phase)
+
+
+static func step_exchange_machine(
+	mc: MissionController,
+	state: Dictionary,
+	pose_in: Vector3,
+	lift_m: float,
+	gate_open: float,
+	dt: float
+) -> void:
+	var zero_oracle := mc._is_zero_oracle_active()
+	var has_ext_tire := state.has("blue_tire_in_intake")
+	var pit_fixture_on := mc._world.pit_fixture_enabled if mc._world != null else true
+	var mech_id := mc._cfg.mechanism_id if mc._cfg != null else "fork_and_54mm_gate"
+	var bare_floor_capable := (mech_id == "beveled_wedge_roller_scoop" or mech_id == "bore_mandrel_fork")
+	var surrogate_bare_floor_blocked := (not has_ext_tire) and (not pit_fixture_on) and (not bare_floor_capable)
+	var sensed_p := mc._ekf.get_pose_in() if zero_oracle else pose_in
+	var ps_read := mc._sample_pocket_sensor(state)
+	var ctx := {
+		"state": state,
+		"sensed_pose_in": sensed_p,
+		"true_pose_in": mc._sim_pose_in,
+		"pose_in": sensed_p,
+		"lift_m": lift_m,
+		"gate_open": gate_open,
+		"t_s": mc._t,
+		"sim_v_in_s": mc._sensed_v_in_s if zero_oracle else mc._sim_v_in_s,
+		"phase": mc._phase,
+		"resolved_box": mc._resolved_box,
+		"cam_read": mc._last_cam_read,
+		"tine_touch": bool(state.get("tine_touch", state.get("blue_tire_in_intake", mc._sim_blue_tire_in_intake))),
+		"gate_touch": bool(state.get("gate_touch", mc._sim_gate_open <= 0.15 and mc._sim_blue_tire_in_intake)),
+		"has_pocket_sensor": bool(ps_read.get("enabled", false)),
+		"pocket_sensor_detected": bool(ps_read.get("detected", false)),
+		"pocket_sensor_range_mm": float(ps_read.get("range_mm", -1.0)),
+		"pocket_sensor_seated": bool(ps_read.get("seated", false)),
+		"live_physics": has_ext_tire,
+		"oracle_free": zero_oracle,
+		"pit_fixture_enabled": pit_fixture_on,
+		"surrogate_intake_ok": mc._sim_blue_tire_in_intake,
+		"surrogate_bare_floor_blocked": surrogate_bare_floor_blocked,
+	}
+	var prev_sub := mc._exchange_subphase
+	var res := mc._exchange_sm.step_exchange_machine(ctx, dt)
+	var evs: Dictionary = res.get("events", {}) as Dictionary
+	for k in evs.keys():
+		mc._events[k] = evs[k]
+	if mc._exchange_subphase == "stage_blue" and prev_sub != "stage_blue":
+		mc._has_sensed_blue_tire_est = false
+	var next_p := str(res.get("next_phase", mc._phase))
+	if next_p != mc._phase:
+		mc._phase = next_p
 
 
 static func start_match(mc: MissionController, kind: String) -> void:

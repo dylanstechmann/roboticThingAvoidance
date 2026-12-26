@@ -72,6 +72,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     referenceGhostComparison: {},
     hardwareNoiseProfile: "nominal",
     hardwareNoiseRealized: {},
+    virtualPreflight: {},
+    virtualE03Analysis: {},
     softContactSlotReady: true,
     softContactState: {},
     _applyState: function(state) {
@@ -256,7 +258,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     fitAndApplyVirtualE02MotorCal: function(jsonlText) { return this._call("fitAndApplyVirtualE02MotorCal", [jsonlText === undefined ? "" : String(jsonlText)]); },
     importE02TelemetryJsonl: function(jsonlText) { return this._call("importE02TelemetryJsonl", [jsonlText === undefined ? "" : String(jsonlText)]); },
     importE03DriveJsonl: function(jsonlText, optsObj) { return this._call("importE03DriveJsonl", [jsonlText === undefined ? "" : String(jsonlText), optsObj || {}]); },
-    importAutoDetectFile: function(text, filename) { return this._call("importAutoDetectFile", [text === undefined ? "" : String(text), filename === undefined ? "" : String(filename)]); },
+    importAutoDetectFile: function(text, filename, optsObj) { return this._call("importAutoDetectFile", [text === undefined ? "" : String(text), filename === undefined ? "" : String(filename), optsObj || {}]); },
     getQualCardSummary: function() { return this._call("getQualCardSummary", []); },
     saveWorkspaceToVault: function() { return this._call("saveWorkspaceToVault", []); },
     restoreWorkspaceFromVault: function() { return this._call("restoreWorkspaceFromVault", []); },
@@ -267,8 +269,21 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
 """
 
 
-func build_js_bridge_state(main: Node, provenance_notice: String) -> Dictionary:
-	var d: Dictionary = main.get_diagnostics()
+const IMPORT_BRIDGE_METHODS: Array[String] = [
+	"importAutoDetectFile",
+	"importE03DriveJsonl",
+	"importE02TelemetryJsonl",
+	"fitAndApplyVirtualE02MotorCal",
+	"importCaliperBenchJson",
+	"importSaveJson",
+	"importReplayJson",
+	"importMissionLogJsonl",
+	"importRlPolicyJson",
+]
+
+
+func build_js_bridge_state(main: Node, provenance_notice: String, diag_opt: Variant = null) -> Dictionary:
+	var d: Dictionary = (diag_opt as Dictionary) if (diag_opt is Dictionary and not (diag_opt as Dictionary).is_empty()) else main.get_diagnostics()
 	return {
 		"ready": bool(d.get("ready", false)),
 		"worldId": str(d.get("world_id", "")),
@@ -345,6 +360,7 @@ func build_js_bridge_state(main: Node, provenance_notice: String) -> Dictionary:
 		"selectedCemSnapshotId": str(d.get("selected_cem_snapshot_id", "")),
 		"policyInspection": d.get("policy_inspection", {}),
 		"virtualPreflight": d.get("virtual_preflight", {}),
+		"virtualE03Analysis": d.get("virtual_e03_analysis", {}),
 		"clearanceMargins": d.get("clearance_margins", {}),
 		"softContactSlotReady": bool(d.get("soft_contact_slot_ready", false)),
 		"softContactState": soft_contact_state_to_js(d.get("soft_contact_state", {})),
@@ -416,6 +432,13 @@ func invoke_bridge_method(
 	cem_ticks_per_frame: int
 ) -> Variant:
 	var result: Variant = null
+	if (method_name in IMPORT_BRIDGE_METHODS) and args.size() > 0 and args[0] is String and (args[0] as String).length() > HardwareBridge.MAX_IMPORT_BYTES:
+		result = {"ok": false, "error": "Import file exceeds 10 MiB safety limit"}
+		if method_name == "importAutoDetectFile":
+			(result as Dictionary)["detected_kind"] = "oversized"
+			(result as Dictionary)["filename"] = MainExportFacade._sanitize_echo_token(arg_str(args, 1, "").get_file())
+		main._push_js_bridge_state()
+		return result
 	match method_name:
 		"getDiagnostics", "getState":
 			result = main.get_diagnostics()
@@ -749,7 +772,12 @@ func invoke_bridge_method(
 			var e03_opts: Variant = parse_dict_arg(args[1]) if args.size() > 1 else {}
 			result = main.import_e03_drive_jsonl(arg_str(args, 0, ""), e03_opts as Dictionary if (e03_opts is Dictionary) else {})
 		"importAutoDetectFile":
-			result = main.import_auto_detect_text(arg_str(args, 0, ""), arg_str(args, 1, ""))
+			var ad_opts: Variant = parse_dict_arg(args[2]) if args.size() > 2 else {}
+			result = main.import_auto_detect_text(
+				arg_str(args, 0, ""),
+				arg_str(args, 1, ""),
+				ad_opts as Dictionary if (ad_opts is Dictionary) else {}
+			)
 		"getQualCardSummary":
 			result = main.get_qual_card_summary()
 		"saveWorkspaceToVault":
@@ -805,7 +833,7 @@ func on_js_bridge_dispatch(
 		win.__ARENA_SIM__._lastResult = js_json.parse(result_json)
 
 
-func push_js_bridge_state(main: Node, provenance_notice: String) -> void:
+func push_js_bridge_state(main: Node, provenance_notice: String, diag_opt: Variant = null) -> void:
 	if not OS.has_feature("web"):
 		return
 	if not bool(main._js_bridge_registered):
@@ -814,7 +842,7 @@ func push_js_bridge_state(main: Node, provenance_notice: String) -> void:
 	var js_json := JavaScriptBridge.get_interface("JSON")
 	if win == null or win.__ARENA_SIM__ == null or js_json == null:
 		return
-	var state_json := JSON.stringify(to_json_safe(build_js_bridge_state(main, provenance_notice)))
+	var state_json := JSON.stringify(to_json_safe(build_js_bridge_state(main, provenance_notice, diag_opt)))
 	win.__ARENA_SIM__._applyState(js_json.parse(state_json))
 	sync_web_url_query(main)
 

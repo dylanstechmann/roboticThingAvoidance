@@ -200,6 +200,31 @@ func hide_toast() -> void:
 	_overlays.hide_toast(_refs)
 
 
+func set_save_status_text(message: String, is_error: bool = false) -> void:
+	_ensure_ui_built()
+	var lbl := _save_status_lbl()
+	if lbl != null:
+		lbl.text = message
+		lbl.add_theme_color_override("font_color", COL_RED if is_error else COL_CYAN)
+
+
+func set_virtual_bench_result(message: String, tone: String = "cyan") -> void:
+	_ensure_ui_built()
+	var lbl := _refs.get("lbl_e02_e03_res") as Label
+	if lbl == null:
+		return
+	lbl.text = message
+	var col := COL_CYAN
+	match tone:
+		"error":
+			col = COL_RED
+		"ok":
+			col = COL_EMERALD
+		"warn":
+			col = COL_AMBER
+	lbl.add_theme_color_override("font_color", col)
+
+
 func set_active_demo_highlight(demo_id: String) -> void:
 	_world_tab.set_active_demo_highlight(demo_id, _refs)
 
@@ -374,6 +399,7 @@ func _init_refs() -> void:
 	_refs["on_export_telemetry"] = Callable(self, "_on_export_telemetry_pressed")
 	_refs["on_import_bench_json"] = Callable(self, "_on_import_bench_json_pressed")
 	_refs["on_load_local_file"] = Callable(self, "_on_load_local_file_pressed")
+	_refs["on_auto_import_text"] = Callable(self, "_on_auto_import_text_pressed")
 	_refs["on_export_replay_json"] = Callable(self, "_on_export_replay_json_pressed")
 	_refs["on_import_replay_json"] = Callable(self, "_on_import_replay_json_pressed")
 	_refs["on_export_mission_log"] = Callable(self, "_on_export_mission_log_pressed")
@@ -557,14 +583,58 @@ func _on_import_bench_json_pressed() -> void:
 		show_toast("Bench JSON rejected: %s" % err, true)
 
 
-func _on_load_local_file_pressed() -> void:
-	if OS.has_feature("web"):
-		JavaScriptBridge.eval("if(window.__ARENA_SIM_OPEN_FILE_PICKER__){window.__ARENA_SIM_OPEN_FILE_PICKER__();}", true)
-		return
+func _on_auto_import_text_pressed() -> void:
 	var edit := _json_edit()
 	if _main == null or not _main.has_method("import_auto_detect_text") or edit == null:
 		return
 	_main.call("import_auto_detect_text", edit.text, "")
+
+
+func _on_load_local_file_pressed() -> void:
+	if OS.has_feature("web"):
+		JavaScriptBridge.eval("if(window.__ARENA_SIM_OPEN_FILE_PICKER__){window.__ARENA_SIM_OPEN_FILE_PICKER__();}", true)
+		return
+	if DisplayServer.get_name() != "headless" and DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
+		DisplayServer.file_dialog_show(
+			"Import Arena Sim File",
+			"",
+			"",
+			false,
+			DisplayServer.FILE_DIALOG_MODE_OPEN_FILE,
+			PackedStringArray(["*.json,*.jsonl,*.txt ; Arena Sim JSON/JSONL"]),
+			Callable(self, "_on_native_file_selected")
+		)
+		return
+	_on_auto_import_text_pressed()
+
+
+func _on_native_file_selected(
+	status: bool,
+	selected_paths: PackedStringArray,
+	_selected_filter_index: int
+) -> void:
+	if not status or selected_paths.is_empty():
+		return
+	var path := str(selected_paths[0]).strip_edges()
+	if path.is_empty() or _main == null or not _main.has_method("import_auto_detect_text"):
+		return
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		var err_open := "Unable to open selected file: %s" % path.get_file().substr(0, 64)
+		set_save_status_text(err_open, true)
+		show_toast(err_open, true)
+		return
+	var file_len := int(f.get_length())
+	if file_len > HardwareBridge.MAX_IMPORT_BYTES:
+		f.close()
+		var err_size := "[%s] Import file exceeds 10 MiB safety limit" % path.get_file().substr(0, 64)
+		set_save_status_text(err_size, true)
+		show_toast(err_size, true)
+		return
+	var raw_bytes := f.get_buffer(file_len)
+	f.close()
+	var raw_text := raw_bytes.get_string_from_utf8()
+	_main.call("import_auto_detect_text", raw_text, path)
 
 
 func _on_export_robot_config_pressed() -> void:

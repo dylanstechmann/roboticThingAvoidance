@@ -320,10 +320,204 @@ func run(t: TestHarness) -> void:
 	t.assert_gt(float(ad_r_e03.get("straight_distance_m", 0.0)), 0.5, "E03 DRIVE analysis reports straight_distance_m")
 	t.assert_gt(absf(float(ad_r_e03.get("spin_net_yaw_deg", 0.0))), 180.0, "E03 DRIVE analysis reports spin_net_yaw_deg")
 	t.assert_near(float(main.get_robot_config().track_mm), track_before_e03, 0.001, "E03 auto-import does not mutate track_mm by default")
-	var e03_ref_res: Variant = main.invoke_bridge_method("importE03DriveJsonl", [raw_e03_jsonl, {"reference_yaw_deg": float(ad_r_e03.get("spin_net_yaw_deg", 360.0)), "apply_suggested_track": false}])
-	t.assert_true((e03_ref_res is Dictionary) and bool((e03_ref_res as Dictionary).get("ok", false)), "bridge importE03DriveJsonl handles reference_yaw_deg")
-	t.assert_true((e03_ref_res as Dictionary).has("suggested_track_mm"), "E03 analysis computes suggested_track_mm when reference_yaw_deg given")
-	t.assert_near(float((e03_ref_res as Dictionary).get("suggested_track_mm", 0.0)), track_before_e03, 0.25, "suggested_track_mm matches track_mm when reference equals spin yaw")
+	var spin_yaw_e03 := float(ad_r_e03.get("spin_net_yaw_deg", 360.0))
+	var ref_yaw_e03 := spin_yaw_e03 * 0.9
+	var expected_sug_track := snappedf(track_before_e03 * (spin_yaw_e03 / ref_yaw_e03), 0.01)
+	var e03_ref_res: Variant = main.invoke_bridge_method("importE03DriveJsonl", [raw_e03_jsonl, {"reference_yaw_deg": ref_yaw_e03, "apply_suggested_track": false}])
+	t.assert_true((e03_ref_res is Dictionary) and bool((e03_ref_res as Dictionary).get("ok", false)), "bridge importE03DriveJsonl handles non-equal reference_yaw_deg")
+	t.assert_true((e03_ref_res as Dictionary).has("suggested_track_mm"), "E03 analysis computes suggested_track_mm when non-equal reference_yaw_deg given")
+	t.assert_near(float((e03_ref_res as Dictionary).get("suggested_track_mm", 0.0)), expected_sug_track, 0.05, "suggested_track_mm scales with (spin_yaw / ref_yaw)")
+	t.assert_gt(absf(float((e03_ref_res as Dictionary).get("suggested_track_mm", 0.0)) - track_before_e03), 10.0, "suggested_track_mm differs meaningfully (>10mm) from track_mm")
+	t.assert_eq(str((e03_ref_res as Dictionary).get("track_apply_reason", "")), "not_requested", "track_apply_reason=not_requested when apply_suggested_track=false")
+
+	# 8d. E03 apply_suggested_track in-range / out-of-range / opposite-sign / straight-only / diagnostics & JS bridge
+	var ref_yaw_in_range := spin_yaw_e03 * 0.92
+	var e03_apply_ok: Dictionary = main.import_e03_drive_jsonl(raw_e03_jsonl, {"reference_yaw_deg": ref_yaw_in_range, "apply_suggested_track": true})
+	t.assert_true(bool(e03_apply_ok.get("ok", false)), "E03 apply_suggested_track in-range succeeds")
+	t.assert_true(bool(e03_apply_ok.get("applied_suggested_track", false)), "E03 apply_suggested_track mutates track_mm when in [120, 260]")
+	t.assert_eq(str(e03_apply_ok.get("track_apply_reason", "")), "applied", "track_apply_reason=applied when in-range")
+	t.assert_near(float(main.get_robot_config().track_mm), float(e03_apply_ok.get("suggested_track_mm", 0.0)), 0.02, "RobotConfig.track_mm updated to suggested_track_mm")
+	var e_lbl_chk := main.hud.find_child("VirtualE02E03ResultLabel", true, false) as Label if main.hud != null else null
+	if e_lbl_chk != null:
+		t.assert_contains(e_lbl_chk.text, "[track applied]", "VirtualE02E03ResultLabel shows [track applied] when track mutated")
+
+	var diag_e03: Dictionary = main.get_diagnostics().get("virtual_e03_analysis", {}) as Dictionary
+	t.assert_false(diag_e03.is_empty(), "get_diagnostics().virtual_e03_analysis populated after E03 import")
+	t.assert_false(diag_e03.has("robot_config"), "virtual_e03_analysis strips nested robot_config")
+	t.assert_eq(str(diag_e03.get("track_apply_reason", "")), "applied", "virtual_e03_analysis records track_apply_reason")
+	var js_e03_state: Dictionary = main._build_js_bridge_state()
+	t.assert_true(js_e03_state.has("virtualE03Analysis"), "JS bridge state exposes virtualE03Analysis")
+	var js_e03_d: Dictionary = js_e03_state.get("virtualE03Analysis", {}) as Dictionary
+	t.assert_false(js_e03_d.is_empty(), "JS bridge virtualE03Analysis populated")
+	t.assert_false(js_e03_d.has("robot_config"), "JS bridge virtualE03Analysis strips nested robot_config")
+
+	var track_pre_oor := float(main.get_robot_config().track_mm)
+	var e03_oor: Dictionary = main.import_e03_drive_jsonl(raw_e03_jsonl, {"reference_yaw_deg": spin_yaw_e03 * 0.4, "apply_suggested_track": true})
+	t.assert_true(bool(e03_oor.get("ok", false)), "E03 out-of-range track analysis succeeds without mutation")
+	t.assert_false(bool(e03_oor.get("applied_suggested_track", true)), "E03 out-of-range (>260mm) does not apply track")
+	t.assert_eq(str(e03_oor.get("track_apply_reason", "")), "out_of_range", "track_apply_reason=out_of_range when suggested > 260")
+	t.assert_near(float(main.get_robot_config().track_mm), track_pre_oor, 0.001, "track_mm preserved on out-of-range")
+
+	var e03_opp: Dictionary = main.import_e03_drive_jsonl(raw_e03_jsonl, {"reference_yaw_deg": -spin_yaw_e03, "apply_suggested_track": true})
+	t.assert_true(bool(e03_opp.get("ok", false)), "E03 opposite-sign reference_yaw_deg analysis succeeds")
+	t.assert_false(e03_opp.has("suggested_track_mm"), "E03 opposite-sign reference_yaw_deg omits suggested_track_mm")
+	t.assert_false(bool(e03_opp.get("applied_suggested_track", true)), "opposite-sign does not apply track")
+	t.assert_eq(str(e03_opp.get("track_apply_reason", "")), "no_suggested_track", "opposite-sign sets track_apply_reason=no_suggested_track")
+	t.assert_near(float(main.get_robot_config().track_mm), track_pre_oor, 0.001, "track_mm preserved on opposite-sign reference_yaw_deg")
+
+	var straight_e03_jsonl := str(e02_e03.get("e03_straight_jsonl", ""))
+	var e03_straight_res: Dictionary = main.import_e03_drive_jsonl(straight_e03_jsonl, {"reference_yaw_deg": 360.0, "apply_suggested_track": true})
+	t.assert_true(bool(e03_straight_res.get("ok", false)), "Straight-only E03 log analyzes cleanly")
+	t.assert_false(e03_straight_res.has("suggested_track_mm"), "Straight-only E03 log omits suggested_track_mm")
+	t.assert_eq(str(e03_straight_res.get("track_apply_reason", "")), "no_suggested_track", "Straight-only E03 sets track_apply_reason=no_suggested_track")
+
+	# Clearing virtual_e03_analysis on robot patch, noise profile, and save import
+	main.apply_robot_patch({"track_mm": track_before_e03})
+	t.assert_true((main.get_diagnostics().get("virtual_e03_analysis", {}) as Dictionary).is_empty(), "apply_robot_patch clears virtual_e03_analysis")
+	main.import_e03_drive_jsonl(raw_e03_jsonl, {})
+	t.assert_false((main.get_diagnostics().get("virtual_e03_analysis", {}) as Dictionary).is_empty(), "virtual_e03_analysis repopulated before noise clear check")
+	main.set_hardware_noise_profile("harsh_floor")
+	t.assert_true((main.get_diagnostics().get("virtual_e03_analysis", {}) as Dictionary).is_empty(), "set_hardware_noise_profile clears virtual_e03_analysis")
+	main.set_hardware_noise_profile("nominal")
+	main.import_e03_drive_jsonl(raw_e03_jsonl, {})
+	main.import_save_json(ad_save_json)
+	t.assert_true((main.get_diagnostics().get("virtual_e03_analysis", {}) as Dictionary).is_empty(), "import_save_json clears virtual_e03_analysis")
+
+	# 8e. Malformed E03 inputs, telemetry-v1 routing past IDLE, fault/seq-gap detection, and >MAX_IMPORT_BYTES
+	var bad_v_jsonl := "{\"v\":2,\"seq\":0,\"t_ms\":0,\"mode\":\"DRIVE\",\"enc\":[0,0],\"cmd\":[0,0],\"rpm\":[0,0]}\n{\"v\":2,\"seq\":1,\"t_ms\":20,\"mode\":\"DRIVE\",\"enc\":[10,10],\"cmd\":[10,10],\"rpm\":[10,10]}\n"
+	var bad_v_res: Dictionary = main.import_e03_drive_jsonl(bad_v_jsonl, {})
+	t.assert_false(bool(bad_v_res.get("ok", true)), "E03 rejects v!=1 records")
+	var bad_enc_jsonl := "{\"v\":1,\"seq\":0,\"t_ms\":0,\"mode\":\"DRIVE\",\"cmd\":[0,0],\"rpm\":[0,0]}\n{\"v\":1,\"seq\":1,\"t_ms\":20,\"mode\":\"DRIVE\",\"enc\":[10,10],\"cmd\":[10,10],\"rpm\":[10,10]}\n"
+	var bad_enc_res: Dictionary = main.import_e03_drive_jsonl(bad_enc_jsonl, {})
+	t.assert_false(bool(bad_enc_res.get("ok", true)), "E03 rejects missing enc")
+	t.assert_contains(str(bad_enc_res.get("error", "")), "enc", "Missing enc error names 'enc'")
+	var bad_cmd_jsonl := "{\"v\":1,\"seq\":0,\"t_ms\":0,\"mode\":\"DRIVE\",\"enc\":[0,0],\"cmd\":[\"nan\",0],\"rpm\":[0,0]}\n{\"v\":1,\"seq\":1,\"t_ms\":20,\"mode\":\"DRIVE\",\"enc\":[10,10],\"cmd\":[10,10],\"rpm\":[10,10]}\n"
+	var bad_cmd_res: Dictionary = main.import_e03_drive_jsonl(bad_cmd_jsonl, {})
+	t.assert_false(bool(bad_cmd_res.get("ok", true)), "E03 rejects non-finite cmd")
+	t.assert_contains(str(bad_cmd_res.get("error", "")), "cmd", "Non-finite cmd error names 'cmd'")
+	var bad_rpm_jsonl := "{\"v\":1,\"seq\":0,\"t_ms\":0,\"mode\":\"DRIVE\",\"enc\":[0,0],\"cmd\":[0,0],\"rpm\":[0,\"bad\"]}\n{\"v\":1,\"seq\":1,\"t_ms\":20,\"mode\":\"DRIVE\",\"enc\":[10,10],\"cmd\":[10,10],\"rpm\":[10,10]}\n"
+	var bad_rpm_res: Dictionary = main.import_e03_drive_jsonl(bad_rpm_jsonl, {})
+	t.assert_false(bool(bad_rpm_res.get("ok", true)), "E03 rejects non-finite rpm")
+	t.assert_contains(str(bad_rpm_res.get("error", "")), "rpm", "Non-finite rpm error names 'rpm'")
+	var one_rec_jsonl := "{\"v\":1,\"seq\":0,\"t_ms\":0,\"mode\":\"DRIVE\",\"enc\":[0,0],\"cmd\":[0,0],\"rpm\":[0,0]}\n"
+	var one_rec_res: Dictionary = main.import_e03_drive_jsonl(one_rec_jsonl, {})
+	t.assert_false(bool(one_rec_res.get("ok", true)), "E03 rejects < 2 DRIVE records")
+	var bad_line2_jsonl := "{\"v\":1,\"seq\":0,\"t_ms\":0,\"mode\":\"DRIVE\",\"enc\":[0,0],\"cmd\":[0,0],\"rpm\":[0,0]}\n{broken_json_line2\n"
+	var bad_line2_res: Dictionary = main.import_e03_drive_jsonl(bad_line2_jsonl, {})
+	t.assert_false(bool(bad_line2_res.get("ok", true)), "E03 rejects malformed JSON line 2")
+	t.assert_contains(str(bad_line2_res.get("error", "")), "line 2", "E03 parse error includes 1-based line number")
+
+	var ws_oversized := "   " + " ".repeat(HardwareBridge.MAX_IMPORT_BYTES + 64)
+	var over_auto: Dictionary = main.import_auto_detect_text(ws_oversized, "too_big.json")
+	t.assert_false(bool(over_auto.get("ok", true)), "import_auto_detect_text rejects > MAX_IMPORT_BYTES")
+	t.assert_eq(str(over_auto.get("detected_kind", "")), "oversized", "MAX_IMPORT_BYTES check runs before strip_edges()")
+	var over_e03: Dictionary = main.import_e03_drive_jsonl(ws_oversized, {})
+	t.assert_false(bool(over_e03.get("ok", true)), "import_e03_drive_jsonl rejects > MAX_IMPORT_BYTES")
+	var over_bridge: Variant = main.invoke_bridge_method("importAutoDetectFile", [ws_oversized, "dir/a\tb\nc\r" + "x".repeat(80) + ".json"])
+	t.assert_true((over_bridge is Dictionary) and not bool((over_bridge as Dictionary).get("ok", true)), "JS bridge rejects > MAX_IMPORT_BYTES")
+	if over_bridge is Dictionary:
+		var ob_fname := str((over_bridge as Dictionary).get("filename", ""))
+		t.assert_true(ob_fname.length() <= 64, "JS bridge oversized filename truncated <= 64 chars")
+		t.assert_false(ob_fname.contains("\t") or ob_fname.contains("\n") or ob_fname.contains("\r"), "JS bridge oversized filename strips control chars")
+
+	var idle_prefixed_e03 := "{\"v\":1,\"seq\":0,\"t_ms\":0,\"mode\":\"IDLE\",\"enc\":[0,0],\"cmd\":[0,0],\"rpm\":[0,0]}\n" + raw_e03_jsonl
+	var idle_e03_res: Dictionary = main.import_auto_detect_text(idle_prefixed_e03, "idle_then_drive.jsonl")
+	t.assert_true(bool(idle_e03_res.get("ok", false)), "auto-detect scans past IDLE to route E03 DRIVE JSONL")
+	t.assert_eq(str(idle_e03_res.get("detected_kind", "")), "e03_drive_jsonl", "IDLE-prefixed E03 classified as e03_drive_jsonl")
+	t.assert_eq(int(idle_e03_res.get("skipped_non_drive_records", -1)), 1, "E03 counts skipped IDLE/BENCH record")
+
+	var drive_to_bench: Dictionary = HardwareBridge.parse_caliper_or_bench_json(raw_e03_jsonl, main.get_robot_config())
+	t.assert_false(bool(drive_to_bench.get("ok", true)), "parse_caliper_or_bench_json rejects DRIVE JSONL")
+	t.assert_contains(str(drive_to_bench.get("error", "")), "DRIVE", "DRIVE->bench error gives actionable hint")
+
+	var fault_gap_jsonl := (
+		"{\"v\":1,\"seq\":0,\"t_ms\":0,\"mode\":\"IDLE\",\"enc\":[0,0],\"cmd\":[0,0],\"rpm\":[0,0],\"estop\":false,\"stop_reason\":null}\n"
+		+ "{\"v\":1,\"seq\":1,\"t_ms\":20,\"mode\":\"DRIVE\",\"enc\":[0,0],\"cmd\":[50,50],\"rpm\":[48,49],\"estop\":false,\"stop_reason\":null}\n"
+		+ "{\"v\":1,\"seq\":3,\"t_ms\":60,\"mode\":\"DRIVE\",\"enc\":[40,40],\"cmd\":[0,0],\"rpm\":[0,0],\"estop\":true,\"stop_reason\":\"ESTOP_PRESSED\"}\n"
+	)
+	var fault_res: Dictionary = main.import_e03_drive_jsonl(fault_gap_jsonl, {})
+	t.assert_true(bool(fault_res.get("ok", false)), "E03 fault/gap log analyzes cleanly")
+	var safety_res: Dictionary = fault_res.get("safety", {}) as Dictionary
+	t.assert_true(bool(safety_res.get("estop_triggered", false)), "E03 safety.estop_triggered=true")
+	t.assert_contains(safety_res.get("stop_reasons", []) as Array, "ESTOP_PRESSED", "E03 safety.stop_reasons records ESTOP_PRESSED")
+	t.assert_eq(int(fault_res.get("seq_gaps", -1)), 1, "E03 detects seq gap 1->3")
+	t.assert_eq(int(fault_res.get("skipped_non_drive_records", -1)), 1, "E03 counts skipped IDLE row")
+	t.assert_contains(str(fault_res.get("summary", "")), "WARN:", "E03 summary includes WARN token on fault/gap")
+	if e_lbl_chk != null:
+		t.assert_eq(e_lbl_chk.get_theme_color("font_color"), HudThemeHelpers.COL_RED, "Fault/gap styles VirtualE02E03ResultLabel with COL_RED")
+
+	# 8f. apply_headless_sweep_config() moved onto Main & atomic rejection
+	var sw_ok: Dictionary = main.apply_headless_sweep_config({
+		"world_id": "world-cw-line-sq-adv-align",
+		"seed": 105,
+		"controller_mode": "classical",
+		"robot_patch": {"track_mm": 202.0},
+	})
+	t.assert_true(bool(sw_ok.get("ok", false)), "main.apply_headless_sweep_config applies valid sweep config")
+	t.assert_eq(str(main.get_diagnostics().get("world_id", "")), "world-cw-line-sq-adv-align", "apply_headless_sweep_config updates world_id")
+	t.assert_eq(int(main.get_diagnostics().get("seed", -1)), 105, "apply_headless_sweep_config updates seed")
+	var sw_bad: Dictionary = main.apply_headless_sweep_config({
+		"world_id": "nonexistent-world-xyz",
+		"seed": 999,
+	})
+	t.assert_false(bool(sw_bad.get("ok", true)), "apply_headless_sweep_config rejects unknown world_id")
+	t.assert_eq(str(main.get_diagnostics().get("world_id", "")), "world-cw-line-sq-adv-align", "Invalid sweep config preserves existing world_id atomically")
+	t.assert_eq(int(main.get_diagnostics().get("seed", -1)), 105, "Invalid sweep config preserves existing seed atomically")
+	t.assert_false(main.has_method("_summarize_camera_read"), "Zero-caller _summarize_camera_read removed from Main")
+
+	# 8g. UI wiring for AutoImportTextBtn, LoadLocalFileBtn, lbl_save_status, StatusToast, suppressErrorToast & token sanitization
+	if main.hud != null:
+		var auto_btn := main.hud.find_child("AutoImportTextBtn", true, false) as Button
+		var load_btn := main.hud.find_child("LoadLocalFileBtn", true, false) as Button
+		var edit_box := main.hud.find_child("SaveRlJsonTextEdit", true, false) as TextEdit
+		var save_lbl := main.hud.find_child("SaveStatusLabel", true, false) as Label
+		var toast_panel := main.hud.find_child("StatusToast", true, false) as PanelContainer
+		t.assert_not_null(auto_btn, "AutoImportTextBtn exists in HudSaveRlTab")
+		t.assert_not_null(edit_box, "SaveRlJsonTextEdit exists in HudSaveRlTab")
+		t.assert_not_null(save_lbl, "SaveStatusLabel exists in HudSaveRlTab")
+		t.assert_not_null(toast_panel, "StatusToast exists in HudController")
+		if edit_box != null:
+			t.assert_contains(edit_box.placeholder_text, "E02/E03", "SaveRlJsonTextEdit placeholder mentions E02/E03")
+		if auto_btn != null and edit_box != null and save_lbl != null:
+			edit_box.text = raw_e03_jsonl
+			auto_btn.pressed.emit()
+			t.assert_contains(save_lbl.text, "Swap Parts → Bench Fit Editor", "AutoImportTextBtn updates lbl_save_status with Swap Parts readout hint")
+			t.assert_contains(save_lbl.text, "[display-only]", "AutoImportTextBtn updates lbl_save_status with [display-only]")
+		if load_btn != null and edit_box != null and save_lbl != null:
+			edit_box.text = ad_mlog_jsonl
+			load_btn.pressed.emit()
+			main.set_replay_active(false)
+			t.assert_contains(save_lbl.text, "Mission Log", "LoadLocalFileBtn headless fallback updates lbl_save_status for mission_log_v1")
+			main.import_auto_detect_text(ad_save_json, "s.json")
+			t.assert_contains(save_lbl.text, "Scenario Save", "lbl_save_status updated for arena_sim_save")
+			main.import_auto_detect_text(ad_replay_json, "r.json")
+			main.set_replay_active(false)
+			t.assert_contains(save_lbl.text, "Match Replay", "lbl_save_status updated for arena_sim_replay")
+			main.import_auto_detect_text(ad_rl_json, "p.json")
+			t.assert_contains(save_lbl.text, "RL Policy", "lbl_save_status updated for rl_policy")
+			main.import_auto_detect_text(ad_caliper_json, "c.json")
+			t.assert_contains(save_lbl.text, "Caliper / Motor Bench", "lbl_save_status updated for caliper_or_motor_bench")
+			main.import_auto_detect_text(raw_e02_jsonl, "e2.jsonl")
+			t.assert_contains(save_lbl.text, "E02 Motor Bench Telemetry", "lbl_save_status updated for e02_telemetry_jsonl")
+			main.apply_robot_patch({"motor_id": "pololu_4754_70to1"})
+		if toast_panel != null and save_lbl != null:
+			main.hud.hide_toast()
+			var sup_res: Dictionary = main.import_auto_detect_text("{\"schema\":\"bad\t\n" + "X".repeat(120) + "\"}", "very_long_" + "a".repeat(80) + ".json", {"suppressErrorToast": true})
+			t.assert_false(bool(sup_res.get("ok", true)), "suppressErrorToast still returns ok=false on invalid schema")
+			t.assert_false(toast_panel.visible, "suppressErrorToast=true suppresses Godot StatusToast")
+			t.assert_true(str(sup_res.get("filename", "")).length() <= 64, "Echoed filename sanitized/truncated <= 64 chars")
+			t.assert_false(str(sup_res.get("error", "")).contains("\t"), "Sanitized schema token strips control chars")
+			t.assert_false(str(sup_res.get("error", "")).contains("X".repeat(65)), "Echoed schema token truncated <= 64 chars")
+			t.assert_contains(save_lbl.text, "Rejected", "suppressErrorToast=true still updates lbl_save_status")
+			var unsup_res: Dictionary = main.import_auto_detect_text("not json at all", "bad_" + "z".repeat(80) + ".txt", {"suppressErrorToast": false})
+			t.assert_false(bool(unsup_res.get("ok", true)), "unsuppressed bad input fails")
+			t.assert_true(toast_panel.visible, "suppressErrorToast=false displays Godot StatusToast")
+			var toast_lbl := toast_panel.get_child(0) as Label if toast_panel.get_child_count() > 0 else null
+			if toast_lbl != null:
+				t.assert_true(toast_lbl.text.length() <= 240, "StatusToast text clamped <= 240 chars")
+			main.hud.hide_toast()
+
+	main.import_save_json(ad_save_json)
 	var ad_r_empty: Dictionary = main.import_auto_detect_text("   ", "empty.json")
 	t.assert_false(bool(ad_r_empty.get("ok", true)), "auto-detect rejects empty text")
 	var ad_r_unk: Dictionary = main.import_auto_detect_text("{\"schema\":\"unknown/99\"}", "bad.json")

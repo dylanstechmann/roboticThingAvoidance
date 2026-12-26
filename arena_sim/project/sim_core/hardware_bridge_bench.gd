@@ -752,24 +752,40 @@ static func fit_motor_calibration_side(records: Array, side: String) -> Dictiona
 
 
 static func fit_motor_calibration_from_jsonl(jsonl_text: String) -> Dictionary:
+	if jsonl_text.length() > HardwareBridge.MAX_IMPORT_BYTES:
+		return {"ok": false, "error": "E02 JSONL log exceeds 10 MiB safety limit"}
 	var records: Array = []
 	var vbat_sum := 0.0
 	var vbat_n := 0
-	for raw_line in jsonl_text.split("\n"):
+	var parser := JSON.new()
+	var pos := 0
+	var n := jsonl_text.length()
+	var line_no := 0
+	while pos < n:
+		line_no += 1
+		var nl := jsonl_text.find("\n", pos)
+		var raw_line := jsonl_text.substr(pos, nl - pos) if nl >= 0 else jsonl_text.substr(pos)
+		pos = (nl + 1) if nl >= 0 else n
 		var line := raw_line.strip_edges()
 		if line.is_empty():
 			continue
-		var parser := JSON.new()
-		if parser.parse(line) != OK or not (parser.data is Dictionary):
-			return {"ok": false, "error": "Invalid JSONL telemetry line in E02 log"}
+		var parse_err := parser.parse(line)
+		if parse_err != OK:
+			return {"ok": false, "error": "Invalid JSONL telemetry at line %d: %s" % [line_no, parser.get_error_message()]}
+		if not (parser.data is Dictionary):
+			return {"ok": false, "error": "Invalid JSONL telemetry at line %d (expected JSON object)" % line_no}
 		var rec := parser.data as Dictionary
+		if rec.has("v") and (not HardwareBridge._is_finite_num(rec["v"]) or int(rec["v"]) != 1 or not is_equal_approx(float(rec["v"]), 1.0)):
+			return {"ok": false, "error": "Invalid telemetry-v1 version at line %d (expected v=1)" % line_no}
+		if rec.has("mode") and str(rec["mode"]).strip_edges().to_upper() != "BENCH":
+			continue
 		records.append(rec)
 		if rec.has("vbat") and HardwareBridge._is_finite_num(rec["vbat"]):
 			vbat_sum += float(rec["vbat"])
 			vbat_n += 1
 
 	if records.is_empty():
-		return {"ok": false, "error": "E02 JSONL log contains no telemetry records"}
+		return {"ok": false, "error": "E02 JSONL log contains no BENCH telemetry records"}
 
 	var left_fit := fit_motor_calibration_side(records, "left")
 	var right_fit := fit_motor_calibration_side(records, "right")
@@ -814,45 +830,11 @@ static func analyze_e03_drive_jsonl(
 	cfg: RobotConfig,
 	opts: Dictionary = {}
 ) -> Dictionary:
-	## Mirrors arena_sim/tools/compare_bench_telemetry.py:_integrate_drive_odometry()
+	## Single-pass O(1) accumulator mirroring
+	## arena_sim/tools/compare_bench_telemetry.py:_integrate_drive_odometry()
 	## for Pico 2 E03 telemetry-v1 JSONL logs ("mode":"DRIVE").
-	var drive_recs: Array = []
-	for raw_line in jsonl_text.split("\n"):
-		var line := raw_line.strip_edges()
-		if line.is_empty():
-			continue
-		var parser := JSON.new()
-		if parser.parse(line) != OK or not (parser.data is Dictionary):
-			return {"ok": false, "error": "Invalid JSONL telemetry line in E03 log"}
-		var rec := parser.data as Dictionary
-		if str(rec.get("mode", "")).strip_edges().to_upper() != "DRIVE":
-			continue
-		var enc_v: Variant = rec.get("enc", null)
-		var cmd_v: Variant = rec.get("cmd", null)
-		var rpm_v: Variant = rec.get("rpm", null)
-		if not (enc_v is Array) or (enc_v as Array).size() < 2:
-			return {"ok": false, "error": "E03 DRIVE record missing 2-element 'enc' array"}
-		if not (cmd_v is Array) or (cmd_v as Array).size() < 2:
-			return {"ok": false, "error": "E03 DRIVE record missing 2-element 'cmd' array"}
-		if not (rpm_v is Array) or (rpm_v as Array).size() < 2:
-			return {"ok": false, "error": "E03 DRIVE record missing 2-element 'rpm' array"}
-		if not rec.has("t_ms") or not HardwareBridge._is_finite_num(rec["t_ms"]):
-			return {"ok": false, "error": "E03 DRIVE record missing finite 't_ms'"}
-		var enc_a := enc_v as Array
-		var cmd_a := cmd_v as Array
-		var rpm_a := rpm_v as Array
-		if (
-			not HardwareBridge._is_finite_num(enc_a[0]) or not HardwareBridge._is_finite_num(enc_a[1])
-			or not HardwareBridge._is_finite_num(cmd_a[0]) or not HardwareBridge._is_finite_num(cmd_a[1])
-			or not HardwareBridge._is_finite_num(rpm_a[0]) or not HardwareBridge._is_finite_num(rpm_a[1])
-		):
-			return {"ok": false, "error": "E03 DRIVE record contains non-finite enc/cmd/rpm values"}
-		if rec.has("gyro_z") and rec["gyro_z"] != null and not HardwareBridge._is_finite_num(rec["gyro_z"]):
-			return {"ok": false, "error": "E03 DRIVE record contains non-finite 'gyro_z'"}
-		drive_recs.append(rec)
-
-	if drive_recs.size() < 2:
-		return {"ok": false, "error": "E03 JSONL log requires at least 2 DRIVE telemetry records"}
+	if jsonl_text.length() > HardwareBridge.MAX_IMPORT_BYTES:
+		return {"ok": false, "error": "E03 JSONL log exceeds 10 MiB safety limit"}
 
 	var c := cfg if cfg != null else RobotConfig.default_config(null)
 	var wheel_d_mm := c.wheel_diameter_mm
@@ -871,64 +853,142 @@ static func analyze_e03_drive_jsonl(
 	var spin_yaw_rad := 0.0
 	var gyro_yaw_rad := 0.0
 	var has_gyro := false
-
-	var r0 := drive_recs[0] as Dictionary
-	var prev_l := int(round(float((r0["enc"] as Array)[0])))
-	var prev_r := int(round(float((r0["enc"] as Array)[1])))
-	var prev_t_ms := float(r0["t_ms"])
-
+	var prev_l := 0
+	var prev_r := 0
+	var prev_t_ms := 0.0
 	var l_sq := 0.0
 	var r_sq := 0.0
-	for ri in range(drive_recs.size()):
-		var rec := drive_recs[ri] as Dictionary
-		var cmd_a := rec["cmd"] as Array
-		var rpm_a := rec["rpm"] as Array
+
+	var drive_count := 0
+	var skipped_non_drive_records := 0
+	var estop_triggered := false
+	var stop_reasons: Array[String] = []
+	var seq_gaps := 0
+	var has_prev_seq := false
+	var prev_seq := 0
+
+	var parser := JSON.new()
+	var pos := 0
+	var n := jsonl_text.length()
+	var line_no := 0
+	while pos < n:
+		line_no += 1
+		var nl := jsonl_text.find("\n", pos)
+		var raw_line := jsonl_text.substr(pos, nl - pos) if nl >= 0 else jsonl_text.substr(pos)
+		pos = (nl + 1) if nl >= 0 else n
+		var line := raw_line.strip_edges()
+		if line.is_empty():
+			continue
+		var parse_err := parser.parse(line)
+		if parse_err != OK:
+			return {"ok": false, "error": "Invalid JSONL telemetry at line %d: %s" % [line_no, parser.get_error_message()]}
+		if not (parser.data is Dictionary):
+			return {"ok": false, "error": "Invalid JSONL telemetry at line %d (expected JSON object)" % line_no}
+		var rec := parser.data as Dictionary
+		if not rec.has("v") or not HardwareBridge._is_finite_num(rec["v"]) or int(rec["v"]) != 1 or not is_equal_approx(float(rec["v"]), 1.0):
+			return {"ok": false, "error": "Invalid telemetry-v1 version at line %d (expected v=1)" % line_no}
+
+		if bool(rec.get("estop", false)):
+			estop_triggered = true
+		if rec.has("stop_reason") and rec["stop_reason"] != null:
+			var sr := str(rec["stop_reason"]).strip_edges()
+			if not sr.is_empty() and not (sr in stop_reasons):
+				stop_reasons.append(sr)
+		if rec.has("seq") and HardwareBridge._is_finite_num(rec["seq"]):
+			var cur_seq := int(round(float(rec["seq"])))
+			if has_prev_seq and cur_seq != prev_seq + 1:
+				seq_gaps += 1
+			prev_seq = cur_seq
+			has_prev_seq = true
+
+		if str(rec.get("mode", "")).strip_edges().to_upper() != "DRIVE":
+			skipped_non_drive_records += 1
+			continue
+
+		var enc_v: Variant = rec.get("enc", null)
+		var cmd_v: Variant = rec.get("cmd", null)
+		var rpm_v: Variant = rec.get("rpm", null)
+		if not (enc_v is Array) or (enc_v as Array).size() < 2:
+			return {"ok": false, "error": "E03 DRIVE record at line %d missing 2-element 'enc' array" % line_no}
+		if not (cmd_v is Array) or (cmd_v as Array).size() < 2:
+			return {"ok": false, "error": "E03 DRIVE record at line %d missing 2-element 'cmd' array" % line_no}
+		if not (rpm_v is Array) or (rpm_v as Array).size() < 2:
+			return {"ok": false, "error": "E03 DRIVE record at line %d missing 2-element 'rpm' array" % line_no}
+		if not rec.has("t_ms") or not HardwareBridge._is_finite_num(rec["t_ms"]):
+			return {"ok": false, "error": "E03 DRIVE record at line %d missing finite 't_ms'" % line_no}
+
+		var enc_a := enc_v as Array
+		var cmd_a := cmd_v as Array
+		var rpm_a := rpm_v as Array
+		if not HardwareBridge._is_finite_num(enc_a[0]) or not HardwareBridge._is_finite_num(enc_a[1]):
+			return {"ok": false, "error": "E03 DRIVE record at line %d contains non-finite 'enc' values" % line_no}
+		if not HardwareBridge._is_finite_num(cmd_a[0]) or not HardwareBridge._is_finite_num(cmd_a[1]):
+			return {"ok": false, "error": "E03 DRIVE record at line %d contains non-finite 'cmd' values" % line_no}
+		if not HardwareBridge._is_finite_num(rpm_a[0]) or not HardwareBridge._is_finite_num(rpm_a[1]):
+			return {"ok": false, "error": "E03 DRIVE record at line %d contains non-finite 'rpm' values" % line_no}
+		if rec.has("gyro_z") and rec["gyro_z"] != null and not HardwareBridge._is_finite_num(rec["gyro_z"]):
+			return {"ok": false, "error": "E03 DRIVE record at line %d contains non-finite 'gyro_z'" % line_no}
+
+		drive_count += 1
 		var dl_err := float(rpm_a[0]) - float(cmd_a[0])
 		var dr_err := float(rpm_a[1]) - float(cmd_a[1])
 		l_sq += dl_err * dl_err
 		r_sq += dr_err * dr_err
-		if ri == 0:
-			continue
-		var enc_a := rec["enc"] as Array
+
 		var cl := int(round(float(enc_a[0])))
 		var cr := int(round(float(enc_a[1])))
 		var t_ms := float(rec["t_ms"])
-		var dt_s := clampf((t_ms - prev_t_ms) * 0.001, 0.0, 0.25)
-		prev_t_ms = t_ms
-		var dl := float(cl - prev_l) * m_per_count
-		var dr := float(cr - prev_r) * m_per_count
-		prev_l = cl
-		prev_r = cr
-		var ds := 0.5 * (dl + dr)
-		var dth := (dr - dl) / track_m
-		var mid := th + 0.5 * dth
-		x += ds * cos(mid)
-		y += ds * sin(mid)
-		th += dth
-		dist += absf(ds)
-		var cl_cmd := float(cmd_a[0])
-		var cr_cmd := float(cmd_a[1])
-		if cl_cmd * cr_cmd > 1e-6:
-			straight_dist += absf(ds)
-			straight_yaw_rad += dth
-		elif cl_cmd * cr_cmd < -1e-6:
-			spin_yaw_rad += dth
-		if rec.has("gyro_z") and rec["gyro_z"] != null:
-			has_gyro = true
-			gyro_yaw_rad += float(rec["gyro_z"]) * dt_s
+		if drive_count == 1:
+			prev_l = cl
+			prev_r = cr
+			prev_t_ms = t_ms
+		else:
+			var dt_s := clampf((t_ms - prev_t_ms) * 0.001, 0.0, 0.25)
+			prev_t_ms = t_ms
+			var dl := float(cl - prev_l) * m_per_count
+			var dr := float(cr - prev_r) * m_per_count
+			prev_l = cl
+			prev_r = cr
+			var ds := 0.5 * (dl + dr)
+			var dth := (dr - dl) / track_m
+			var mid := th + 0.5 * dth
+			x += ds * cos(mid)
+			y += ds * sin(mid)
+			th += dth
+			dist += absf(ds)
+			var cl_cmd := float(cmd_a[0])
+			var cr_cmd := float(cmd_a[1])
+			if cl_cmd * cr_cmd > 1e-6:
+				straight_dist += absf(ds)
+				straight_yaw_rad += dth
+			elif cl_cmd * cr_cmd < -1e-6:
+				spin_yaw_rad += dth
+			if rec.has("gyro_z") and rec["gyro_z"] != null:
+				has_gyro = true
+				gyro_yaw_rad += float(rec["gyro_z"]) * dt_s
 
+	if drive_count < 2:
+		return {"ok": false, "error": "E03 JSONL log requires at least 2 DRIVE telemetry records"}
+
+	stop_reasons.sort()
 	var spin_deg := rad_to_deg(spin_yaw_rad)
 	var net_yaw_deg := rad_to_deg(th)
 	var straight_drift_deg := rad_to_deg(straight_yaw_rad)
 	var spin_err_360 := absf(absf(spin_deg) - 360.0) if absf(spin_yaw_rad) > 0.25 else 0.0
-	var n_f := float(drive_recs.size())
+	var n_f := float(drive_count)
 
 	var out := {
 		"ok": true,
 		"schema": "arena-sim/e03-analysis/1",
 		"source_kind": "e03_drive_jsonl",
 		"disclaimer": "Synthetic or user-supplied E03 drive telemetry analysis — verify floor surface and measurements before competition.",
-		"drive_records": drive_recs.size(),
+		"drive_records": drive_count,
+		"skipped_non_drive_records": skipped_non_drive_records,
+		"seq_gaps": seq_gaps,
+		"safety": {
+			"estop_triggered": estop_triggered,
+			"stop_reasons": stop_reasons,
+		},
 		"wheel_diameter_mm": snappedf(wheel_d_mm, 0.01),
 		"track_mm": snappedf(track_mm, 0.01),
 		"distance_m": snappedf(dist, 0.0001),
@@ -960,10 +1020,15 @@ static func analyze_e03_drive_jsonl(
 		var ref_deg := float(opts["reference_yaw_deg"])
 		out["reference_yaw_deg"] = snappedf(ref_deg, 0.001)
 		out["encoder_vs_reference_yaw_diff_deg"] = snappedf(net_yaw_deg - ref_deg, 0.001)
-		if absf(spin_deg) > 45.0 and absf(ref_deg) > 45.0:
+		if absf(spin_deg) > 45.0 and absf(ref_deg) > 45.0 and (spin_deg * ref_deg > 0.0):
 			var sug_track := snappedf(track_mm * (spin_deg / ref_deg), 0.01)
 			out["suggested_track_mm"] = sug_track
 			summ_parts.append("sug_track=%.2fmm" % sug_track)
+
+	if estop_triggered or not stop_reasons.is_empty():
+		summ_parts.append("WARN: estop=%s stops=[%s]" % ["true" if estop_triggered else "false", ",".join(stop_reasons)])
+	if seq_gaps > 0:
+		summ_parts.append("WARN: seq_gaps=%d" % seq_gaps)
 
 	out["summary"] = " · ".join(summ_parts)
 	return out
