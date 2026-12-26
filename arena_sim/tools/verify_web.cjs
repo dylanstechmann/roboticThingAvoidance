@@ -2348,17 +2348,15 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       mimeType: 'application/json',
       buffer: Buffer.from(longWorldPayload, 'utf8'),
     });
-    await page.waitForFunction(() => {
+    const toastBoxHandle = await page.waitForFunction(() => {
       const el = document.getElementById('import-error-toast');
       const txt = document.getElementById('import-error-toast-text');
-      return Boolean(el && el.hidden === false && el.inert === false && txt && txt.textContent.trim().length > 0);
-    }, { polling: 50, timeout: 10000 });
-    const toastBox = await page.evaluate(() => {
-      const el = document.getElementById('import-error-toast');
-      if (!el || el.hidden) return null;
+      if (!el || el.hidden !== false || el.inert !== false || !txt || txt.textContent.trim().length === 0) return null;
       const r = el.getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0)) return null;
       return { x: r.left, y: r.top, width: r.width, height: r.height };
-    });
+    }, { polling: 50, timeout: 10000 });
+    const toastBox = await toastBoxHandle.jsonValue();
     assert(
       toastBox && toastBox.width > 0 && toastBox.height > 0,
       `Pass 3: #import-error-toast has invalid boundingBox before hover pause test: ${JSON.stringify(toastBox)}`
@@ -2375,6 +2373,7 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
     assert(
       longErrState &&
         longErrState.hidden === false &&
+        longErrState.hovered === true &&
         longErrState.text.length === 240 &&
         longErrState.text.endsWith('...') &&
         longErrState.srAlert === longErrState.text,
@@ -2411,8 +2410,13 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       const txt = document.getElementById('import-error-toast-text');
       return Boolean(el && el.hidden === false && el.inert === false && txt && txt.textContent.trim().length > 0);
     }, { polling: 50, timeout: 10000 });
-    await page.focus('#import-error-toast-close');
-    const closeFocused = await page.evaluate(() => document.activeElement && document.activeElement.id === 'import-error-toast-close');
+    const closeFocused = await page.evaluate(() => {
+      const el = document.getElementById('import-error-toast');
+      const btn = document.getElementById('import-error-toast-close');
+      if (!el || el.hidden || !btn) return false;
+      btn.focus();
+      return document.activeElement === btn;
+    });
     assert(closeFocused, 'Pass 3: #import-error-toast-close could not be focused');
     await page.click('#import-error-toast-close');
     const afterCloseFocus = await page.evaluate(() => {
@@ -2432,16 +2436,6 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass 3: #import-error-toast close button focus return failed: ${JSON.stringify(afterCloseFocus)}`
     );
 
-    await page.setInputFiles('#arena-file-input', {
-      name: 'esc-stop-prop.json',
-      mimeType: 'application/json',
-      buffer: Buffer.from('{corrupt_esc', 'utf8'),
-    });
-    await page.waitForFunction(() => {
-      const el = document.getElementById('import-error-toast');
-      const txt = document.getElementById('import-error-toast-text');
-      return Boolean(el && el.hidden === false && el.inert === false && txt && txt.textContent.trim().length > 0);
-    }, { polling: 50, timeout: 10000 });
     await page.evaluate(() => {
       window.__ARENA_SIM_ESC_LEAKED__ = false;
       window.__ARENA_SIM_ESC_PROBE__ = (ev) => {
@@ -2450,6 +2444,24 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       window.addEventListener('keydown', window.__ARENA_SIM_ESC_PROBE__);
     });
     try {
+      await page.setInputFiles('#arena-file-input', {
+        name: 'esc-stop-prop.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from('{corrupt_esc', 'utf8'),
+      });
+      await page.waitForFunction(() => {
+        const el = document.getElementById('import-error-toast');
+        const txt = document.getElementById('import-error-toast-text');
+        return Boolean(el && el.hidden === false && el.inert === false && txt && txt.textContent.trim().length > 0);
+      }, { polling: 50, timeout: 10000 });
+      const escFocused = await page.evaluate(() => {
+        const el = document.getElementById('import-error-toast');
+        const btn = document.getElementById('import-error-toast-close');
+        if (!el || el.hidden || !btn) return false;
+        btn.focus();
+        return el.hidden === false && document.activeElement === btn;
+      });
+      assert(escFocused, 'Pass 3: #import-error-toast-close could not be focused before Escape test');
       await page.keyboard.press('Escape');
       const escToastRes = await page.evaluate(() => {
         const el = document.getElementById('import-error-toast');
@@ -2479,16 +2491,13 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       mimeType: 'application/json',
       buffer: Buffer.alloc(10 * 1024 * 1024 + 64, 0x20),
     });
-    await page.waitForFunction(() => {
+    const oversizeHandle = await page.waitForFunction(() => {
       const el = document.getElementById('import-error-toast');
       const txt = document.getElementById('import-error-toast-text');
-      return Boolean(el && el.hidden === false && el.inert === false && txt && txt.textContent.trim().length > 0);
+      if (!el || el.hidden !== false || el.inert !== false || !txt || txt.textContent.trim().length === 0) return null;
+      return { hidden: el.hidden, inert: el.inert, text: txt.textContent };
     }, { polling: 50, timeout: 10000 });
-    const oversizeToastState = await page.evaluate(() => {
-      const el = document.getElementById('import-error-toast');
-      const txt = document.getElementById('import-error-toast-text');
-      return el && txt ? { hidden: el.hidden, inert: el.inert, text: txt.textContent } : null;
-    });
+    const oversizeToastState = await oversizeHandle.jsonValue();
     assert(
       oversizeToastState &&
         oversizeToastState.hidden === false &&
@@ -2572,19 +2581,25 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
           srA.textContent === txt.textContent
       );
     }, { polling: 50, timeout: 10000 });
-    await page.focus('#import-error-toast-close');
     const faultedE03State = await page.evaluate(() => {
+      const el = document.getElementById('import-error-toast');
+      const btn = document.getElementById('import-error-toast-close');
       const txt = document.getElementById('import-error-toast-text');
       const sr = document.getElementById('import-sr-announcer');
       const srA = document.getElementById('import-sr-alert');
+      if (el && !el.hidden && btn) {
+        btn.focus();
+      }
       return {
+        closeFocused: Boolean(btn && document.activeElement === btn),
         toastText: txt ? txt.textContent : '',
         srAlert: srA ? srA.textContent : '',
         srAnnouncer: sr ? sr.textContent : '',
       };
     });
     assert(
-      faultedE03State.toastText.includes('faulted-e03.jsonl') &&
+      faultedE03State.closeFocused &&
+        faultedE03State.toastText.includes('faulted-e03.jsonl') &&
         faultedE03State.srAlert === faultedE03State.toastText &&
         faultedE03State.srAnnouncer.includes('valid-save.json') &&
         !faultedE03State.srAnnouncer.includes('faulted-e03.jsonl'),
@@ -2663,7 +2678,7 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         await page.waitForFunction(() => {
           const sr = document.getElementById('import-sr-announcer');
           return Boolean(sr && sr.textContent.includes('drop-save.json'));
-        }, { polling: 50, timeout: 5000 });
+        }, { polling: 50, timeout: 10000 });
         return { ...step1, ...step2 };
       } finally {
         await page.evaluate(() => {
