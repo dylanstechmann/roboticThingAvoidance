@@ -1299,11 +1299,7 @@ func show_toast(owner_node: Node, message: String, is_error: bool, duration_s: f
 	var status_toast_label := refs.get("status_toast_label") as Label
 	if status_toast == null or status_toast_label == null:
 		return
-	var clean_msg := ""
-	if not message.is_empty():
-		clean_msg = HardwareBridge.sanitize_echo_token(message, 241)
-		if clean_msg.length() > 240:
-			clean_msg = clean_msg.substr(0, 237) + "..."
+	var clean_msg := HardwareBridge.clamp_toast_text(message, 240) if not message.is_empty() else ""
 	status_toast_label.text = clean_msg
 	var show_it := not clean_msg.is_empty()
 	status_toast.visible = show_it

@@ -2215,6 +2215,11 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       window.__ARENA_SIM__.setReplayActive(false);
       const rSave = window.__ARENA_SIM__.importAutoDetectFile(saveSnap, 'arena-save.json');
       const rBad = window.__ARENA_SIM__.importAutoDetectFile('{not_valid_json', 'corrupt.json', { suppressErrorToast: true });
+      const rDirectBig = window.__ARENA_SIM__.importAutoDetectFile(
+        ' '.repeat(10 * 1024 * 1024 + 16),
+        'dir/a\tb_' + 'x'.repeat(70) + '.json',
+        { suppressErrorToast: true }
+      );
       // Escape key cleanup check when drop overlay becomes visible
       let escHidOverlay = false;
       if (overlay) {
@@ -2234,8 +2239,9 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
           errToast &&
             errToast.hidden === true &&
             errToast.inert === true &&
-            errToast.getAttribute('role') === 'alert' &&
-            errToast.getAttribute('aria-live') === 'assertive' &&
+            errToast.getAttribute('role') === 'region' &&
+            errToast.getAttribute('aria-label') === 'Import error' &&
+            !errToast.hasAttribute('aria-live') &&
             !errToast.hasAttribute('aria-atomic') &&
             errToastText &&
             errToastText.textContent === '' &&
@@ -2274,6 +2280,17 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         rMlogOk: Boolean(rMlog && rMlog.ok && rMlog.detected_kind === 'mission_log_v1'),
         rSaveOk: Boolean(rSave && rSave.ok && rSave.detected_kind === 'arena_sim_save'),
         rBadRejected: Boolean(rBad && rBad.ok === false),
+        rDirectBigOk: Boolean(
+          rDirectBig &&
+            rDirectBig.ok === false &&
+            rDirectBig.detected_kind === 'oversized' &&
+            rDirectBig.detected_kind_label === 'Oversized File' &&
+            typeof rDirectBig.filename === 'string' &&
+            rDirectBig.filename.length > 0 &&
+            rDirectBig.filename.length <= 64 &&
+            !rDirectBig.filename.includes('/') &&
+            !rDirectBig.filename.includes('\t')
+        ),
       };
     });
     await page.evaluate(() => window.__ARENA_SIM__.setPaused(true));
@@ -2292,7 +2309,8 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         autoImportRes.rRepOk &&
         autoImportRes.rMlogOk &&
         autoImportRes.rSaveOk &&
-        autoImportRes.rBadRejected,
+        autoImportRes.rBadRejected &&
+        autoImportRes.rDirectBigOk,
       `Pass 3: browser smart file picker / E03 / error toast / importAutoDetectFile check failed: ${JSON.stringify(autoImportRes)}`
     );
 
@@ -2302,27 +2320,27 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       mimeType: 'application/json',
       buffer: Buffer.from('{corrupt_json', 'utf8'),
     });
-    await page.waitForFunction(() => {
+    const corruptToastHandle = await page.waitForFunction(() => {
       const el = document.getElementById('import-error-toast');
       const txt = document.getElementById('import-error-toast-text');
       const srA = document.getElementById('import-sr-alert');
-      return Boolean(
-        el && el.hidden === false && el.inert === false &&
-        txt && txt.textContent.trim().length > 0 &&
-        srA && srA.textContent === txt.textContent
-      );
+      if (
+        !el || el.hidden !== false || el.inert !== false ||
+        !txt || txt.textContent.trim().length === 0 ||
+        !srA || srA.textContent !== txt.textContent
+      ) {
+        return null;
+      }
+      return { hidden: el.hidden, inert: el.inert, text: txt.textContent, srAlert: srA.textContent };
     }, { polling: 50, timeout: 10000 });
-    const corruptToastState = await page.evaluate(() => {
-      const el = document.getElementById('import-error-toast');
-      const txt = document.getElementById('import-error-toast-text');
-      return el && txt ? { hidden: el.hidden, inert: el.inert, text: txt.textContent } : null;
-    });
+    const corruptToastState = await corruptToastHandle.jsonValue();
     assert(
       corruptToastState &&
         corruptToastState.hidden === false &&
         corruptToastState.inert === false &&
         corruptToastState.text.trim().length > 0 &&
-        corruptToastState.text.length <= 240,
+        corruptToastState.text.length <= 240 &&
+        corruptToastState.srAlert === corruptToastState.text,
       `Pass 3: setInputFiles corrupt JSON did not show accessible #import-error-toast: ${JSON.stringify(corruptToastState)}`
     );
     await page.waitForFunction(() => {
@@ -2405,19 +2423,18 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       mimeType: 'application/json',
       buffer: Buffer.from('{corrupt_close', 'utf8'),
     });
-    await page.waitForFunction(() => {
+    const closeFocusHandle = await page.waitForFunction(() => {
       const el = document.getElementById('import-error-toast');
       const txt = document.getElementById('import-error-toast-text');
-      return Boolean(el && el.hidden === false && el.inert === false && txt && txt.textContent.trim().length > 0);
-    }, { polling: 50, timeout: 10000 });
-    const closeFocused = await page.evaluate(() => {
-      const el = document.getElementById('import-error-toast');
       const btn = document.getElementById('import-error-toast-close');
-      if (!el || el.hidden || !btn) return false;
+      if (!el || el.hidden !== false || el.inert !== false || !txt || txt.textContent.trim().length === 0 || !btn) {
+        return null;
+      }
       btn.focus();
-      return document.activeElement === btn;
-    });
-    assert(closeFocused, 'Pass 3: #import-error-toast-close could not be focused');
+      return document.activeElement === btn ? true : null;
+    }, { polling: 50, timeout: 10000 });
+    const closeFocused = await closeFocusHandle.jsonValue();
+    assert(closeFocused === true, 'Pass 3: #import-error-toast-close could not be focused');
     await page.click('#import-error-toast-close');
     const afterCloseFocus = await page.evaluate(() => {
       const el = document.getElementById('import-error-toast');
@@ -2449,19 +2466,18 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         mimeType: 'application/json',
         buffer: Buffer.from('{corrupt_esc', 'utf8'),
       });
-      await page.waitForFunction(() => {
+      const escFocusHandle = await page.waitForFunction(() => {
         const el = document.getElementById('import-error-toast');
         const txt = document.getElementById('import-error-toast-text');
-        return Boolean(el && el.hidden === false && el.inert === false && txt && txt.textContent.trim().length > 0);
-      }, { polling: 50, timeout: 10000 });
-      const escFocused = await page.evaluate(() => {
-        const el = document.getElementById('import-error-toast');
         const btn = document.getElementById('import-error-toast-close');
-        if (!el || el.hidden || !btn) return false;
+        if (!el || el.hidden !== false || el.inert !== false || !txt || txt.textContent.trim().length === 0 || !btn) {
+          return null;
+        }
         btn.focus();
-        return el.hidden === false && document.activeElement === btn;
-      });
-      assert(escFocused, 'Pass 3: #import-error-toast-close could not be focused before Escape test');
+        return (el.hidden === false && document.activeElement === btn) ? true : null;
+      }, { polling: 50, timeout: 10000 });
+      const escFocused = await escFocusHandle.jsonValue();
+      assert(escFocused === true, 'Pass 3: #import-error-toast-close could not be focused before Escape test');
       await page.keyboard.press('Escape');
       const escToastRes = await page.evaluate(() => {
         const el = document.getElementById('import-error-toast');
@@ -2567,36 +2583,28 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       mimeType: 'application/x-ndjson',
       buffer: Buffer.from(faultedE03Jsonl, 'utf8'),
     });
-    await page.waitForFunction(() => {
-      const toast = document.getElementById('import-error-toast');
-      const txt = document.getElementById('import-error-toast-text');
-      const srA = document.getElementById('import-sr-alert');
-      return Boolean(
-        toast &&
-          toast.hidden === false &&
-          toast.inert === false &&
-          txt &&
-          txt.textContent.trim().length > 0 &&
-          srA &&
-          srA.textContent === txt.textContent
-      );
-    }, { polling: 50, timeout: 10000 });
-    const faultedE03State = await page.evaluate(() => {
+    const faultedE03Handle = await page.waitForFunction(() => {
       const el = document.getElementById('import-error-toast');
       const btn = document.getElementById('import-error-toast-close');
       const txt = document.getElementById('import-error-toast-text');
       const sr = document.getElementById('import-sr-announcer');
       const srA = document.getElementById('import-sr-alert');
-      if (el && !el.hidden && btn) {
-        btn.focus();
+      if (
+        !el || el.hidden !== false || el.inert !== false || !btn ||
+        !txt || txt.textContent.trim().length === 0 ||
+        !srA || srA.textContent !== txt.textContent
+      ) {
+        return null;
       }
+      btn.focus();
       return {
-        closeFocused: Boolean(btn && document.activeElement === btn),
-        toastText: txt ? txt.textContent : '',
-        srAlert: srA ? srA.textContent : '',
+        closeFocused: document.activeElement === btn,
+        toastText: txt.textContent,
+        srAlert: srA.textContent,
         srAnnouncer: sr ? sr.textContent : '',
       };
-    });
+    }, { polling: 50, timeout: 10000 });
+    const faultedE03State = await faultedE03Handle.jsonValue();
     assert(
       faultedE03State.closeFocused &&
         faultedE03State.toastText.includes('faulted-e03.jsonl') &&

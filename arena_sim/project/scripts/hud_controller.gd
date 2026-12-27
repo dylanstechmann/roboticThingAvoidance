@@ -214,6 +214,7 @@ func set_virtual_bench_result(message: String, tone: String = "cyan") -> void:
 	var lbl := _refs.get("lbl_e02_e03_res") as Label
 	if lbl == null:
 		return
+	_refs["e02_e03_source"] = "manual"
 	lbl.text = message
 	var col := COL_CYAN
 	match tone:
@@ -585,7 +586,10 @@ func _on_load_local_file_pressed() -> void:
 	if OS.has_feature("web"):
 		JavaScriptBridge.eval("if(window.__ARENA_SIM_OPEN_FILE_PICKER__){window.__ARENA_SIM_OPEN_FILE_PICKER__();}", true)
 		return
-	if DisplayServer.get_name() != "headless" and DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
+	if DisplayServer.get_name() == "headless":
+		_on_auto_import_text_pressed()
+		return
+	if DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
 		var err := DisplayServer.file_dialog_show(
 			"Import Arena Sim File",
 			"",
@@ -601,7 +605,9 @@ func _on_load_local_file_pressed() -> void:
 		set_save_status_text(err_msg, true)
 		show_toast(err_msg, true)
 		return
-	_on_auto_import_text_pressed()
+	var unavail_msg := "Native file dialog unavailable on this platform — paste into editor and click Auto-Import Editor Text."
+	set_save_status_text(unavail_msg, true)
+	show_toast(unavail_msg, true)
 
 
 func _on_native_file_selected(
@@ -611,7 +617,8 @@ func _on_native_file_selected(
 ) -> void:
 	if not status or selected_paths.is_empty():
 		return
-	MainExportFacade.import_auto_detect_file_path(_main, str(selected_paths[0]))
+	if _main != null and _main.has_method("import_auto_detect_file_path"):
+		_main.call("import_auto_detect_file_path", str(selected_paths[0]))
 
 
 func _on_export_robot_config_pressed() -> void:
@@ -657,8 +664,11 @@ func _on_import_rl_pressed() -> void:
 		return
 	var res: Dictionary = _main.call("import_rl_policy_json", edit.text)
 	if bool(res.get("ok", false)):
-		set_save_status_text("Loaded custom rl-policy/1: %s" % str(res.get("policy_id", "")), false)
-		show_toast("Loaded rl-policy/1 (%s)." % str(res.get("policy_id", "")), false)
+		var sch_lbl := str(res.get("schema", "")).strip_edges()
+		if sch_lbl.is_empty():
+			sch_lbl = "rl-policy/2" if str(res.get("arch", "")) == "mlp" else "rl-policy/1"
+		set_save_status_text("Loaded custom %s: %s" % [sch_lbl, str(res.get("policy_id", ""))], false)
+		show_toast("Loaded %s (%s)." % [sch_lbl, str(res.get("policy_id", ""))], false)
 	else:
 		var err := str(res.get("error", "Policy rejected"))
 		set_save_status_text("Rejected: %s" % err, true)

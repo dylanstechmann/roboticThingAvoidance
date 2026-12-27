@@ -473,7 +473,7 @@ func run(t: TestHarness) -> void:
 	if e_lbl_chk != null:
 		t.assert_eq(e_lbl_chk.get_theme_color("font_color"), HudThemeHelpers.COL_RED_TEXT, "Fault/gap styles VirtualE02E03ResultLabel with COL_RED_TEXT")
 
-	# Cap distinct stop_reasons at 16 + overflow token in summary only
+	# Cap distinct stop_reasons at 16 + deduplicated distinct overflow count
 	var many_stops_lines := PackedStringArray()
 	for s_idx in range(20):
 		var sr_tok := "STOP_%02d_%s" % [s_idx, "R".repeat(80)]
@@ -481,17 +481,33 @@ func run(t: TestHarness) -> void:
 		many_stops_lines.append("{\"v\":1,\"seq\":%d,\"t_ms\":%d,\"mode\":\"DRIVE\",\"enc\":[%d,%d],\"cmd\":[50,50],\"rpm\":[48,49],\"estop\":false,\"stop_reason\":\"%s\"}" % [
 			seq_i, s_idx * 20, s_idx * 10, s_idx * 10, sr_tok
 		])
+	for dup_idx in range(4):
+		var dup_seq := 39 + dup_idx
+		many_stops_lines.append("{\"v\":1,\"seq\":%d,\"t_ms\":%d,\"mode\":\"DRIVE\",\"enc\":[%d,%d],\"cmd\":[50,50],\"rpm\":[48,49],\"estop\":false,\"stop_reason\":\"STOP_16_%s\"}" % [
+			dup_seq, (20 + dup_idx) * 20, (20 + dup_idx) * 10, (20 + dup_idx) * 10, "R".repeat(80)
+		])
 	var many_stops_res: Dictionary = HardwareBridge.analyze_e03_drive_jsonl("\n".join(many_stops_lines), main.get_robot_config(), {})
 	t.assert_true(bool(many_stops_res.get("ok", false)), "20-stop-reason E03 log analyzes cleanly")
 	var ms_safety: Dictionary = many_stops_res.get("safety", {}) as Dictionary
 	var ms_reasons: Array = ms_safety.get("stop_reasons", []) as Array
 	t.assert_eq(ms_reasons.size(), 16, "E03 caps distinct safety.stop_reasons at 16")
-	t.assert_eq(int(ms_safety.get("stop_reason_overflow", 0)), 4, "E03 records stop_reason_overflow=4")
+	t.assert_eq(int(ms_safety.get("stop_reason_overflow", 0)), 4, "E03 deduplicates repeated overflowing stop_reasons (overflow=4, not 8)")
 	for ms_r in ms_reasons:
 		t.assert_true(str(ms_r).length() <= 64, "Each sanitized stop_reason <= 64 chars")
 	var ms_sum := str(many_stops_res.get("summary", ""))
 	t.assert_contains(ms_sum, "+4 more", "E03 summary includes +4 more overflow token")
 	t.assert_lt(ms_sum.find("WARN: seq_gaps=1"), ms_sum.find("WARN: estop="), "WARN: seq_gaps precedes capped stops summary")
+
+	# Non-boolean estop & null JSON/opts Variant guards must reject cleanly without cast errors
+	var bad_estop_null := "{\"v\":1,\"seq\":0,\"t_ms\":0,\"mode\":\"DRIVE\",\"enc\":[0,0],\"cmd\":[50,50],\"rpm\":[48,49],\"estop\":null}\n{\"v\":1,\"seq\":1,\"t_ms\":20,\"mode\":\"DRIVE\",\"enc\":[10,10],\"cmd\":[50,50],\"rpm\":[48,49],\"estop\":false}\n"
+	var bad_estop_res: Dictionary = HardwareBridge.analyze_e03_drive_jsonl(bad_estop_null, main.get_robot_config(), {})
+	t.assert_false(bool(bad_estop_res.get("ok", true)), "E03 rejects null estop cleanly")
+	t.assert_contains(str(bad_estop_res.get("error", "")), "estop", "E03 null estop error mentions estop")
+	var bad_estop_str := "{\"v\":1,\"seq\":0,\"t_ms\":0,\"mode\":\"DRIVE\",\"enc\":[0,0],\"cmd\":[50,50],\"rpm\":[48,49],\"estop\":\"false\"}\n{\"v\":1,\"seq\":1,\"t_ms\":20,\"mode\":\"DRIVE\",\"enc\":[10,10],\"cmd\":[50,50],\"rpm\":[48,49],\"estop\":false}\n"
+	var bad_estop_str_res: Dictionary = HardwareBridge.analyze_e03_drive_jsonl(bad_estop_str, main.get_robot_config(), {})
+	t.assert_false(bool(bad_estop_str_res.get("ok", true)), "E03 rejects string estop cleanly")
+	var null_v_res: Dictionary = main.import_auto_detect_text("{\"v\":null,\"mode\":\"DRIVE\"}", "null_v.json", {"suppressErrorToast": null, "oversizedBytes": null, "notifyUi": null})
+	t.assert_false(bool(null_v_res.get("ok", true)), "import_auto_detect_text handles null v and null opts cleanly")
 
 	# 8f. apply_headless_sweep_config() moved onto Main & atomic rejection
 	var sw_ok: Dictionary = main.apply_headless_sweep_config({
@@ -588,7 +604,52 @@ func run(t: TestHarness) -> void:
 			if toast_lbl != null:
 				t.assert_eq(toast_lbl.text.length(), 240, "StatusToast text clamped to exact 240 chars on >240-char error")
 				t.assert_true(toast_lbl.text.ends_with("..."), "StatusToast clamped text ends with '...'")
+				# Word boundary at index 240 must still preserve '...' ellipsis
+				main.hud.show_toast("a".repeat(239) + " " + "b".repeat(20), true)
+				t.assert_eq(toast_lbl.text.length(), 240, "StatusToast keeps exact 240 chars when space falls at index 239/240")
+				t.assert_true(toast_lbl.text.ends_with("..."), "StatusToast keeps '...' when space falls at index 239/240")
 			main.hud.hide_toast()
+
+			# oversizedBytes metadata branch via invoke_bridge_method (suppressErrorToast=true)
+			var ov_raw: Variant = main.invoke_bridge_method("importAutoDetectFile", ["", "dir/big\tfile_" + "a".repeat(80) + ".json", {"suppressErrorToast": true, "oversizedBytes": HardwareBridge.MAX_IMPORT_BYTES + 64}])
+			t.assert_true(ov_raw is Dictionary, "importAutoDetectFile oversizedBytes returns Dictionary")
+			if ov_raw is Dictionary:
+				var ov_d := ov_raw as Dictionary
+				t.assert_false(bool(ov_d.get("ok", true)), "oversizedBytes returns ok=false")
+				t.assert_eq(str(ov_d.get("detected_kind", "")), "oversized", "oversizedBytes sets detected_kind=oversized")
+				t.assert_eq(str(ov_d.get("detected_kind_label", "")), "Oversized File", "oversizedBytes sets detected_kind_label")
+				t.assert_true(str(ov_d.get("filename", "")).length() <= 64, "oversizedBytes truncates filename <= 64 chars")
+				t.assert_false(str(ov_d.get("filename", "")).contains("\t"), "oversizedBytes strips control chars from filename")
+			t.assert_false(toast_panel.visible, "oversizedBytes with suppressErrorToast=true suppresses StatusToast")
+			t.assert_contains(save_lbl.text, "Rejected", "oversizedBytes updates SaveStatusLabel")
+			t.assert_eq(save_lbl.get_theme_color("font_color"), HudThemeHelpers.COL_RED_TEXT, "oversizedBytes styles SaveStatusLabel with COL_RED_TEXT")
+
+			# BenchTrackSpin accepts up to 260.0 mm matching TrackMmSpin and E03 track bounds
+			var bench_track_spin := main.hud.find_child("BenchTrackSpin", true, false) as SpinBox
+			t.assert_not_null(bench_track_spin, "BenchTrackSpin exists in HudPartsTab")
+			if bench_track_spin != null:
+				t.assert_eq(bench_track_spin.max_value, 260.0, "BenchTrackSpin max_value is 260.0 mm")
+				main.apply_robot_patch({"track_mm": 255.0})
+				t.assert_true(is_equal_approx(bench_track_spin.value, 255.0), "BenchTrackSpin syncs 255.0 mm without clamping at 240")
+				main.apply_robot_patch({"track_mm": track_before_e03})
+
+			# Manual ImportRlBtn displays rl-policy/2 when loading an MLP policy
+			var import_rl_btn := main.hud.find_child("ImportRlBtn", true, false) as Button
+			var mlp_policy_txt := FileAccess.get_file_as_string("res://data/rl_mlp_sensed_pico2_cem.json")
+			if import_rl_btn != null and edit_box != null and not mlp_policy_txt.is_empty():
+				edit_box.text = mlp_policy_txt
+				import_rl_btn.pressed.emit()
+				t.assert_contains(save_lbl.text, "rl-policy/2", "ImportRlBtn displays rl-policy/2 for MLP policy")
+				t.assert_false(save_lbl.text.contains("rl-policy/1"), "ImportRlBtn does not hardcode rl-policy/1 for MLP policy")
+				main.hud.hide_toast()
+
+			# opts["notify_ui"] = false suppresses SaveStatusLabel and StatusToast updates
+			save_lbl.text = "KEEP_STATUS_UNCHANGED"
+			main.hud.hide_toast()
+			var silent_e03: Dictionary = main.import_auto_detect_text(raw_e03_jsonl, "silent_e03.jsonl", {"notify_ui": false})
+			t.assert_true(bool(silent_e03.get("ok", false)), "notify_ui=false E03 import succeeds")
+			t.assert_eq(save_lbl.text, "KEEP_STATUS_UNCHANGED", "notify_ui=false leaves SaveStatusLabel untouched")
+			t.assert_false(toast_panel.visible, "notify_ui=false suppresses StatusToast")
 
 			# apply_suggested_track=true out-of-range shows [track skipped: out_of_range] with COL_AMBER
 			var e03_oor_ui: Dictionary = main.import_e03_drive_jsonl(raw_e03_jsonl, {"reference_yaw_deg": spin_yaw_e03 * 0.4, "apply_suggested_track": true})
@@ -596,16 +657,25 @@ func run(t: TestHarness) -> void:
 			if e_lbl_chk != null:
 				t.assert_contains(e_lbl_chk.text, "[track skipped: out_of_range]", "VirtualE02E03ResultLabel displays [track skipped: out_of_range]")
 				t.assert_eq(e_lbl_chk.get_theme_color("font_color"), HudThemeHelpers.COL_AMBER, "Out-of-range skipped track uses COL_AMBER warning tone")
-				# VirtualE02E03ResultLabel resets when virtual_e03_analysis clears
-				main.apply_robot_patch({"track_mm": track_before_e03})
+				# run_virtual_e02_e03_bench clears stale virtual_e03_analysis
+				main.run_virtual_e02_e03_bench({})
+				t.assert_true((main.get_diagnostics().get("virtual_e03_analysis", {}) as Dictionary).is_empty(), "run_virtual_e02_e03_bench clears virtual_e03_analysis")
 				t.assert_contains(e_lbl_chk.text, "Virtual E02/E03 Bench: click Run Virtual E02/E03 Lab", "VirtualE02E03ResultLabel resets when virtual_e03_analysis clears")
 				t.assert_eq(e_lbl_chk.get_theme_color("font_color"), HudThemeHelpers.COL_MUTED, "Reset VirtualE02E03ResultLabel uses COL_MUTED")
+				# Preflight readout is not clobbered when a prior E03 analysis clears
+				main.import_e03_drive_jsonl(raw_e03_jsonl, {})
+				var pf_btn := main.hud.find_child("RunVirtualPreflightBtn", true, false) as Button
+				if pf_btn != null:
+					pf_btn.pressed.emit()
+					var pf_txt := e_lbl_chk.text
+					main.apply_robot_patch({"track_mm": track_before_e03})
+					t.assert_eq(e_lbl_chk.text, pf_txt, "Clearing virtual_e03_analysis does not clobber Preflight readout")
 
-		# 0-arg import_e03_drive_jsonl compatibility + import_auto_detect_file_path helper (missing, BOM, >10 MiB)
+		# 0-arg import_e03_drive_jsonl compatibility + Main.import_auto_detect_file_path helper (missing, BOM, >10 MiB)
 		var zero_arg_e03: Dictionary = main.import_e03_drive_jsonl()
 		t.assert_false(bool(zero_arg_e03.get("ok", true)), "0-arg main.import_e03_drive_jsonl() works cleanly")
-		var missing_path_res: Dictionary = MainExportFacade.import_auto_detect_file_path(main, "user://definitely_missing_arena_sim_file.json")
-		t.assert_false(bool(missing_path_res.get("ok", true)), "import_auto_detect_file_path fails cleanly on missing file")
+		var missing_path_res: Dictionary = main.import_auto_detect_file_path("user://definitely_missing_arena_sim_file.json")
+		t.assert_false(bool(missing_path_res.get("ok", true)), "main.import_auto_detect_file_path fails cleanly on missing file")
 		t.assert_eq(str(missing_path_res.get("detected_kind", "")), "io_error", "missing file sets detected_kind=io_error")
 
 		var bom_path := "user://test_v23_bom_save.json"
@@ -614,8 +684,8 @@ func run(t: TestHarness) -> void:
 			bom_f.store_buffer(PackedByteArray([0xEF, 0xBB, 0xBF]))
 			bom_f.store_buffer(ad_save_json.to_utf8_buffer())
 			bom_f.close()
-			var bom_res: Dictionary = MainExportFacade.import_auto_detect_file_path(main, bom_path)
-			t.assert_true(bool(bom_res.get("ok", false)), "import_auto_detect_file_path strips UTF-8 BOM and imports Save/1")
+			var bom_res: Dictionary = main.import_auto_detect_file_path(bom_path)
+			t.assert_true(bool(bom_res.get("ok", false)), "main.import_auto_detect_file_path strips UTF-8 BOM and imports Save/1")
 			t.assert_eq(str(bom_res.get("detected_kind", "")), "arena_sim_save", "UTF-8 BOM Save/1 detected as arena_sim_save")
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(bom_path))
 
@@ -627,8 +697,8 @@ func run(t: TestHarness) -> void:
 			pad.fill(0x20)
 			big_f.store_buffer(pad)
 			big_f.close()
-			var big_res: Dictionary = MainExportFacade.import_auto_detect_file_path(main, big_path, {"suppressErrorToast": true})
-			t.assert_false(bool(big_res.get("ok", true)), "import_auto_detect_file_path rejects > MAX_IMPORT_BYTES file")
+			var big_res: Dictionary = main.import_auto_detect_file_path(big_path, {"suppressErrorToast": true})
+			t.assert_false(bool(big_res.get("ok", true)), "main.import_auto_detect_file_path rejects > MAX_IMPORT_BYTES file")
 			t.assert_eq(str(big_res.get("detected_kind", "")), "oversized", "oversized file path sets detected_kind=oversized")
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(big_path))
 

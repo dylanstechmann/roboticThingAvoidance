@@ -92,6 +92,43 @@ static func sanitize_echo_token(raw: String, max_len: int = 64) -> String:
 	return "".join(parts).strip_edges()
 
 
+static func clamp_toast_text(raw: String, max_len: int = 240) -> String:
+	if max_len <= 0 or raw.is_empty():
+		return ""
+	var n := raw.length()
+	var start_i := 0
+	while start_i < n:
+		var cp0 := raw.unicode_at(start_i)
+		if cp0 <= 32 or cp0 == 127:
+			start_i += 1
+		else:
+			break
+	if start_i >= n:
+		return ""
+	var end_i := n
+	while end_i > start_i:
+		var cp1 := raw.unicode_at(end_i - 1)
+		if cp1 <= 32 or cp1 == 127:
+			end_i -= 1
+		else:
+			break
+	var trimmed_len := end_i - start_i
+	var truncated := trimmed_len > max_len
+	if truncated and max_len < 3:
+		return ".".repeat(max_len)
+	var take_len := (max_len - 3) if truncated else trimmed_len
+	var parts := PackedStringArray()
+	for i in range(start_i, start_i + take_len):
+		var cp := raw.unicode_at(i)
+		if cp < 32 or cp == 127:
+			parts.append(" ")
+		else:
+			parts.append(raw[i])
+	if truncated:
+		return "".join(parts) + "..."
+	return "".join(parts)
+
+
 static func sample_caliper_bench_json() -> String:
 	var sample := {
 		"schema": CALIPER_BENCH_SCHEMA,

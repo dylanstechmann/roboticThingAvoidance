@@ -305,6 +305,7 @@ func load_custom_policy_json(json_text: String) -> Dictionary:
 	return {
 		"ok": true,
 		"error": "",
+		"schema": schema_str,
 		"policy_id": custom_meta["policy_id"],
 		"world_id": custom_meta["world_id"],
 		"robot_config_sha256": custom_meta["robot_config_sha256"],

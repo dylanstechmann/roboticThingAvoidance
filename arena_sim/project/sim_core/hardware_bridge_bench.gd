@@ -866,6 +866,7 @@ static func analyze_e03_drive_jsonl(
 	var estop_triggered := false
 	var stop_reasons: Array[String] = []
 	var stop_reason_set: Dictionary = {}
+	var overflow_reason_set: Dictionary = {}
 	var stop_reason_overflow := 0
 	var seq_gaps := 0
 	var has_prev_seq := false
@@ -892,8 +893,11 @@ static func analyze_e03_drive_jsonl(
 		if not HardwareBridge.is_telemetry_v1_record(rec):
 			return {"ok": false, "error": "Invalid telemetry-v1 version at line %d (expected v=1)" % line_no}
 
-		if bool(rec.get("estop", false)):
-			estop_triggered = true
+		if rec.has("estop"):
+			if typeof(rec["estop"]) != TYPE_BOOL:
+				return {"ok": false, "error": "Invalid JSONL telemetry at line %d ('estop' must be a boolean)" % line_no}
+			if rec["estop"] as bool:
+				estop_triggered = true
 		var raw_sr: Variant = rec.get("stop_reason", null)
 		if raw_sr is String:
 			var sr := HardwareBridge.sanitize_echo_token(raw_sr as String, 64)
@@ -901,7 +905,9 @@ static func analyze_e03_drive_jsonl(
 				if stop_reasons.size() < MAX_E03_STOP_REASONS:
 					stop_reason_set[sr] = true
 					stop_reasons.append(sr)
-				else:
+				elif not overflow_reason_set.has(sr):
+					if overflow_reason_set.size() < 256:
+						overflow_reason_set[sr] = true
 					stop_reason_overflow += 1
 		if rec.has("seq") and HardwareBridge._is_finite_num(rec["seq"]):
 			var cur_seq := int(round(float(rec["seq"])))
@@ -1024,8 +1030,6 @@ static func analyze_e03_drive_jsonl(
 	])
 	if absf(spin_yaw_rad) > 0.25:
 		summ_parts.append("spin=%.1f° (err %.2f° vs 360°)" % [float(out["spin_net_yaw_deg"]), float(out["spin_yaw_error_vs_360_deg"])])
-	if stop_reason_overflow > 0:
-		(out["safety"] as Dictionary)["stop_reason_overflow"] = stop_reason_overflow
 	if has_gyro:
 		summ_parts.append("enc-gyro=%+.2f°" % float(out["encoder_vs_gyro_yaw_diff_deg"]))
 

@@ -87,24 +87,36 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     _call: function(name, args) {
       this._lastResult = null;
       var arr = Array.isArray(args) ? args : [];
+      if (name === "importAutoDetectFile" && typeof arr[0] === "string" && arr[0].length > 10 * 1024 * 1024) {
+        var rawName = typeof arr[1] === "string" ? arr[1] : "";
+        var slashIdx = Math.max(rawName.lastIndexOf("/"), rawName.lastIndexOf(String.fromCharCode(92)));
+        var safeName = (slashIdx >= 0 ? rawName.slice(slashIdx + 1) : rawName).slice(0, 512);
+        var rawOpts = (arr[2] && typeof arr[2] === "object" && !Array.isArray(arr[2])) ? arr[2] : {};
+        var fwdOpts = Object.assign({}, rawOpts, { oversizedBytes: arr[0].length });
+        if (this._dispatch) {
+          this._dispatch(name, JSON.stringify(["", safeName, fwdOpts]));
+          return this._lastResult;
+        }
+        var cIdx = 0;
+        while (cIdx < safeName.length && (safeName.charCodeAt(cIdx) <= 32 || safeName.charCodeAt(cIdx) === 127)) cIdx++;
+        var base = "";
+        for (; cIdx < safeName.length && base.length < 64; cIdx++) {
+          var code = safeName.charCodeAt(cIdx);
+          base += (code < 32 || code === 127) ? " " : safeName.charAt(cIdx);
+        }
+        var fallbackRes = {
+          ok: false,
+          detected_kind: "oversized",
+          detected_kind_label: "Oversized File",
+          filename: base.trim(),
+          error: "Import file exceeds 10 MiB safety limit"
+        };
+        this._lastResult = fallbackRes;
+        return fallbackRes;
+      }
       for (var i = 0; i < arr.length; i++) {
         if (typeof arr[i] === "string" && arr[i].length > 10 * 1024 * 1024) {
           var errRes = { ok: false, error: "Import file exceeds 10 MiB safety limit" };
-          if (name === "importAutoDetectFile") {
-            var rawName = typeof arr[1] === "string" ? arr[1] : "";
-            var slashIdx = Math.max(rawName.lastIndexOf("/"), rawName.lastIndexOf(String.fromCharCode(92)));
-            var baseRaw = slashIdx >= 0 ? rawName.slice(slashIdx + 1) : rawName;
-            var cIdx = 0;
-            while (cIdx < baseRaw.length && (baseRaw.charCodeAt(cIdx) <= 32 || baseRaw.charCodeAt(cIdx) === 127)) cIdx++;
-            var base = "";
-            for (; cIdx < baseRaw.length && base.length < 64; cIdx++) {
-              var code = baseRaw.charCodeAt(cIdx);
-              base += (code < 32 || code === 127) ? " " : baseRaw.charAt(cIdx);
-            }
-            errRes.detected_kind = "oversized";
-            errRes.detected_kind_label = "Oversized File";
-            errRes.filename = base.trim();
-          }
           this._lastResult = errRes;
           return errRes;
         }

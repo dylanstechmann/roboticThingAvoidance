@@ -550,6 +550,57 @@ func _init() -> void:
                     robot_config_sha256=self.catalog_sha256,
                 )
 
+            # Invalid UTF-8 bytes must raise ValidationError (rc=2) without writing outputs
+            bad_utf8 = tmp / "bad_utf8.jsonl"
+            bad_utf8.write_bytes(b"\xff\xfe\x80\x81invalid-utf8\n")
+            with self.assertRaises(tmr.ValidationError):
+                cbt.load_validated_telemetry([bad_utf8])
+            res_utf8 = _run_cli([
+                "--telemetry", str(bad_utf8),
+                "--config", str(cfg_path),
+                "--out-report", str(out_r),
+                "--out-caliper", str(out_c),
+            ])
+            self.assertEqual(res_utf8.returncode, 2, res_utf8.stderr)
+            self.assertFalse(out_r.exists())
+            self.assertFalse(out_c.exists())
+
+    def test_multi_file_seq_boundaries_do_not_report_false_gaps(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bench_cmp_multi_") as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            file_a = tmp / "run_a.jsonl"
+            file_b = tmp / "run_b.jsonl"
+            file_gap = tmp / "run_gap.jsonl"
+
+            raw_a = _synth_e03_drive_jsonl(80.0, 202.0)
+            raw_b = _synth_e03_drive_jsonl(80.0, 202.0)
+            file_a.write_text(raw_a, encoding="utf-8")
+            file_b.write_text(raw_b, encoding="utf-8")
+
+            records, sources = cbt.load_validated_telemetry([file_a, file_b])
+            rep_clean, _ = cbt.analyze_bench_telemetry(
+                records,
+                self.cfg,
+                sources=sources,
+                robot_config_sha256=self.catalog_sha256,
+            )
+            self.assertEqual(rep_clean["safety"]["seq_gaps"], 0)
+
+            # A genuine intra-file seq jump in the second file must still be detected
+            b_lines = [json.loads(ln) for ln in raw_b.splitlines() if ln.strip()]
+            b_lines[3]["seq"] = int(b_lines[2]["seq"]) + 5
+            for idx in range(4, len(b_lines)):
+                b_lines[idx]["seq"] = int(b_lines[idx - 1]["seq"]) + 1
+            file_gap.write_text("\n".join(json.dumps(r) for r in b_lines) + "\n", encoding="utf-8")
+            recs_gap, srcs_gap = cbt.load_validated_telemetry([file_a, file_gap])
+            rep_gap, _ = cbt.analyze_bench_telemetry(
+                recs_gap,
+                self.cfg,
+                sources=srcs_gap,
+                robot_config_sha256=self.catalog_sha256,
+            )
+            self.assertEqual(rep_gap["safety"]["seq_gaps"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,6 +29,7 @@ FIT_MOTOR_PATH = REPO_ROOT / "tools" / "bench" / "fit_motor.py"
 
 COMPARE_SCHEMA = "bench-telemetry-compare/1"
 CALIPER_SCHEMA = "caliper-bench/1"
+MAX_TELEMETRY_BYTES = 10 * 1024 * 1024
 
 try:
     from arena_sim.tools import train_modular_rl as tmr
@@ -86,8 +87,13 @@ def load_validated_telemetry(paths: list[pathlib.Path]) -> tuple[list[dict[str, 
     for p in paths:
         if not p.is_file():
             raise tmr.ValidationError(f"Telemetry file not found: {p}")
+        if p.stat().st_size > MAX_TELEMETRY_BYTES:
+            raise tmr.ValidationError(f"Telemetry file exceeds 10 MiB safety limit: {p.name}")
         raw_bytes = p.read_bytes()
-        text = raw_bytes.decode("utf-8")
+        try:
+            text = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise tmr.ValidationError(f"Invalid UTF-8 in telemetry file {p.name}: {exc}") from exc
         lines = [ln for ln in text.splitlines() if ln.strip()]
         if not lines:
             raise tmr.ValidationError(f"Telemetry file is empty: {p.name}")
@@ -97,12 +103,13 @@ def load_validated_telemetry(paths: list[pathlib.Path]) -> tuple[list[dict[str, 
                 rec = json.loads(ln, parse_constant=_reject_json_constant)
             except ValueError as exc:
                 raise tmr.ValidationError(f"Invalid JSON in {p.name} line {idx}: {exc}") from exc
-            file_records.append(rec)
-        problems = telem_schema.validate_lines(lines)
-        if problems:
-            raise tmr.ValidationError(f"Invalid telemetry-v1 record in {p.name}: {problems[0]}")
-        for idx, rec in enumerate(file_records, start=1):
+            if not isinstance(rec, dict):
+                raise tmr.ValidationError(f"Invalid telemetry-v1 record in {p.name}: line {idx}: expected object")
+            probs = telem_schema.validate(rec)
+            if probs:
+                raise tmr.ValidationError(f"Invalid telemetry-v1 record in {p.name}: line {idx}: {probs[0]}")
             _validate_record_numbers(rec, f"{p.name} line {idx}", require_pwm=True)
+            file_records.append(rec)
         records.extend(file_records)
         sources.append({
             "filename": p.name,
@@ -330,12 +337,34 @@ def analyze_bench_telemetry(
                 if abs(spin_deg) > 45.0 and abs(ref_deg) > 45.0 and (spin_deg * ref_deg > 0.0):
                     drive_summary["suggested_track_mm"] = round(track_mm * (spin_deg / ref_deg), 2)
 
+    boundary_indices: set[int] = set()
+    if sources:
+        counts: list[int] = []
+        valid_counts = True
+        for src in sources:
+            try:
+                cnt = int(src.get("record_count", ""))
+            except (TypeError, ValueError):
+                valid_counts = False
+                break
+            if cnt < 0:
+                valid_counts = False
+                break
+            counts.append(cnt)
+        if valid_counts and sum(counts) == len(records):
+            offset = 0
+            for cnt in counts[:-1]:
+                offset += cnt
+                boundary_indices.add(offset)
+
     stop_reason_set: set[str] = set()
     estop_triggered = False
     seq_gaps = 0
     has_prev_seq = False
     prev_seq = 0
-    for r in records:
+    for rec_idx, r in enumerate(records):
+        if rec_idx in boundary_indices:
+            has_prev_seq = False
         if bool(r.get("estop", False)):
             estop_triggered = True
         sr_val = r.get("stop_reason")
@@ -424,7 +453,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--reference-yaw-deg",
         type=float,
         default=None,
-        help="Optional externally measured net yaw (deg, e.g. gyro/protractor) for E03 encoder-vs-reference yaw diff and track_mm fit.",
+        help=(
+            "Optional externally measured net yaw (deg, e.g. gyro/protractor) for E03 "
+            "encoder-vs-reference yaw diff and suggested_track_mm in --out-report only "
+            "(not written to --out-caliper; suggested_track_mm requires |spin_net_yaw_deg| > 45 deg, "
+            "|reference_yaw_deg| > 45 deg, and matching signs)."
+        ),
     )
     return parser.parse_args(argv)
 

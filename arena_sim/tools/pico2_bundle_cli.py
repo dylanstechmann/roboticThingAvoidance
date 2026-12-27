@@ -282,23 +282,19 @@ func _init() -> void:
 \tprint("BUNDLE_B64:" + b64)
 \tquit(0)
 """
-    with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".gd", dir=str(GODOT_PROJECT), delete=False, encoding="utf-8"
-    ) as tf:
-        tf.write(script_src)
-        gd_path = pathlib.Path(tf.name)
-    try:
-        res = subprocess.run(
-            [gbin, "--headless", "--path", str(GODOT_PROJECT), "--script", f"res://{gd_path.name}"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=SUBPROCESS_TIMEOUT_S,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"Godot flash bundle export timed out after {SUBPROCESS_TIMEOUT_S}s") from exc
-    finally:
-        gd_path.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory(prefix="pico2_godot_export_") as gd_tmp:
+        gd_path = pathlib.Path(gd_tmp) / "export_bundle.gd"
+        gd_path.write_text(script_src, encoding="utf-8")
+        try:
+            res = subprocess.run(
+                [gbin, "--headless", "--path", str(GODOT_PROJECT), "--script", str(gd_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=SUBPROCESS_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"Godot flash bundle export timed out after {SUBPROCESS_TIMEOUT_S}s") from exc
     if res.returncode != 0:
         raise RuntimeError(f"Godot flash bundle export failed (rc={res.returncode}): {_format_proc_failure(res, GODOT_PROJECT, REPO_ROOT)}")
     b64_line = ""
@@ -307,7 +303,7 @@ func _init() -> void:
             b64_line = line[len("BUNDLE_B64:"):].strip()
             break
     if not b64_line:
-        raise RuntimeError(f"Godot export did not emit BUNDLE_B64 marker:\n{res.stdout}\n{res.stderr}")
+        raise RuntimeError(f"Godot export did not emit BUNDLE_B64 marker: {_format_proc_failure(res, GODOT_PROJECT, REPO_ROOT)}")
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     out_zip.write_bytes(base64.b64decode(b64_line))
     return out_zip
@@ -322,7 +318,15 @@ def verify_mission_log_in_godot(
     """Run headless Godot MatchReplay.import_mission_log_jsonl() on a mission-log-v1 JSONL file."""
     if not mission_log_path.is_file():
         return {"ok": False, "error": f"Mission log file not found: {mission_log_path.name}", "frames": 0, "final_phase": ""}
-    gbin = _resolve_godot_bin(godot_bin)
+    try:
+        gbin = _resolve_godot_bin(godot_bin)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return {
+            "ok": False,
+            "error": _sanitize_host_paths(str(exc), mission_log_path.parent, GODOT_PROJECT, REPO_ROOT),
+            "frames": 0,
+            "final_phase": "",
+        }
     log_path_lit = json.dumps(str(mission_log_path.resolve()))
     world_lit = json.dumps(str(world_id))
     script_src = f"""extends SceneTree
@@ -345,19 +349,17 @@ func _init() -> void:
 \tprint("REPLAY_JSON:" + JSON.stringify(out))
 \tquit(0 if bool(out["ok"]) else 1)
 """
-    with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".gd", dir=str(GODOT_PROJECT), delete=False, encoding="utf-8"
-    ) as tf:
-        tf.write(script_src)
-        gd_path = pathlib.Path(tf.name)
     try:
-        res = subprocess.run(
-            [gbin, "--headless", "--path", str(GODOT_PROJECT), "--script", f"res://{gd_path.name}"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=SUBPROCESS_TIMEOUT_S,
-        )
+        with tempfile.TemporaryDirectory(prefix="pico2_godot_replay_") as gd_tmp:
+            gd_path = pathlib.Path(gd_tmp) / "verify_replay.gd"
+            gd_path.write_text(script_src, encoding="utf-8")
+            res = subprocess.run(
+                [gbin, "--headless", "--path", str(GODOT_PROJECT), "--script", str(gd_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=SUBPROCESS_TIMEOUT_S,
+            )
     except subprocess.TimeoutExpired:
         return {
             "ok": False,
@@ -365,11 +367,24 @@ func _init() -> void:
             "frames": 0,
             "final_phase": "",
         }
-    finally:
-        gd_path.unlink(missing_ok=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return {
+            "ok": False,
+            "error": _sanitize_host_paths(str(exc), mission_log_path.parent, GODOT_PROJECT, REPO_ROOT),
+            "frames": 0,
+            "final_phase": "",
+        }
     for line in res.stdout.splitlines():
         if line.startswith("REPLAY_JSON:"):
-            parsed = json.loads(line[len("REPLAY_JSON:"):].strip())
+            try:
+                parsed = json.loads(line[len("REPLAY_JSON:"):].strip())
+            except ValueError as exc:
+                return {
+                    "ok": False,
+                    "error": f"Failed to parse Godot REPLAY_JSON marker: {exc}",
+                    "frames": 0,
+                    "final_phase": "",
+                }
             return {
                 "ok": bool(parsed.get("ok", False)) and int(parsed.get("frames", 0)) > 0,
                 "source_schema": str(parsed.get("source_schema", "")),
@@ -712,6 +727,16 @@ except Exception as exc:
 """
 
 
+MISSION_SAFETY_FAULT_REASONS = frozenset({
+    "not_armed",
+    "estop",
+    "auto_stop",
+    "command_watchdog",
+    "loop_overrun",
+    "driver_fault",
+})
+
+
 def _run_isolated_dry_run(
     import_dir: pathlib.Path,
     *,
@@ -731,6 +756,8 @@ def _run_isolated_dry_run(
     """Run main_v2 preflight/bench/floor/mission inside an isolated subprocess using file IPC."""
     if max_steps < 1 or max_steps > MAX_DRY_RUN_STEPS:
         raise ValueError(f"max_steps must be in [1, {MAX_DRY_RUN_STEPS}] (got {max_steps})")
+    if not run_floor and e03_log_out is not None:
+        raise ValueError("e03_log_out cannot be combined with run_floor=False")
     with tempfile.TemporaryDirectory() as tmp_run_str:
         tmp_run = pathlib.Path(tmp_run_str)
         run_out = tmp_run / "run_out"
@@ -855,10 +882,14 @@ def _run_isolated_dry_run(
                         f"E03 floor dry-run failed: result={floor_summary.get('result')!r}, records={floor_records}, dropped={floor_dropped}"
                     )
 
+        mission_reason = str(mission_rep.get("reason", ""))
+        mission_ok = bool(mission_rep.get("ok")) and (mission_reason not in MISSION_SAFETY_FAULT_REASONS)
         if not mission_rep.get("ok"):
-            errors.append(f"Mission dry-run failed: {mission_rep.get('reason', '')}")
+            errors.append(f"Mission dry-run failed: {mission_reason}")
+        elif mission_reason in MISSION_SAFETY_FAULT_REASONS:
+            errors.append(f"Mission dry-run safety stop: {mission_reason}")
 
-        if mission_log_out is not None and mission_rep.get("ok"):
+        if mission_log_out is not None and mission_ok:
             if ml_path is not None:
                 mission_log_out.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ml_path, mission_log_out)
@@ -874,7 +905,7 @@ def _run_isolated_dry_run(
 
         godot_replay_rep: dict[str, Any] | None = None
         if verify_godot_replay:
-            if mission_rep.get("ok") and ml_path is not None:
+            if mission_ok and ml_path is not None:
                 godot_replay_rep = verify_mission_log_in_godot(
                     ml_path,
                     world_id=world_id,
@@ -896,7 +927,7 @@ def _run_isolated_dry_run(
             "ok": (
                 isolated_ok
                 and bool(pf_rep.get("ok"))
-                and bool(mission_rep.get("ok"))
+                and mission_ok
                 and bench_ok
                 and floor_ok
                 and (godot_replay_rep is None or bool(godot_replay_rep.get("ok")))
@@ -907,7 +938,8 @@ def _run_isolated_dry_run(
             "bench": bench_rep,
             "floor": floor_rep,
             "mission": {
-                "ok": bool(mission_rep.get("ok")),
+                "ok": mission_ok,
+                "reason": mission_reason,
                 "mode": mode,
                 "state": mission_rep.get("state"),
                 "steps": int(mission_rep.get("steps", 0)),
@@ -940,6 +972,8 @@ def verify_staged_flash_dir(
         raise ValueError(f"assigned_box must be 1, 2, or 3 (got {assigned_box})")
     if max_steps < 1 or max_steps > MAX_DRY_RUN_STEPS:
         raise ValueError(f"max_steps must be in [1, {MAX_DRY_RUN_STEPS}] (got {max_steps})")
+    if not run_floor and e03_log_out is not None:
+        raise ValueError("e03_log_out cannot be combined with run_floor=False")
 
     errors: list[str] = []
     if stage_dir.is_symlink() or not stage_dir.is_dir():
@@ -1186,6 +1220,8 @@ def verify_flash_bundle_zip(
         raise ValueError(f"assigned_box must be 1, 2, or 3 (got {assigned_box})")
     if max_steps < 1 or max_steps > MAX_DRY_RUN_STEPS:
         raise ValueError(f"max_steps must be in [1, {MAX_DRY_RUN_STEPS}] (got {max_steps})")
+    if not run_floor and e03_log_out is not None:
+        raise ValueError("e03_log_out cannot be combined with run_floor=False")
 
     errors: list[str] = []
     if not bundle_zip.is_file():
@@ -1465,32 +1501,45 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         with tempfile.TemporaryDirectory() as tmp_gen:
+            gen_error: str | None = None
             if args.generate_from_godot:
                 bundle_path = pathlib.Path(tmp_gen) / "generated_pico2_flash_bundle.zip"
-                generate_flash_bundle_from_godot(
-                    bundle_path,
-                    include_rl_policy=bool(args.include_rl_policy),
-                    controller_mode=str(args.controller),
-                    world_id=str(args.world),
-                    godot_bin=args.godot_bin,
-                )
+                try:
+                    generate_flash_bundle_from_godot(
+                        bundle_path,
+                        include_rl_policy=bool(args.include_rl_policy),
+                        controller_mode=str(args.controller),
+                        world_id=str(args.world),
+                        godot_bin=args.godot_bin,
+                    )
+                except (OSError, RuntimeError, ValueError) as exc:
+                    gen_error = _sanitize_host_paths(str(exc), GODOT_PROJECT, REPO_ROOT, pathlib.Path(tmp_gen))
             else:
                 bundle_path = pathlib.Path(args.bundle)
 
-            receipt = verify_flash_bundle_zip(
-                bundle_path,
-                mode=str(args.mode),
-                assigned_box=int(args.assigned_box),
-                max_steps=int(args.max_steps),
-                run_bench=not bool(args.skip_bench),
-                run_floor=not bool(args.skip_floor),
-                mission_log_out=pathlib.Path(args.mission_log_out) if args.mission_log_out else None,
-                e03_log_out=pathlib.Path(args.e03_log_out) if args.e03_log_out else None,
-                stage_dir=pathlib.Path(args.stage_dir) if args.stage_dir else None,
-                verify_godot_replay=bool(args.verify_godot_replay),
-                world_id=str(args.world),
-                godot_bin=args.godot_bin,
-            )
+            if gen_error is not None:
+                receipt = {
+                    "schema": SCHEMA_VERSION,
+                    "ok": False,
+                    "synthetic_host_only": True,
+                    "not_flashed_on_hardware": True,
+                    "errors": [gen_error],
+                }
+            else:
+                receipt = verify_flash_bundle_zip(
+                    bundle_path,
+                    mode=str(args.mode),
+                    assigned_box=int(args.assigned_box),
+                    max_steps=int(args.max_steps),
+                    run_bench=not bool(args.skip_bench),
+                    run_floor=not bool(args.skip_floor),
+                    mission_log_out=pathlib.Path(args.mission_log_out) if args.mission_log_out else None,
+                    e03_log_out=pathlib.Path(args.e03_log_out) if args.e03_log_out else None,
+                    stage_dir=pathlib.Path(args.stage_dir) if args.stage_dir else None,
+                    verify_godot_replay=bool(args.verify_godot_replay),
+                    world_id=str(args.world),
+                    godot_bin=args.godot_bin,
+                )
 
     out_txt = json.dumps(receipt, indent=2, sort_keys=True)
     if args.json_out:

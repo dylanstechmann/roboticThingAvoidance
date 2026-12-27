@@ -449,7 +449,7 @@
   </div>
   <div id="import-sr-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   <div id="import-sr-alert" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
-  <div id="import-error-toast" role="alert" aria-live="assertive" hidden inert>
+  <div id="import-error-toast" role="region" aria-label="Import error" hidden inert>
     <span id="import-error-toast-text"></span>
     <button id="import-error-toast-close" type="button" aria-label="Dismiss import error">
       <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
@@ -650,11 +650,7 @@
             res &&
             res.ok === true &&
             res.detected_kind === 'e03_drive_jsonl' &&
-            (
-              res.has_fault_or_gap ||
-              Number(res.seq_gaps || 0) > 0 ||
-              (res.safety && (res.safety.estop_triggered || (Array.isArray(res.safety.stop_reasons) && res.safety.stop_reasons.length > 0)))
-            )
+            res.has_fault_or_gap === true
           );
           if (!res || res.ok !== true) {
             showImportErrorToast(res && res.error ? res.error : 'File import failed.');

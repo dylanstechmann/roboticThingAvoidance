@@ -353,8 +353,8 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	cal_grid.add_theme_constant_override("v_separation", 4)
 	bench_cal_panel.add_child(cal_grid)
 
-	var spin_bench_wheel_dia := HudThemeHelpers.add_grid_spin(cal_grid, "Wheel OD (mm)", 30.0, 120.0, 0.2, 80.0, "BenchWheelDiaSpin")
-	var spin_bench_track := HudThemeHelpers.add_grid_spin(cal_grid, "Track (mm)", 120.0, 240.0, 0.5, 190.0, "BenchTrackSpin")
+	var spin_bench_wheel_dia := HudThemeHelpers.add_grid_spin(cal_grid, "Wheel OD (mm)", 30.0, 140.0, 0.2, 80.0, "BenchWheelDiaSpin")
+	var spin_bench_track := HudThemeHelpers.add_grid_spin(cal_grid, "Track (mm)", 120.0, 260.0, 0.5, 190.0, "BenchTrackSpin")
 	var spin_bench_motor_rpm := HudThemeHelpers.add_grid_spin(cal_grid, "Motor RPM", 30.0, 600.0, 1.0, 150.0, "BenchMotorRpmSpin")
 	var spin_bench_bus_v := HudThemeHelpers.add_grid_spin(cal_grid, "Bus Volts (V)", 6.0, 18.0, 0.1, 12.0, "BenchBusVoltSpin")
 	var spin_bench_mu := HudThemeHelpers.add_grid_spin(cal_grid, "Surface mu", 0.10, 1.20, 0.02, 0.35, "BenchMuSpin")
@@ -431,6 +431,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 					fit_note,
 				]
 				lbl_e02_e03_res.add_theme_color_override("font_color", HudThemeHelpers.COL_EMERALD)
+				refs["e02_e03_source"] = "lab"
 	)
 	cal_btn_row.add_child(e02_e03_btn)
 
@@ -444,6 +445,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 				var fd := f_var as Dictionary
 				lbl_e02_e03_res.text = "Applied L/R Fit (Synthetic): %s" % str(fd.get("summary", "applied"))
 				lbl_e02_e03_res.add_theme_color_override("font_color", HudThemeHelpers.COL_EMERALD)
+				refs["e02_e03_source"] = "autofit"
 	)
 	cal_btn_row.add_child(autofit_btn)
 
@@ -498,11 +500,14 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 					"font_color",
 					HudThemeHelpers.COL_EMERALD if bool(pfd.get("ok", false)) else HudThemeHelpers.COL_AMBER
 				)
+				refs["e02_e03_source"] = "preflight"
 	)
 	cal_btn_row.add_child(preflight_btn)
 
 	bench_cal_panel.add_child(lbl_e02_e03_res)
 	refs["lbl_e02_e03_res"] = lbl_e02_e03_res
+	refs["e02_e03_source"] = "default"
+	refs["last_e03_sig"] = ""
 
 
 func on_apply_bench_fit(main: Node, refs: Dictionary) -> void:
@@ -711,8 +716,46 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 	var has_e03 := (e03_raw is Dictionary) and not (e03_raw as Dictionary).is_empty()
 	var had_e03 := bool(refs.get("has_virtual_e03_analysis", false))
 	refs["has_virtual_e03_analysis"] = has_e03
-	if had_e03 and not has_e03:
-		var lbl_e02_e03_res := refs.get("lbl_e02_e03_res") as Label
-		if lbl_e02_e03_res != null:
+	var lbl_e02_e03_res := refs.get("lbl_e02_e03_res") as Label
+	if has_e03:
+		var e03_d := e03_raw as Dictionary
+		var m_node := refs.get("main") as Node
+		var rev_val := int(m_node.get("_virtual_e03_rev")) if (m_node != null and m_node.get("_virtual_e03_rev") is int) else -1
+		var e03_sig := "%d|%d|%s|%s|%s|%s" % [
+			rev_val,
+			int(e03_d.get("drive_records", 0)),
+			str(e03_d.get("summary", "")),
+			str(e03_d.get("track_apply_reason", "")),
+			str(e03_d.get("track_apply_error", "")),
+			str(e03_d.get("has_fault_or_gap", false)),
+		]
+		if lbl_e02_e03_res != null and e03_sig != str(refs.get("last_e03_sig", "")):
+			var applied_track := bool(e03_d.get("applied_suggested_track", false))
+			var track_reason := str(e03_d.get("track_apply_reason", "not_requested"))
+			var track_err := str(e03_d.get("track_apply_error", ""))
+			var req_apply := bool(e03_d.get("apply_requested", track_reason != "not_requested"))
+			var track_tag := "[display-only]"
+			if applied_track:
+				track_tag = "[track applied]"
+			elif req_apply:
+				track_tag = "[track skipped: %s]" % (
+					track_reason if track_err.is_empty() else ("%s (%s)" % [track_reason, track_err])
+				)
+			var has_fault := bool(e03_d.get("has_fault_or_gap", false))
+			lbl_e02_e03_res.text = "E03 Drive Analysis (%d recs): %s %s" % [
+				int(e03_d.get("drive_records", 0)),
+				str(e03_d.get("summary", "")),
+				track_tag,
+			]
+			var tone_col := HudThemeHelpers.COL_RED_TEXT if has_fault else (
+				HudThemeHelpers.COL_AMBER if (req_apply and not applied_track) else HudThemeHelpers.COL_CYAN
+			)
+			lbl_e02_e03_res.add_theme_color_override("font_color", tone_col)
+			refs["last_e03_sig"] = e03_sig
+			refs["e02_e03_source"] = "e03"
+	else:
+		refs["last_e03_sig"] = ""
+		if had_e03 and str(refs.get("e02_e03_source", "")) == "e03" and lbl_e02_e03_res != null:
 			lbl_e02_e03_res.text = "Virtual E02/E03 Bench: click Run Virtual E02/E03 Lab to inspect synthetic KV & mu."
 			lbl_e02_e03_res.add_theme_color_override("font_color", HudThemeHelpers.COL_MUTED)
+			refs["e02_e03_source"] = "default"

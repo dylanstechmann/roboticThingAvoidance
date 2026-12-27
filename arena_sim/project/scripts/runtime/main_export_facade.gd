@@ -1041,6 +1041,56 @@ static func sanitize_echo_token(raw: String, max_len: int = MAX_ECHO_TOKEN_LEN) 
 	return HardwareBridge.sanitize_echo_token(raw, max_len)
 
 
+static func _opt_bool(opts: Dictionary, key: String, fallback_key: String, default_val: bool) -> bool:
+	var k := ""
+	if opts.has(key) and opts[key] != null:
+		k = key
+	elif not fallback_key.is_empty() and opts.has(fallback_key) and opts[fallback_key] != null:
+		k = fallback_key
+	if k.is_empty():
+		return default_val
+	var v: Variant = opts[k]
+	match typeof(v):
+		TYPE_BOOL:
+			return v as bool
+		TYPE_INT:
+			return int(v) != 0
+		TYPE_FLOAT:
+			var f := float(v)
+			return is_finite(f) and not is_zero_approx(f)
+		TYPE_STRING:
+			var s := (v as String).strip_edges().to_lower()
+			if s == "true" or s == "1" or s == "yes":
+				return true
+			if s == "false" or s == "0" or s == "no" or s.is_empty():
+				return false
+			return default_val
+		_:
+			return default_val
+
+
+static func _opt_int(opts: Dictionary, key: String, fallback_key: String, default_val: int) -> int:
+	var k := ""
+	if opts.has(key) and opts[key] != null:
+		k = key
+	elif not fallback_key.is_empty() and opts.has(fallback_key) and opts[fallback_key] != null:
+		k = fallback_key
+	if k.is_empty():
+		return default_val
+	var v: Variant = opts[k]
+	match typeof(v):
+		TYPE_INT:
+			return int(v)
+		TYPE_FLOAT:
+			var f := float(v)
+			return int(round(f)) if is_finite(f) else default_val
+		TYPE_STRING:
+			var s := (v as String).strip_edges()
+			return int(s) if s.is_valid_int() else default_val
+		_:
+			return default_val
+
+
 func import_e03_drive_jsonl(main: Node, text: String = "", opts: Dictionary = {}) -> Dictionary:
 	if text.length() > HardwareBridge.MAX_IMPORT_BYTES:
 		return {"ok": false, "error": "Import file exceeds 10 MiB safety limit"}
@@ -1048,8 +1098,9 @@ func import_e03_drive_jsonl(main: Node, text: String = "", opts: Dictionary = {}
 	var res := HardwareBridge.analyze_e03_drive_jsonl(text, cfg, opts)
 	if not bool(res.get("ok", false)):
 		return res
-	var suppress_error_toast := bool(opts.get("suppress_error_toast", opts.get("suppressErrorToast", false)))
-	var req_apply := bool(opts.get("apply_suggested_track", false))
+	var suppress_error_toast := _opt_bool(opts, "suppress_error_toast", "suppressErrorToast", false)
+	var notify_ui := _opt_bool(opts, "notify_ui", "notifyUi", true)
+	var req_apply := _opt_bool(opts, "apply_suggested_track", "", false)
 	var applied_track := false
 	var track_apply_reason := "not_requested"
 	var track_apply_error := ""
@@ -1069,6 +1120,7 @@ func import_e03_drive_jsonl(main: Node, text: String = "", opts: Dictionary = {}
 					track_apply_reason = "patch_rejected"
 					track_apply_error = sanitize_echo_token(str(p_res.get("error", "patch rejected")))
 	var out := res.duplicate(true)
+	out["apply_requested"] = req_apply
 	out["applied_suggested_track"] = applied_track
 	out["track_apply_reason"] = track_apply_reason
 	out["track_apply_error"] = track_apply_error
@@ -1081,23 +1133,10 @@ func import_e03_drive_jsonl(main: Node, text: String = "", opts: Dictionary = {}
 	var stored := out.duplicate(true)
 	stored.erase("robot_config")
 	main._last_virtual_e03_analysis = stored
+	main._virtual_e03_rev += 1
 	out["robot_config"] = main._robot_cfg.to_dict() if main._robot_cfg != null else {}
 	main._refresh_overlays_and_hud(true)
-	if main.hud != null:
-		var track_tag := "[display-only]"
-		if applied_track:
-			track_tag = "[track applied]"
-		elif req_apply:
-			track_tag = "[track skipped: %s]" % (
-				track_apply_reason if track_apply_error.is_empty() else ("%s (%s)" % [track_apply_reason, track_apply_error])
-			)
-		var bench_txt := "E03 Drive Analysis (%d recs): %s %s" % [
-			int(out.get("drive_records", 0)),
-			str(out.get("summary", "")),
-			track_tag,
-		]
-		var tone := "error" if has_fault_or_gap else ("warn" if (req_apply and not applied_track) else "cyan")
-		main.hud.set_virtual_bench_result(bench_txt, tone)
+	if notify_ui and main.hud != null:
 		if not has_fault_or_gap or not suppress_error_toast:
 			main.hud.show_toast(
 				"Analyzed E03 DRIVE log (%s) — Swap Parts → Show Bench Fit Editor." % str(out.get("summary", "ok")),
@@ -1144,8 +1183,8 @@ static func _reject_auto_import(
 static func import_auto_detect_file_path(main: Node, path: String, opts: Dictionary = {}) -> Dictionary:
 	var clean_path := path.strip_edges()
 	var base_name := sanitize_echo_token(clean_path.get_file())
-	var suppress_error_toast := bool(opts.get("suppress_error_toast", opts.get("suppressErrorToast", false)))
-	var notify_ui := bool(opts.get("notify_ui", true))
+	var suppress_error_toast := _opt_bool(opts, "suppress_error_toast", "suppressErrorToast", false)
+	var notify_ui := _opt_bool(opts, "notify_ui", "notifyUi", true)
 	if main == null or not main.has_method("import_auto_detect_text"):
 		return {
 			"ok": false,
@@ -1179,38 +1218,31 @@ func import_auto_detect_text(
 	opts: Dictionary = {}
 ) -> Dictionary:
 	var base_name := sanitize_echo_token(filename.get_file())
-	var suppress_error_toast := bool(opts.get("suppress_error_toast", opts.get("suppressErrorToast", false)))
-	var oversized_bytes := int(opts.get("oversized_bytes", opts.get("oversizedBytes", 0)))
+	var suppress_error_toast := _opt_bool(opts, "suppress_error_toast", "suppressErrorToast", false)
+	var eff_notify_ui := notify_ui and _opt_bool(opts, "notify_ui", "notifyUi", true)
+	var oversized_bytes := _opt_int(opts, "oversized_bytes", "oversizedBytes", 0)
 	if text.length() > HardwareBridge.MAX_IMPORT_BYTES or (text.is_empty() and oversized_bytes > HardwareBridge.MAX_IMPORT_BYTES):
-		return _reject_auto_import(main, "oversized", base_name, "Import file exceeds 10 MiB safety limit", notify_ui, suppress_error_toast)
+		return _reject_auto_import(main, "oversized", base_name, "Import file exceeds 10 MiB safety limit", eff_notify_ui, suppress_error_toast)
 	var cleaned := text.trim_prefix("\uFEFF").strip_edges()
 	if cleaned.is_empty():
-		return _reject_auto_import(main, "empty", base_name, "Import file or text cannot be empty", notify_ui, suppress_error_toast)
+		return _reject_auto_import(main, "empty", base_name, "Import file or text cannot be empty", eff_notify_ui, suppress_error_toast)
 
 	var detected_kind := ""
-	var already_toasted := false
-	var res: Dictionary = {}
 	var jp := JSON.new()
 	if jp.parse(cleaned) == OK:
 		var parsed: Variant = jp.data
 		if parsed is Array:
 			detected_kind = "motor_calibration_v1"
-			res = main.import_caliper_bench_json(cleaned)
-			already_toasted = bool(res.get("ok", false))
 		elif parsed is Dictionary:
 			var d := parsed as Dictionary
 			var raw_sch: Variant = d.get("schema", "")
 			var sch := (raw_sch as String).strip_edges() if raw_sch is String else ""
 			if sch == "arena-sim/save/1":
 				detected_kind = "arena_sim_save"
-				res = main.import_save_json(cleaned)
 			elif sch == "arena-sim/replay/1":
 				detected_kind = "arena_sim_replay"
-				res = main.import_replay_json(cleaned)
-				already_toasted = bool(res.get("ok", false))
 			elif sch == "rl-policy/1" or sch == "rl-policy/2":
 				detected_kind = "rl_policy"
-				res = main.import_rl_policy_json(cleaned)
 			elif (
 				sch == HardwareBridge.CALIPER_BENCH_SCHEMA
 				or sch == HardwareBridge.MOTOR_CALIBRATION_SCHEMA
@@ -1219,39 +1251,57 @@ func import_auto_detect_text(
 				or d.has("k_rpm_per_duty")
 			):
 				detected_kind = "caliper_or_motor_bench"
-				res = main.import_caliper_bench_json(cleaned)
-				already_toasted = bool(res.get("ok", false))
-			elif sch.is_empty() and int(d.get("v", 0)) == 1 and (str(d.get("log", "")) == "mission" or d.has("mode") or d.has("cmd") or d.has("duty_l")):
+			elif sch.is_empty() and HardwareBridge.is_telemetry_v1_record(d) and (str(d.get("log", "")) == "mission" or d.has("mode") or d.has("cmd") or d.has("duty_l")):
 				detected_kind = HardwareBridge.classify_telemetry_jsonl(cleaned)
 			else:
 				var safe_sch := sanitize_echo_token(sch)
+				d = {}
+				parsed = null
+				jp = null
 				return _reject_auto_import(
 					main,
 					"unknown",
 					base_name,
 					"Unsupported JSON schema '%s' for auto-import" % safe_sch,
-					notify_ui,
+					eff_notify_ui,
 					suppress_error_toast
 				)
+			d = {}
 		else:
+			parsed = null
+			jp = null
 			return _reject_auto_import(
 				main,
 				"unknown",
 				base_name,
 				"JSON root must be an object or motor-calibration array",
-				notify_ui,
+				eff_notify_ui,
 				suppress_error_toast
 			)
+		parsed = null
 	else:
 		detected_kind = HardwareBridge.classify_telemetry_jsonl(cleaned)
+	jp = null
 
-	if res.is_empty() and not detected_kind.is_empty():
+	var already_toasted := false
+	var res: Dictionary = {}
+	if not detected_kind.is_empty():
 		match detected_kind:
+			"motor_calibration_v1", "caliper_or_motor_bench":
+				res = main.import_caliper_bench_json(cleaned)
+				already_toasted = bool(res.get("ok", false))
+			"arena_sim_save":
+				res = main.import_save_json(cleaned)
+			"arena_sim_replay":
+				res = main.import_replay_json(cleaned)
+				already_toasted = bool(res.get("ok", false))
+			"rl_policy":
+				res = main.import_rl_policy_json(cleaned)
 			"mission_log_v1":
 				res = main.import_mission_log_jsonl(cleaned)
 				already_toasted = bool(res.get("ok", false))
 			"e03_drive_jsonl":
-				res = main.import_e03_drive_jsonl(cleaned, {"suppress_error_toast": suppress_error_toast})
+				res = main.import_e03_drive_jsonl(cleaned, {"suppress_error_toast": suppress_error_toast, "notify_ui": eff_notify_ui})
 				already_toasted = bool(res.get("ok", false))
 			"e02_telemetry_jsonl":
 				res = _apply_parsed_caliper_or_bench(main, HardwareBridge.apply_e02_telemetry_jsonl(cleaned, main._robot_cfg))
@@ -1263,7 +1313,7 @@ func import_auto_detect_text(
 			"unknown",
 			base_name,
 			"Unrecognized JSON or JSONL file format (expected save, replay, rl-policy, caliper/motor-cal, E02 BENCH JSONL, E03 DRIVE JSONL, or mission-log-v1)",
-			notify_ui,
+			eff_notify_ui,
 			suppress_error_toast
 		)
 
@@ -1272,7 +1322,7 @@ func import_auto_detect_text(
 	out["detected_kind"] = detected_kind
 	out["detected_kind_label"] = kind_lbl
 	out["filename"] = base_name
-	if notify_ui:
+	if eff_notify_ui:
 		var ok := bool(out.get("ok", false))
 		var has_fault_or_gap := bool(out.get("has_fault_or_gap", false))
 		var is_err_tone := (not ok) or has_fault_or_gap

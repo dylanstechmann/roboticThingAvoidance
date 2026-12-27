@@ -140,6 +140,7 @@ var _vault_last_status: String = "idle"
 var _vault_memory_cache: String = ""
 var _last_virtual_bench: Dictionary = {}
 var _last_virtual_e03_analysis: Dictionary = {}
+var _virtual_e03_rev: int = 0
 var _last_virtual_preflight: Dictionary = {}
 var _gamepad_gate_prev: bool = false
 
@@ -1496,6 +1497,10 @@ func import_auto_detect_text(text: String, filename: String = "", opts: Dictiona
 	return _export_facade.import_auto_detect_text(self, text, filename, true, opts)
 
 
+func import_auto_detect_file_path(path: String, opts: Dictionary = {}) -> Dictionary:
+	return MainExportFacade.import_auto_detect_file_path(self, path, opts)
+
+
 func export_caliper_bench_json() -> String:
 	return _export_facade.export_caliper_bench_json(self)
 
@@ -1580,6 +1585,7 @@ func run_virtual_e02_e03_bench(opts: Dictionary = {}) -> Dictionary:
 		)
 	var res := _export_facade.run_virtual_e02_e03_bench(self, eff_opts)
 	_last_virtual_bench = res
+	_last_virtual_e03_analysis.clear()
 	_refresh_overlays_and_hud(true)
 	return res
 

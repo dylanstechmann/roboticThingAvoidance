@@ -891,11 +891,167 @@ func _init() -> void:
             self.assertEqual(len(calls), 1)
             self.assertIn("--print-bin", calls[0])
 
+            # Fallback 1: --print-bin fails -> shutil.which("godot") succeeds without running full installer
+            which_calls: list[list[str]] = []
+
+            def _print_bin_fail(cmd, *, capture_output=None, text=None, check=None, timeout=None):
+                which_calls.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="not installed")
+
+            with (
+                mock.patch.object(cli.subprocess, "run", side_effect=_print_bin_fail),
+                mock.patch.object(cli.shutil, "which", side_effect=lambda name: str(fake_bin) if name == "godot" else None),
+            ):
+                resolved_which = cli._resolve_godot_bin()
+            self.assertEqual(resolved_which, str(fake_bin))
+            self.assertEqual(len(which_calls), 1)
+            self.assertIn("--print-bin", which_calls[0])
+
+            # Fallback 2: --print-bin fails and PATH has no godot -> install_godot.sh invoked with 600s timeout
+            install_calls: list[tuple[list[str], int | None]] = []
+
+            def _install_ok(cmd, *, capture_output=None, text=None, check=None, timeout=None):
+                install_calls.append((list(cmd), timeout))
+                if "--print-bin" in cmd:
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout=f"{fake_bin}\n", stderr="")
+
+            with (
+                mock.patch.object(cli.subprocess, "run", side_effect=_install_ok),
+                mock.patch.object(cli.shutil, "which", return_value=None),
+            ):
+                resolved_install = cli._resolve_godot_bin()
+            self.assertEqual(resolved_install, str(fake_bin))
+            self.assertEqual(len(install_calls), 2)
+            self.assertEqual(install_calls[1][1], cli.INSTALL_GODOT_TIMEOUT_S)
+            self.assertEqual(cli.INSTALL_GODOT_TIMEOUT_S, 600)
+
+            def _install_timeout(cmd, *, capture_output=None, text=None, check=None, timeout=None):
+                if "--print-bin" in cmd:
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+                raise subprocess.TimeoutExpired(cmd, timeout)
+
+            with (
+                mock.patch.object(cli.subprocess, "run", side_effect=_install_timeout),
+                mock.patch.object(cli.shutil, "which", return_value=None),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "timed out after 600s"):
+                    cli._resolve_godot_bin()
+
             # Test _format_proc_failure combines both streams and redacts roots
             proc = subprocess.CompletedProcess(["cmd"], 1, stdout="STDOUT_INFO /tmp/root/a", stderr="STDERR_INFO /tmp/root/b")
             formatted = cli._format_proc_failure(proc, pathlib.Path("/tmp/root"))
             self.assertIn("STDERR_INFO <redacted>/b", formatted)
             self.assertIn("STDOUT_INFO <redacted>/a", formatted)
+
+    def test_mission_reason_preserved_and_safety_fault_fails_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            import_dir = tmp / "imp"
+            import_dir.mkdir()
+
+            def _make_subproc(reason_str: str):
+                def _subproc(cmd, *, cwd=None, capture_output=None, text=None, check=None, timeout=None):
+                    cfg = json.loads(pathlib.Path(cmd[-1]).read_text(encoding="utf-8"))
+                    payload = {
+                        "ok": True,
+                        "import_errors": [],
+                        "isolated_stage_import": True,
+                        "preflight": {"ok": True, "passed": ["bus"], "failed": [], "skipped": [], "summary": "ok"},
+                        "bench": None,
+                        "floor": None,
+                        "mission": {
+                            "ok": True,
+                            "reason": reason_str,
+                            "mode": "route",
+                            "state": "STOPPED" if reason_str != "completed" else "DONE",
+                            "steps": 10,
+                            "telemetry_records": 10,
+                            "mission_log_records": 10,
+                        },
+                        "mission_log_name": "",
+                        "e03_log_name": "",
+                    }
+                    pathlib.Path(cfg["result_path"]).write_text(json.dumps(payload), encoding="utf-8")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                return _subproc
+
+            with mock.patch.object(cli.subprocess, "run", side_effect=_make_subproc("completed")):
+                ok_res = cli._run_isolated_dry_run(
+                    import_dir, mode="route", assigned_box=1, max_steps=10,
+                    run_bench=False, has_rl=False, run_floor=False, check_stage_isolation=False,
+                )
+            self.assertTrue(ok_res["ok"], ok_res)
+            self.assertEqual(ok_res["mission"]["reason"], "completed")
+
+            with mock.patch.object(cli.subprocess, "run", side_effect=_make_subproc("estop")):
+                fault_res = cli._run_isolated_dry_run(
+                    import_dir, mode="route", assigned_box=1, max_steps=10,
+                    run_bench=False, has_rl=False, run_floor=False, check_stage_isolation=False,
+                )
+            self.assertFalse(fault_res["ok"])
+            self.assertFalse(fault_res["mission"]["ok"])
+            self.assertEqual(fault_res["mission"]["reason"], "estop")
+            self.assertTrue(any("estop" in e for e in fault_res["errors"]), fault_res["errors"])
+
+    def test_python_api_rejects_run_floor_false_with_e03_log_out(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            out_e03 = tmp / "e03.jsonl"
+            with self.assertRaises(ValueError):
+                cli._run_isolated_dry_run(
+                    tmp, mode="route", assigned_box=1, max_steps=10,
+                    run_bench=False, has_rl=False, run_floor=False, check_stage_isolation=False,
+                    e03_log_out=out_e03,
+                )
+            with self.assertRaises(ValueError):
+                cli.verify_staged_flash_dir(tmp, run_floor=False, e03_log_out=out_e03)
+            with self.assertRaises(ValueError):
+                cli.verify_flash_bundle_zip(tmp / "bundle.zip", run_floor=False, e03_log_out=out_e03)
+
+    def test_godot_helpers_use_external_temp_scripts_and_return_structured_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            ml_path = tmp / "mission.jsonl"
+            ml_path.write_text('{"v":1,"log":"mission"}\n', encoding="utf-8")
+
+            # Missing Godot binary returns structured failure instead of raising
+            with mock.patch.object(cli, "_resolve_godot_bin", side_effect=FileNotFoundError("no godot")):
+                rep = cli.verify_mission_log_in_godot(ml_path)
+            self.assertFalse(rep["ok"])
+            self.assertIn("no godot", rep["error"])
+
+            # External script path must NOT be inside GODOT_PROJECT
+            recorded_cmds: list[list[str]] = []
+
+            def _fake_replay_run(cmd, *, capture_output=None, text=None, check=None, timeout=None):
+                recorded_cmds.append(list(cmd))
+                return subprocess.CompletedProcess(
+                    cmd, 0,
+                    stdout='REPLAY_JSON:{"ok":true,"source_schema":"mission-log-v1","frames":12,"final_phase":"DONE","laps":3}\n',
+                    stderr="",
+                )
+
+            with (
+                mock.patch.object(cli, "_resolve_godot_bin", return_value="/usr/bin/fake-godot"),
+                mock.patch.object(cli.subprocess, "run", side_effect=_fake_replay_run),
+            ):
+                ok_rep = cli.verify_mission_log_in_godot(ml_path)
+            self.assertTrue(ok_rep["ok"], ok_rep)
+            self.assertEqual(len(recorded_cmds), 1)
+            script_arg = recorded_cmds[0][recorded_cmds[0].index("--script") + 1]
+            self.assertFalse(script_arg.startswith("res://"), script_arg)
+            self.assertFalse(pathlib.Path(script_arg).resolve().is_relative_to(cli.GODOT_PROJECT.resolve()))
+
+            # main(--generate-from-godot --json-out ...) catches RuntimeError and writes structured ok=False JSON receipt
+            json_out = tmp / "fail_receipt.json"
+            with mock.patch.object(cli, "generate_flash_bundle_from_godot", side_effect=RuntimeError("boom from godot")):
+                rc = cli.main(["--generate-from-godot", "--json-out", str(json_out)])
+            self.assertEqual(rc, 1)
+            self.assertTrue(json_out.is_file())
+            written = json.loads(json_out.read_text(encoding="utf-8"))
+            self.assertFalse(written["ok"])
+            self.assertTrue(any("boom from godot" in e for e in written["errors"]), written)
 
 
 if __name__ == "__main__":
