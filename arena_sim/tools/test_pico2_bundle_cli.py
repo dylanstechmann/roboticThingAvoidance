@@ -2,8 +2,8 @@
 """Pure-stdlib unit tests for arena_sim/tools/pico2_bundle_cli.py (live Godot ZIP -> main_v2 dry-run)."""
 from __future__ import annotations
 
-from unittest import mock
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 CLI_SCRIPT = REPO_ROOT / "arena_sim" / "tools" / "pico2_bundle_cli.py"
@@ -397,36 +398,66 @@ func _init() -> void:
             self.assertTrue(any("non-constant expression" in e for e in rep_zip["errors"]), rep_zip["errors"])
 
             stage_dir = tmp / "impure_stage"
-            stage_dir.mkdir()
-            (stage_dir / "routes").mkdir()
-            manifest_files = []
-            for entry in (*cli.BASE_BUNDLE_ENTRIES, "main_v2.py", "config.py"):
-                fp = stage_dir / entry
-                fp.parent.mkdir(parents=True, exist_ok=True)
-                if entry == "config_sim_export.py":
-                    raw = b"X = (lambda: 1)()\n"
-                elif entry.endswith(".py"):
-                    raw = b"VAL = 1\n"
-                else:
-                    raw = b"RT10dummy"
-                fp.write_bytes(raw)
-                manifest_files.append({
-                    "path": entry,
-                    "bytes": len(raw),
-                    "sha256": hashlib.sha256(raw).hexdigest(),
-                    "origin": "bundle",
-                })
-            manifest = {
-                "schema": cli.FLASH_STAGE_SCHEMA,
-                "file_count": len(manifest_files),
-                "files": manifest_files,
-            }
-            (stage_dir / "flash_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            self._build_valid_stage_dir(
+                stage_dir, file_overrides={"config_sim_export.py": b"X = (lambda: 1)()\n"}
+            )
 
             with mock.patch.object(cli, "_run_isolated_dry_run", side_effect=AssertionError("must not invoke dry-run")):
                 rep_stage = cli.verify_staged_flash_dir(stage_dir)
             self.assertFalse(rep_stage["ok"])
             self.assertTrue(any("non-constant expression" in e for e in rep_stage["errors"]), rep_stage["errors"])
+
+            # AST Billion Laughs DAG amplification & ast.parse RecursionError must return structured errors (never crash)
+            dag_lines = ['A = "' + ("X" * 100) + '"']
+            prev = "A"
+            for idx_d in range(1, 9):
+                cur = f"V{idx_d}"
+                dag_lines.append(f"{cur} = ({', '.join([prev] * 10)})")
+                prev = cur
+            dag_errs = cli._validate_sim_export_ast(pathlib.Path("rl_policy_sim_export.py"), "\n".join(dag_lines) + "\n")
+            self.assertTrue(dag_errs, "Expected DAG amplification rejection")
+
+            deep_src = "X = " + ("1+" * 20000) + "1\n"
+            deep_errs = cli._validate_sim_export_ast(pathlib.Path("config_sim_export.py"), deep_src)
+            self.assertTrue(deep_errs, "Expected deep AST parse error rather than uncaught RecursionError")
+
+    def _make_dry_run_subproc(
+        self,
+        *,
+        returncode: int = 0,
+        stdout: str = "",
+        stderr: str = "",
+        write_result: bool = True,
+        raw_result_text: str | None = None,
+        run_out_files: dict[str, str] | None = None,
+        **payload_overrides: object,
+    ):
+        def _subproc(cmd, *, cwd=None, capture_output=None, text=None, check=None, timeout=None):
+            cfg = json.loads(pathlib.Path(cmd[-1]).read_text(encoding="utf-8"))
+            run_out = pathlib.Path(cfg["run_out"])
+            if run_out_files:
+                for fname, content in run_out_files.items():
+                    (run_out / fname).write_text(content, encoding="utf-8")
+            if write_result:
+                res_p = pathlib.Path(cfg["result_path"])
+                if raw_result_text is not None:
+                    res_p.write_text(raw_result_text, encoding="utf-8")
+                else:
+                    payload = {
+                        "ok": True,
+                        "import_errors": [],
+                        "isolated_stage_import": True,
+                        "preflight": {"ok": True, "passed": ["battery_voltage"], "failed": [], "skipped": [], "summary": "PASS"},
+                        "bench": {"outcome": "completed", "records": 10, "dropped": 0, "calibrated": False},
+                        "floor": {"summary": {"result": "completed"}, "records": 10, "dropped": 0, "calibrated": False},
+                        "mission": {"ok": True, "reason": "completed", "mode": "route", "state": "DONE", "steps": 5, "telemetry_records": 5, "mission_log_records": 2},
+                        "mission_log_name": "",
+                        "e03_log_name": "",
+                    }
+                    payload.update(payload_overrides)
+                    res_p.write_text(json.dumps(payload), encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr=stderr)
+        return _subproc
 
     def test_floor_failure_and_dropped_gate_e03_copy_and_timeout_handling(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -440,26 +471,12 @@ func _init() -> void:
                 ("dropped_nonzero", {"summary": {"result": "completed"}, "records": 10, "dropped": 3, "calibrated": False}),
             ):
                 e03_out = tmp / f"e03_{case_name}.jsonl"
-
-                def _fake_subproc(cmd, *, cwd=None, capture_output=None, text=None, check=None, timeout=None):
-                    cfg = json.loads(pathlib.Path(cmd[-1]).read_text(encoding="utf-8"))
-                    run_out = pathlib.Path(cfg["run_out"])
-                    (run_out / "e03-1.jsonl").write_text('{"v":1,"mode":"DRIVE"}\n', encoding="utf-8")
-                    payload = {
-                        "ok": True,
-                        "import_errors": [],
-                        "isolated_stage_import": True,
-                        "preflight": {"ok": True, "passed": ["battery_voltage"], "failed": [], "skipped": [], "summary": "PASS"},
-                        "bench": {"outcome": "completed", "records": 10, "calibrated": False},
-                        "floor": floor_payload,
-                        "mission": {"ok": True, "reason": "done", "mode": "route", "state": "DONE", "steps": 5, "telemetry_records": 5, "mission_log_records": 2},
-                        "mission_log_name": "",
-                        "e03_log_name": "e03-1.jsonl",
-                    }
-                    pathlib.Path(cfg["result_path"]).write_text(json.dumps(payload), encoding="utf-8")
-                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-                with mock.patch.object(cli.subprocess, "run", side_effect=_fake_subproc):
+                sub = self._make_dry_run_subproc(
+                    floor=floor_payload,
+                    e03_log_name="e03-1.jsonl",
+                    run_out_files={"e03-1.jsonl": '{"v":1,"mode":"DRIVE"}\n'},
+                )
+                with mock.patch.object(cli.subprocess, "run", side_effect=sub):
                     res = cli._run_isolated_dry_run(
                         import_dir,
                         mode="route",
@@ -578,51 +595,37 @@ func _init() -> void:
             self.assertTrue(any("non-constant expression" in e for e in rep_zip["errors"]), rep_zip["errors"])
 
             stage_dir = tmp / "impure_rl_stage"
-            stage_dir.mkdir()
-            (stage_dir / "routes").mkdir()
-            manifest_files = []
-            fw_entries = {p.name: p.read_bytes() for p in cli.PICO2_DIR.glob("*.py") if p.is_file()}
-            for entry in (*cli.BASE_BUNDLE_ENTRIES, cli.RL_BUNDLE_ENTRY):
-                fp = stage_dir / entry
-                fp.parent.mkdir(parents=True, exist_ok=True)
-                if entry == cli.RL_BUNDLE_ENTRY:
-                    raw = b"import os\nPOLICY = {}\n"
-                elif entry.endswith(".py"):
-                    raw = b"VAL = 1\n"
-                else:
-                    raw = b"RT10dummy"
-                fp.write_bytes(raw)
-                manifest_files.append({
-                    "path": entry,
-                    "bytes": len(raw),
-                    "sha256": hashlib.sha256(raw).hexdigest(),
-                    "origin": "bundle",
-                })
-            for name, raw in sorted(fw_entries.items()):
-                (stage_dir / name).write_bytes(raw)
-                manifest_files.append({
-                    "path": name,
-                    "bytes": len(raw),
-                    "sha256": hashlib.sha256(raw).hexdigest(),
-                    "origin": "firmware/pico2",
-                })
-            (stage_dir / "flash_manifest.json").write_text(
-                json.dumps({"schema": cli.FLASH_STAGE_SCHEMA, "file_count": len(manifest_files), "files": manifest_files}),
-                encoding="utf-8",
+            self._build_valid_stage_dir(
+                stage_dir,
+                include_rl=True,
+                file_overrides={cli.RL_BUNDLE_ENTRY: b"import os\nPOLICY = {}\n"},
             )
             with mock.patch.object(cli, "_run_isolated_dry_run", side_effect=AssertionError("must not invoke dry-run")):
                 rep_stage = cli.verify_staged_flash_dir(stage_dir, mode="rl")
             self.assertFalse(rep_stage["ok"])
             self.assertTrue(any("rl_policy_sim_export.py" in e for e in rep_stage["errors"]), rep_stage["errors"])
 
-    def _build_valid_stage_dir(self, stage_dir: pathlib.Path) -> list[dict]:
+    def _build_valid_stage_dir(
+        self,
+        stage_dir: pathlib.Path,
+        *,
+        include_rl: bool = False,
+        file_overrides: dict[str, bytes] | None = None,
+    ) -> list[dict]:
+        overrides = file_overrides or {}
         stage_dir.mkdir(parents=True, exist_ok=True)
         (stage_dir / "routes").mkdir(exist_ok=True)
         manifest_files = []
-        for entry in cli.BASE_BUNDLE_ENTRIES:
+        bundle_entries = (*cli.BASE_BUNDLE_ENTRIES, cli.RL_BUNDLE_ENTRY) if include_rl else cli.BASE_BUNDLE_ENTRIES
+        for entry in bundle_entries:
             fp = stage_dir / entry
             fp.parent.mkdir(parents=True, exist_ok=True)
-            raw = b"VAL = 1\n" if entry.endswith(".py") else b"RT10dummy"
+            if entry in overrides:
+                raw = overrides[entry]
+            elif entry.endswith(".py"):
+                raw = b"VAL = 1\n"
+            else:
+                raw = b"RT10dummy"
             fp.write_bytes(raw)
             manifest_files.append({
                 "path": entry,
@@ -632,7 +635,7 @@ func _init() -> void:
             })
         for src in sorted(cli.PICO2_DIR.glob("*.py")):
             if src.is_file():
-                raw = src.read_bytes()
+                raw = overrides.get(src.name, src.read_bytes())
                 (stage_dir / src.name).write_bytes(raw)
                 manifest_files.append({
                     "path": src.name,
@@ -669,15 +672,50 @@ func _init() -> void:
             (stage / "flash_manifest.json").unlink()
             shutil.move(str(real_manifest), str(stage / "flash_manifest.json"))
 
-            # 3) Symlinked directory inside stage_dir (cannot be traversed)
+            # 3) Symlinked directory inside stage_dir (cannot be traversed, and lint must NOT run)
             outside_dir = tmp / "outside"
             outside_dir.mkdir()
             (outside_dir / "secret.py").write_text("SECRET = 1\n", encoding="utf-8")
             (stage / "host_tests").symlink_to(outside_dir)
-            rep_dlink = cli.verify_staged_flash_dir(stage, run_bench=False, run_floor=False)
+            with mock.patch.object(cli, "_run_micropython_lint", side_effect=AssertionError("must not lint when symlinks exist")):
+                rep_dlink = cli.verify_staged_flash_dir(stage, run_bench=False, run_floor=False)
             (stage / "host_tests").unlink()
             self.assertFalse(rep_dlink["ok"])
+            self.assertFalse(rep_dlink["lint_ok"])
             self.assertTrue(any("symlink not permitted" in e.lower() for e in rep_dlink["errors"]), rep_dlink["errors"])
+
+            # 3b) Real non-symlink unexpected subdirectory rejected before lint
+            (stage / "extra_dir").mkdir()
+            with mock.patch.object(cli, "_run_micropython_lint", side_effect=AssertionError("must not lint when unexpected dir exists")):
+                rep_edir = cli.verify_staged_flash_dir(stage, run_bench=False, run_floor=False)
+            (stage / "extra_dir").rmdir()
+            self.assertFalse(rep_edir["ok"])
+            self.assertTrue(any("Unexpected directory" in e for e in rep_edir["errors"]), rep_edir["errors"])
+
+            # 3c) Oversized staged file rejected via lstat before reading into RAM
+            big_stage = tmp / "big_stage"
+            self._build_valid_stage_dir(big_stage)
+            big_mf = json.loads((big_stage / "flash_manifest.json").read_text(encoding="utf-8"))
+            with (big_stage / "config_sim_export.py").open("wb") as fh:
+                fh.truncate(cli.MAX_ZIP_ENTRY_BYTES + 128)
+            for item in big_mf["files"]:
+                if item["path"] == "config_sim_export.py":
+                    item["bytes"] = cli.MAX_ZIP_ENTRY_BYTES + 128
+            (big_stage / "flash_manifest.json").write_text(json.dumps(big_mf), encoding="utf-8")
+            rep_big_st = cli.verify_staged_flash_dir(big_stage, run_bench=False, run_floor=False)
+            self.assertFalse(rep_big_st["ok"])
+            self.assertTrue(any("byte limit" in e for e in rep_big_st["errors"]), rep_big_st["errors"])
+
+            # 3d) CLI rejects --verify-stage combined with --stage-dir
+            p_conf = subprocess.run(
+                [sys.executable, "-B", str(CLI_SCRIPT), "--verify-stage", str(stage), "--stage-dir", str(tmp / "s2")],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(p_conf.returncode, 0)
+            self.assertIn("--stage-dir cannot be combined with --verify-stage", p_conf.stderr)
 
             # 4) Tampered firmware module even when flash_manifest.json SHA-256 is updated to match
             tampered = b"# modified firmware\nX = 1\n"
@@ -735,7 +773,54 @@ func _init() -> void:
                         zf.writestr(entry, "VAL = 1\n" if entry.endswith(".py") else "RT10")
             rep_big = cli.verify_flash_bundle_zip(big_zip)
             self.assertFalse(rep_big["ok"])
+            self.assertTrue(rep_big["not_flashed_on_hardware"])
             self.assertTrue(any("byte limit" in e for e in rep_big["errors"]), rep_big["errors"])
+
+            # Path traversal, absolute path, backslash, and directory entries must be rejected WITHOUT running lint
+            for bad_case, bad_name in (
+                ("traversal", "../escape.py"),
+                ("abs_existing_py", str(cli.LINT_SCRIPT)),
+                ("backslash", "routes\\enter.rt"),
+                ("dir_entry", "routes/"),
+            ):
+                bad_z = tmp / f"bad_{bad_case}.zip"
+                with zipfile.ZipFile(bad_z, "w") as zf:
+                    for entry in cli.BASE_BUNDLE_ENTRIES:
+                        zf.writestr(entry, "VAL = 1\n" if entry.endswith(".py") else "RT10")
+                    zf.writestr(bad_name, "" if bad_name.endswith("/") else "X = 1\n")
+                with mock.patch.object(cli, "_run_micropython_lint", side_effect=AssertionError("must not lint invalid zip")):
+                    rep_bad = cli.verify_flash_bundle_zip(bad_z)
+                self.assertFalse(rep_bad["ok"], bad_case)
+                self.assertFalse(rep_bad["lint_ok"], bad_case)
+
+            # 11-entry ZIP where each entry <= MAX_ZIP_ENTRY_BYTES but total > MAX_ZIP_TOTAL_BYTES
+            tot_zip = tmp / "total_cap.zip"
+            per_entry = (cli.MAX_ZIP_TOTAL_BYTES // 11) + 4096
+            self.assertLessEqual(per_entry, cli.MAX_ZIP_ENTRY_BYTES)
+            with zipfile.ZipFile(tot_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for entry in (*cli.BASE_BUNDLE_ENTRIES, cli.RL_BUNDLE_ENTRY):
+                    zf.writestr(entry, ("#" + ("a" * (per_entry - 2)) + "\n") if entry.endswith(".py") else (b"R" * per_entry))
+            rep_tot = cli.verify_flash_bundle_zip(tot_zip)
+            self.assertFalse(rep_tot["ok"])
+            self.assertTrue(any("total" in e.lower() and "byte limit" in e.lower() for e in rep_tot["errors"]), rep_tot["errors"])
+
+            # Spoofed small ZipInfo.file_size expanding past MAX_ZIP_ENTRY_BYTES triggers streaming extraction cap
+            bomb_zip = tmp / "bomb.zip"
+            with zipfile.ZipFile(bomb_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for entry in cli.BASE_BUNDLE_ENTRIES:
+                    zf.writestr(entry, "VAL = 1\n" if entry.endswith(".py") else "RT10")
+            orig_open = zipfile.ZipFile.open
+
+            def _streaming_bomb_open(zf_self, name, mode="r", *args, **kwargs):
+                fname = name.filename if isinstance(name, zipfile.ZipInfo) else str(name)
+                if fname == "config_sim_export.py":
+                    return io.BytesIO(b"a" * (cli.MAX_ZIP_ENTRY_BYTES + 4096))
+                return orig_open(zf_self, name, mode, *args, **kwargs)
+
+            with mock.patch.object(zipfile.ZipFile, "open", _streaming_bomb_open):
+                rep_bomb = cli.verify_flash_bundle_zip(bomb_zip)
+            self.assertFalse(rep_bomb["ok"])
+            self.assertTrue(any("during extraction" in e for e in rep_bomb["errors"]), rep_bomb["errors"])
 
     def test_staging_gate_and_stale_file_pruning_and_missing_receipts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -753,18 +838,18 @@ func _init() -> void:
                 "preflight": {"ok": False, "passed": [], "failed": ["nudge"], "skipped": [], "summary": "FAIL"},
                 "bench": None,
                 "floor": None,
-                "mission": {"ok": False, "mode": "route", "state": "STOPPED", "steps": 0, "telemetry_records": 0, "mission_log_records": 0},
+                "mission": {"ok": False, "reason": "preflight_failed", "mode": "route", "state": "STOPPED", "steps": 0, "telemetry_records": 0, "mission_log_records": 0},
                 "godot_replay": None,
                 "errors": ["Preflight failed: nudge"],
             }
             with mock.patch.object(cli, "_run_isolated_dry_run", return_value=failed_dry):
                 rep_gated = cli.verify_flash_bundle_zip(good_zip, stage_dir=gated_stage)
             self.assertFalse(rep_gated["ok"])
+            self.assertTrue(rep_gated["not_flashed_on_hardware"])
             self.assertIsNone(rep_gated["stage"])
             self.assertFalse(gated_stage.exists())
 
-            # 2) Reused stage_dir prunes stale files and stale directories before writing flash_manifest.json
-            reused_stage = tmp / "reused_stage"
+            # 2) Non-empty non-stage dir, symlink stage dir, file target, and REPO_ROOT/PICO2_DIR must be refused
             unpacked = tmp / "unpacked"
             unpacked.mkdir()
             (unpacked / "routes").mkdir()
@@ -772,8 +857,62 @@ func _init() -> void:
                 fp = unpacked / entry
                 fp.parent.mkdir(parents=True, exist_ok=True)
                 fp.write_text("VAL = 1\n" if entry.endswith(".py") else "RT10", encoding="utf-8")
+
+            non_stage = tmp / "unrelated_dir"
+            non_stage.mkdir()
+            (non_stage / "keep_me.txt").write_text("important", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "flash_manifest.json"):
+                cli.stage_flash_directory(unpacked, non_stage, mode="route", assigned_box=1, has_rl_policy=False)
+            self.assertTrue((non_stage / "keep_me.txt").is_file())
+
+            stage_sym = tmp / "stage_sym"
+            stage_sym.symlink_to(non_stage)
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                cli.stage_flash_directory(unpacked, stage_sym, mode="route", assigned_box=1, has_rl_policy=False)
+            with self.assertRaisesRegex(ValueError, "not a directory"):
+                cli.stage_flash_directory(unpacked, non_stage / "keep_me.txt", mode="route", assigned_box=1, has_rl_policy=False)
+            with self.assertRaisesRegex(ValueError, "protected"):
+                cli.stage_flash_directory(unpacked, cli.REPO_ROOT, mode="route", assigned_box=1, has_rl_policy=False)
+
+            # Co-located --mission-log-out / --e03-log-out inside --stage-dir rejected via ValueError / CLI
+            with self.assertRaisesRegex(ValueError, "stage_dir"):
+                cli.verify_flash_bundle_zip(good_zip, stage_dir=gated_stage, mission_log_out=gated_stage / "m.jsonl")
+            with self.assertRaisesRegex(ValueError, "stage_dir"):
+                cli.verify_flash_bundle_zip(good_zip, stage_dir=gated_stage, e03_log_out=gated_stage / "e.jsonl")
+            p_coloc = subprocess.run(
+                [sys.executable, "-B", str(CLI_SCRIPT), "--bundle", str(good_zip), "--stage-dir", str(gated_stage), "--json-out", str(gated_stage / "r.json")],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(p_coloc.returncode, 0)
+            self.assertIn("cannot be placed inside --stage-dir", p_coloc.stderr)
+
+            # Symlinked --stage-dir in verify_flash_bundle_zip returns structured ok=False receipt (never unhandled ValueError)
+            pass_dry = {
+                "ok": True,
+                "isolated_stage_import": True,
+                "preflight": {"ok": True, "passed": ["bus"], "failed": [], "skipped": [], "summary": "ok"},
+                "bench": {"outcome": "completed", "records": 5, "dropped": 0, "calibrated": False},
+                "floor": {"summary": {"result": "completed"}, "records": 5, "dropped": 0, "calibrated": False},
+                "mission": {"ok": True, "reason": "completed", "mode": "route", "state": "DONE", "steps": 5, "telemetry_records": 5, "mission_log_records": 2},
+                "godot_replay": None,
+                "errors": [],
+            }
+            with mock.patch.object(cli, "_run_isolated_dry_run", return_value=pass_dry):
+                rep_sym_stage = cli.verify_flash_bundle_zip(good_zip, stage_dir=stage_sym)
+            self.assertFalse(rep_sym_stage["ok"])
+            self.assertTrue(any("symlink" in e.lower() for e in rep_sym_stage["errors"]), rep_sym_stage["errors"])
+
+            # 2b) Reused stage_dir (with valid pico2-flash-stage/1 manifest) prunes stale files/dirs including name collisions
+            reused_stage = tmp / "reused_stage"
             reused_stage.mkdir()
+            (reused_stage / "flash_manifest.json").write_text(
+                json.dumps({"schema": cli.FLASH_STAGE_SCHEMA, "files": []}), encoding="utf-8"
+            )
             (reused_stage / cli.RL_BUNDLE_ENTRY).write_text("POLICY = {}\n", encoding="utf-8")
+            (reused_stage / "routes").write_text("stale file colliding with routes dir", encoding="utf-8")
             (reused_stage / "stale_dir").mkdir()
             (reused_stage / "stale_dir" / "old.txt").write_text("old", encoding="utf-8")
 
@@ -781,28 +920,12 @@ func _init() -> void:
             self.assertTrue(s_rep["ok"])
             self.assertFalse((reused_stage / cli.RL_BUNDLE_ENTRY).exists())
             self.assertFalse((reused_stage / "stale_dir").exists())
+            self.assertTrue((reused_stage / "routes").is_dir())
 
             # 3) Missing bench/floor receipt when run_bench/run_floor is True fails cleanly
             import_dir = tmp / "imp"
             import_dir.mkdir()
-
-            def _null_bench_subproc(cmd, *, cwd=None, capture_output=None, text=None, check=None, timeout=None):
-                cfg = json.loads(pathlib.Path(cmd[-1]).read_text(encoding="utf-8"))
-                payload = {
-                    "ok": True,
-                    "import_errors": [],
-                    "isolated_stage_import": True,
-                    "preflight": {"ok": True, "passed": ["battery_voltage"], "failed": [], "skipped": [], "summary": "PASS"},
-                    "bench": None,
-                    "floor": None,
-                    "mission": {"ok": True, "reason": "done", "mode": "route", "state": "DONE", "steps": 5, "telemetry_records": 5, "mission_log_records": 2},
-                    "mission_log_name": "",
-                    "e03_log_name": "",
-                }
-                pathlib.Path(cfg["result_path"]).write_text(json.dumps(payload), encoding="utf-8")
-                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-            with mock.patch.object(cli.subprocess, "run", side_effect=_null_bench_subproc):
+            with mock.patch.object(cli.subprocess, "run", side_effect=self._make_dry_run_subproc(bench=None, floor=None)):
                 res_missing = cli._run_isolated_dry_run(
                     import_dir,
                     mode="route",
@@ -840,23 +963,13 @@ func _init() -> void:
             import_dir = tmp / "imp"
             import_dir.mkdir()
 
-            def _dropped_subproc(cmd, *, cwd=None, capture_output=None, text=None, check=None, timeout=None):
-                cfg = json.loads(pathlib.Path(cmd[-1]).read_text(encoding="utf-8"))
-                payload = {
-                    "ok": True,
-                    "import_errors": [],
-                    "isolated_stage_import": True,
-                    "preflight": {"ok": True, "passed": ["battery_voltage"], "failed": [], "skipped": [], "summary": "PASS"},
-                    "bench": {"outcome": "completed", "records": 10, "dropped": 2, "calibrated": False},
-                    "floor": {"summary": {"result": "completed"}, "records": 10, "dropped": 0, "calibrated": False},
-                    "mission": {"ok": True, "reason": "done", "mode": "route", "state": "DONE", "steps": 5, "telemetry_records": 5, "mission_log_records": 2},
-                    "mission_log_name": "",
-                    "e03_log_name": "",
-                }
-                pathlib.Path(cfg["result_path"]).write_text(json.dumps(payload), encoding="utf-8")
-                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-            with mock.patch.object(cli.subprocess, "run", side_effect=_dropped_subproc):
+            with mock.patch.object(
+                cli.subprocess,
+                "run",
+                side_effect=self._make_dry_run_subproc(
+                    bench={"outcome": "completed", "records": 10, "dropped": 2, "calibrated": False}
+                ),
+            ):
                 res = cli._run_isolated_dry_run(
                     import_dir,
                     mode="route",
@@ -938,11 +1051,23 @@ func _init() -> void:
                 with self.assertRaisesRegex(RuntimeError, "timed out after 600s"):
                     cli._resolve_godot_bin()
 
-            # Test _format_proc_failure combines both streams and redacts roots
+            # Missing bash (OSError) during --print-bin probe still falls back to shutil.which("godot")
+            with (
+                mock.patch.object(cli.subprocess, "run", side_effect=FileNotFoundError("bash not found")),
+                mock.patch.object(cli.shutil, "which", side_effect=lambda name: str(fake_bin) if name == "godot" else None),
+            ):
+                self.assertEqual(cli._resolve_godot_bin(), str(fake_bin))
+
+            # Test _format_proc_failure combines both streams, redacts roots, and preserves stderr behind verbose stdout
             proc = subprocess.CompletedProcess(["cmd"], 1, stdout="STDOUT_INFO /tmp/root/a", stderr="STDERR_INFO /tmp/root/b")
             formatted = cli._format_proc_failure(proc, pathlib.Path("/tmp/root"))
             self.assertIn("STDERR_INFO <redacted>/b", formatted)
             self.assertIn("STDOUT_INFO <redacted>/a", formatted)
+
+            proc_verbose = subprocess.CompletedProcess(["cmd"], 1, stdout="X" * 800, stderr="CRITICAL_STDERR_TRACEBACK")
+            fmt_v = cli._format_proc_failure(proc_verbose)
+            self.assertIn("CRITICAL_STDERR_TRACEBACK", fmt_v)
+            self.assertLessEqual(len(fmt_v), 400)
 
     def test_mission_reason_preserved_and_safety_fault_fails_receipt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -950,33 +1075,15 @@ func _init() -> void:
             import_dir = tmp / "imp"
             import_dir.mkdir()
 
-            def _make_subproc(reason_str: str):
-                def _subproc(cmd, *, cwd=None, capture_output=None, text=None, check=None, timeout=None):
-                    cfg = json.loads(pathlib.Path(cmd[-1]).read_text(encoding="utf-8"))
-                    payload = {
-                        "ok": True,
-                        "import_errors": [],
-                        "isolated_stage_import": True,
-                        "preflight": {"ok": True, "passed": ["bus"], "failed": [], "skipped": [], "summary": "ok"},
-                        "bench": None,
-                        "floor": None,
-                        "mission": {
-                            "ok": True,
-                            "reason": reason_str,
-                            "mode": "route",
-                            "state": "STOPPED" if reason_str != "completed" else "DONE",
-                            "steps": 10,
-                            "telemetry_records": 10,
-                            "mission_log_records": 10,
-                        },
-                        "mission_log_name": "",
-                        "e03_log_name": "",
-                    }
-                    pathlib.Path(cfg["result_path"]).write_text(json.dumps(payload), encoding="utf-8")
-                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-                return _subproc
-
-            with mock.patch.object(cli.subprocess, "run", side_effect=_make_subproc("completed")):
+            with mock.patch.object(
+                cli.subprocess,
+                "run",
+                side_effect=self._make_dry_run_subproc(
+                    bench=None,
+                    floor=None,
+                    mission={"ok": True, "reason": "completed", "mode": "route", "state": "DONE", "steps": 10, "telemetry_records": 10, "mission_log_records": 10},
+                ),
+            ):
                 ok_res = cli._run_isolated_dry_run(
                     import_dir, mode="route", assigned_box=1, max_steps=10,
                     run_bench=False, has_rl=False, run_floor=False, check_stage_isolation=False,
@@ -984,15 +1091,71 @@ func _init() -> void:
             self.assertTrue(ok_res["ok"], ok_res)
             self.assertEqual(ok_res["mission"]["reason"], "completed")
 
-            with mock.patch.object(cli.subprocess, "run", side_effect=_make_subproc("estop")):
+            ml_out = tmp / "faulted_ml.jsonl"
+            with mock.patch.object(
+                cli.subprocess,
+                "run",
+                side_effect=self._make_dry_run_subproc(
+                    bench=None,
+                    floor=None,
+                    mission={"ok": True, "reason": "estop", "mode": "route", "state": "STOPPED", "steps": 10, "telemetry_records": 10, "mission_log_records": 10},
+                    mission_log_name="mission-1-log.jsonl",
+                    run_out_files={"mission-1-log.jsonl": '{"v":1,"log":"mission"}\n'},
+                ),
+            ):
                 fault_res = cli._run_isolated_dry_run(
                     import_dir, mode="route", assigned_box=1, max_steps=10,
                     run_bench=False, has_rl=False, run_floor=False, check_stage_isolation=False,
+                    mission_log_out=ml_out,
                 )
             self.assertFalse(fault_res["ok"])
             self.assertFalse(fault_res["mission"]["ok"])
             self.assertEqual(fault_res["mission"]["reason"], "estop")
+            self.assertFalse(ml_out.exists(), "mission_log_out must not be written when mission fails with estop")
             self.assertTrue(any("estop" in e for e in fault_res["errors"]), fault_res["errors"])
+
+            # Failure IPC paths: missing result_path, rc=1 host-path redaction, and import_errors gating
+            with mock.patch.object(
+                cli.subprocess,
+                "run",
+                side_effect=self._make_dry_run_subproc(write_result=False, returncode=1, stderr=f"boom in {import_dir}/x.py"),
+            ):
+                res_no_ipc = cli._run_isolated_dry_run(
+                    import_dir, mode="route", assigned_box=1, max_steps=10,
+                    run_bench=False, has_rl=False, run_floor=False, check_stage_isolation=False,
+                )
+            self.assertFalse(res_no_ipc["ok"])
+            self.assertNotIn(str(import_dir), " ".join(res_no_ipc["errors"]))
+
+            with mock.patch.object(
+                cli.subprocess,
+                "run",
+                side_effect=self._make_dry_run_subproc(
+                    returncode=1, ok=False, error=f"failure at {cli.REPO_ROOT}/secret.py"
+                ),
+            ):
+                res_err_ipc = cli._run_isolated_dry_run(
+                    import_dir, mode="route", assigned_box=1, max_steps=10,
+                    run_bench=False, has_rl=False, run_floor=False, check_stage_isolation=False,
+                )
+            self.assertFalse(res_err_ipc["ok"])
+            self.assertNotIn(str(cli.REPO_ROOT), " ".join(res_err_ipc["errors"]))
+            self.assertIn("<redacted>", " ".join(res_err_ipc["errors"]))
+
+            with mock.patch.object(
+                cli.subprocess,
+                "run",
+                side_effect=self._make_dry_run_subproc(
+                    bench=None, floor=None, isolated_stage_import=False, import_errors=["Module config resolved outside target directory"]
+                ),
+            ):
+                res_imp_err = cli._run_isolated_dry_run(
+                    import_dir, mode="route", assigned_box=1, max_steps=10,
+                    run_bench=False, has_rl=False, run_floor=False, check_stage_isolation=True,
+                )
+            self.assertFalse(res_imp_err["ok"])
+            self.assertFalse(res_imp_err["isolated_stage_import"])
+            self.assertTrue(any("outside target directory" in e for e in res_imp_err["errors"]))
 
     def test_python_api_rejects_run_floor_false_with_e03_log_out(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

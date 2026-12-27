@@ -635,7 +635,7 @@ func import_mission_log_jsonl(
 	cfg: RobotConfig = null,
 	world: RulesetWorld = null
 ) -> Dictionary:
-	if jsonl_text.length() > HardwareBridge.MAX_IMPORT_BYTES:
+	if jsonl_text.length() > SimImportGuards.MAX_IMPORT_BYTES:
 		return {"ok": false, "error": "Mission log JSONL exceeds 10 MiB safety limit"}
 	var raw_lines := jsonl_text.split("\n")
 	var clean_lines: Array[String] = []

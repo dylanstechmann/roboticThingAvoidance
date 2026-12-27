@@ -8,7 +8,8 @@ extends RefCounted
 const FIRMWARE_PARAMS_SCHEMA := "arena-sim/firmware-params/1"
 const CALIPER_BENCH_SCHEMA := "caliper-bench/1"
 const MOTOR_CALIBRATION_SCHEMA := "motor-calibration/v1"
-const MAX_IMPORT_BYTES := 10 * 1024 * 1024
+const MAX_IMPORT_BYTES := SimImportGuards.MAX_IMPORT_BYTES
+const MAX_ECHO_TOKEN_LEN := SimImportGuards.MAX_ECHO_TOKEN_LEN
 
 const PICO2_PROVISIONAL_PINS: Dictionary = {
 	"enc_left_a": 6,
@@ -68,65 +69,8 @@ static func is_telemetry_v1_record(d: Dictionary) -> bool:
 	return d.has("v") and _is_finite_num(d["v"]) and int(d["v"]) == 1 and is_equal_approx(float(d["v"]), 1.0)
 
 
-static func sanitize_echo_token(raw: String, max_len: int = 64) -> String:
-	if max_len <= 0 or raw.is_empty():
-		return ""
-	var n := raw.length()
-	var i := 0
-	while i < n:
-		var cp0 := raw.unicode_at(i)
-		if cp0 <= 32 or cp0 == 127:
-			i += 1
-		else:
-			break
-	if i >= n:
-		return ""
-	var parts := PackedStringArray()
-	while i < n and parts.size() < max_len:
-		var cp := raw.unicode_at(i)
-		if cp < 32 or cp == 127:
-			parts.append(" ")
-		else:
-			parts.append(raw[i])
-		i += 1
-	return "".join(parts).strip_edges()
-
-
-static func clamp_toast_text(raw: String, max_len: int = 240) -> String:
-	if max_len <= 0 or raw.is_empty():
-		return ""
-	var n := raw.length()
-	var start_i := 0
-	while start_i < n:
-		var cp0 := raw.unicode_at(start_i)
-		if cp0 <= 32 or cp0 == 127:
-			start_i += 1
-		else:
-			break
-	if start_i >= n:
-		return ""
-	var end_i := n
-	while end_i > start_i:
-		var cp1 := raw.unicode_at(end_i - 1)
-		if cp1 <= 32 or cp1 == 127:
-			end_i -= 1
-		else:
-			break
-	var trimmed_len := end_i - start_i
-	var truncated := trimmed_len > max_len
-	if truncated and max_len < 3:
-		return ".".repeat(max_len)
-	var take_len := (max_len - 3) if truncated else trimmed_len
-	var parts := PackedStringArray()
-	for i in range(start_i, start_i + take_len):
-		var cp := raw.unicode_at(i)
-		if cp < 32 or cp == 127:
-			parts.append(" ")
-		else:
-			parts.append(raw[i])
-	if truncated:
-		return "".join(parts) + "..."
-	return "".join(parts)
+static func sanitize_echo_token(raw: String, max_len: int = MAX_ECHO_TOKEN_LEN) -> String:
+	return SimImportGuards.sanitize_echo_token(raw, max_len)
 
 
 static func sample_caliper_bench_json() -> String:
@@ -280,7 +224,10 @@ static func parse_caliper_or_bench_json(json_text: String, current_cfg: RobotCon
 			"error": "Invalid bench JSON at line %d: %s" % [json.get_error_line(), json.get_error_message()],
 		}
 
-	var parsed_data: Variant = json.data
+	return parse_caliper_or_bench_parsed(json.data, current_cfg)
+
+
+static func parse_caliper_or_bench_parsed(parsed_data: Variant, current_cfg: RobotConfig = null) -> Dictionary:
 	if not (parsed_data is Dictionary or parsed_data is Array):
 		return {
 			"ok": false,
@@ -323,9 +270,9 @@ static func parse_caliper_or_bench_json(json_text: String, current_cfg: RobotCon
 				for k_raw in r_dict.keys():
 					var k := str(k_raw)
 					if not (k in CALIPER_ROBOT_FIELDS):
-						return {"ok": false, "error": "Unsupported caliper robot field '%s'" % k}
+						return {"ok": false, "error": "Unsupported caliper robot field '%s'" % SimImportGuards.sanitize_echo_token(k)}
 					if not _is_finite_num(r_dict[k_raw]):
-						return {"ok": false, "error": "Caliper field '%s' must be a finite number" % k}
+						return {"ok": false, "error": "Caliper field '%s' must be a finite number" % SimImportGuards.sanitize_echo_token(k)}
 					robot_patch[k] = float(r_dict[k_raw])
 					has_any = true
 				if not robot_patch.is_empty():
@@ -361,7 +308,9 @@ static func parse_caliper_or_bench_json(json_text: String, current_cfg: RobotCon
 		else:
 			return {
 				"ok": false,
-				"error": "Unsupported bench schema '%s' (expected '%s' or '%s')" % [schema_str, CALIPER_BENCH_SCHEMA, MOTOR_CALIBRATION_SCHEMA],
+				"error": "Unsupported bench schema '%s' (expected '%s' or '%s')" % [
+					SimImportGuards.sanitize_echo_token(schema_str), CALIPER_BENCH_SCHEMA, MOTOR_CALIBRATION_SCHEMA
+				],
 			}
 
 	# Pre-validate robot_patch against a cloned RobotConfig for atomic rejection on invalid values
@@ -388,7 +337,7 @@ static func _parse_motor_calibration_single(d: Dictionary, default_side: String 
 	if d.has("schema"):
 		var s := str(d.get("schema", "")).strip_edges()
 		if not s.is_empty() and s != MOTOR_CALIBRATION_SCHEMA:
-			return {"ok": false, "error": "Expected motor-calibration/v1 entry (got '%s')" % s}
+			return {"ok": false, "error": "Expected motor-calibration/v1 entry (got '%s')" % SimImportGuards.sanitize_echo_token(s)}
 
 	var k_raw: Variant = d.get("k_rpm_per_duty", null)
 	if not _is_finite_num(k_raw):
@@ -941,7 +890,7 @@ static func format_pico2_bench_checklist_md(cfg: RobotConfig) -> String:
 		"- [ ] Analyze E03 `\"mode\":\"DRIVE\"` floor JSONL via `Save & RL` -> `Load File (.json/.jsonl)` or `Auto-Import Editor Text` (web also supports drag-and-drop with `#import-error-toast` error feedback) or `window.__ARENA_SIM__.importE03DriveJsonl(jsonlText, opts)` (`reference_yaw_deg`, `apply_suggested_track`; `suggested_track_mm` requires `|spin| > 45 deg`, `|ref| > 45 deg`, and same sign, skipped with `track_apply_reason='out_of_range'` when outside `[120, 260] mm`). View readouts in `Swap Parts` -> `Workbench Calibration Overrides` -> `Show Bench Fit Editor` (`VirtualE02E03ResultLabel`), `get_diagnostics().virtual_e03_analysis`, and `window.__ARENA_SIM__.virtualE03Analysis` (`track_apply_reason`, `safety`, `seq_gaps`, `skipped_non_drive_records`).",
 		"",
 		"## 5. Additive MicroPython Parity Modules (Optional Bench Testing — Not Flashed)",
-		"- [ ] Before copying onto Pico 2 flash, dry-run and stage the downloaded ZIP on your host machine: `python3 -B arena_sim/tools/pico2_bundle_cli.py --bundle pico2_flash_bundle.zip --stage-dir /tmp/pico2_stage` (runs `micropython_lint.py`, pure-constant AST checks on `*_sim_export.py`, and a synthetic `FakeHal` `main_v2` preflight + E02 + `main_v2.floor()` E03 + mission dry-run; pass `--skip-floor` to omit E03 or `--e03-log-out <path>` to save the E03 JSONL). Re-audit any staged folder later with `--verify-stage /tmp/pico2_stage`.",
+		"- [ ] Before copying onto Pico 2 flash, dry-run and stage the downloaded ZIP into a dedicated empty or previously staged directory on your host machine: `python3 -B arena_sim/tools/pico2_bundle_cli.py --bundle pico2_flash_bundle.zip --stage-dir /tmp/pico2_stage` (WARNING: unrelated files and subdirectories inside a reused `--stage-dir` are recursively deleted; runs `micropython_lint.py`, bounded pure-constant AST checks on `*_sim_export.py`, and a synthetic `FakeHal` `main_v2` preflight + E02 + `main_v2.floor()` E03 + mission dry-run; pass `--skip-floor` to omit E03 or `--e03-log-out <path>` outside `--stage-dir` to save the E03 JSONL). Re-audit any staged folder later with `--verify-stage /tmp/pico2_stage`.",
 		"- [ ] Use the idle-on-boot REPL entrypoint `firmware/pico2/main_v2.py` (leaves sealed `main.py` untouched): `import main_v2; main_v2.preflight(); main_v2.bench('both'); main_v2.floor('straight'); main_v2.mission(mode='route')` (or `mode='rl'` when `rl_policy_sim_export.py` is bundled).",
 		"- [ ] `firmware/pico2/preflight_v2.py` (`run_bench_preflight`) verifies bus voltage, E-stop/driver-fault latch, forward encoder polarity under a brief low-duty nudge, ToF channels, `routes/*.rt`, and optional `rl_policy_sim_export.py`.",
 		"- [ ] `firmware/pico2/runner_cal.py` (`CalibratedRunner`), `estimator_v2.py` (`EstimatorBoardV2`), and `mission_v2.py` (`MissionSessionV2` / `RlPolicyTrackerV2`) consume `config_sim_export.py`, `field_tables_sim_export.py`, `routes/*.rt`, and optional `rl_policy_sim_export.py` to emit `telemetry-v1` + `mission-log-v1` JSONL.",

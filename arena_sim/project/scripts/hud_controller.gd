@@ -205,26 +205,8 @@ func set_save_status_text(message: String, is_error: bool = false) -> void:
 	_ensure_ui_built()
 	var lbl := _save_status_lbl()
 	if lbl != null:
-		lbl.text = message
+		lbl.text = HudThemeHelpers.clamp_toast_text(message, 240) if not message.is_empty() else ""
 		lbl.add_theme_color_override("font_color", COL_RED_TEXT if is_error else COL_CYAN)
-
-
-func set_virtual_bench_result(message: String, tone: String = "cyan") -> void:
-	_ensure_ui_built()
-	var lbl := _refs.get("lbl_e02_e03_res") as Label
-	if lbl == null:
-		return
-	_refs["e02_e03_source"] = "manual"
-	lbl.text = message
-	var col := COL_CYAN
-	match tone:
-		"error":
-			col = COL_RED_TEXT
-		"ok":
-			col = COL_EMERALD
-		"warn":
-			col = COL_AMBER
-	lbl.add_theme_color_override("font_color", col)
 
 
 func set_active_demo_highlight(demo_id: String) -> void:
@@ -629,6 +611,7 @@ func _on_export_robot_config_pressed() -> void:
 	if edit != null:
 		edit.text = json_str
 	_trigger_download_or_clipboard("robot-config.json", json_str)
+	set_save_status_text("Exported robot-config/1 JSON (%d bytes)" % json_str.length(), false)
 	show_toast("Exported robot-config/1 JSON.", false)
 
 
@@ -863,6 +846,7 @@ func _on_export_browser_cem_pressed() -> void:
 		edit.text = txt
 	var schema_lbl := "rl-policy/2" if txt.contains("\"rl-policy/2\"") else "rl-policy/1"
 	_trigger_download_or_clipboard("arena-sim-browser-cem-policy.json", txt)
+	set_save_status_text("Exported browser-trained %s JSON (%d bytes)" % [schema_lbl, txt.length()], false)
 	show_toast("Exported browser-trained %s JSON (%d bytes) — 20 Hz synthetic CEM." % [schema_lbl, txt.length()], false)
 
 
@@ -888,6 +872,7 @@ func _on_export_virtual_e02_jsonl_pressed() -> void:
 		edit.text = jsonl
 	_trigger_download_or_clipboard("arena-sim-virtual-e02.jsonl", jsonl)
 	var line_cnt := jsonl.split("\n", false).size()
+	set_save_status_text("Exported Virtual E02 JSONL (%d records)" % line_cnt, false)
 	show_toast("Downloaded Virtual E02 telemetry JSONL (%d records — compatible with tools/bench/fit_motor.py)." % line_cnt, false)
 
 
@@ -900,6 +885,7 @@ func _on_export_virtual_e03_jsonl_pressed() -> void:
 		edit.text = jsonl
 	_trigger_download_or_clipboard("arena-sim-virtual-e03.jsonl", jsonl)
 	var line_cnt := jsonl.split("\n", false).size()
+	set_save_status_text("Exported Virtual E03 JSONL (%d records)" % line_cnt, false)
 	show_toast("Downloaded Virtual E03 floor-trial JSONL (%d records — synthetic/unmeasured)." % line_cnt, false)
 
 

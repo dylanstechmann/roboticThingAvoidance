@@ -392,6 +392,22 @@
       background: rgba(239, 68, 68, 0.24);
     }
 
+    #import-error-toast.is-warning {
+      border-color: rgba(245, 158, 11, 0.72);
+      background: rgba(36, 26, 12, 0.96);
+      color: #fde68a;
+    }
+
+    #import-error-toast.is-warning #import-error-toast-close {
+      border-color: rgba(245, 158, 11, 0.45);
+      background: rgba(245, 158, 11, 0.12);
+      color: #fde68a;
+    }
+
+    #import-error-toast.is-warning #import-error-toast-close:hover {
+      background: rgba(245, 158, 11, 0.25);
+    }
+
     #import-error-toast-close:focus-visible {
       outline: 2px solid var(--accent-cyan);
       outline-offset: 2px;
@@ -535,6 +551,11 @@
         if (toastTextEl) {
           toastTextEl.textContent = '';
         }
+        importErrorToastEl.classList.remove('is-warning');
+        importErrorToastEl.setAttribute('aria-label', 'Import error');
+        if (toastCloseEl) {
+          toastCloseEl.setAttribute('aria-label', 'Dismiss import error');
+        }
         importErrorToastEl.hidden = true;
         importErrorToastEl.inert = true;
         if (shouldRestoreCanvasFocus && canvasEl && typeof canvasEl.focus === 'function') {
@@ -542,7 +563,7 @@
         }
       }
 
-      function showImportErrorToast(message) {
+      function showImportErrorToast(message, isWarning = false) {
         if (!importErrorToastEl || !toastTextEl) return;
         clearImportToastTimer();
         if (importToastRaf !== null) {
@@ -552,6 +573,12 @@
         toastTextEl.textContent = '';
         if (srAlertEl) {
           srAlertEl.textContent = '';
+        }
+        const warnMode = Boolean(isWarning);
+        importErrorToastEl.classList.toggle('is-warning', warnMode);
+        importErrorToastEl.setAttribute('aria-label', warnMode ? 'Import warning' : 'Import error');
+        if (toastCloseEl) {
+          toastCloseEl.setAttribute('aria-label', warnMode ? 'Dismiss import warning' : 'Dismiss import error');
         }
         importErrorToastEl.hidden = false;
         importErrorToastEl.inert = false;
@@ -653,14 +680,17 @@
             res.has_fault_or_gap === true
           );
           if (!res || res.ok !== true) {
-            showImportErrorToast(res && res.error ? res.error : 'File import failed.');
+            showImportErrorToast(res && res.error ? res.error : 'File import failed.', false);
           } else if (isFaultedE03) {
-            const e03Summary = res.summary ? sanitizeToken(res.summary, 180) : 'safety fault or sequence gap detected';
+            const rawSumm = res.summary ? String(res.summary) : 'safety fault or sequence gap detected';
+            const warnIdx = rawSumm.indexOf('WARN:');
+            const prioritized = warnIdx >= 0 ? rawSumm.slice(warnIdx) : rawSumm;
+            const e03Summary = sanitizeToken(prioritized, 140);
             const e03Name = sanitizeToken(res.filename || String(file.name || '').split(/[\\/]/).pop() || '', 40);
             const warnMsg = e03Name
-              ? `E03 warning (${e03Name}): ${e03Summary}`
-              : `E03 warning: ${e03Summary}`;
-            showImportErrorToast(warnMsg);
+              ? `Imported E03 (${e03Name}) with warning — Swap Parts → Bench Fit Editor: ${e03Summary}`
+              : `Imported E03 with warning — Swap Parts → Bench Fit Editor: ${e03Summary}`;
+            showImportErrorToast(warnMsg, true);
           } else {
             hideImportErrorToast();
             announceImportSuccess(res, file.name || '');
@@ -765,7 +795,34 @@
         }
       });
 
+      function clearDropOverlayIfStuck() {
+        if (dropOverlayEl && !dropOverlayEl.hidden) {
+          dragDepth = 0;
+          setDropOverlayVisible(false);
+        }
+      }
+
+      window.addEventListener('pointerdown', clearDropOverlayIfStuck);
+      window.addEventListener('pointermove', clearDropOverlayIfStuck);
+
       window.addEventListener('keydown', (ev) => {
+        if (
+          ev.key === 'Tab' &&
+          !ev.altKey &&
+          !ev.ctrlKey &&
+          !ev.metaKey &&
+          importErrorToastEl &&
+          !importErrorToastEl.hidden &&
+          toastCloseEl
+        ) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          const nextTarget = importErrorToastEl.contains(document.activeElement) ? canvasEl : toastCloseEl;
+          if (nextTarget && typeof nextTarget.focus === 'function') {
+            nextTarget.focus({ preventScroll: true });
+          }
+          return;
+        }
         if (ev.key !== 'Escape') return;
         if (dropOverlayEl && !dropOverlayEl.hidden) {
           ev.preventDefault();

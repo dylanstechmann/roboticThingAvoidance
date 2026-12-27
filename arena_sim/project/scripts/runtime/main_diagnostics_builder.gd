@@ -191,6 +191,7 @@ static func build_diagnostics(main: Node, provenance_notice: String, soft_contac
 		"thermal_delta_t_c": snappedf(float(ldf.get("thermal_delta_t_c", 0.0)), 0.01),
 		"virtual_preflight": main._last_virtual_preflight.duplicate(true),
 		"virtual_e03_analysis": main._last_virtual_e03_analysis.duplicate(true),
+		"virtual_e03_rev": int(main._virtual_e03_rev),
 	}
 
 

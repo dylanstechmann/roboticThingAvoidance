@@ -565,11 +565,56 @@ func _init() -> void:
             self.assertFalse(out_r.exists())
             self.assertFalse(out_c.exists())
 
+            # Blank separator lines must preserve physical 1-based line numbers in validation errors
+            blank_bad = tmp / "blank_bad.jsonl"
+            blank_bad.write_text("\n\n" + json.dumps(base_rec) + "\n\n{bad_json\n", encoding="utf-8")
+            with self.assertRaisesRegex(tmr.ValidationError, "line 5"):
+                cbt.load_validated_telemetry([blank_bad])
+
+            # Files exceeding MAX_TELEMETRY_BYTES (10 MiB) must raise ValidationError (rc=2) without writing outputs
+            huge_path = tmp / "huge.jsonl"
+            with huge_path.open("wb") as fh:
+                fh.truncate(cbt.MAX_TELEMETRY_BYTES + 1)
+            with self.assertRaisesRegex(tmr.ValidationError, "10 MiB"):
+                cbt.load_validated_telemetry([huge_path])
+            res_huge = _run_cli([
+                "--telemetry", str(huge_path),
+                "--config", str(cfg_path),
+                "--out-report", str(out_r),
+                "--out-caliper", str(out_c),
+            ])
+            self.assertEqual(res_huge.returncode, 2, res_huge.stderr)
+            self.assertFalse(out_r.exists())
+            self.assertFalse(out_c.exists())
+
+            # Zero-variance / constant-RPM E02 bench logs must skip unfittable sides cleanly (no ZeroDivisionError)
+            const_duty_recs = []
+            for idx_c in range(20):
+                duty_c = 0.4 if (idx_c < 8 or idx_c >= 12) else 0.0
+                rpm_c = 60.0 if duty_c > 0.0 else 0.0
+                const_duty_recs.append({
+                    **base_rec,
+                    "seq": idx_c,
+                    "t_ms": idx_c * 20,
+                    "mode": "BENCH",
+                    "cmd": [duty_c, duty_c],
+                    "pwm": [duty_c, duty_c],
+                    "rpm": [rpm_c, rpm_c],
+                })
+            rep_const, _ = cbt.analyze_bench_telemetry(
+                const_duty_recs,
+                self.cfg,
+                sources=[{"filename": "const.jsonl", "sha256": "0" * 64, "record_count": str(len(const_duty_recs))}],
+                robot_config_sha256=self.catalog_sha256,
+            )
+            self.assertEqual(rep_const["motor_calibration"], {})
+
     def test_multi_file_seq_boundaries_do_not_report_false_gaps(self) -> None:
         with tempfile.TemporaryDirectory(prefix="bench_cmp_multi_") as tmp_dir:
             tmp = pathlib.Path(tmp_dir)
             file_a = tmp / "run_a.jsonl"
             file_b = tmp / "run_b.jsonl"
+            file_spin = tmp / "run_spin.jsonl"
             file_gap = tmp / "run_gap.jsonl"
 
             raw_a = _synth_e03_drive_jsonl(80.0, 202.0)
@@ -577,6 +622,11 @@ func _init() -> void:
             file_a.write_text(raw_a, encoding="utf-8")
             file_b.write_text(raw_b, encoding="utf-8")
 
+            # Single-file baseline vs paired 2-file straight runs (must sum to ~2x distance, NOT ~3x)
+            recs_single, srcs_single = cbt.load_validated_telemetry([file_a])
+            rep_single, _ = cbt.analyze_bench_telemetry(
+                recs_single, self.cfg, sources=srcs_single, robot_config_sha256=self.catalog_sha256
+            )
             records, sources = cbt.load_validated_telemetry([file_a, file_b])
             rep_clean, _ = cbt.analyze_bench_telemetry(
                 records,
@@ -585,8 +635,42 @@ func _init() -> void:
                 robot_config_sha256=self.catalog_sha256,
             )
             self.assertEqual(rep_clean["safety"]["seq_gaps"], 0)
+            od_single = rep_single["e03_drive_odometry"]
+            od_pair = rep_clean["e03_drive_odometry"]
+            self.assertAlmostEqual(
+                float(od_pair["distance_m"]), 2.0 * float(od_single["distance_m"]), delta=0.01
+            )
+            self.assertAlmostEqual(
+                float(od_pair["straight_distance_m"]), 2.0 * float(od_single["straight_distance_m"]), delta=0.01
+            )
+            self.assertAlmostEqual(
+                float(od_pair["straight_heading_drift_deg"]),
+                2.0 * float(od_single["straight_heading_drift_deg"]),
+                delta=0.05,
+            )
 
-            # A genuine intra-file seq jump in the second file must still be detected
+            # Separate spin log followed by separate straight log must NOT inject -spin into straight drift
+            recs_full, _ = _synth_e03_straight_spin_records(self.cfg)
+            spin_only_recs = [
+                dict(r) for r in recs_full
+                if float(r["cmd"][0]) * float(r["cmd"][1]) < -1e-6
+            ]
+            for idx_s, r_s in enumerate(spin_only_recs):
+                r_s["seq"] = idx_s
+            file_spin.write_text("\n".join(json.dumps(r) for r in spin_only_recs) + "\n", encoding="utf-8")
+            recs_ss, srcs_ss = cbt.load_validated_telemetry([file_spin, file_a])
+            rep_ss, _ = cbt.analyze_bench_telemetry(
+                recs_ss, self.cfg, sources=srcs_ss, robot_config_sha256=self.catalog_sha256
+            )
+            self.assertEqual(rep_ss["safety"]["seq_gaps"], 0)
+            self.assertAlmostEqual(
+                float(rep_ss["e03_drive_odometry"]["straight_heading_drift_deg"]),
+                float(od_single["straight_heading_drift_deg"]),
+                delta=0.05,
+            )
+            self.assertGreater(abs(float(rep_ss["e03_drive_odometry"]["net_yaw_deg"])), 180.0)
+
+            # A genuine intra-file seq jump in the second file must still be detected and printed in CLI stdout
             b_lines = [json.loads(ln) for ln in raw_b.splitlines() if ln.strip()]
             b_lines[3]["seq"] = int(b_lines[2]["seq"]) + 5
             for idx in range(4, len(b_lines)):
@@ -600,6 +684,13 @@ func _init() -> void:
                 robot_config_sha256=self.catalog_sha256,
             )
             self.assertEqual(rep_gap["safety"]["seq_gaps"], 1)
+
+            cfg_path = tmp / "cfg.json"
+            cfg_path.write_text(json.dumps(self.cfg), encoding="utf-8")
+            cli_gap = _run_cli(["--telemetry", str(file_a), str(file_gap), "--config", str(cfg_path)])
+            self.assertEqual(cli_gap.returncode, 0, cli_gap.stderr)
+            self.assertIn("seq_gaps=1", cli_gap.stdout)
+            self.assertIn("estop=False", cli_gap.stdout)
 
 
 if __name__ == "__main__":

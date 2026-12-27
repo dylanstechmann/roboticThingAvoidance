@@ -1093,12 +1093,12 @@ func resize_selected_build_item(length_in: float, width_in: float) -> Dictionary
 	return res
 
 
-func resize_all_obstacles(length_in: float, width_in: float) -> Dictionary:
+func resize_all_obstacles(length_in: float, width_in: float, notify_ui: bool = true) -> Dictionary:
 	if build_mode == null:
 		return {"ok": false, "error": "BuildModeController unavailable"}
 	var res := build_mode.resize_all_plush(Vector2(length_in, width_in))
 	_refresh_overlays_and_hud(true)
-	if hud != null and bool(res.get("ok", false)):
+	if notify_ui and hud != null and bool(res.get("ok", false)):
 		hud.show_toast(
 			"Applied caliper size %.2f x %.2f in to %d obstacle(s) (Ctrl+Z to undo)." % [
 				length_in, width_in, int(res.get("updated_count", 0))
@@ -1278,8 +1278,12 @@ func export_replay_json() -> String:
 	return _replay_ghost.export_replay_json(self)
 
 
-func import_replay_json(json_text: String) -> Dictionary:
-	return _replay_ghost.import_replay_json(self, json_text)
+func import_replay_json(json_text: String, notify_ui: bool = true) -> Dictionary:
+	return _replay_ghost.import_replay_json(self, json_text, notify_ui)
+
+
+func import_replay_dict(data: Dictionary, notify_ui: bool = true) -> Dictionary:
+	return _replay_ghost.import_replay_dict(self, data, notify_ui)
 
 
 func _build_current_replay_ghost_dict(source_tag: String, custom_label: String = "") -> Dictionary:
@@ -1336,8 +1340,8 @@ func export_mission_log_jsonl() -> String:
 	return _mission.export_mission_log_jsonl()
 
 
-func import_mission_log_jsonl(jsonl_text: String) -> Dictionary:
-	return _replay_ghost.import_mission_log_jsonl(self, jsonl_text)
+func import_mission_log_jsonl(jsonl_text: String, notify_ui: bool = true) -> Dictionary:
+	return _replay_ghost.import_mission_log_jsonl(self, jsonl_text, notify_ui)
 
 
 func _capture_replay_live_snapshot() -> void:
@@ -1475,6 +1479,17 @@ func import_rl_policy_json(text: String) -> Dictionary:
 	return res
 
 
+func import_rl_policy_dict(data: Dictionary) -> Dictionary:
+	if _mission == null:
+		return {"ok": false, "error": "MissionController unavailable"}
+	var res := _mission.load_custom_policy_dict(data)
+	if not bool(res.get("ok", false)):
+		return res
+	_controller_mode = "custom_rl_policy"
+	_rebuild_simulation_state(true, true, true)
+	return res
+
+
 func set_hardware_noise_profile(profile_id: String) -> Dictionary:
 	if not HardwareNoiseProfile.is_valid_profile(profile_id):
 		return {"ok": false, "error": "Unknown hardware noise profile '%s'" % profile_id}
@@ -1489,16 +1504,20 @@ func set_hardware_noise_profile(profile_id: String) -> Dictionary:
 	}
 
 
-func import_caliper_bench_json(text: String) -> Dictionary:
-	return _export_facade.import_caliper_bench_json(self, text)
+func import_caliper_bench_json(text: String, notify_ui: bool = true) -> Dictionary:
+	return _export_facade.import_caliper_bench_json(self, text, notify_ui)
+
+
+func import_caliper_bench_parsed(parsed_data: Variant, notify_ui: bool = true) -> Dictionary:
+	return _export_facade.import_caliper_bench_parsed(self, parsed_data, notify_ui)
 
 
 func import_auto_detect_text(text: String, filename: String = "", opts: Dictionary = {}) -> Dictionary:
-	return _export_facade.import_auto_detect_text(self, text, filename, true, opts)
+	return _export_facade.import_auto_detect_text(self, text, filename, opts)
 
 
 func import_auto_detect_file_path(path: String, opts: Dictionary = {}) -> Dictionary:
-	return MainExportFacade.import_auto_detect_file_path(self, path, opts)
+	return _export_facade.import_auto_detect_file_path(self, path, opts)
 
 
 func export_caliper_bench_json() -> String:
@@ -1612,7 +1631,7 @@ func import_e03_drive_jsonl(jsonl_text: String = "", opts: Dictionary = {}) -> D
 
 
 func fit_and_apply_virtual_e02_motor_cal(jsonl_text: String = "") -> Dictionary:
-	if jsonl_text.length() > HardwareBridge.MAX_IMPORT_BYTES:
+	if jsonl_text.length() > SimImportGuards.MAX_IMPORT_BYTES:
 		return {"ok": false, "error": "E02 JSONL log exceeds 10 MiB safety limit"}
 	var src_jsonl := jsonl_text.strip_edges()
 	if src_jsonl.is_empty():
@@ -1748,6 +1767,10 @@ func export_save_json() -> String:
 
 func import_save_json(text: String) -> Dictionary:
 	return _export_facade.import_save_json(self, text)
+
+
+func import_save_dict(data: Dictionary) -> Dictionary:
+	return _export_facade.import_save_dict(self, data)
 
 
 func export_run_telemetry_json() -> String:

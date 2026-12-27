@@ -692,6 +692,24 @@ static func fit_motor_calibration_side(records: Array, side: String) -> Dictiona
 		if absf(steady) > 1e-6:
 			moving.append([sd, steady])
 
+	var first_rpms := PackedFloat64Array()
+	var first_ts := PackedFloat64Array()
+	if not segs.is_empty():
+		var seg0_rows: Array = segs[0]["records"] as Array
+		for row_v in seg0_rows:
+			var row_d := row_v as Dictionary
+			first_rpms.append(float((row_d["rpm"] as Array)[k_idx]))
+			first_ts.append(float(row_d.get("t_ms", 0.0)))
+	return _finalize_motor_calibration_side(side_name, points, moving, first_rpms, first_ts)
+
+
+static func _finalize_motor_calibration_side(
+	side_name: String,
+	points: Array,
+	moving: Array,
+	first_seg_rpms: PackedFloat64Array,
+	first_seg_ts: PackedFloat64Array
+) -> Dictionary:
 	if moving.size() < 2:
 		return {"ok": false, "side": side_name, "error": "need at least two duty steps with motion"}
 
@@ -724,16 +742,14 @@ static func fit_motor_calibration_side(records: Array, side: String) -> Dictiona
 	var rms_res := sqrt(res_sq / n)
 
 	var tau_s: Variant = null
-	if not segs.is_empty():
-		var seg0_rows: Array = segs[0]["records"] as Array
+	if not points.is_empty() and not first_seg_rpms.is_empty():
 		var steady0 := float(points[0][1])
-		var t0_ms := float((seg0_rows[0] as Dictionary).get("t_ms", 0.0))
+		var t0_ms := first_seg_ts[0] if not first_seg_ts.is_empty() else 0.0
 		var target_rpm := 0.632 * steady0
-		for row_v in seg0_rows:
-			var row_d := row_v as Dictionary
-			var r_val := float((row_d["rpm"] as Array)[k_idx])
-			if absf(r_val) >= absf(target_rpm):
-				tau_s = (float(row_d.get("t_ms", t0_ms)) - t0_ms) / 1000.0
+		for si in range(first_seg_rpms.size()):
+			if absf(first_seg_rpms[si]) >= absf(target_rpm):
+				var t_cur := first_seg_ts[si] if si < first_seg_ts.size() else t0_ms
+				tau_s = (t_cur - t0_ms) / 1000.0
 				break
 
 	var rounded_pts: Array = []
@@ -753,10 +769,67 @@ static func fit_motor_calibration_side(records: Array, side: String) -> Dictiona
 	}
 
 
+static func _flush_streaming_e02_seg(st: Dictionary) -> void:
+	if not bool(st["has_cur"]):
+		return
+	var sd := float(st["cur_duty"])
+	var rpms: Array = st["cur_rpms"]
+	var ts: Array = st["cur_ts"]
+	if sd != 0.0 and rpms.size() >= 4:
+		var half_idx := rpms.size() / 2
+		var tail_n := maxi(1, rpms.size() - half_idx)
+		var rpm_sum := 0.0
+		for ri in range(half_idx, rpms.size()):
+			rpm_sum += float(rpms[ri])
+		var steady := rpm_sum / float(tail_n)
+		(st["points"] as Array).append([sd, steady])
+		if absf(steady) > 1e-6:
+			(st["moving"] as Array).append([sd, steady])
+		if (st["first_seg_rpms"] as PackedFloat64Array).is_empty():
+			var first_r := PackedFloat64Array()
+			first_r.resize(rpms.size())
+			for fi in range(rpms.size()):
+				first_r[fi] = float(rpms[fi])
+			var first_t := PackedFloat64Array()
+			first_t.resize(ts.size())
+			for ti in range(ts.size()):
+				first_t[ti] = float(ts[ti])
+			st["first_seg_rpms"] = first_r
+			st["first_seg_ts"] = first_t
+	st["has_cur"] = false
+	st["cur_rpms"] = []
+	st["cur_ts"] = []
+
+
 static func fit_motor_calibration_from_jsonl(jsonl_text: String) -> Dictionary:
-	if jsonl_text.length() > HardwareBridge.MAX_IMPORT_BYTES:
+	if jsonl_text.length() > SimImportGuards.MAX_IMPORT_BYTES:
 		return {"ok": false, "error": "E02 JSONL log exceeds 10 MiB safety limit"}
-	var records: Array = []
+	var side_states := [
+		{
+			"name": "left",
+			"has_cur": false,
+			"cur_duty": 0.0,
+			"cur_rpms": [],
+			"cur_ts": [],
+			"points": [],
+			"moving": [],
+			"first_seg_rpms": PackedFloat64Array(),
+			"first_seg_ts": PackedFloat64Array(),
+		},
+		{
+			"name": "right",
+			"has_cur": false,
+			"cur_duty": 0.0,
+			"cur_rpms": [],
+			"cur_ts": [],
+			"points": [],
+			"moving": [],
+			"first_seg_rpms": PackedFloat64Array(),
+			"first_seg_ts": PackedFloat64Array(),
+		},
+	]
+	var bench_count := 0
+	var skipped_drive_count := 0
 	var vbat_sum := 0.0
 	var vbat_n := 0
 	var parser := JSON.new()
@@ -779,18 +852,66 @@ static func fit_motor_calibration_from_jsonl(jsonl_text: String) -> Dictionary:
 		var rec := parser.data as Dictionary
 		if rec.has("v") and not HardwareBridge.is_telemetry_v1_record(rec):
 			return {"ok": false, "error": "Invalid telemetry-v1 version at line %d (expected v=1)" % line_no}
-		if rec.has("mode") and str(rec["mode"]).strip_edges().to_upper() != "BENCH":
-			continue
-		records.append(rec)
+		if rec.has("mode"):
+			var mode_up := str(rec["mode"]).strip_edges().to_upper()
+			if mode_up != "BENCH":
+				if mode_up == "DRIVE":
+					skipped_drive_count += 1
+				continue
+		bench_count += 1
 		if rec.has("vbat") and HardwareBridge._is_finite_num(rec["vbat"]):
 			vbat_sum += float(rec["vbat"])
 			vbat_n += 1
+		var cmd_v: Variant = rec.get("cmd", null)
+		var rpm_v: Variant = rec.get("rpm", null)
+		if not (cmd_v is Array) or not (rpm_v is Array):
+			continue
+		var cmd_a := cmd_v as Array
+		var rpm_a := rpm_v as Array
+		var t_ms := float(rec["t_ms"]) if (rec.has("t_ms") and HardwareBridge._is_finite_num(rec["t_ms"])) else 0.0
+		for k_idx in range(2):
+			if cmd_a.size() <= k_idx or rpm_a.size() <= k_idx:
+				continue
+			if not HardwareBridge._is_finite_num(cmd_a[k_idx]) or not HardwareBridge._is_finite_num(rpm_a[k_idx]):
+				continue
+			var duty := float(cmd_a[k_idx])
+			var rpm_val := float(rpm_a[k_idx])
+			var st: Dictionary = side_states[k_idx]
+			if not bool(st["has_cur"]) or duty != float(st["cur_duty"]):
+				_flush_streaming_e02_seg(st)
+				st["has_cur"] = true
+				st["cur_duty"] = duty
+			(st["cur_rpms"] as Array).append(rpm_val)
+			if (st["first_seg_rpms"] as PackedFloat64Array).is_empty():
+				(st["cur_ts"] as Array).append(t_ms)
 
-	if records.is_empty():
+	if bench_count == 0:
+		if skipped_drive_count > 0:
+			return {
+				"ok": false,
+				"error": "E02 JSONL log contains no BENCH telemetry records (found %d E03 DRIVE records — use Load File, Auto-Import Editor Text, or importE03DriveJsonl() instead)" % skipped_drive_count,
+			}
 		return {"ok": false, "error": "E02 JSONL log contains no BENCH telemetry records"}
 
-	var left_fit := fit_motor_calibration_side(records, "left")
-	var right_fit := fit_motor_calibration_side(records, "right")
+	for st_end in side_states:
+		_flush_streaming_e02_seg(st_end)
+
+	var left_st: Dictionary = side_states[0]
+	var right_st: Dictionary = side_states[1]
+	var left_fit := _finalize_motor_calibration_side(
+		"left",
+		left_st["points"] as Array,
+		left_st["moving"] as Array,
+		left_st["first_seg_rpms"] as PackedFloat64Array,
+		left_st["first_seg_ts"] as PackedFloat64Array
+	)
+	var right_fit := _finalize_motor_calibration_side(
+		"right",
+		right_st["points"] as Array,
+		right_st["moving"] as Array,
+		right_st["first_seg_rpms"] as PackedFloat64Array,
+		right_st["first_seg_ts"] as PackedFloat64Array
+	)
 	if not bool(left_fit.get("ok", false)) or not bool(right_fit.get("ok", false)):
 		return {
 			"ok": false,
@@ -835,7 +956,7 @@ static func analyze_e03_drive_jsonl(
 	## Single-pass O(1) accumulator mirroring
 	## arena_sim/tools/compare_bench_telemetry.py:_integrate_drive_odometry()
 	## for Pico 2 E03 telemetry-v1 JSONL logs ("mode":"DRIVE").
-	if jsonl_text.length() > HardwareBridge.MAX_IMPORT_BYTES:
+	if jsonl_text.length() > SimImportGuards.MAX_IMPORT_BYTES:
 		return {"ok": false, "error": "E03 JSONL log exceeds 10 MiB safety limit"}
 
 	var c := cfg if cfg != null else RobotConfig.default_config(null)
@@ -900,7 +1021,7 @@ static func analyze_e03_drive_jsonl(
 				estop_triggered = true
 		var raw_sr: Variant = rec.get("stop_reason", null)
 		if raw_sr is String:
-			var sr := HardwareBridge.sanitize_echo_token(raw_sr as String, 64)
+			var sr := SimImportGuards.sanitize_echo_token(raw_sr as String, SimImportGuards.MAX_ECHO_TOKEN_LEN)
 			if not sr.is_empty() and not stop_reason_set.has(sr):
 				if stop_reasons.size() < MAX_E03_STOP_REASONS:
 					stop_reason_set[sr] = true

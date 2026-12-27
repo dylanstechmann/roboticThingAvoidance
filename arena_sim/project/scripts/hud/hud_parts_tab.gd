@@ -507,7 +507,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	bench_cal_panel.add_child(lbl_e02_e03_res)
 	refs["lbl_e02_e03_res"] = lbl_e02_e03_res
 	refs["e02_e03_source"] = "default"
-	refs["last_e03_sig"] = ""
+	refs["last_e03_rev"] = -1
 
 
 func on_apply_bench_fit(main: Node, refs: Dictionary) -> void:
@@ -714,22 +714,11 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 
 	var e03_raw: Variant = diag.get("virtual_e03_analysis", {})
 	var has_e03 := (e03_raw is Dictionary) and not (e03_raw as Dictionary).is_empty()
-	var had_e03 := bool(refs.get("has_virtual_e03_analysis", false))
-	refs["has_virtual_e03_analysis"] = has_e03
 	var lbl_e02_e03_res := refs.get("lbl_e02_e03_res") as Label
 	if has_e03:
 		var e03_d := e03_raw as Dictionary
-		var m_node := refs.get("main") as Node
-		var rev_val := int(m_node.get("_virtual_e03_rev")) if (m_node != null and m_node.get("_virtual_e03_rev") is int) else -1
-		var e03_sig := "%d|%d|%s|%s|%s|%s" % [
-			rev_val,
-			int(e03_d.get("drive_records", 0)),
-			str(e03_d.get("summary", "")),
-			str(e03_d.get("track_apply_reason", "")),
-			str(e03_d.get("track_apply_error", "")),
-			str(e03_d.get("has_fault_or_gap", false)),
-		]
-		if lbl_e02_e03_res != null and e03_sig != str(refs.get("last_e03_sig", "")):
+		var cur_rev := int(diag.get("virtual_e03_rev", -1))
+		if lbl_e02_e03_res != null and cur_rev != int(refs.get("last_e03_rev", -1)):
 			var applied_track := bool(e03_d.get("applied_suggested_track", false))
 			var track_reason := str(e03_d.get("track_apply_reason", "not_requested"))
 			var track_err := str(e03_d.get("track_apply_error", ""))
@@ -751,11 +740,18 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 				HudThemeHelpers.COL_AMBER if (req_apply and not applied_track) else HudThemeHelpers.COL_CYAN
 			)
 			lbl_e02_e03_res.add_theme_color_override("font_color", tone_col)
-			refs["last_e03_sig"] = e03_sig
+			refs["last_e03_rev"] = cur_rev
 			refs["e02_e03_source"] = "e03"
+			var bench_cal_panel := refs.get("bench_cal_panel") as VBoxContainer
+			var btn_bench_cal_toggle := refs.get("btn_bench_cal_toggle") as Button
+			if bench_cal_panel != null and not bench_cal_panel.visible:
+				bench_cal_panel.visible = true
+				if btn_bench_cal_toggle != null:
+					btn_bench_cal_toggle.text = "Hide Bench Fit Editor"
+					HudThemeHelpers.style_chip_button(btn_bench_cal_toggle, HudThemeHelpers.COL_AMBER, true)
 	else:
-		refs["last_e03_sig"] = ""
-		if had_e03 and str(refs.get("e02_e03_source", "")) == "e03" and lbl_e02_e03_res != null:
+		refs["last_e03_rev"] = -1
+		if str(refs.get("e02_e03_source", "")) == "e03" and lbl_e02_e03_res != null:
 			lbl_e02_e03_res.text = "Virtual E02/E03 Bench: click Run Virtual E02/E03 Lab to inspect synthetic KV & mu."
 			lbl_e02_e03_res.add_theme_color_override("font_color", HudThemeHelpers.COL_MUTED)
 			refs["e02_e03_source"] = "default"

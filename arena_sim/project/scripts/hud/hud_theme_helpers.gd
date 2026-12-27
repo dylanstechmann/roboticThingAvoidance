@@ -24,6 +24,10 @@ const COL_RED_TEXT := Color(1.0, 0.72, 0.72, 1.0)
 const COL_CYAN := Color(0.22, 0.78, 0.98, 1.0)
 
 
+static func clamp_toast_text(raw: String, max_len: int = 240) -> String:
+	return SimImportGuards.sanitize_text(raw, max_len, true)
+
+
 static func make_section_card(parent: Control, title_text: String) -> VBoxContainer:
 	var card := PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL

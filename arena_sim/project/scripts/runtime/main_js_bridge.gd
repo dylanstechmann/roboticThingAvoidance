@@ -4,8 +4,12 @@ extends RefCounted
 ## Web JS bridge (window.__ARENA_SIM__) bootstrap, state serializer,
 ## method dispatcher, and URL query synchronization for Main.
 
+const MAX_BRIDGE_ARGS_JSON_CHARS := SimImportGuards.MAX_IMPORT_BYTES * 2 + 262144
+
 const WEB_BRIDGE_BOOTSTRAP_JS := """
 (function() {
+  var MAX_IMPORT_BYTES = 10 * 1024 * 1024;
+  var MAX_BRIDGE_JSON_CHARS = 20 * 1024 * 1024 + 262144;
   var existing = window.__ARENA_SIM__;
   if (existing && existing._initialized) {
     return;
@@ -87,42 +91,35 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     _call: function(name, args) {
       this._lastResult = null;
       var arr = Array.isArray(args) ? args : [];
-      if (name === "importAutoDetectFile" && typeof arr[0] === "string" && arr[0].length > 10 * 1024 * 1024) {
+      if (name === "importAutoDetectFile" && typeof arr[0] === "string" && arr[0].length > MAX_IMPORT_BYTES) {
         var rawName = typeof arr[1] === "string" ? arr[1] : "";
         var slashIdx = Math.max(rawName.lastIndexOf("/"), rawName.lastIndexOf(String.fromCharCode(92)));
         var safeName = (slashIdx >= 0 ? rawName.slice(slashIdx + 1) : rawName).slice(0, 512);
         var rawOpts = (arr[2] && typeof arr[2] === "object" && !Array.isArray(arr[2])) ? arr[2] : {};
-        var fwdOpts = Object.assign({}, rawOpts, { oversizedBytes: arr[0].length });
+        var fwdOpts = Object.assign({}, rawOpts, {
+          oversizedBytes: arr[0].length,
+          oversized_bytes: arr[0].length
+        });
         if (this._dispatch) {
           this._dispatch(name, JSON.stringify(["", safeName, fwdOpts]));
-          return this._lastResult;
         }
-        var cIdx = 0;
-        while (cIdx < safeName.length && (safeName.charCodeAt(cIdx) <= 32 || safeName.charCodeAt(cIdx) === 127)) cIdx++;
-        var base = "";
-        for (; cIdx < safeName.length && base.length < 64; cIdx++) {
-          var code = safeName.charCodeAt(cIdx);
-          base += (code < 32 || code === 127) ? " " : safeName.charAt(cIdx);
-        }
-        var fallbackRes = {
-          ok: false,
-          detected_kind: "oversized",
-          detected_kind_label: "Oversized File",
-          filename: base.trim(),
-          error: "Import file exceeds 10 MiB safety limit"
-        };
-        this._lastResult = fallbackRes;
-        return fallbackRes;
+        return this._lastResult;
       }
       for (var i = 0; i < arr.length; i++) {
-        if (typeof arr[i] === "string" && arr[i].length > 10 * 1024 * 1024) {
+        if (typeof arr[i] === "string" && arr[i].length > MAX_IMPORT_BYTES) {
           var errRes = { ok: false, error: "Import file exceeds 10 MiB safety limit" };
           this._lastResult = errRes;
           return errRes;
         }
       }
+      var serialized = JSON.stringify(arr);
+      if (serialized.length > MAX_BRIDGE_JSON_CHARS) {
+        var jsonErrRes = { ok: false, error: "Import payload exceeds 10 MiB safety limit" };
+        this._lastResult = jsonErrRes;
+        return jsonErrRes;
+      }
       if (this._dispatch) {
-        this._dispatch(name, JSON.stringify(args || []));
+        this._dispatch(name, serialized);
       }
       return this._lastResult;
     },
@@ -798,13 +795,16 @@ func invoke_bridge_method(
 			result = main.fit_and_apply_virtual_e02_motor_cal(arg_str(args, 0, ""))
 		"importE03DriveJsonl":
 			var e03_opts: Variant = parse_dict_arg(args[1]) if args.size() > 1 else {}
-			result = main.import_e03_drive_jsonl(arg_str(args, 0, ""), e03_opts as Dictionary if (e03_opts is Dictionary) else {})
+			result = main.import_e03_drive_jsonl(
+				arg_str(args, 0, ""),
+				_normalize_js_import_opts(e03_opts as Dictionary if (e03_opts is Dictionary) else {})
+			)
 		"importAutoDetectFile":
 			var ad_opts: Variant = parse_dict_arg(args[2]) if args.size() > 2 else {}
 			result = main.import_auto_detect_text(
 				arg_str(args, 0, ""),
 				arg_str(args, 1, ""),
-				ad_opts as Dictionary if (ad_opts is Dictionary) else {}
+				_normalize_js_import_opts(ad_opts as Dictionary if (ad_opts is Dictionary) else {})
 			)
 		"getQualCardSummary":
 			result = main.get_qual_card_summary()
@@ -839,6 +839,22 @@ func register_web_js_bridge(main: Node, dispatch_callable: Callable) -> void:
 		main._js_bridge_registered = true
 
 
+static func _normalize_js_import_opts(raw: Dictionary) -> Dictionary:
+	var out := raw.duplicate(true)
+	var aliases := {
+		"suppressErrorToast": "suppress_error_toast",
+		"notifyUi": "notify_ui",
+		"oversizedBytes": "oversized_bytes",
+		"applySuggestedTrack": "apply_suggested_track",
+		"referenceYawDeg": "reference_yaw_deg",
+	}
+	for camel in aliases.keys():
+		var snake := str(aliases[camel])
+		if out.has(camel) and (not out.has(snake) or out[snake] == null):
+			out[snake] = out[camel]
+	return out
+
+
 func on_js_bridge_dispatch(
 	main: Node,
 	js_args: Array,
@@ -848,7 +864,8 @@ func on_js_bridge_dispatch(
 	var method_name := str(js_args[0]) if js_args.size() > 0 else ""
 	var raw_args_json := str(js_args[1]) if js_args.size() > 1 else "[]"
 	var result: Variant
-	if raw_args_json.length() > HardwareBridge.MAX_IMPORT_BYTES * 2 + 262144:
+	# Allow 2x headroom + 256 KiB for JSON string-escaping overhead on <=10 MiB payloads.
+	if raw_args_json.length() > MAX_BRIDGE_ARGS_JSON_CHARS:
 		result = {"ok": false, "error": "Import payload exceeds 10 MiB safety limit"}
 	else:
 		var parsed_args: Array = []

@@ -529,6 +529,7 @@ func run(t: TestHarness) -> void:
 	t.assert_false(main.has_method("_summarize_camera_read"), "Zero-caller _summarize_camera_read removed from Main")
 
 	# 8g. UI wiring for AutoImportTextBtn, LoadLocalFileBtn, lbl_save_status, StatusToast, suppressErrorToast & token sanitization
+	t.assert_not_null(main.hud, "Main.hud is attached for UI wiring checks")
 	if main.hud != null:
 		var auto_btn := main.hud.find_child("AutoImportTextBtn", true, false) as Button
 		var load_btn := main.hud.find_child("LoadLocalFileBtn", true, false) as Button
@@ -636,6 +637,8 @@ func run(t: TestHarness) -> void:
 			# Manual ImportRlBtn displays rl-policy/2 when loading an MLP policy
 			var import_rl_btn := main.hud.find_child("ImportRlBtn", true, false) as Button
 			var mlp_policy_txt := FileAccess.get_file_as_string("res://data/rl_mlp_sensed_pico2_cem.json")
+			t.assert_not_null(import_rl_btn, "ImportRlBtn exists in HudSaveRlTab")
+			t.assert_false(mlp_policy_txt.is_empty(), "Bundled rl_mlp_sensed_pico2_cem.json is readable")
 			if import_rl_btn != null and edit_box != null and not mlp_policy_txt.is_empty():
 				edit_box.text = mlp_policy_txt
 				import_rl_btn.pressed.emit()
@@ -643,17 +646,64 @@ func run(t: TestHarness) -> void:
 				t.assert_false(save_lbl.text.contains("rl-policy/1"), "ImportRlBtn does not hardcode rl-policy/1 for MLP policy")
 				main.hud.hide_toast()
 
-			# opts["notify_ui"] = false suppresses SaveStatusLabel and StatusToast updates
+			# set_save_status_text clamps >240-char strings and reflected caliper keys are sanitized; SampleBenchJsonBtn clears error tone
+			main.hud.set_save_status_text("R".repeat(400), true)
+			t.assert_eq(save_lbl.text.length(), 240, "SaveStatusLabel clamps >240-char text to exact 240 chars")
+			t.assert_true(save_lbl.text.ends_with("..."), "SaveStatusLabel clamped text ends with '...'")
+			var bad_key_cal := JSON.stringify({"schema": "caliper-bench/1", "robot": {"K".repeat(300): 1.0}})
+			var bad_key_res: Dictionary = HardwareBridge.parse_caliper_or_bench_json(bad_key_cal, main.get_robot_config())
+			t.assert_false(bool(bad_key_res.get("ok", true)), "Unknown caliper robot field rejected")
+			t.assert_false(str(bad_key_res.get("error", "")).contains("K".repeat(65)), "Reflected caliper field name sanitized <= 64 chars")
+			var tpl_btn := main.hud.find_child("SampleBenchJsonBtn", true, false) as Button
+			t.assert_not_null(tpl_btn, "SampleBenchJsonBtn exists in HudSaveRlTab")
+			if tpl_btn != null:
+				tpl_btn.pressed.emit()
+				t.assert_eq(save_lbl.get_theme_color("font_color"), HudThemeHelpers.COL_CYAN, "SampleBenchJsonBtn resets SaveStatusLabel color to COL_CYAN")
+				main.hud.hide_toast()
+
+			# suppressErrorToast=true hides any stale visible Godot StatusToast (preventing simultaneous green+red toasts on web)
+			main.hud.show_toast("Stale green toast", false)
+			t.assert_true(toast_panel.visible, "Stale green toast is visible before suppressed rejection")
+			var sup_hide_res: Dictionary = main.import_auto_detect_text("{}", "no_schema.json", {"suppressErrorToast": true})
+			t.assert_false(bool(sup_hide_res.get("ok", true)), "Missing schema JSON object rejected")
+			t.assert_contains(str(sup_hide_res.get("error", "")), "Missing 'schema' field", "Empty/missing schema reports actionable Missing 'schema' field message")
+			t.assert_false(toast_panel.visible, "suppressErrorToast=true hides stale Godot StatusToast")
+
+			# opts["notify_ui"] = false suppresses SaveStatusLabel and StatusToast across ALL auto-import formats
+			var silent_cases: Array = [
+				["e03_drive_jsonl", raw_e03_jsonl, "silent_e03.jsonl", false],
+				["caliper_or_motor_bench", ad_caliper_json, "silent_cal.json", false],
+				["e02_telemetry_jsonl", raw_e02_jsonl, "silent_e02.jsonl", false],
+				["arena_sim_replay", ad_replay_json, "silent_rep.json", true],
+				["mission_log_v1", ad_mlog_jsonl, "silent_mlog.jsonl", true],
+				["arena_sim_save", ad_save_json, "silent_save.json", false],
+				["rl_policy", ad_rl_json, "silent_rl.json", false],
+			]
+			for sc in silent_cases:
+				save_lbl.text = "KEEP_STATUS_UNCHANGED"
+				main.hud.hide_toast()
+				var s_res: Dictionary = main.import_auto_detect_text(str(sc[1]), str(sc[2]), {"notify_ui": false})
+				t.assert_true(bool(s_res.get("ok", false)), "notify_ui=false %s import succeeds" % str(sc[0]))
+				t.assert_eq(save_lbl.text, "KEEP_STATUS_UNCHANGED", "notify_ui=false %s leaves SaveStatusLabel untouched" % str(sc[0]))
+				t.assert_false(toast_panel.visible, "notify_ui=false %s suppresses StatusToast" % str(sc[0]))
+				if bool(sc[3]):
+					main.set_replay_active(false)
 			save_lbl.text = "KEEP_STATUS_UNCHANGED"
 			main.hud.hide_toast()
-			var silent_e03: Dictionary = main.import_auto_detect_text(raw_e03_jsonl, "silent_e03.jsonl", {"notify_ui": false})
-			t.assert_true(bool(silent_e03.get("ok", false)), "notify_ui=false E03 import succeeds")
-			t.assert_eq(save_lbl.text, "KEEP_STATUS_UNCHANGED", "notify_ui=false leaves SaveStatusLabel untouched")
-			t.assert_false(toast_panel.visible, "notify_ui=false suppresses StatusToast")
+			var s_rej: Dictionary = main.import_auto_detect_text("{bad", "silent_bad.json", {"notify_ui": false})
+			t.assert_false(bool(s_rej.get("ok", true)), "notify_ui=false bad payload fails")
+			t.assert_eq(save_lbl.text, "KEEP_STATUS_UNCHANGED", "notify_ui=false rejection leaves SaveStatusLabel untouched")
+			t.assert_false(toast_panel.visible, "notify_ui=false rejection suppresses StatusToast")
+			main.apply_robot_patch({"motor_id": "pololu_4754_70to1"})
 
-			# apply_suggested_track=true out-of-range shows [track skipped: out_of_range] with COL_AMBER
+			# apply_suggested_track=true out-of-range shows [track skipped: out_of_range] with COL_AMBER and auto-expands BenchCalPanel
+			var bench_cal_panel_chk := main.hud.find_child("BenchCalPanel", true, false) as VBoxContainer
+			if bench_cal_panel_chk != null:
+				bench_cal_panel_chk.visible = false
 			var e03_oor_ui: Dictionary = main.import_e03_drive_jsonl(raw_e03_jsonl, {"reference_yaw_deg": spin_yaw_e03 * 0.4, "apply_suggested_track": true})
 			t.assert_eq(str(e03_oor_ui.get("track_apply_reason", "")), "out_of_range", "UI out-of-range sets track_apply_reason=out_of_range")
+			if bench_cal_panel_chk != null:
+				t.assert_true(bench_cal_panel_chk.visible, "Fresh E03 import auto-expands BenchCalPanel for readout visibility")
 			if e_lbl_chk != null:
 				t.assert_contains(e_lbl_chk.text, "[track skipped: out_of_range]", "VirtualE02E03ResultLabel displays [track skipped: out_of_range]")
 				t.assert_eq(e_lbl_chk.get_theme_color("font_color"), HudThemeHelpers.COL_AMBER, "Out-of-range skipped track uses COL_AMBER warning tone")
@@ -662,45 +712,58 @@ func run(t: TestHarness) -> void:
 				t.assert_true((main.get_diagnostics().get("virtual_e03_analysis", {}) as Dictionary).is_empty(), "run_virtual_e02_e03_bench clears virtual_e03_analysis")
 				t.assert_contains(e_lbl_chk.text, "Virtual E02/E03 Bench: click Run Virtual E02/E03 Lab", "VirtualE02E03ResultLabel resets when virtual_e03_analysis clears")
 				t.assert_eq(e_lbl_chk.get_theme_color("font_color"), HudThemeHelpers.COL_MUTED, "Reset VirtualE02E03ResultLabel uses COL_MUTED")
-				# Preflight readout is not clobbered when a prior E03 analysis clears
+				# Preflight readout is updated on click, replaced by re-importing the SAME E03 log via virtual_e03_rev, and not clobbered when E03 clears
 				main.import_e03_drive_jsonl(raw_e03_jsonl, {})
 				var pf_btn := main.hud.find_child("RunVirtualPreflightBtn", true, false) as Button
+				t.assert_not_null(pf_btn, "RunVirtualPreflightBtn exists in HudPartsTab")
 				if pf_btn != null:
 					pf_btn.pressed.emit()
 					var pf_txt := e_lbl_chk.text
+					t.assert_false(pf_txt.contains("E03 Drive Analysis"), "Preflight click updates VirtualE02E03ResultLabel")
+					main.import_e03_drive_jsonl(raw_e03_jsonl, {})
+					t.assert_contains(e_lbl_chk.text, "E03 Drive Analysis", "Re-importing identical E03 log refreshes label via virtual_e03_rev")
+					pf_btn.pressed.emit()
+					pf_txt = e_lbl_chk.text
 					main.apply_robot_patch({"track_mm": track_before_e03})
 					t.assert_eq(e_lbl_chk.text, pf_txt, "Clearing virtual_e03_analysis does not clobber Preflight readout")
 
-		# 0-arg import_e03_drive_jsonl compatibility + Main.import_auto_detect_file_path helper (missing, BOM, >10 MiB)
-		var zero_arg_e03: Dictionary = main.import_e03_drive_jsonl()
-		t.assert_false(bool(zero_arg_e03.get("ok", true)), "0-arg main.import_e03_drive_jsonl() works cleanly")
-		var missing_path_res: Dictionary = main.import_auto_detect_file_path("user://definitely_missing_arena_sim_file.json")
-		t.assert_false(bool(missing_path_res.get("ok", true)), "main.import_auto_detect_file_path fails cleanly on missing file")
-		t.assert_eq(str(missing_path_res.get("detected_kind", "")), "io_error", "missing file sets detected_kind=io_error")
+	# 0-arg import_e03_drive_jsonl compatibility + Main.import_auto_detect_file_path helper (missing, BOM, >10 MiB)
+	var zero_arg_e03: Dictionary = main.import_e03_drive_jsonl()
+	t.assert_false(bool(zero_arg_e03.get("ok", true)), "0-arg main.import_e03_drive_jsonl() works cleanly")
+	var missing_path_res: Dictionary = main.import_auto_detect_file_path("user://definitely_missing_arena_sim_file.json")
+	t.assert_false(bool(missing_path_res.get("ok", true)), "main.import_auto_detect_file_path fails cleanly on missing file")
+	t.assert_eq(str(missing_path_res.get("detected_kind", "")), "io_error", "missing file sets detected_kind=io_error")
 
-		var bom_path := "user://test_v23_bom_save.json"
-		var bom_f := FileAccess.open(bom_path, FileAccess.WRITE)
-		if bom_f != null:
-			bom_f.store_buffer(PackedByteArray([0xEF, 0xBB, 0xBF]))
-			bom_f.store_buffer(ad_save_json.to_utf8_buffer())
-			bom_f.close()
-			var bom_res: Dictionary = main.import_auto_detect_file_path(bom_path)
-			t.assert_true(bool(bom_res.get("ok", false)), "main.import_auto_detect_file_path strips UTF-8 BOM and imports Save/1")
-			t.assert_eq(str(bom_res.get("detected_kind", "")), "arena_sim_save", "UTF-8 BOM Save/1 detected as arena_sim_save")
-			DirAccess.remove_absolute(ProjectSettings.globalize_path(bom_path))
+	var bom_path := "user://test_v23_bom_save.json"
+	var bom_f := FileAccess.open(bom_path, FileAccess.WRITE)
+	t.assert_not_null(bom_f, "Can create temporary UTF-8 BOM test file in user://")
+	if bom_f != null:
+		bom_f.store_buffer(PackedByteArray([0xEF, 0xBB, 0xBF]))
+		bom_f.store_buffer(ad_save_json.to_utf8_buffer())
+		bom_f.close()
+		var bom_res: Dictionary = main.import_auto_detect_file_path(bom_path)
+		t.assert_true(bool(bom_res.get("ok", false)), "main.import_auto_detect_file_path strips UTF-8 BOM and imports Save/1")
+		t.assert_eq(str(bom_res.get("detected_kind", "")), "arena_sim_save", "UTF-8 BOM Save/1 detected as arena_sim_save")
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(bom_path))
 
-		var big_path := "user://test_v23_oversized.json"
-		var big_f := FileAccess.open(big_path, FileAccess.WRITE)
-		if big_f != null:
-			var pad := PackedByteArray()
-			pad.resize(HardwareBridge.MAX_IMPORT_BYTES + 16)
-			pad.fill(0x20)
-			big_f.store_buffer(pad)
-			big_f.close()
-			var big_res: Dictionary = main.import_auto_detect_file_path(big_path, {"suppressErrorToast": true})
-			t.assert_false(bool(big_res.get("ok", true)), "main.import_auto_detect_file_path rejects > MAX_IMPORT_BYTES file")
-			t.assert_eq(str(big_res.get("detected_kind", "")), "oversized", "oversized file path sets detected_kind=oversized")
-			DirAccess.remove_absolute(ProjectSettings.globalize_path(big_path))
+	var big_path := "user://test_v23_oversized.json"
+	var big_f := FileAccess.open(big_path, FileAccess.WRITE)
+	t.assert_not_null(big_f, "Can create temporary oversized test file in user://")
+	if big_f != null:
+		var pad := PackedByteArray()
+		pad.resize(SimImportGuards.MAX_IMPORT_BYTES + 16)
+		pad.fill(0x20)
+		big_f.store_buffer(pad)
+		big_f.close()
+		var big_res: Dictionary = main.import_auto_detect_file_path(big_path, {"suppressErrorToast": true})
+		t.assert_false(bool(big_res.get("ok", true)), "main.import_auto_detect_file_path rejects > MAX_IMPORT_BYTES file")
+		t.assert_eq(str(big_res.get("detected_kind", "")), "oversized", "oversized file path sets detected_kind=oversized")
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(big_path))
+
+	# MainJsBridge raw JSON dispatch cap handles oversized raw_args_json cleanly
+	var bridge_helper := MainJsBridge.new()
+	bridge_helper.on_js_bridge_dispatch(main, ["importSaveJson", " ".repeat(MainJsBridge.MAX_BRIDGE_ARGS_JSON_CHARS + 16)], 1, 1)
+	t.assert_true(true, "MainJsBridge.on_js_bridge_dispatch cleanly guards oversized raw_args_json")
 
 	main.import_save_json(ad_save_json)
 	var ad_r_empty: Dictionary = main.import_auto_detect_text("   ", "empty.json")

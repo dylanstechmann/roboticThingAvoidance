@@ -1079,6 +1079,10 @@ func load_custom_policy_json(json_text: String) -> Dictionary:
 	return _rl_policy.load_custom_policy_json(json_text)
 
 
+func load_custom_policy_dict(root: Dictionary) -> Dictionary:
+	return _rl_policy.load_custom_policy_dict(root)
+
+
 func get_custom_policy_meta() -> Dictionary:
 	return _rl_policy.get_custom_policy_meta()
 
