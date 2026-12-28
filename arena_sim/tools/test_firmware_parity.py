@@ -468,7 +468,7 @@ func _init() -> void:
             text=True,
             timeout=90,
         )
-        if proc.returncode != 0:
+        if proc.returncode != 0 or "SCRIPT ERROR:" in proc.stderr:
             raise RuntimeError(f"Godot firmware parity dump failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
 
         cls.flash_extract_dir.mkdir(parents=True, exist_ok=True)
@@ -1041,6 +1041,7 @@ func _init() -> void:
             )
             self.assertEqual(res.returncode, 0, f"Godot MatchReplay import failed: {res.stdout}\n{res.stderr}")
             self.assertIn("MLOG_OK=true", res.stdout)
+            self.assertNotIn("SCRIPT ERROR:", res.stderr)
         finally:
             sys.path[:] = saved_path
 
@@ -1085,6 +1086,7 @@ func _init() -> void:
             capture_output=True, text=True, timeout=60, check=False,
         )
         self.assertEqual(res.returncode, 0, f"Godot RL Flash Bundle export failed: {res.stdout}\n{res.stderr}")
+        self.assertNotIn("SCRIPT ERROR:", res.stderr)
         self.assertTrue(rl_zip.is_file())
 
         extract_dir = self.tmp_dir / "rl_bundle_unpacked"
@@ -1225,6 +1227,7 @@ func _init() -> void:
             )
             self.assertEqual(r_res.returncode, 0, f"Godot v18 RL round-trip failed: {r_res.stdout}\n{r_res.stderr}")
             self.assertIn("RL_V18_ROUNDTRIP_OK", r_res.stdout)
+            self.assertNotIn("SCRIPT ERROR:", r_res.stderr)
         finally:
             sys.path[:] = saved_path
 

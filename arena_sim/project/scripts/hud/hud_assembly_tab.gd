@@ -374,7 +374,7 @@ func refresh(diag: Dictionary, main: Node, refs: Dictionary) -> void:
 			float(gates.get("total_mass_kg", 1.33)),
 			float(gates.get("motor_gap_mm", 0.0)),
 			"PASS" if bool(gates.get("motor_gap_pass", false)) else "FAIL",
-			"PASS" if bool(gates.get("sizing_box_pass", true)) else "FAIL",
+			"PASS" if bool(gates.get("sizing_box_pass", false)) else "FAIL",
 		]
 
 
@@ -444,7 +444,7 @@ func build_markdown_build_sheet(refs: Dictionary) -> String:
 	var last_diag: Dictionary = refs.get("last_diag", {}) as Dictionary
 	var rc: Dictionary = last_diag.get("robot_config", {})
 	var gates: Dictionary = last_diag.get("gates", {})
-	var box_pass := bool(gates.get("sizing_box_pass", true))
+	var box_pass := bool(gates.get("sizing_box_pass", false))
 	var gap_pass := bool(gates.get("motor_gap_pass", false))
 	var gap_mm := float(gates.get("motor_gap_mm", 0.0))
 	var caliper_checks: Array = refs.get("caliper_checks", []) as Array

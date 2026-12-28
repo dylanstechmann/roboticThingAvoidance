@@ -268,6 +268,7 @@ func _init() -> void:
             )
             self.assertEqual(gd_res.returncode, 0, f"Godot HardwareBridge caliper import failed: {gd_res.stdout}\n{gd_res.stderr}")
             self.assertIn("CAL_OK=true", gd_res.stdout)
+            self.assertNotIn("SCRIPT ERROR:", gd_res.stderr)
 
     def test_e03_straight_and_spin_yaw_drift_diagnostics(self) -> None:
         cpr_x1 = int(round(float(self.cfg["motor_output_cpr"]) * 0.25))
@@ -434,6 +435,7 @@ func _init() -> void:
                 0,
                 f"Godot HardwareBridge.analyze_e03_drive_jsonl parity failed:\n{gd_res.stdout}\n{gd_res.stderr}",
             )
+            self.assertNotIn("SCRIPT ERROR:", gd_res.stderr)
             marker = next(
                 (ln[len("E03_PARITY_JSON:"):] for ln in gd_res.stdout.splitlines() if ln.startswith("E03_PARITY_JSON:")),
                 "",

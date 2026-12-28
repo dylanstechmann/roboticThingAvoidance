@@ -1332,6 +1332,23 @@ func _init() -> void:
             self.assertFalse(script_arg.startswith("res://"), script_arg)
             self.assertFalse(pathlib.Path(script_arg).resolve().is_relative_to(cli.GODOT_PROJECT.resolve()))
 
+            # A GDScript runtime error ends one function, so Godot can still print a result and exit 0.
+            crash = (
+                "SCRIPT ERROR: Invalid call. Nonexistent function 'step' in base 'Nil'.\n"
+                "          at: RobotConfig.evaluate_gates (res://sim_core/robot_config.gd:572)\n"
+            )
+            for stdout in ("BUNDLE_B64:UEs=\n", 'REPLAY_JSON:{"ok":true,"frames":12,"final_phase":"DONE"}\n'):
+                done = subprocess.CompletedProcess(["godot"], 0, stdout=stdout, stderr=crash)
+                with mock.patch.object(cli.subprocess, "run", return_value=done):
+                    if stdout.startswith("BUNDLE"):
+                        with self.assertRaisesRegex(RuntimeError, r"SCRIPT ERROR: .*robot_config\.gd:572"):
+                            cli.generate_flash_bundle_from_godot(tmp / "crashed.zip", godot_bin="/usr/bin/fake-godot")
+                        self.assertFalse((tmp / "crashed.zip").exists())
+                    else:
+                        crash_rep = cli.verify_mission_log_in_godot(ml_path, godot_bin="/usr/bin/fake-godot")
+                        self.assertFalse(crash_rep["ok"], crash_rep)
+                        self.assertRegex(crash_rep["error"], r"SCRIPT ERROR: .*robot_config\.gd:572")
+
             # main(--generate-from-godot --json-out ...) catches RuntimeError and writes structured ok=False JSON receipt
             json_out = tmp / "fail_receipt.json"
             with mock.patch.object(cli, "generate_flash_bundle_from_godot", side_effect=RuntimeError("boom from godot")):

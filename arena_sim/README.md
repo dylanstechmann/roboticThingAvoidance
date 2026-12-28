@@ -333,7 +333,7 @@ GODOT_BIN="$(bash arena_sim/tools/install_godot.sh)"
 bash arena_sim/tools/install_mujoco_wasm.sh
 "$GODOT_BIN" --headless --path ./arena_sim/project --import --quit
 "$GODOT_BIN" --headless --path ./arena_sim/project --script res://tests/run_tests.gd
-python3 -B -m unittest arena_sim/tools/test_firmware_parity.py arena_sim/tools/test_mission_log_parity.py arena_sim/tools/test_compare_bench_telemetry.py arena_sim/tools/test_pico2_bundle_cli.py -v
+python3 -B -m unittest arena_sim/tools/test_firmware_parity.py arena_sim/tools/test_mission_log_parity.py arena_sim/tools/test_compare_bench_telemetry.py arena_sim/tools/test_pico2_bundle_cli.py arena_sim/tools/test_godot_test_runner.py -v
 
 # 3. Export Web + Desktop targets and run 3-pass real-Chromium Playwright E2E verifier
 bash arena_sim/tools/export_all.sh --target all --skip-import

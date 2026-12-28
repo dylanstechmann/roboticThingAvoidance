@@ -579,7 +579,7 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 	if rc.is_empty():
 		return
 
-	var box_pass := bool(gates.get("sizing_box_pass", true))
+	var box_pass := bool(gates.get("sizing_box_pass", false))
 	var ow := float(gates.get("overall_width_in", 10.0))
 	var ol := float(gates.get("overall_length_in", 10.0))
 	var oh := float(gates.get("overall_height_in", 8.2))
@@ -669,7 +669,7 @@ func refresh(diag: Dictionary, _main: Node, refs: Dictionary) -> void:
 		lbl_mech_spec.text = "%s | %s | 10x10x3 frame %s | %s" % [
 			mid_s,
 			bare_ok,
-			"PASS" if bool(gates.get("sizing_box_pass", true)) else "FAIL",
+			"PASS" if bool(gates.get("sizing_box_pass", false)) else "FAIL",
 			shaft_flag,
 		]
 

@@ -8,9 +8,11 @@ import csv
 import importlib.util
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from arena_sim.tools import benchmark_suite as bs
 
@@ -271,6 +273,29 @@ class BenchmarkSuiteTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             bs.parse_multi_seed_sweep_output("no result lines\n")
+
+    def test_a_script_error_during_a_sweep_is_not_scored(self) -> None:
+        spec = bs.SuiteSpec("probe", "world-ccw-line-sq-adv-align", "single_plush", (101,))
+        crash = (
+            "SCRIPT ERROR: Invalid call. Nonexistent function 'step' in base 'Nil'.\n"
+            "          at: _physics_process (res://scripts/main.gd:120)\n"
+        )
+
+        def finished(stdout: str, stderr: str, code: int = 0) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(["godot"], code, stdout, stderr)
+
+        with mock.patch.object(bs.subprocess, "run", return_value=finished(SAMPLE_OUTPUT_WITH_HOTSPOTS, "")):
+            self.assertEqual([ep.seed for ep in bs._run_godot_seed_batch("godot", spec, (101,), 5.0)], [101])
+        # The episode still printed a RESULT line and exited 0, but part of it never ran.
+        with mock.patch.object(bs.subprocess, "run", return_value=finished(SAMPLE_OUTPUT_WITH_HOTSPOTS, crash)):
+            with self.assertRaisesRegex(RuntimeError, r"seeds=101 hit a script error(.|\n)*main\.gd:120"):
+                bs._run_godot_seed_batch("godot", spec, (101,), 5.0)
+        with mock.patch.object(bs.subprocess, "run", return_value=finished("", "boom", 1)):
+            with self.assertRaisesRegex(RuntimeError, r"failed \(rc=1\):\nboom"):
+                bs._run_godot_seed_batch("godot", spec, (101,), 5.0)
+        with mock.patch.object(bs.subprocess, "run", return_value=finished("", crash)):
+            with self.assertRaisesRegex(RuntimeError, "E04 DOE for .* hit a script error"):
+                bs._run_e04_concept_godot("godot", bs.build_default_e04_concepts()[0], 5.0)
 
     def test_build_multi_seed_sweep_cmd_and_partitioning(self) -> None:
         spec = bs.SuiteSpec("s", "world-ccw-line-sq-adv-align", "single_plush", (100, 101, 102, 103, 104))

@@ -436,7 +436,7 @@ func get_blueprint_summary() -> Dictionary:
 		"wheel_diameter_mm": float(stack_d.get("wheel_diameter_mm", 80.0)),
 		"motor_gap_mm": float(lat_d.get("motor_gap_mm", 0.0)),
 		"motor_gap_pass": bool(gates.get("motor_gap_pass", false)),
-		"sizing_box_pass": bool(gates.get("sizing_box_pass", true)),
+		"sizing_box_pass": bool(gates.get("sizing_box_pass", false)),
 		"caster_riser_mm": riser_mm,
 		"caster_riser_pass": riser_mm > 0.0,
 		"straddle_rub_warning": bool(stackup.get("straddle_rub_warning", false)),
@@ -639,7 +639,7 @@ func _compute_stackup_checks() -> Dictionary:
 		"tip_angle_lat_deg": snappedf(tip_lat_deg, 0.1),
 		"envelope_10in_mm": SIZING_BOX_MM,
 		"envelope_12in_mm": START_CUBE_MM,
-		"r01_max_start_cube_12in_pass": bool(gates.get("r01_max_start_cube_12in_pass", true)),
+		"r01_max_start_cube_12in_pass": bool(gates.get("r01_max_start_cube_12in_pass", false)),
 		"r01_min_base_10x10x3_status": str(gates.get("r01_min_base_10x10x3_status", "PASS")),
 	}
 
@@ -773,7 +773,7 @@ func _draw() -> void:
 
 		# Optional 254 mm (10.0 in) competition sizing-box boundary overlay
 		if _show_sizing_box:
-			var box_ok_ov := bool(gates.get("sizing_box_pass", true))
+			var box_ok_ov := bool(gates.get("sizing_box_pass", false))
 			var sb_col := Color(COL_PASS.r, COL_PASS.g, COL_PASS.b, 0.85) if box_ok_ov else Color(COL_FAIL.r, COL_FAIL.g, COL_FAIL.b, 0.92)
 			var hb_mm := 0.5 * SIZING_BOX_MM
 			var s_tl := _mm_to_px(Vector2(-hb_mm, hb_mm))
@@ -1046,7 +1046,7 @@ func _draw() -> void:
 		var riser_ok := riser_mm > 0.0
 		var gap_mm := float(lat_d.get("motor_gap_mm", 0.0))
 		var gap_ok := bool(gates.get("motor_gap_pass", false))
-		var box_ok := bool(gates.get("sizing_box_pass", true))
+		var box_ok := bool(gates.get("sizing_box_pass", false))
 		var min_lig := float(_geom.get("min_ligament_mm", 0.0))
 
 		var tol: Dictionary = _geom.get("tolerance_checks", {}) as Dictionary if (_geom.get("tolerance_checks", null) is Dictionary) else {}
@@ -1128,8 +1128,8 @@ func _draw_side_elevation(
 	draw_dashed_line(Vector2(_last_center_px.x, canvas_rect.position.y + 14.0), Vector2(_last_center_px.x, _last_center_px.y), COL_CENTERLINE, 1.0, 4.0)
 
 	# 10.0 in (254 mm) & 12.0 in (304.8 mm) Start Cube vertical/length envelopes
-	var box_ok := bool(gates.get("sizing_box_pass", true))
-	var r01_ok := bool(stackup.get("r01_max_start_cube_12in_pass", true))
+	var box_ok := bool(gates.get("sizing_box_pass", false))
+	var r01_ok := bool(stackup.get("r01_max_start_cube_12in_pass", false))
 	var hb_10 := 0.5 * SIZING_BOX_MM
 	var e10_tl := _mm_to_px(Vector2(-hb_10, SIZING_BOX_MM))
 	var e10_br := _mm_to_px(Vector2(hb_10, 0.0))
@@ -1236,7 +1236,7 @@ func _draw_axle_section(
 	draw_dashed_line(Vector2(_last_center_px.x, canvas_rect.position.y + 14.0), Vector2(_last_center_px.x, _last_center_px.y), COL_CENTERLINE, 1.0, 4.0)
 
 	# 10.0 in & 12.0 in lateral envelopes
-	var box_ok := bool(gates.get("sizing_box_pass", true))
+	var box_ok := bool(gates.get("sizing_box_pass", false))
 	var hb_10 := 0.5 * SIZING_BOX_MM
 	var e10_tl := _mm_to_px(Vector2(-hb_10, SIZING_BOX_MM))
 	var e10_br := _mm_to_px(Vector2(hb_10, 0.0))

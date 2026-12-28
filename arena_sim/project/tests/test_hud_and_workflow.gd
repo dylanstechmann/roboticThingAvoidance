@@ -1945,6 +1945,9 @@ func _test_badges_bom_build_sync_paused_walk_and_js_bridge(t: TestHarness) -> vo
 		t.assert_contains(md_sheet, "Motor Gap", "build sheet includes 8 mm Motor Gap compliance gate")
 		t.assert_contains(md_sheet.to_lower(), "not a physically measured", "build sheet includes non-qualification notice")
 		chk0.button_pressed = false
+	# A gate that was never evaluated must not be printed as passed.
+	var md_no_gates := HudAssemblyTab.new().build_markdown_build_sheet({})
+	t.assert_contains(md_no_gates, "10 in Sizing Box: **FAIL**", "build sheet without gate results does not claim PASS")
 
 	# Wave 26: Soft Bench one-tap Nominal Test restores nominal commands and clears overload hazards
 	main.apply_preset("soft_contact_bench")

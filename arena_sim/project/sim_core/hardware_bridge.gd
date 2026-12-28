@@ -688,7 +688,7 @@ static func build_firmware_params_v1(
 			"track_mm": snappedf(c.track_mm, 0.1),
 			"surface_mu": snappedf(c.surface_mu, 0.01),
 			"total_mass_kg": snappedf(float(gates.get("total_mass_kg", 1.33)), 0.001),
-			"sizing_box_pass": bool(gates.get("sizing_box_pass", true)),
+			"sizing_box_pass": bool(gates.get("sizing_box_pass", false)),
 			"motor_gap_mm": snappedf(float(gates.get("motor_gap_mm", 0.0)), 0.01),
 			"motor_gap_pass": bool(gates.get("motor_gap_pass", false)),
 		},

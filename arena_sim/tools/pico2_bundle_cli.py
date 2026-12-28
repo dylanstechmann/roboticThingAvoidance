@@ -107,6 +107,17 @@ def _format_proc_failure(proc: subprocess.CompletedProcess[str], *roots: pathlib
     return (err or out)[-400:]
 
 
+def _script_error(proc: subprocess.CompletedProcess[str]) -> str:
+    """The first GDScript runtime error of a Godot run and where it happened, or "".
+
+    Such an error ends only the function it happens in. Godot carries on with default values, so it
+    can still print a result and exit 0.
+    """
+    lines = f"{proc.stdout or ''}\n{proc.stderr or ''}".splitlines()
+    at = next((i for i, line in enumerate(lines) if line.lstrip().startswith("SCRIPT ERROR:")), None)
+    return "" if at is None else " ".join(line.strip() for line in lines[at : at + 2])
+
+
 def _read_bounded_regular_file(
     fp: pathlib.Path,
     max_bytes: int,
@@ -428,8 +439,9 @@ func _init() -> void:
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f"Godot flash bundle export timed out after {SUBPROCESS_TIMEOUT_S}s") from exc
     redact_roots = (gd_tmp_p, GODOT_PROJECT, REPO_ROOT) if gd_tmp_p is not None else (GODOT_PROJECT, REPO_ROOT)
-    if res.returncode != 0:
-        raise RuntimeError(f"Godot flash bundle export failed (rc={res.returncode}): {_format_proc_failure(res, *redact_roots)}")
+    crash = _sanitize_host_paths(_script_error(res), *redact_roots)
+    if res.returncode != 0 or crash:
+        raise RuntimeError(f"Godot flash bundle export failed (rc={res.returncode}): {crash or _format_proc_failure(res, *redact_roots)}")
     b64_line = ""
     for line in res.stdout.splitlines():
         if line.startswith("BUNDLE_B64:"):
@@ -510,8 +522,10 @@ func _init() -> void:
             "frames": 0,
             "final_phase": "",
         }
+    r_roots = (gd_tmp_p, mission_log_path.parent, GODOT_PROJECT, REPO_ROOT) if gd_tmp_p is not None else (mission_log_path.parent, GODOT_PROJECT, REPO_ROOT)
+    crash = _sanitize_host_paths(_script_error(res), *r_roots)
     for line in res.stdout.splitlines():
-        if line.startswith("REPLAY_JSON:"):
+        if line.startswith("REPLAY_JSON:") and not crash:
             try:
                 parsed = json.loads(line[len("REPLAY_JSON:"):].strip())
             except ValueError as exc:
@@ -529,10 +543,9 @@ func _init() -> void:
                 "laps": int(parsed.get("laps", 0)),
                 **({"error": str(parsed["error"])} if parsed.get("error") else {}),
             }
-    r_roots = (gd_tmp_p, mission_log_path.parent, GODOT_PROJECT, REPO_ROOT) if gd_tmp_p is not None else (mission_log_path.parent, GODOT_PROJECT, REPO_ROOT)
     return {
         "ok": False,
-        "error": f"Godot MatchReplay check failed (rc={res.returncode}): {_format_proc_failure(res, *r_roots)}",
+        "error": f"Godot MatchReplay check failed (rc={res.returncode}): {crash or _format_proc_failure(res, *r_roots)}",
         "frames": 0,
         "final_phase": "",
     }

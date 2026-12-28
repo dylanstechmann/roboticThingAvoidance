@@ -7,6 +7,30 @@ const SYNCED_FLAG := "--class-cache-synced"
 var _suites_executed: bool = false
 
 
+## A GDScript runtime error ends the function it happens in, but not the suite. The
+## assertions after it never run, so without this a crashed test would count as passed.
+class ScriptErrorLog extends Logger:
+	var _mutex := Mutex.new()
+	var _messages: Array[String] = []
+
+	func _log_error(
+		function: String, file: String, line: int, code: String, rationale: String,
+		_editor_notify: bool, error_type: int, _backtraces: Array[ScriptBacktrace]
+	) -> void:
+		if error_type != ERROR_TYPE_SCRIPT:
+			return
+		_mutex.lock()
+		_messages.append("script error in %s (%s:%d): %s" % [function, file, line, code if rationale.is_empty() else rationale])
+		_mutex.unlock()
+
+	func take() -> Array[String]:
+		_mutex.lock()
+		var out := _messages.duplicate()
+		_messages.clear()
+		_mutex.unlock()
+		return out
+
+
 func _initialize() -> void:
 	if _maybe_refresh_class_cache_and_reexec():
 		_suites_executed = true
@@ -43,6 +67,8 @@ func _run_all_suites() -> void:
 			quit(1)
 			return
 
+	var script_errors := ScriptErrorLog.new()
+	OS.add_logger(script_errors)
 	var suites_passed := 0
 	var suites_failed := 0
 	var total_passed := 0
@@ -71,6 +97,8 @@ func _run_all_suites() -> void:
 		var initial_children := root.get_children()
 		await suite.run(harness)
 		_cleanup_spawned_nodes(initial_children)
+		for message in script_errors.take():
+			harness.fail(message)
 
 		total_passed += harness.assertions_passed
 		total_failed += harness.assertions_failed
@@ -88,6 +116,7 @@ func _run_all_suites() -> void:
 			suites_passed += 1
 			print("PASS: %s (%d assertions)" % [file_name, harness.assertions_passed])
 
+	OS.remove_logger(script_errors)
 	print("SUMMARY: %d/%d suites passed (%d assertions passed, %d failed)" % [
 		suites_passed,
 		suites_passed + suites_failed,

@@ -1200,7 +1200,7 @@ func refresh_top_bar(diag: Dictionary, refs: Dictionary) -> void:
 		HudThemeHelpers.style_chip_button(btn_top_audio, HudThemeHelpers.COL_EMERALD if a_on else HudThemeHelpers.COL_BORDER, a_on)
 
 	var gates: Dictionary = diag.get("gates", {})
-	var box_pass := bool(gates.get("sizing_box_pass", true))
+	var box_pass := bool(gates.get("sizing_box_pass", false))
 	var gap_pass := bool(gates.get("motor_gap_pass", false))
 	var lbl_gate_10in_top := refs.get("lbl_gate_10in_top") as Label
 	if lbl_gate_10in_top != null:
