@@ -703,21 +703,16 @@ func _init() -> void:
             self.assertFalse(rep_edir["ok"])
             self.assertTrue(any("Unexpected directory" in e for e in rep_edir["errors"]), rep_edir["errors"])
 
-            # 3c) Oversized staged file rejected via lstat before reading into RAM
+            # 3c) Oversized staged file rejected via lstat even when manifest spoofs a tiny byte count
             big_stage = tmp / "big_stage"
             self._build_valid_stage_dir(big_stage)
-            big_mf = json.loads((big_stage / "flash_manifest.json").read_text(encoding="utf-8"))
             with (big_stage / "config_sim_export.py").open("wb") as fh:
                 fh.truncate(cli.MAX_ZIP_ENTRY_BYTES + 128)
-            for item in big_mf["files"]:
-                if item["path"] == "config_sim_export.py":
-                    item["bytes"] = cli.MAX_ZIP_ENTRY_BYTES + 128
-            (big_stage / "flash_manifest.json").write_text(json.dumps(big_mf), encoding="utf-8")
             rep_big_st = cli.verify_staged_flash_dir(big_stage, run_bench=False, run_floor=False)
             self.assertFalse(rep_big_st["ok"])
             self.assertTrue(any("byte limit" in e for e in rep_big_st["errors"]), rep_big_st["errors"])
 
-            # 3c-2) Aggregate staged files exceeding MAX_ZIP_TOTAL_BYTES rejected cleanly
+            # 3c-2) Aggregate staged files exceeding MAX_ZIP_TOTAL_BYTES rejected even when manifest spoofs small bytes
             tot_stage = tmp / "tot_stage"
             per_file_b = (cli.MAX_ZIP_TOTAL_BYTES // 11) + 4096
             self.assertLessEqual(per_file_b, cli.MAX_ZIP_ENTRY_BYTES)
@@ -729,6 +724,16 @@ func _init() -> void:
             rep_tot_st = cli.verify_staged_flash_dir(tot_stage, run_bench=False, run_floor=False)
             self.assertFalse(rep_tot_st["ok"])
             self.assertTrue(any("total limit" in e for e in rep_tot_st["errors"]), rep_tot_st["errors"])
+
+            # Spoof manifest bytes to 10 on every large entry so read_total_bytes + remaining_total cap must catch it
+            tot_mf = json.loads((tot_stage / "flash_manifest.json").read_text(encoding="utf-8"))
+            for item in tot_mf["files"]:
+                if item["path"] in tot_overrides:
+                    item["bytes"] = 10
+            (tot_stage / "flash_manifest.json").write_text(json.dumps(tot_mf), encoding="utf-8")
+            rep_tot_spoof = cli.verify_staged_flash_dir(tot_stage, run_bench=False, run_floor=False)
+            self.assertFalse(rep_tot_spoof["ok"])
+            self.assertTrue(any("byte limit" in e for e in rep_tot_spoof["errors"]), rep_tot_spoof["errors"])
 
             # 3d) CLI rejects --verify-stage combined with --stage-dir or outputs placed inside --verify-stage
             p_conf = subprocess.run(
@@ -999,13 +1004,16 @@ func _init() -> void:
             self.assertEqual((reused_stage / "flash_manifest.json").read_text(encoding="utf-8"), prev_manifest)
             self.assertEqual(list(tmp.glob(".pico2_stage_tmp_*")), [])
 
-            # 2f) _sanitize_host_paths never corrupts punctuation '.' or '/' on relative/root paths
+            # 2f) _sanitize_host_paths never corrupts punctuation '.' or '/' or short relative directory names like 'out'
             san = cli._sanitize_host_paths(
-                f"Failed to read pico2_flash_bundle.zip in {tmp}/sub (v1.0).",
+                f"Failed to read routes/enter.rt after timeout in pico2_flash_bundle.zip under {tmp}/sub (v1.0).",
                 pathlib.Path("pico2_flash_bundle.zip").parent,
+                pathlib.Path("out/pico2_flash_bundle.zip").parent,
                 pathlib.Path("/tmp").parent,
                 tmp,
             )
+            self.assertIn("routes/enter.rt", san)
+            self.assertIn("timeout", san)
             self.assertIn("pico2_flash_bundle.zip", san)
             self.assertIn("(v1.0).", san)
             self.assertIn("<redacted>/sub", san)

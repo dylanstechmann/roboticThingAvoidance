@@ -562,9 +562,12 @@
         const restoreEl = lastFocusBeforeToast;
         lastFocusBeforeToast = null;
         if (shouldRestoreFocus) {
+          let restored = false;
           if (restoreEl && restoreEl.isConnected && !restoreEl.inert && !restoreEl.hidden && typeof restoreEl.focus === 'function') {
             restoreEl.focus({ preventScroll: true });
-          } else if (canvasEl && canvasEl.tabIndex >= 0 && typeof canvasEl.focus === 'function') {
+            restored = document.activeElement === restoreEl;
+          }
+          if (!restored && canvasEl && canvasEl.tabIndex >= 0 && typeof canvasEl.focus === 'function') {
             canvasEl.focus({ preventScroll: true });
           }
         }

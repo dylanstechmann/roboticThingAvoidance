@@ -1066,12 +1066,12 @@ static func _opt_bool(opts: Dictionary, key: String, default_val: bool) -> bool:
 	return default_val
 
 
-static func _prioritize_e03_summary(summary: String, has_fault_or_gap: bool) -> String:
+static func _e03_display_summary(out: Dictionary, has_fault_or_gap: bool) -> String:
 	if has_fault_or_gap:
-		var warn_idx := summary.find("WARN:")
-		if warn_idx >= 0:
-			return summary.substr(warn_idx)
-	return summary
+		var ws := str(out.get("warning_summary", "")).strip_edges()
+		if not ws.is_empty():
+			return ws
+	return str(out.get("summary", "ok"))
 
 
 func import_e03_drive_jsonl(main: Node, text: String = "", opts: Dictionary = {}) -> Dictionary:
@@ -1124,7 +1124,7 @@ func import_e03_drive_jsonl(main: Node, text: String = "", opts: Dictionary = {}
 		if has_fault_or_gap and suppress_error_toast:
 			main.hud.hide_toast()
 		else:
-			var display_summ := _prioritize_e03_summary(str(out.get("summary", "ok")), has_fault_or_gap)
+			var display_summ := _e03_display_summary(out, has_fault_or_gap)
 			main.hud.show_toast(
 				"Analyzed E03 DRIVE log (Swap Parts → Bench Fit Editor): %s" % display_summ,
 				has_fault_or_gap
@@ -1342,7 +1342,7 @@ func import_auto_detect_text(
 			var status_msg := "Auto-imported %s cleanly." % kind_lbl
 			if detected_kind == "e03_drive_jsonl":
 				var track_tag := "[track applied]" if bool(out.get("applied_suggested_track", false)) else "[display-only]"
-				var display_summ := _prioritize_e03_summary(str(out.get("summary", "ok")), has_fault_or_gap)
+				var display_summ := _e03_display_summary(out, has_fault_or_gap)
 				status_msg = "Auto-imported %s %s (Swap Parts → Bench Fit Editor): %s" % [
 					kind_lbl,
 					track_tag,

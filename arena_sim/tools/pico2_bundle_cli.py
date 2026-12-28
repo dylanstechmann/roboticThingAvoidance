@@ -84,7 +84,10 @@ def _sanitize_host_paths(text: str, *roots: pathlib.Path) -> str:
     out = text
     candidates: set[str] = set()
     for root in roots:
-        for cand in (str(root.resolve()), str(root)):
+        raw_cands = [str(root.resolve())]
+        if root.is_absolute():
+            raw_cands.append(str(root))
+        for cand in raw_cands:
             if cand and cand not in (".", "..", "/", "\\") and len(cand) >= 2:
                 candidates.add(cand)
     for cand in sorted(candidates, key=len, reverse=True):
@@ -1285,6 +1288,7 @@ def verify_staged_flash_dir(
     expected_paths: set[str] = set()
     verified_files = 0
     total_bytes = 0
+    read_total_bytes = 0
 
     for idx, entry in enumerate(files_list):
         if not isinstance(entry, dict):
@@ -1319,7 +1323,7 @@ def verify_staged_flash_dir(
         if exp_bytes > MAX_ZIP_ENTRY_BYTES:
             errors.append(f"Staged file exceeds {MAX_ZIP_ENTRY_BYTES} byte limit: {rel}")
             continue
-        remaining_total = MAX_ZIP_TOTAL_BYTES - total_bytes
+        remaining_total = MAX_ZIP_TOTAL_BYTES - read_total_bytes
         if exp_bytes > remaining_total:
             errors.append(f"Staged files exceed {MAX_ZIP_TOTAL_BYTES} byte total limit")
             break
@@ -1329,6 +1333,7 @@ def verify_staged_flash_dir(
         if read_err is not None or raw is None:
             errors.append(read_err or f"Failed to read {rel}")
             continue
+        read_total_bytes += len(raw)
         if len(raw) != exp_bytes:
             errors.append(f"Byte-size mismatch for {rel}: expected {exp_bytes}, actual {len(raw)}")
             continue
@@ -1625,7 +1630,12 @@ def verify_flash_bundle_zip(
                     has_rl_policy=has_rl,
                 )
             except (OSError, ValueError) as exc:
-                all_errors.append(_sanitize_host_paths(str(exc), stage_dir, stage_dir.parent, unpacked, REPO_ROOT))
+                redact_roots: list[pathlib.Path] = [stage_dir, stage_dir.parent, unpacked, REPO_ROOT]
+                try:
+                    redact_roots.append(stage_dir.resolve().parent)
+                except OSError:
+                    pass
+                all_errors.append(_sanitize_host_paths(str(exc), *redact_roots))
                 stage_rep = None
             else:
                 if not stage_rep.get("ok"):

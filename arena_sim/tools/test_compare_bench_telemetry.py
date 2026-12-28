@@ -713,37 +713,53 @@ func _init() -> void:
             self.assertIn("seq_gaps=1", cli_gap.stdout)
             self.assertIn("estop=False", cli_gap.stdout)
 
-            # Multi-file E02 BENCH boundary resets: file 1 trimmed mid-step at high RPM + file 2 restarting at t_ms=0
-            raw_e02_full = _synth_e02_jsonl(125.0, 0.05, 0.04, 118.0, 0.06, 0.05)
-            e02_rows = [json.loads(ln) for ln in raw_e02_full.splitlines() if ln.strip()]
-            # Drop the trailing zero-duty cooldown so file 1 ends at high RPM on the right motor (~90 RPM)
+            # Multi-file E02 BENCH boundary resets: tau > dt_s (0.08/0.09s) with file 1 ending mid-step on right
+            # at >50 RPM and file 2 starting immediately with right-motor steps from rest at t_ms=0
+            raw_e02_full = _synth_e02_jsonl(125.0, 0.05, 0.08, 118.0, 0.06, 0.09)
+            e02_rows_all = [json.loads(ln) for ln in raw_e02_full.splitlines() if ln.strip()]
+            e02_rows_a = [dict(r) for r in e02_rows_all]
             while (
-                e02_rows
-                and abs(float(e02_rows[-1]["cmd"][0])) < 1e-6
-                and abs(float(e02_rows[-1]["cmd"][1])) < 1e-6
+                e02_rows_a
+                and abs(float(e02_rows_a[-1]["cmd"][0])) < 1e-6
+                and abs(float(e02_rows_a[-1]["cmd"][1])) < 1e-6
             ):
-                e02_rows.pop()
-            self.assertGreater(abs(float(e02_rows[-1]["rpm"][1])), 50.0)
-            trimmed_txt = "\n".join(json.dumps(r) for r in e02_rows) + "\n"
+                e02_rows_a.pop()
+            self.assertGreater(abs(float(e02_rows_a[-1]["rpm"][1])), 50.0)
+            # Reorder e02_b so the right-motor half (starting from rest) runs first at t_ms=0, seq=0
+            first_right_idx = next(i for i, r in enumerate(e02_rows_all) if abs(float(r["cmd"][1])) > 1e-6)
+            e02_rows_b = [dict(r) for r in (e02_rows_all[first_right_idx:] + e02_rows_all[:first_right_idx])]
+            for idx_b, row_b in enumerate(e02_rows_b):
+                row_b["seq"] = idx_b
+                row_b["t_ms"] = idx_b * 20
             e02_a = tmp / "e02_a.jsonl"
             e02_b = tmp / "e02_b.jsonl"
-            e02_a.write_text(trimmed_txt, encoding="utf-8")
-            e02_b.write_text(trimmed_txt, encoding="utf-8")
+            e02_a.write_text("\n".join(json.dumps(r) for r in e02_rows_a) + "\n", encoding="utf-8")
+            e02_b.write_text("\n".join(json.dumps(r) for r in e02_rows_b) + "\n", encoding="utf-8")
             recs_e1, srcs_e1 = cbt.load_validated_telemetry([e02_a])
             rep_e1, _ = cbt.analyze_bench_telemetry(
                 recs_e1, self.cfg, sources=srcs_e1, robot_config_sha256=self.catalog_sha256
+            )
+            recs_eb1, srcs_eb1 = cbt.load_validated_telemetry([e02_b])
+            rep_eb1, _ = cbt.analyze_bench_telemetry(
+                recs_eb1, self.cfg, sources=srcs_eb1, robot_config_sha256=self.catalog_sha256
             )
             recs_e2, srcs_e2 = cbt.load_validated_telemetry([e02_a, e02_b])
             rep_e2, _ = cbt.analyze_bench_telemetry(
                 recs_e2, self.cfg, sources=srcs_e2, robot_config_sha256=self.catalog_sha256
             )
             self.assertEqual(rep_e2["safety"]["seq_gaps"], 0)
+            self.assertGreater(float(rep_e2["motor_calibration"]["right"]["tau_s"]), 0.025)
             for side_k in ("left", "right"):
-                self.assertAlmostEqual(
-                    float(rep_e2["e02_replay_residuals"][side_k]["rms_err_calibrated_rpm"]),
-                    float(rep_e1["e02_replay_residuals"][side_k]["rms_err_calibrated_rpm"]),
-                    delta=0.05,
-                )
+                for metric_k in ("rms_err_calibrated_rpm", "rms_err_nominal_rpm"):
+                    expected_rms = max(
+                        float(rep_e1["e02_replay_residuals"][side_k][metric_k]),
+                        float(rep_eb1["e02_replay_residuals"][side_k][metric_k]),
+                    )
+                    self.assertAlmostEqual(
+                        float(rep_e2["e02_replay_residuals"][side_k][metric_k]),
+                        expected_rms,
+                        delta=0.15,
+                    )
 
 
 if __name__ == "__main__":

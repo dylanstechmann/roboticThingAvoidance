@@ -1128,13 +1128,17 @@ static func analyze_e03_drive_jsonl(
 			out["suggested_track_mm"] = sug_track
 			summ_parts.append("sug_track=%.2fmm" % sug_track)
 
+	var warn_parts: PackedStringArray = PackedStringArray()
 	if seq_gaps > 0:
-		summ_parts.append("WARN: seq_gaps=%d" % seq_gaps)
+		warn_parts.append("WARN: seq_gaps=%d" % seq_gaps)
 	if estop_triggered or not stop_reasons.is_empty() or stop_reason_overflow > 0:
 		var stops_joined := ",".join(stop_reasons)
 		if stop_reason_overflow > 0:
 			stops_joined = ("%s,+%d more" % [stops_joined, stop_reason_overflow]) if not stops_joined.is_empty() else ("+%d more" % stop_reason_overflow)
-		summ_parts.append("WARN: estop=%s stops=[%s]" % ["true" if estop_triggered else "false", stops_joined])
+		warn_parts.append("WARN: estop=%s stops=[%s]" % ["true" if estop_triggered else "false", stops_joined])
+	for wp in warn_parts:
+		summ_parts.append(wp)
 
+	out["warning_summary"] = " · ".join(warn_parts)
 	out["summary"] = " · ".join(summ_parts)
 	return out

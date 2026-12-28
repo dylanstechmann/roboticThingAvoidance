@@ -594,8 +594,7 @@ func run(t: TestHarness) -> void:
 				t.assert_eq(str(fad.get("detected_kind_label", "")), "E03 Floor Drive Telemetry (JSONL)", "E03 exposes detected_kind_label")
 			t.assert_false(toast_panel.visible, "suppressErrorToast=true clears stale toast and suppresses Godot StatusToast for faulted E03")
 			t.assert_eq(save_lbl.get_theme_color("font_color"), HudThemeHelpers.COL_RED_TEXT, "Faulted E03 auto-import styles SaveStatusLabel with COL_RED_TEXT")
-			t.assert_contains(save_lbl.text, "Swap Parts → Bench Fit Editor", "Faulted E03 SaveStatusLabel keeps Bench Fit Editor hint before summary")
-			t.assert_contains(save_lbl.text, "WARN:", "Faulted E03 SaveStatusLabel prioritizes WARN details before 240-char clamp")
+			t.assert_contains(save_lbl.text, "Swap Parts → Bench Fit Editor): WARN:", "Faulted E03 SaveStatusLabel hoists WARN details immediately after Bench Fit Editor hint")
 
 			# Unsuppressed faulted E03 auto-import MUST keep StatusToast visible (regression guard for _notify_auto_import_ui)
 			main.hud.hide_toast()
@@ -604,8 +603,7 @@ func run(t: TestHarness) -> void:
 			t.assert_true(toast_panel.visible, "Unsuppressed faulted E03 auto-import keeps Godot StatusToast visible")
 			var fault_toast_lbl := toast_panel.get_child(0) as Label if toast_panel.get_child_count() > 0 else null
 			if fault_toast_lbl != null:
-				t.assert_contains(fault_toast_lbl.text, "WARN:", "Faulted E03 Godot StatusToast prioritizes WARN details")
-				t.assert_contains(fault_toast_lbl.text, "Swap Parts → Bench Fit Editor", "Faulted E03 Godot StatusToast uses consistent Bench Fit Editor label")
+				t.assert_contains(fault_toast_lbl.text, "Swap Parts → Bench Fit Editor): WARN:", "Faulted E03 Godot StatusToast hoists WARN details immediately after Bench Fit Editor label")
 
 			# Direct import_e03_drive_jsonl with suppress_error_toast=true clears an already-visible stale toast
 			main.hud.show_toast("STALE_BEFORE_DIRECT_E03", false)
@@ -824,8 +822,18 @@ func run(t: TestHarness) -> void:
 	t.assert_true((camel_js_e03 is Dictionary) and (camel_js_e03 as Dictionary).has("suggested_track_mm"), "importE03DriveJsonl honors camelCase referenceYawDeg via bridge")
 	var camel_gd_e03: Dictionary = main.import_e03_drive_jsonl(raw_e03_jsonl, {"referenceYawDeg": spin_yaw_e03 * 0.9, "applySuggestedTrack": false})
 	t.assert_true(camel_gd_e03.has("suggested_track_mm"), "Direct GDScript import_e03_drive_jsonl honors camelCase referenceYawDeg")
+	var save_lbl_compat := main.hud.find_child("SaveStatusLabel", true, false) as Label if main.hud != null else null
+	var toast_compat := main.hud.find_child("StatusToast", true, false) as PanelContainer if main.hud != null else null
+	if save_lbl_compat != null:
+		save_lbl_compat.text = "COMPAT_4ARG_UNCHANGED"
+	if main.hud != null:
+		main.hud.hide_toast()
 	var compat_4arg: Dictionary = main._export_facade.import_auto_detect_text(main, ad_save_json, "compat_4arg.json", false)
 	t.assert_true(bool(compat_4arg.get("ok", false)), "MainExportFacade.import_auto_detect_text keeps 4-arg bool backward compatibility")
+	if save_lbl_compat != null:
+		t.assert_eq(save_lbl_compat.text, "COMPAT_4ARG_UNCHANGED", "Legacy 4-arg notify_ui=false keeps SaveStatusLabel untouched")
+	if toast_compat != null:
+		t.assert_false(toast_compat.visible, "Legacy 4-arg notify_ui=false suppresses StatusToast")
 
 	# RL policy long policy_id preservation, control-char fallback, and Python backslash/quote escaping
 	var long_pid := "rl_mlp_sensed_pico2_cem_" + "a".repeat(80)

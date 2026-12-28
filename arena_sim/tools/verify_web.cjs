@@ -2475,6 +2475,30 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       await page.keyboard.press('Tab');
       const tabToCloseAgain = await page.evaluate(() => document.activeElement === document.getElementById('import-error-toast-close'));
       assert(tabToCloseAgain === true, 'Pass 3: second keyboard Tab did not re-focus #import-error-toast-close');
+      // Verify forward Tab from #import-error-toast-close leaves the toast onto the next DOM element (WCAG 2.1.2 non-trapping)
+      await page.evaluate(() => {
+        const toast = document.getElementById('import-error-toast');
+        const sentinel = document.createElement('button');
+        sentinel.id = 'arena-tab-sentinel';
+        sentinel.type = 'button';
+        sentinel.textContent = 'Sentinel';
+        if (toast && toast.parentNode) {
+          toast.parentNode.insertBefore(sentinel, toast.nextSibling);
+        }
+      });
+      try {
+        await page.keyboard.press('Tab');
+        const tabEscapedToast = await page.evaluate(() => document.activeElement === document.getElementById('arena-tab-sentinel'));
+        assert(tabEscapedToast === true, 'Pass 3: forward Tab from #import-error-toast-close was trapped instead of advancing to next focusable element');
+        await page.keyboard.press('Shift+Tab');
+        const shiftTabReturnedClose = await page.evaluate(() => document.activeElement === document.getElementById('import-error-toast-close'));
+        assert(shiftTabReturnedClose === true, 'Pass 3: Shift+Tab from sentinel did not return focus to #import-error-toast-close');
+      } finally {
+        await page.evaluate(() => {
+          const sentinel = document.getElementById('arena-tab-sentinel');
+          if (sentinel) sentinel.remove();
+        });
+      }
       await page.click('#import-error-toast-close');
       const afterCloseFocus = await page.evaluate(() => {
         const el = document.getElementById('import-error-toast');
@@ -2607,7 +2631,7 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         `Pass 3: valid setInputFiles did not clear paused error toast and announce via #import-sr-announcer: ${JSON.stringify(srState)}`
       );
 
-      // Faulted E03 import shows amber .is-warning toast + aria-label="Import warning" + prioritized WARN/Swap Parts
+      // Faulted E03 import shows amber .is-warning toast + aria-label="Import warning" + prioritized structured WARN/Swap Parts
       const faultedE03Jsonl = await page.evaluate(() => {
         const raw = window.__ARENA_SIM__.exportVirtualE03Jsonl();
         const lines = raw.split('\n').filter((l) => l.trim().length > 0);
@@ -2617,6 +2641,14 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
           rec.estop = true;
           rec.stop_reason = 'ESTOP_PRESSED';
           lines[firstDriveIdx] = JSON.stringify(rec);
+        }
+        if (lines.length > 5) {
+          const gapIdx = Math.max(firstDriveIdx + 2, 3);
+          for (let j = gapIdx; j < lines.length; j += 1) {
+            const r = JSON.parse(lines[j]);
+            r.seq = Number(r.seq || 0) + 5;
+            lines[j] = JSON.stringify(r);
+          }
         }
         return lines.join('\n') + '\n';
       });
@@ -2656,8 +2688,10 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
           faultedE03State.toastAriaLabel === 'Import warning' &&
           faultedE03State.closeAriaLabel === 'Dismiss import warning' &&
           faultedE03State.toastText.includes('faulted-e03.jsonl') &&
-          faultedE03State.toastText.includes('Swap Parts') &&
-          faultedE03State.toastText.includes('WARN:') &&
+          faultedE03State.toastText.includes('Swap Parts → Bench Fit Editor: WARN:') &&
+          faultedE03State.toastText.includes('seq_gaps=1') &&
+          faultedE03State.toastText.includes('estop=true') &&
+          faultedE03State.toastText.includes('ESTOP_PRESSED') &&
           faultedE03State.srAlert === faultedE03State.toastText &&
           faultedE03State.srAnnouncer.includes('valid-save.json') &&
           !faultedE03State.srAnnouncer.includes('faulted-e03.jsonl'),
