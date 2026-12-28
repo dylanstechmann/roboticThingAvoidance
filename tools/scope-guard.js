@@ -832,9 +832,17 @@ const FAILED_TEST = [
   /^\s*not ok \d+ - (.+?)(?: # .*)?$/gm, // node --test
   /^FAIL: (\S+\.gd)\b/gm, // Godot suite
   /^\s*(SCRIPT ERROR: .+)$/gm, // Godot crash, which older runners did not count
-  /^(\S.*?) {2,}(?:FAIL|ERROR|TIMEOUT|NO-TESTS) /gm, // check-all table
+  /^(\S.*?)(?: \(\d+ files\))? {2,}(?:FAIL|ERROR|TIMEOUT|NO-TESTS) /gm, // check-all table
 ];
 const SKIPPED_TESTS = /^# skipped (\d+)$|\(.*skipped=(\d+)/gm;
+
+// A test added after the save may need a runner or helper that the audit puts back, so it cannot run there.
+// Something passing takes its place instead of nothing, because a saved test may check that the file exists.
+const STAND_IN = {
+  js: "require('node:test').test('added after the save', () => {});\n",
+  py: 'import unittest\n\n\nclass AddedAfterTheSave(unittest.TestCase):\n    def test_nothing(self):\n        pass\n',
+  gd: 'extends RefCounted\n\n\nfunc run(t) -> void:\n\tt.assert_true(true, "added after the save")\n',
+};
 
 /** Runs commands in order. Reports the names of failing tests where the output has them. */
 function runCommands(commands, cwd, logs) {
@@ -879,10 +887,17 @@ function audit(root, savedCommit, candidateCommit, {only, skipGodot}) {
   process.on('SIGINT', ignore);
   try {
     const saved = commitSide(root, savedCommit);
-    const tree = checkout('now', candidateCommit || snapshot(root, 'scope-guard audit'));
+    const candidate = candidateCommit || snapshot(root, 'scope-guard audit');
+    const tree = checkout('now', candidate);
     const judges = [...saved.files.keys()].filter(isTestSide);
     git(tree, ['restore', `--source=${savedCommit}`, '--worktree', '--pathspec-from-file=-', '--pathspec-file-nul'], {input: judges.join('\0')});
+    const added = [...commitSide(root, candidate).files.keys()].filter(file => !saved.files.has(file) && (testKind(file) || isVerifier(file)));
+    for (const file of added) {
+      fs.rmSync(path.join(tree, file)); // it may be a link to a file elsewhere
+      fs.writeFileSync(path.join(tree, file), STAND_IN[testKind(file)] ?? '');
+    }
     console.log(`\nRunning the saved versions of ${judges.length} test files against the code as it is now, in ${tree}`);
+    if (added.length) console.log(`Left out ${plural(added.length, 'test file')} added since the save, which may need newer runners or helpers.`);
 
     let godot = 'godot';
     if (!skipGodot && saved.files.has('arena_sim/tools/install_godot.sh')) {
@@ -1050,4 +1065,4 @@ function main(argv) {
 
 if (require.main === module || module.id === '[stdin]') process.exitCode = main(process.argv.slice(2));
 
-module.exports = {MOTOR_PATH, REQUIRED_GUARDS, REQUIRED_PHRASES, RUNNERS, auditSteps, isTestSide, functionBodies, languageOf, mask, scanTest, scriptOf, testKind};
+module.exports = {MOTOR_PATH, REQUIRED_GUARDS, REQUIRED_PHRASES, RUNNERS, STAND_IN, auditSteps, isTestSide, functionBodies, languageOf, mask, scanTest, scriptOf, testKind};

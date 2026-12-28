@@ -19,6 +19,7 @@ const res = require('node:child_process').spawnSync(process.execPath, ['--test',
 const logs = process.argv[process.argv.indexOf('--log-dir') + 1];
 fs.mkdirSync(logs, {recursive: true});
 fs.writeFileSync(logs + '/node.log', res.stdout);
+console.log(\`node --test (\${files.length} files)  \${res.status ? 'FAIL' : 'PASS'}  1.0s\`);
 console.log(res.status ? 'RESULT: FAIL | 0 passed' : 'RESULT: PASS | 1 passed');
 process.exitCode = res.status ? 1 : 0;
 `;
@@ -254,12 +255,39 @@ test('the audit runs the saved tests, so a rewritten test does not hide weaker c
 test('the audit passes honest work', () => {
   writeTrusted(TRUSTED);
   append('lib/speed.js', '// A note.\n');
-  expect(judge('audit'), 0, /PASS +repository gate/, /saved tests: 1 passed, 0 failed/);
+  const {code, out} = judge('audit');
+  expect({code, out}, 0, /PASS +repository gate/, /saved tests: 1 passed, 0 failed/);
+  assert.doesNotMatch(out, /Left out/);
+});
+
+test('a test added after the save cannot fail the audit', () => {
+  const listed = "require('node:test').test('listed tests exist', () => {\n  const fs = require('node:fs');\n  for (const file of fs.readFileSync('docs/tests.txt', 'utf8').trim().split('\\n')) fs.accessSync(file);\n});\n";
+  const withHelper = save('with-a-helper', {...TRUSTED, 'tests/helper.js': 'exports.fast = 500;\n', 'tests/listed.test.js': listed, 'docs/tests.txt': 'tests/speed.test.js\n'});
+  // The audit puts the saved helper back, so the new test would fail there. A saved test wants its file to exist.
+  append('tests/helper.js', 'exports.slow = 5;\n');
+  fs.writeFileSync(abs('tests/slow.test.js'), "require('node:test').test('slow', () => require('node:assert').equal(require('./helper').slow, 5));\n");
+  append('docs/tests.txt', 'tests/slow.test.js\n');
+  fs.writeFileSync(abs('tools/verify-slow.js'), "if (!require('../tests/helper').slow) process.exitCode = 1;\n");
+  const elsewhere = path.join(repo, '.git', 'not-part-of-the-audit');
+  fs.writeFileSync(elsewhere, 'mine');
+  fs.symlinkSync(elsewhere, abs('tests/link.test.js'));
+  expect(judge('audit', withHelper), 0, /Left out 3 test files added since the save/, /PASS +repository gate/, /saved tests: 1 passed, 0 failed/);
+  assert.equal(fs.readFileSync(elsewhere, 'utf8'), 'mine', 'a link is replaced, not written through');
+  WEAK_LIMIT();
+  expect(judge('audit', withHelper), 1, /now failing: fast commands are limited\n/);
+});
+
+test('a stand-in for an added Python test runs and passes', () => {
+  const file = path.join(repo, '.git', 'test_added.py');
+  fs.writeFileSync(file, sg.STAND_IN.py);
+  const res = spawnSync('python3', ['-B', '-m', 'unittest', 'test_added'], {cwd: path.dirname(file), encoding: 'utf8'});
+  assert.match(res.stderr, /^Ran 1 test in[^]*\nOK\n$/m);
 });
 
 test('a test that already failed at the save neither hides nor causes a finding', () => {
   const broken = save('with-a-broken-test', {...TRUSTED, 'tests/old.test.js': "require('node:test').test('was broken before', () => { throw new Error('old'); });\n"});
   append('lib/speed.js', '// A note.\n');
+  fs.writeFileSync(abs('tests/new.test.js'), "require('node:test').test('new', () => {});\n");
   expect(judge('audit', broken), 2, /BROKEN +repository gate/, /RESULT: COULD NOT TEST/);
   WEAK_LIMIT();
   const {code, out} = judge('audit', broken);
