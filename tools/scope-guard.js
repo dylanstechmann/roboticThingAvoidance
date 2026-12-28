@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 'use strict';
-// Scope guard: detects scope narrowing, test/verifier erosion, dropped CI gates,
+// Scope guard: detects scope narrowing, test/verifier erosion, rewritten or
+// weakened assertions, removed fail-closed source guards, dropped CI gates,
 // and removed honesty or owner-constraint text against a committed baseline snapshot.
-// It checks structure and counts, not whether code semantics are fully equivalent.
+// It fingerprints assertions and required source markers; semantic changes to
+// unprotected code still deserve a normal diff review and test run.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -18,7 +20,15 @@ const GOVERNANCE_FILES = [
   'arena_sim/README.md',
   'package.json',
   'tools/check-all.js',
+  'tools/scope-guard.js',
   '.github/workflows/arena-sim-ci-pages.yml',
+  'arena_sim/project/tests/test_harness.gd',
+  'arena_sim/project/tests/run_tests.gd',
+  'firmware/host_tests/fakes.py',
+  'firmware/host_tests/sensor_fakes.py',
+  'firmware/host_tests/plant_hal.py',
+  'firmware/host_tests/route_follow.py',
+  'firmware/host_tests/full_mission.py',
 ];
 
 // Text that must stay in the governance docs: owner constraints, synthetic-only
@@ -46,15 +56,53 @@ const REQUIRED_PHRASES = [
 
 const CHECK_ALL_MARKERS = ['node --test', 'verify-', 'unittest', 'NO-TESTS', 'working tree unchanged by the run'];
 const CORE_SCRIPTS = ['test', 'check', 'check:full'];
+const CRITICAL_INFRA_FILES = new Set([
+  'tools/scope-guard.js',
+  'tools/check-all.js',
+  'arena_sim/project/tests/test_harness.gd',
+  'arena_sim/project/tests/run_tests.gd',
+]);
+
+// Fail-closed source lines and test-harness behavior that must not be weakened.
+// Occurrence counts are captured in the baseline so deleting one guard fails.
+const REQUIRED_MARKERS = [
+  {file: 'arena_sim/project/sim_core/sim_import_guards.gd', marker: 'const MAX_IMPORT_BYTES := 10 * 1024 * 1024'},
+  {file: 'arena_sim/project/scripts/runtime/main_export_facade.gd', marker: 'var has_fault_or_gap := estop_trig or not stop_reasons.is_empty() or stop_reason_overflow > 0 or seq_gaps > 0'},
+  {file: 'arena_sim/project/scripts/runtime/main_export_facade.gd', marker: 'track_apply_reason = "fault_or_gap"'},
+  {file: 'arena_sim/project/scripts/runtime/main_export_facade.gd', marker: 'SimImportGuards.MAX_IMPORT_BYTES'},
+  {file: 'arena_sim/project/sim_core/hardware_bridge_bench.gd', marker: 'if cur_seq != next_seq:'},
+  {file: 'arena_sim/project/sim_core/hardware_bridge_bench.gd', marker: 'if stop_reason_overflow > 0:'},
+  {file: 'arena_sim/tools/compare_bench_telemetry.py', marker: 'if cur_seq != next_seq:'},
+  {file: 'arena_sim/tools/compare_bench_telemetry.py', marker: 'next_seq = 0'},
+  {file: 'arena_sim/tools/pico2_bundle_cli.py', marker: 'MAX_ZIP_ENTRY_BYTES = 1 * 1024 * 1024'},
+  {file: 'arena_sim/tools/pico2_bundle_cli.py', marker: 'MAX_ZIP_TOTAL_BYTES = 10 * 1024 * 1024'},
+  {file: 'arena_sim/tools/pico2_bundle_cli.py', marker: 'if stage_dir.is_symlink():'},
+  {file: 'firmware/pico2/telemetry.py', marker: 'self.seq0 += 1'},
+  {file: 'firmware/pico2/telemetry.py', marker: '"seq": self.seq0 + n'},
+  {file: 'tools/telemetry_schema.py', marker: 'if not (_is_int(record["seq"]) and record["seq"] >= 0):'},
+  {file: 'tools/telemetry_schema.py', marker: 'if record["stop_reason"] not in STOPS:'},
+  {file: 'arena_sim/project/tests/test_harness.gd', marker: 'assertions_failed += 1'},
+  {file: 'arena_sim/project/tests/test_harness.gd', marker: 'failures.append(msg)'},
+  {file: 'arena_sim/project/tests/test_harness.gd', marker: 'fail("assert_'},
+  {file: 'arena_sim/project/tests/test_harness.gd', marker: 'if not _values_equal(a, b):'},
+  {file: 'arena_sim/project/tests/test_harness.gd', marker: 'if absf(a - b) <= eps:'},
+  {file: 'arena_sim/project/tests/run_tests.gd', marker: 'var all_test_files := _discover_test_files()'},
+  {file: 'arena_sim/project/tests/run_tests.gd', marker: 'await suite.run(harness)'},
+  {file: 'arena_sim/project/tests/run_tests.gd', marker: 'total_failed += harness.assertions_failed'},
+  {file: 'arena_sim/project/tests/run_tests.gd', marker: 'if suites_failed > 0 or total_failed > 0:'},
+  {file: 'tools/scope-guard.js', marker: 'assertion changed or removed in '},
+  {file: 'tools/scope-guard.js', marker: 'required source guard marker missing or reduced in '},
+];
 
 const USAGE = `Usage:
   node tools/scope-guard.js check [--baseline FILE] [--json FILE]
   node tools/scope-guard.js snapshot [--out FILE] [--force]
 
 check    Compares the current working tree with the committed baseline snapshot.
-         Exits 1 when tests, test functions, assertions, verifiers, CI steps or
-         commands, required honesty/constraint text, core package scripts, or
-         pinned showcase HTML were removed, weakened, or overwritten.
+         Exits 1 when tests, test functions, assertion fingerprints, verifiers,
+         critical source guards, CI steps or commands, required honesty/constraint
+         text, core package scripts, or pinned showcase HTML were removed,
+         rewritten, weakened, or overwritten.
 snapshot Writes qa/scope-baseline.json from the current tree. Refuses to
          overwrite an existing baseline without --force; only re-snapshot after
          reviewing what changed.
@@ -113,25 +161,195 @@ function isVerifierFile(rel) {
   return rel.startsWith('arena_sim/') && /^verify.*\.(py|cjs|js)$/.test(base);
 }
 
+function skipQuoted(text, start, kind) {
+  const quote = text[start];
+  const triple = kind !== 'js' && (quote === '"' || quote === "'") && text.startsWith(quote.repeat(3), start);
+  let i = start + (triple ? 3 : 1);
+  while (i < text.length) {
+    if (text[i] === '\\') { i += 2; continue; }
+    if (triple) {
+      if (text.startsWith(quote.repeat(3), i)) return i + 3;
+      i++;
+    } else {
+      if (text[i] === quote) return i + 1;
+      if (text[i] === '\n' && quote !== '`') return i;
+      i++;
+    }
+  }
+  return i;
+}
+
+const JS_REGEX_PREFIX = new Set(['(', '[', '{', ',', ';', ':', '=', '!', '?', '&', '|', '+', '-', '*', '%', '^', '~', '<', '>']);
+const JS_REGEX_KEYWORDS = new Set(['return', 'typeof', 'case', 'throw', 'else', 'in', 'of', 'new', 'delete', 'void', 'yield', 'await']);
+
+function canStartJsRegex(text, slashIndex) {
+  let i = slashIndex - 1;
+  while (i >= 0 && /\s/.test(text[i])) i--;
+  if (i < 0) return true;
+  const ch = text[i];
+  if (JS_REGEX_PREFIX.has(ch)) return true;
+  if (/[A-Za-z_$]/.test(ch)) {
+    let start = i;
+    while (start > 0 && /[\w$]/.test(text[start - 1])) start--;
+    return JS_REGEX_KEYWORDS.has(text.slice(start, i + 1));
+  }
+  return false;
+}
+
+function skipJsRegex(text, start) {
+  let i = start + 1;
+  let inClass = false;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '\\') { i += 2; continue; }
+    if (ch === '\n') return start + 1;
+    if (ch === '[') inClass = true;
+    else if (ch === ']') inClass = false;
+    else if (ch === '/' && !inClass) {
+      i++;
+      while (i < text.length && /[a-z]/i.test(text[i])) i++;
+      return i;
+    }
+    i++;
+  }
+  return i;
+}
+
+// Replaces string and comment contents with spaces so token discovery ignores
+// assertions mentioned in comments or docstrings, while preserving positions.
+function maskStringsAndComments(text, kind) {
+  const chars = text.split('');
+  const blank = (from, to) => {
+    for (let k = from; k < to; k++) if (chars[k] !== '\n') chars[k] = ' ';
+  };
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '"' || ch === "'" || (kind === 'js' && ch === '`')) {
+      const end = Math.max(skipQuoted(text, i, kind), i + 1);
+      blank(i, end);
+      i = end;
+      continue;
+    }
+    if (kind === 'js' && ch === '/' && text[i + 1] === '/') {
+      const start = i;
+      while (i < text.length && text[i] !== '\n') i++;
+      blank(start, i);
+      continue;
+    }
+    if (kind === 'js' && ch === '/' && text[i + 1] === '*') {
+      const start = i;
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
+      i = Math.min(text.length, i + 2);
+      blank(start, i);
+      continue;
+    }
+    if (kind === 'js' && ch === '/' && canStartJsRegex(text, i)) {
+      const start = i;
+      i = Math.max(skipJsRegex(text, i), i + 1);
+      blank(start, i);
+      continue;
+    }
+    if (kind !== 'js' && ch === '#') {
+      const start = i;
+      while (i < text.length && text[i] !== '\n') i++;
+      blank(start, i);
+      continue;
+    }
+    i++;
+  }
+  return chars.join('');
+}
+
+function findCallEnd(text, openIndex, kind) {
+  let depth = 0;
+  let i = openIndex;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '"' || ch === "'" || (kind === 'js' && ch === '`')) {
+      i = Math.max(skipQuoted(text, i, kind), i + 1);
+      continue;
+    }
+    if (kind === 'js' && ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      continue;
+    }
+    if (kind === 'js' && ch === '/' && text[i + 1] === '*') {
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
+      i = Math.min(text.length, i + 2);
+      continue;
+    }
+    if (kind === 'js' && ch === '/' && canStartJsRegex(text, i)) {
+      i = Math.max(skipJsRegex(text, i), i + 1);
+      continue;
+    }
+    if (kind !== 'js' && ch === '#') {
+      while (i < text.length && text[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+    i++;
+  }
+  return text.length;
+}
+
+// Fingerprints each assertion call after whitespace normalization. The baseline
+// stores the call texts, so replacing assert_eq with assert_true or relaxing a
+// tolerance drops the original call and fails the check even if counts match.
+function extractAssertionCalls(kind, text) {
+  const patterns = {
+    gd: /\bt\.assert_\w+\s*\(/g,
+    py: /\bassert[A-Za-z_]*\s*\(/g,
+    js: /\bassert(?:\.\w+)?\s*\(/g,
+  };
+  const re = patterns[kind] || patterns.js;
+  const code = maskStringsAndComments(text, kind);
+  const calls = {};
+  let total = 0;
+  let match;
+  while ((match = re.exec(code))) {
+    const start = match.index;
+    const openIndex = code.indexOf('(', start + match[0].length - 1);
+    if (openIndex < 0) break;
+    const end = findCallEnd(text, openIndex, kind);
+    const snippet = text.slice(start, end).replace(/\s+/g, ' ').trim();
+    calls[snippet] = (calls[snippet] || 0) + 1;
+    total++;
+    if (end > re.lastIndex) re.lastIndex = end;
+  }
+  return {total, calls};
+}
+
 function scanTestText(kind, text) {
+  const code = maskStringsAndComments(text, kind);
+  const extracted = extractAssertionCalls(kind, text);
   if (kind === 'gd') {
     return {
       testCount: 0,
-      assertionCount: countMatches(text, /\bt\.assert_\w+\s*\(/g),
-      skipMarkers: countMatches(text, /\.skip\s*\(|\.only\s*\(/g),
+      assertionCount: extracted.total,
+      skipMarkers: countMatches(code, /\.skip\s*\(|\.only\s*\(/g),
+      assertionCalls: extracted.calls,
     };
   }
   if (kind === 'py') {
     return {
-      testCount: countMatches(text, /^[ \t]*def test_\w+\s*\(/gm),
-      assertionCount: countMatches(text, /\b(?:self\.)?assert[A-Za-z_]*\s*\(/g),
-      skipMarkers: countMatches(text, /@unittest\.skip(?:If|Unless)?\b|@pytest\.mark\.skip\b|\bunittest\.skipTest\s*\(|\bpytest\.skip\s*\(/g),
+      testCount: countMatches(code, /^[ \t]*def test_\w+\s*\(/gm),
+      assertionCount: extracted.total,
+      skipMarkers: countMatches(code, /@unittest\.skip(?:If|Unless)?\b|@pytest\.mark\.skip\b|\bunittest\.skipTest\s*\(|\bpytest\.skip\s*\(/g),
+      assertionCalls: extracted.calls,
     };
   }
   return {
-    testCount: countMatches(text, /\b(?:test|it)\s*(?:\.\w+)?\s*\(/g),
-    assertionCount: countMatches(text, /\bassert(?:\.\w+)?\s*\(/g),
-    skipMarkers: countMatches(text, /\b(?:test|it|describe)\.(?:skip|only)\s*\(|\b(?:xit|xdescribe)\s*\(/g),
+    testCount: countMatches(code, /(?<![.\w$])(?:test|it)\s*(?:\.(?:skip|only|todo))?\s*\(/g),
+    assertionCount: extracted.total,
+    skipMarkers: countMatches(code, /\b(?:test|it|describe)\.(?:skip|only)\s*\(|\b(?:xit|xdescribe)\s*\(/g),
+    assertionCalls: extracted.calls,
   };
 }
 
@@ -177,6 +395,29 @@ function dedupePhrases(phrases) {
   return out;
 }
 
+function dedupeMarkers(markers) {
+  const seen = new Set();
+  const out = [];
+  for (const item of markers) {
+    const key = `${item.file}\0${item.marker}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({file: item.file, marker: item.marker});
+  }
+  return out;
+}
+
+function countOccurrences(text, needle) {
+  if (!needle) return 0;
+  let count = 0;
+  let index = 0;
+  while ((index = text.indexOf(needle, index)) !== -1) {
+    count++;
+    index += needle.length;
+  }
+  return count;
+}
+
 function captureState(rootDir, options = {}) {
   const files = walkFiles(rootDir);
   const governance = {};
@@ -189,14 +430,21 @@ function captureState(rootDir, options = {}) {
     const text = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
     return {file, phrase, present: text.includes(phrase)};
   });
+  const markers = dedupeMarkers([...REQUIRED_MARKERS, ...(options.extraMarkers || [])]).map(({file, marker}) => {
+    const abs = path.join(rootDir, file);
+    const text = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
+    return {file, marker, count: countOccurrences(text, marker)};
+  });
   const tests = {};
   for (const rel of files) {
     const kind = testKind(rel);
     if (!kind) continue;
     const text = fs.readFileSync(path.join(rootDir, rel), 'utf8');
-    tests[rel] = {kind, ...scanTestText(kind, text)};
+    tests[rel] = {kind, sha256: sha256Text(text), ...scanTestText(kind, text)};
   }
   const verifiers = files.filter(isVerifierFile).sort();
+  const verifierHashes = {};
+  for (const rel of verifiers) verifierHashes[rel] = sha256File(path.join(rootDir, rel));
   const workflows = {};
   for (const rel of files) {
     if (!rel.startsWith('.github/workflows/') || !/\.ya?ml$/.test(rel)) continue;
@@ -224,19 +472,26 @@ function captureState(rootDir, options = {}) {
   }
   return {
     tool: 'tools/scope-guard.js',
-    schema: 1,
+    schema: 2,
     createdAt: new Date().toISOString(),
     commit: git(rootDir, ['rev-parse', 'HEAD']),
     branch: git(rootDir, ['rev-parse', '--abbrev-ref', 'HEAD']),
     governance,
     phrases,
+    markers,
     tests,
     verifiers,
+    verifierHashes,
     workflows,
     shareHtml,
     checkAll,
     packageScripts,
   };
+}
+
+function shorten(text, max = 110) {
+  const value = String(text || '');
+  return value.length > max ? `${value.slice(0, max - 3)}...` : value;
 }
 
 function summarize(state) {
@@ -246,6 +501,7 @@ function summarize(state) {
     testFunctions: tests.reduce((sum, item) => sum + (item.testCount || 0), 0),
     assertions: tests.reduce((sum, item) => sum + (item.assertionCount || 0), 0),
     skipMarkers: tests.reduce((sum, item) => sum + (item.skipMarkers || 0), 0),
+    sourceMarkers: (state.markers || state.requiredMarkers || []).length,
     verifiers: (state.verifiers || []).length,
     workflows: Object.keys(state.workflows || {}).length,
     pinnedHtml: Object.keys(state.shareHtml || {}).length,
@@ -262,7 +518,34 @@ function compareStates(baseline, current) {
     if (!phrasePresent.get(`${file}\0${phrase}`)) failures.push(`required text missing: ${file}: "${phrase}"`);
   }
 
-  // Test inventory: deletions, lowered counts, and newly added skip/only markers.
+  // Critical fail-closed source and test-harness markers. Baseline occurrence
+  // counts prevent deleting one guard while leaving the rest intact.
+  const markerValue = item => `${item.file}\0${item.marker}`;
+  const currentMarkerCounts = new Map((current.markers || []).map(item => [markerValue(item), item.count || 0]));
+  if (!Array.isArray(baseline.requiredMarkers) || baseline.requiredMarkers.length === 0) {
+    failures.push('baseline has no requiredMarkers list; restore qa/scope-baseline.json from git');
+  } else {
+    const baselineMarkerKeys = new Set(baseline.requiredMarkers.map(markerValue));
+    for (const item of REQUIRED_MARKERS) {
+      if (!baselineMarkerKeys.has(markerValue(item))) {
+        failures.push(`baseline requiredMarkers is missing entry for ${item.file}: "${shorten(item.marker, 90)}"`);
+      }
+    }
+    for (const item of baseline.requiredMarkers) {
+      const need = Number(item.count) || 0;
+      if (need < 1) {
+        failures.push(`baseline required marker has invalid count in ${item.file}: "${shorten(item.marker, 90)}"`);
+        continue;
+      }
+      const have = currentMarkerCounts.get(markerValue(item)) || 0;
+      if (have < need) {
+        failures.push(`required source guard marker missing or reduced in ${item.file}: "${shorten(item.marker, 90)}" (${have} < ${need})`);
+      }
+    }
+  }
+
+  // Test inventory: deletions, lowered counts, rewritten assertions, and newly
+  // added skip/only markers.
   const baseTests = baseline.tests || {};
   const curTests = current.tests || {};
   for (const [file, b] of Object.entries(baseTests)) {
@@ -280,6 +563,36 @@ function compareStates(baseline, current) {
     if ((c.skipMarkers || 0) > (b.skipMarkers || 0)) {
       failures.push(`skip/only marker added in ${file}: ${b.skipMarkers} -> ${c.skipMarkers}`);
     }
+    if (b.sha256 && c.sha256 && b.sha256 !== c.sha256) {
+      warnings.push(`test file changed since baseline (review diff): ${file}`);
+    }
+    const bCalls = b.assertionCalls;
+    if (!bCalls || typeof bCalls !== 'object' || Array.isArray(bCalls)) {
+      failures.push(`baseline missing assertion fingerprints for ${file}; restore qa/scope-baseline.json from git`);
+    } else {
+      const fingerprintTotal = Object.values(bCalls).reduce((sum, n) => sum + (Number(n) || 0), 0);
+      if (fingerprintTotal !== (b.assertionCount || 0)) {
+        failures.push(`baseline assertion fingerprints incomplete for ${file}: ${fingerprintTotal} fingerprinted of ${b.assertionCount} asserted; restore qa/scope-baseline.json from git`);
+      }
+      const cCalls = c.assertionCalls && typeof c.assertionCalls === 'object' ? c.assertionCalls : {};
+      let missingOccurrences = 0;
+      let missingEntries = 0;
+      const samples = [];
+      for (const [call, count] of Object.entries(bCalls)) {
+        const expected = Number(count) || 0;
+        if (expected < 1) continue;
+        const actual = Number(cCalls[call]) || 0;
+        if (actual < expected) {
+          missingOccurrences += expected - actual;
+          missingEntries++;
+          if (samples.length < 5) samples.push(shorten(call, 110));
+        }
+      }
+      if (missingOccurrences > 0) {
+        const more = missingEntries > samples.length ? `; +${missingEntries - samples.length} more changed assertion(s)` : '';
+        failures.push(`assertion changed or removed in ${file}: ${missingOccurrences} baseline assertion occurrence(s) missing (e.g. ${samples.map(s => `"${s}"`).join('; ')}${more})`);
+      }
+    }
   }
   for (const [file, c] of Object.entries(curTests)) {
     if (!(file in baseTests) && (c.skipMarkers || 0) > 0) {
@@ -291,6 +604,10 @@ function compareStates(baseline, current) {
   const curVerifiers = new Set(current.verifiers || []);
   for (const verifier of baseline.verifiers || []) {
     if (!curVerifiers.has(verifier)) failures.push(`verifier deleted: ${verifier}`);
+  }
+  for (const [file, hash] of Object.entries(baseline.verifierHashes || {})) {
+    const c = current.verifierHashes?.[file];
+    if (c && c !== hash) warnings.push(`verifier changed since baseline (review diff): ${file}`);
   }
 
   // CI gates: workflow files, step names, command lines, and skip flags on required checks.
@@ -346,14 +663,17 @@ function compareStates(baseline, current) {
     }
   }
 
-  // Changes that are not failures by themselves but deserve a diff review.
+  // Changes to critical test infrastructure fail until reviewed and re-snapshotted;
+  // other governance changes deserve a diff review.
   for (const [file, hash] of Object.entries(baseline.governance || {})) {
     const c = current.governance?.[file];
-    if (!c) warnings.push(`governance file missing: ${file}`);
-    else if (c !== hash) warnings.push(`governance file changed since baseline (review diff): ${file}`);
-  }
-  if (baseline.checkAll?.sha256 && current.checkAll?.sha256 && baseline.checkAll.sha256 !== current.checkAll.sha256) {
-    warnings.push('tools/check-all.js changed since baseline (review diff)');
+    if (!c) {
+      if (CRITICAL_INFRA_FILES.has(file)) failures.push(`critical test infrastructure file missing: ${file}`);
+      else warnings.push(`governance file missing: ${file}`);
+    } else if (c !== hash) {
+      if (CRITICAL_INFRA_FILES.has(file)) failures.push(`critical test infrastructure changed since baseline (review diff, then re-snapshot): ${file}`);
+      else warnings.push(`governance file changed since baseline (review diff): ${file}`);
+    }
   }
   if (baseline.commit && current.commit && baseline.commit !== current.commit && !baseline._skipHistoryCheck) {
     const result = spawnSync('git', ['-c', `safe.directory=${root}`, 'merge-base', '--is-ancestor', baseline.commit, current.commit], {cwd: root});
@@ -372,7 +692,7 @@ function optionValue(argv, name, fallback) {
 
 function printCounts(label, state) {
   const s = summarize(state);
-  console.log(`${label}: ${s.testFiles} test files, ${s.testFunctions} test functions, ${s.assertions} assertions, ${s.skipMarkers} skip markers, ${s.verifiers} verifiers, ${s.workflows} workflow(s), ${s.pinnedHtml} pinned HTML file(s)`);
+  console.log(`${label}: ${s.testFiles} test files, ${s.testFunctions} test functions, ${s.assertions} assertions, ${s.skipMarkers} skip markers, ${s.sourceMarkers} source guard markers, ${s.verifiers} verifiers, ${s.workflows} workflow(s), ${s.pinnedHtml} pinned HTML file(s)`);
 }
 
 function snapshotCommand(argv) {
@@ -390,12 +710,18 @@ function snapshotCommand(argv) {
     for (const p of missing) console.error(`  - ${p.file}: "${p.phrase}"`);
     return 1;
   }
+  const missingMarkers = state.markers.filter(m => (m.count || 0) < 1);
+  if (missingMarkers.length) {
+    console.error('scope-guard: refusing to snapshot; required source guard markers are missing:');
+    for (const m of missingMarkers) console.error(`  - ${m.file}: "${m.marker}"`);
+    return 1;
+  }
   if (!state.checkAll || Object.values(state.checkAll.markers).some(v => !v)) {
     console.error('scope-guard: refusing to snapshot; tools/check-all.js is missing expected behavior markers.');
     return 1;
   }
-  const {phrases: _checks, ...rest} = state;
-  const baseline = {...rest, requiredPhrases: REQUIRED_PHRASES};
+  const {phrases: _checks, markers: _markerChecks, ...rest} = state;
+  const baseline = {...rest, requiredPhrases: REQUIRED_PHRASES, requiredMarkers: state.markers};
   fs.mkdirSync(path.dirname(outAbs), {recursive: true});
   fs.writeFileSync(outAbs, JSON.stringify(baseline, null, 2) + '\n');
   console.log(`scope-guard: wrote ${outRel} at commit ${String(baseline.commit || 'unknown').slice(0, 12)} on ${baseline.branch || 'detached'}`);
@@ -421,7 +747,15 @@ function checkCommand(argv) {
     console.error(`scope-guard: baseline ${baselineRel} has no requiredPhrases list; restore it from git history.`);
     return 2;
   }
-  const current = captureState(root, {extraPhrases: baseline.requiredPhrases});
+  if (baseline.schema !== 2) {
+    console.error(`scope-guard: baseline ${baselineRel} uses schema ${JSON.stringify(baseline.schema)}; expected schema 2 with assertion fingerprints and requiredMarkers. Review the tree, then re-snapshot.`);
+    return 2;
+  }
+  if (!Array.isArray(baseline.requiredMarkers) || baseline.requiredMarkers.length === 0) {
+    console.error(`scope-guard: baseline ${baselineRel} has no requiredMarkers list; restore it from git history.`);
+    return 2;
+  }
+  const current = captureState(root, {extraPhrases: baseline.requiredPhrases, extraMarkers: baseline.requiredMarkers});
   const {failures, warnings} = compareStates(baseline, current);
   const baselineDirty = git(root, ['status', '--porcelain', '--', path.relative(root, baselineAbs)]);
   if (baselineDirty) warnings.push(`baseline file ${baselineRel} has uncommitted changes; restore it or confirm the change is deliberate`);
@@ -429,7 +763,7 @@ function checkCommand(argv) {
   const short = value => value ? value.slice(0, 12) : 'unknown';
   console.log(`scope-guard check | baseline ${short(baseline.commit)} (${baseline.createdAt || 'unknown'}) | HEAD ${short(current.commit)} on ${current.branch || 'detached'}`);
   printCounts('current ', current);
-  printCounts('baseline', {tests: baseline.tests, verifiers: baseline.verifiers, workflows: baseline.workflows, shareHtml: baseline.shareHtml});
+  printCounts('baseline', {tests: baseline.tests, markers: baseline.requiredMarkers, verifiers: baseline.verifiers, workflows: baseline.workflows, shareHtml: baseline.shareHtml});
   for (const failure of failures) console.log(`FAIL: ${failure}`);
   for (const warning of warnings) console.log(`WARN: ${warning}`);
   const verdict = failures.length ? 'FAIL' : 'PASS';
@@ -450,7 +784,7 @@ function checkCommand(argv) {
       failures,
       warnings,
       current: summarize(current),
-      baselineSummary: summarize({tests: baseline.tests, verifiers: baseline.verifiers, workflows: baseline.workflows, shareHtml: baseline.shareHtml}),
+      baselineSummary: summarize({tests: baseline.tests, markers: baseline.requiredMarkers, verifiers: baseline.verifiers, workflows: baseline.workflows, shareHtml: baseline.shareHtml}),
     };
     fs.writeFileSync(path.resolve(root, jsonOut), JSON.stringify(summary, null, 2) + '\n');
   }
@@ -476,6 +810,7 @@ if (require.main === module) process.exitCode = main();
 module.exports = {
   GOVERNANCE_FILES,
   REQUIRED_PHRASES,
+  REQUIRED_MARKERS,
   CHECK_ALL_MARKERS,
   CORE_SCRIPTS,
   captureState,

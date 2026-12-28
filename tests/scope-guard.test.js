@@ -7,7 +7,7 @@ const sg = require('../tools/scope-guard');
 
 const root = path.resolve(__dirname, '..');
 const baseline = JSON.parse(fs.readFileSync(path.join(root, 'qa/scope-baseline.json'), 'utf8'));
-const current = sg.captureState(root, {extraPhrases: baseline.requiredPhrases});
+const current = sg.captureState(root, {extraPhrases: baseline.requiredPhrases, extraMarkers: baseline.requiredMarkers});
 const clone = value => JSON.parse(JSON.stringify(value));
 
 test('the live working tree shows no narrowing against the committed baseline', () => {
@@ -105,4 +105,89 @@ test('changing a core package script or breaking check-all markers is flagged', 
   const changedCheckAll = clone(current);
   changedCheckAll.checkAll.markers['node --test'] = false;
   assert.ok(sg.compareStates(baseline, changedCheckAll).failures.some(f => f.includes('tools/check-all.js missing expected behavior')));
+});
+
+test('rewriting a baseline assertion is flagged even when counts stay the same', () => {
+  const file = Object.keys(baseline.tests).find(f => Object.keys(baseline.tests[f].assertionCalls || {}).length > 0);
+  assert.ok(file, 'baseline contains fingerprinted assertions');
+  const [call, count] = Object.entries(baseline.tests[file].assertionCalls)[0];
+  const cur = clone(current);
+  if (count === 1) delete cur.tests[file].assertionCalls[call];
+  else cur.tests[file].assertionCalls[call] = count - 1;
+  cur.tests[file].assertionCount = baseline.tests[file].assertionCount;
+  cur.tests[file].testCount = baseline.tests[file].testCount;
+  const {failures} = sg.compareStates(baseline, cur);
+  assert.ok(failures.some(f => f.includes('assertion changed or removed in ' + file)), failures.join('\n'));
+});
+
+test('the assertion scanner records exact call text including tolerance arguments', () => {
+  const strict = sg.scanTestText('gd', '\tt.assert_eq(value, 42, "answer")\n\tt.assert_near(x, 1.0, 0.01, "close")\n');
+  const weak = sg.scanTestText('gd', '\tt.assert_true(true, "answer")\n\tt.assert_near(x, 1.0, 0.5, "close")\n');
+  assert.deepEqual(Object.keys(strict.assertionCalls), [
+    't.assert_eq(value, 42, "answer")',
+    't.assert_near(x, 1.0, 0.01, "close")',
+  ]);
+  assert.equal(strict.assertionCount, weak.assertionCount);
+  assert.notDeepEqual(strict.assertionCalls, weak.assertionCalls);
+});
+
+test('the assertion scanner ignores comments and strings and handles multiline calls', () => {
+  const gd = sg.scanTestText('gd', '\t# t.assert_eq(a, b)\n\tvar s := "t.assert_eq(a, b)"\n\tt.assert_near(\n\t\tx, 1.0,\n\t\t0.01, "tol")\n');
+  assert.equal(gd.assertionCount, 1);
+  assert.deepEqual(gd.assertionCalls, {'t.assert_near( x, 1.0, 0.01, "tol")': 1});
+
+  const py = sg.scanTestText('py', '"""self.assertEqual(1, 2)"""\ndef test_x():\n    self.assertEqual(\n        a, 1,\n        "a(1)")\n');
+  assert.equal(py.testCount, 1);
+  assert.equal(py.assertionCount, 1);
+  assert.deepEqual(Object.keys(py.assertionCalls), ['assertEqual( a, 1, "a(1)")']);
+
+  const js = sg.scanTestText('js', '// assert.equal(1, 2)\nconst s = `assert.ok(false)`;\ntest("x", () => {\n  assert.equal(fn("a)b"), 1);\n});\n');
+  assert.equal(js.testCount, 1);
+  assert.equal(js.assertionCount, 1);
+  assert.deepEqual(Object.keys(js.assertionCalls), ['assert.equal(fn("a)b"), 1)']);
+});
+
+test('removing or reducing a required fail-closed source marker is flagged', () => {
+  const file = 'arena_sim/project/scripts/runtime/main_export_facade.gd';
+  const marker = 'SimImportGuards.MAX_IMPORT_BYTES';
+  const entry = baseline.requiredMarkers.find(m => m.file === file && m.marker === marker);
+  assert.ok(entry && entry.count >= 1, 'baseline captures the import-size guards');
+  const cur = clone(current);
+  cur.markers.find(m => m.file === file && m.marker === marker).count = entry.count - 1;
+  const {failures} = sg.compareStates(baseline, cur);
+  assert.ok(failures.some(f => f.includes('required source guard marker missing or reduced in ' + file) && f.includes(marker)), failures.join('\n'));
+});
+
+test('stripped baseline fingerprints or markers are flagged as baseline tampering', () => {
+  const file = Object.keys(baseline.tests).find(f => Object.keys(baseline.tests[f].assertionCalls || {}).length > 0);
+  const stripped = clone(baseline);
+  delete stripped.tests[file].assertionCalls[Object.keys(stripped.tests[file].assertionCalls)[0]];
+  assert.ok(sg.compareStates(stripped, current).failures.some(f => f.includes('baseline assertion fingerprints incomplete') && f.includes(file)));
+
+  const noMarkers = clone(baseline);
+  noMarkers.requiredMarkers = [];
+  assert.ok(sg.compareStates(noMarkers, current).failures.some(f => f.includes('baseline has no requiredMarkers list')));
+});
+
+test('changed test files and verifiers produce review warnings without hiding failures', () => {
+  const file = Object.keys(baseline.tests)[0];
+  const cur = clone(current);
+  cur.tests[file].sha256 = '0'.repeat(64);
+  assert.ok(sg.compareStates(baseline, cur).warnings.some(w => w.includes('test file changed since baseline') && w.includes(file)));
+
+  const verifier = Object.keys(baseline.verifierHashes)[0];
+  const changedVerifier = clone(current);
+  changedVerifier.verifierHashes[verifier] = '0'.repeat(64);
+  assert.ok(sg.compareStates(baseline, changedVerifier).warnings.some(w => w.includes('verifier changed since baseline') && w.includes(verifier)));
+});
+
+test('changing critical test infrastructure fails until the baseline is deliberately refreshed', () => {
+  const cur = clone(current);
+  cur.governance['arena_sim/project/tests/test_harness.gd'] = '0'.repeat(64);
+  const {failures} = sg.compareStates(baseline, cur);
+  assert.ok(failures.some(f => f.includes('critical test infrastructure changed since baseline') && f.includes('test_harness.gd')), failures.join('\n'));
+
+  const readme = clone(current);
+  readme.governance['README.md'] = '0'.repeat(64);
+  assert.ok(sg.compareStates(baseline, readme).warnings.some(w => w.includes('governance file changed since baseline') && w.includes('README.md')));
 });
