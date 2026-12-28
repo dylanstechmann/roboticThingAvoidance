@@ -373,6 +373,15 @@ func _init() -> void:
         self.assertTrue(rep_fault["safety"]["estop_triggered"])
         self.assertEqual(rep_fault["safety"]["stop_reasons"], ["ESTOP_PRESSED"])
 
+        head_recs = straight_recs[3:]
+        rep_head, _ = cbt.analyze_bench_telemetry(
+            head_recs,
+            self.cfg,
+            sources=[{"filename": "e03_head.jsonl", "sha256": "0" * 64, "record_count": str(len(head_recs))}],
+            robot_config_sha256=self.catalog_sha256,
+        )
+        self.assertEqual(rep_head["safety"]["seq_gaps"], 1)
+
         godot_bin = subprocess.check_output(["bash", str(INSTALL_GODOT), "--print-bin"], text=True).strip()
         with tempfile.TemporaryDirectory(prefix="bench_e03_parity_") as tmp_dir:
             tmp = pathlib.Path(tmp_dir)
@@ -381,6 +390,7 @@ func _init() -> void:
             gyro_path = tmp / "e03_gyro.jsonl"
             straight_path = tmp / "e03_straight.jsonl"
             fault_path = tmp / "e03_fault.jsonl"
+            head_path = tmp / "e03_head.jsonl"
             check_gd = tmp / "check_e03_parity.gd"
 
             cfg_path.write_text(json.dumps(self.cfg), encoding="utf-8")
@@ -388,6 +398,7 @@ func _init() -> void:
             gyro_path.write_text("\n".join(json.dumps(r) for r in recs_with_gyro) + "\n", encoding="utf-8")
             straight_path.write_text(straight_txt, encoding="utf-8")
             fault_path.write_text("\n".join(json.dumps(r) for r in fault_recs) + "\n", encoding="utf-8")
+            head_path.write_text("\n".join(json.dumps(r) for r in head_recs) + "\n", encoding="utf-8")
 
             check_gd.write_text(
                 f"""extends SceneTree
@@ -405,7 +416,8 @@ func _init() -> void:
 \tvar r_gyro := HardwareBridge.analyze_e03_drive_jsonl(FileAccess.get_file_as_string("{gyro_path.as_posix()}"), cfg, {{}})
 \tvar r_straight := HardwareBridge.analyze_e03_drive_jsonl(FileAccess.get_file_as_string("{straight_path.as_posix()}"), cfg, {{"reference_yaw_deg": 353.5}})
 \tvar r_fault := HardwareBridge.analyze_e03_drive_jsonl(FileAccess.get_file_as_string("{fault_path.as_posix()}"), cfg, {{}})
-\tprint("E03_PARITY_JSON:" + JSON.stringify({{"spin": r_spin, "opp": r_opp, "gyro": r_gyro, "straight": r_straight, "fault": r_fault}}))
+\tvar r_head := HardwareBridge.analyze_e03_drive_jsonl(FileAccess.get_file_as_string("{head_path.as_posix()}"), cfg, {{}})
+\tprint("E03_PARITY_JSON:" + JSON.stringify({{"spin": r_spin, "opp": r_opp, "gyro": r_gyro, "straight": r_straight, "fault": r_fault, "head": r_head}}))
 \tquit(0 if (bool(r_spin.get("ok", false)) and bool(r_opp.get("ok", false)) and bool(r_gyro.get("ok", false)) and bool(r_straight.get("ok", false)) and bool(r_fault.get("ok", false))) else 1)
 """,
                 encoding="utf-8",
@@ -482,6 +494,9 @@ func _init() -> void:
             self.assertEqual(int(gd_fault["seq_gaps"]), int(rep_fault["safety"]["seq_gaps"]))
             self.assertEqual(gd_fault["safety"]["estop_triggered"], rep_fault["safety"]["estop_triggered"])
             self.assertEqual(gd_fault["safety"]["stop_reasons"], rep_fault["safety"]["stop_reasons"])
+
+            # 6) Missing-head (ring-buffer overflow) parity
+            self.assertEqual(int(gd_all["head"]["seq_gaps"]), int(rep_head["safety"]["seq_gaps"]))
 
     def test_rejects_corrupt_telemetry_without_writing_outputs(self) -> None:
         with tempfile.TemporaryDirectory(prefix="bench_cmp_bad_") as tmp_dir:
@@ -705,6 +720,17 @@ func _init() -> void:
                 robot_config_sha256=self.catalog_sha256,
             )
             self.assertEqual(rep_gap["safety"]["seq_gaps"], 1)
+
+            # A file that starts above seq 0 lost its beginning (firmware ring-buffer overflow)
+            file_gap.write_text("\n".join(raw_b.splitlines()[3:]) + "\n", encoding="utf-8")
+            recs_head, srcs_head = cbt.load_validated_telemetry([file_a, file_gap])
+            rep_head, _ = cbt.analyze_bench_telemetry(
+                recs_head,
+                self.cfg,
+                sources=srcs_head,
+                robot_config_sha256=self.catalog_sha256,
+            )
+            self.assertEqual(rep_head["safety"]["seq_gaps"], 1)
 
             cfg_path = tmp / "cfg.json"
             cfg_path.write_text(json.dumps(self.cfg), encoding="utf-8")

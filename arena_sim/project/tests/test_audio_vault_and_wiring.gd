@@ -374,7 +374,7 @@ func run(t: TestHarness) -> void:
 	# Faults must block an explicit track update even when the spin fit is in range.
 	var clean_e03_lines := raw_e03_jsonl.strip_edges().split("\n", false)
 	var first_e03_record := JSON.parse_string(clean_e03_lines[0]) as Dictionary
-	for fault_kind in ["estop", "stop reason", "sequence gap"]:
+	for fault_kind in ["estop", "stop reason", "sequence gap", "missing head"]:
 		var fault_lines := clean_e03_lines.duplicate()
 		match fault_kind:
 			"estop":
@@ -383,6 +383,8 @@ func run(t: TestHarness) -> void:
 				fault_lines[0] = JSON.stringify(first_e03_record.merged({"stop_reason": "driver_fault"}, true))
 			"sequence gap":
 				fault_lines.remove_at(1)
+			"missing head":
+				fault_lines = fault_lines.slice(3)
 		var flagged_fit: Dictionary = main.import_e03_drive_jsonl("\n".join(fault_lines), {
 			"reference_yaw_deg": spin_yaw_e03 * 1.08,
 			"apply_suggested_track": true,
@@ -393,6 +395,8 @@ func run(t: TestHarness) -> void:
 		t.assert_gt(absf(candidate - track_pre_oor), 5.0, "%s fixture would change the track if applied" % fault_kind)
 		t.assert_true(bool(flagged_fit.get("ok", false)), "%s E03 still produces diagnostic analysis" % fault_kind)
 		t.assert_true(bool(flagged_fit.get("has_fault_or_gap", false)), "%s E03 is flagged" % fault_kind)
+		if fault_kind in ["sequence gap", "missing head"]:
+			t.assert_eq(int(flagged_fit.get("seq_gaps", -1)), 1, "%s E03 reports exactly one gap" % fault_kind)
 		t.assert_false(bool(flagged_fit.get("applied_suggested_track", true)), "%s E03 does not apply the fit" % fault_kind)
 		t.assert_eq(str(flagged_fit.get("track_apply_reason", "")), "fault_or_gap", "%s E03 explains why the track was not applied" % fault_kind)
 		t.assert_near(float(main.get_robot_config().track_mm), track_pre_oor, 0.001, "%s E03 preserves RobotConfig.track_mm" % fault_kind)

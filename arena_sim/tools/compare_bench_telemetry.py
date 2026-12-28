@@ -451,11 +451,12 @@ def analyze_bench_telemetry(
     stop_reason_set: set[str] = set()
     estop_triggered = False
     seq_gaps = 0
-    has_prev_seq = False
-    prev_seq = 0
+    # Each file starts at seq 0. The firmware ring buffer drops its oldest records first, so a
+    # file that starts higher has lost its beginning and counts as a gap.
+    next_seq = 0
     for rec_idx, r in enumerate(records):
         if rec_idx in boundary_indices:
-            has_prev_seq = False
+            next_seq = 0
         if bool(r.get("estop", False)):
             estop_triggered = True
         sr_val = r.get("stop_reason")
@@ -466,10 +467,9 @@ def analyze_bench_telemetry(
         seq_val = r.get("seq")
         if _is_finite_number(seq_val):
             cur_seq = int(round(float(seq_val)))
-            if has_prev_seq and cur_seq != prev_seq + 1:
+            if cur_seq != next_seq:
                 seq_gaps += 1
-            prev_seq = cur_seq
-            has_prev_seq = True
+            next_seq = cur_seq + 1
     stop_reasons = sorted(stop_reason_set)
 
     disclaimer = (

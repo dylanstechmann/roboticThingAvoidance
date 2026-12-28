@@ -956,8 +956,9 @@ static func analyze_e03_drive_jsonl(
 	var overflow_reason_set: Dictionary = {}
 	var stop_reason_overflow := 0
 	var seq_gaps := 0
-	var has_prev_seq := false
-	var prev_seq := 0
+	# Logs start at seq 0. The firmware ring buffer drops its oldest records first, so a log that
+	# starts higher has lost its beginning and counts as a gap.
+	var next_seq := 0
 
 	var parser := JSON.new()
 	var pos := 0
@@ -1004,10 +1005,9 @@ static func analyze_e03_drive_jsonl(
 		if seq_f < 0.0 or seq_f > 9007199254740991.0 or floor(seq_f) != seq_f:
 			return {"ok": false, "error": "Invalid JSONL telemetry at line %d ('seq' must be a non-negative integer)" % line_no}
 		var cur_seq := int(seq_f)
-		if has_prev_seq and cur_seq != prev_seq + 1:
+		if cur_seq != next_seq:
 			seq_gaps += 1
-		prev_seq = cur_seq
-		has_prev_seq = true
+		next_seq = cur_seq + 1
 
 		if str(rec.get("mode", "")).strip_edges().to_upper() != "DRIVE":
 			skipped_non_drive_records += 1
