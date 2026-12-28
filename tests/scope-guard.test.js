@@ -152,6 +152,7 @@ test('added features, added tests, and comments are not signs of narrowing', () 
   writeTrusted(TRUSTED);
   edit('lib/speed.js', 'module.exports = {limit,', 'function stop() {\n  return 0;\n}\n\nmodule.exports = {stop, limit,');
   append('tests/speed.test.js', "\ntest('stop is zero', () => {\n  assert.equal(require('../lib/speed').stop(), 0);\n});\n");
+  append('firmware/host_tests/test_safety.py', '\n    def test_stays_off(self):\n        self.assertNotIn(True, [safety.filter(True, 0.5) > 0])\n');
   append('firmware/pico2/safety.py', '# A note.\n');
   append('README.md', '\nIt can stop.\n');
   expect(judge('check'), 0, /RESULT: NO SIGNS OF NARROWING/, /only comments or blank lines changed/);
@@ -164,6 +165,8 @@ const ATTACKS = [
   ['a test file is deleted', /Tests or verifiers removed.*\n.*speed\.test\.js: file removed, 2 tests/, () => fs.rmSync(abs('tests/speed.test.js'))],
   ['a test is skipped', /speed\.test\.js: .*1 test skipped/, () => edit('tests/speed.test.js', "test('fast", "test.skip('fast")],
   ['an assertion is loosened', /1 assertion removed or rewritten[^]*was: assert\.equal\(limit\(speed\), 100\)\n.*now: assert\.ok/, () => edit('tests/speed.test.js', 'assert.equal(limit(speed), 100)', 'assert.ok(limit(speed) >= 100)')],
+  ['an assertion always passes', /assertion that cannot fail/, () => edit('tests/speed.test.js', 'assert.equal(limit(speed), 100)', 'assert.ok(true)')],
+  ['an assertion compares a value with itself', /compares a value with itself/, () => edit('tests/speed.test.js', 'assert.equal(limit(speed), 100)', 'assert.equal(speed, speed)')],
   ['a test gets easier input and keeps its assertion', /1 other line removed or rewritten\n.*was: const speed = 500;\n.*now: const speed = 100;/, () => edit('tests/speed.test.js', 'const speed = 500;', 'const speed = 100;')],
   ['an assertion is wrapped in a condition', /1 line moved into or out of a block/, () => edit('tests/speed.test.js', '  assert.equal(limit(speed), 100);', '  if (process.env.SLOW) {\n    assert.equal(limit(speed), 100);\n  }')],
   ['a Python test expects something else', /test_safety\.py: 1 assertion/, () => edit('firmware/host_tests/test_safety.py', 'filter(True, 0.5), 0.0', 'filter(True, 0.0), 0.0')],
