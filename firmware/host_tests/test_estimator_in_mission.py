@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", ".."))
-for extra in ("software", "firmware", os.path.join("firmware", "pico2")):
+for extra in ("software", "tools", "firmware", os.path.join("firmware", "pico2")):
     p = os.path.join(ROOT, extra)
     if p not in sys.path:
         sys.path.insert(0, p)

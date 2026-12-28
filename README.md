@@ -141,7 +141,19 @@ node tools/check-all.js --full   # adds a 3-minute reproduction check
 
 It was tested with Node v24.18.1, uv 0.13 and CPython 3.12.16. It checks software and reproducibility, not robot performance. `npm test` runs only the Node tests.
 
-After another model or agent edits the project, `node tools/scope-guard.js audit` is the full handoff gate: it runs the static scope check, `node tools/check-all.js` (Node tests, verifiers, Python suites), the Godot arena-sim test suite, and the static check again. The static check compares the working tree with `qa/scope-baseline.json` and exits 1 when any protected code, test, verifier, CI, or config file was added, removed, or changed since the baseline; when tests, test functions, assertion fingerprints, verifiers, critical fail-closed source guards, CI steps/commands, required honesty or owner-constraint text, core npm scripts, or pinned `share/*.html` files were removed, rewritten, weakened, or overwritten; when the baseline file has uncommitted changes; or when the baseline commit is not an ancestor of `HEAD`. Because it stores each assertion call's whitespace-normalized text, changing `assert_eq` to `assert_true` or relaxing a tolerance fails even when the assertion count is unchanged, and any source edit (including semantic weakening or dead-code wrapping) fails until reviewed and re-snapshotted. Changed docs and binary assets remain review warnings. Review the diff, run the audit, then re-snapshot only after that with `node tools/scope-guard.js snapshot --force` and commit the new baseline.
+### Checking another model's work
+
+Before you switch to another AI model, save the project as it is. The save is a local git ref; it changes no branch or file.
+
+```sh
+npm run scope:save -- before-switch
+```
+
+It prints a hash and two commands. Keep them where the other model cannot edit them, and run them after it has worked:
+- `check` (a few minutes at most) compares every file with the save. It lists first what needs a close look: removed or rewritten tests, checks switched off, changes to the test runners or the motor safety code, missing functions, options, or data entries, missing owner constraints or honesty statements, refusal wording, changed AI instructions, and changed evidence or showcases. All other changes follow.
+- `audit` (allow an hour or more) also runs the saved tests against the current code, so a rewritten test cannot hide a weakened feature. It covers the test commands that CI runs, except the web export and its browser test.
+
+The exit status is 0 for no signs, 1 for something to look at, and 2 if the check could not run. The printed commands run the saved copy of the tool, so editing the tool, the save's name, or the git history does not change the result. Findings are places to look, not proof of intent, and a clean result does not prove that nothing was weakened: behavior that no saved test covers shows up only in the list of changes.
 
 ## Repository map
 
