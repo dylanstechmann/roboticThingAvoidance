@@ -322,6 +322,14 @@ test('the audit runs every test script that CI runs, apart from the web export',
   assert.deepEqual(ci.filter(file => !audited.has(file)), ['arena_sim/tools/verify_web.cjs']);
 });
 
+test('check-all knows the options that the audit gives it', () => {
+  const help = spawnSync(process.execPath, [path.join(root, 'tools/check-all.js'), '--help'], {encoding: 'utf8'}).stdout;
+  const command = sg.auditSteps('godot', 'logs').flatMap(step => step.run).find(args => args.includes('tools/check-all.js'));
+  const options = command.filter(arg => arg.startsWith('--'));
+  assert.ok(options.includes('--verifier-timeout'), 'without it, a busy machine stops slow verifiers after 15 minutes');
+  for (const option of options) assert.match(help, new RegExp(`^ +${option} `, 'm'));
+});
+
 test('test scanning ignores comments and strings and reads calls that span lines', () => {
   const gd = sg.scanTest('gd', '\t# t.assert_eq(a, b)\n\tvar s := "t.assert_eq(a, b)"\n\tt.assert_near(\n\t\tx, 1.0,\n\t\t0.01, "tol")\n');
   assert.deepEqual(gd.assertions, ['t.assert_near( x, 1.0, 0.01, "tol")']);

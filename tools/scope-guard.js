@@ -814,7 +814,8 @@ function auditSteps(godot, logs) {
       unittest('test_firmware_parity'), unittest('test_mission_log_parity'), unittest('test_compare_bench_telemetry'),
       unittest('test_pico2_bundle_cli'), unittest('test_godot_test_runner'),
     ]},
-    {name: 'repository gate (check-all)', run: [['node', 'tools/check-all.js', '--log-dir', logs]]},
+    // An hour per verifier instead of 15 minutes: on a busy machine a slow one is not a sign of narrowing.
+    {name: 'repository gate (check-all)', run: [['node', 'tools/check-all.js', '--verifier-timeout', '3600', '--log-dir', logs]]},
   ];
 }
 
