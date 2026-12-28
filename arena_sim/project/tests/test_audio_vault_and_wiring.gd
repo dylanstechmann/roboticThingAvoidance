@@ -371,6 +371,34 @@ func run(t: TestHarness) -> void:
 	t.assert_false(e03_straight_res.has("suggested_track_mm"), "Straight-only E03 log omits suggested_track_mm")
 	t.assert_eq(str(e03_straight_res.get("track_apply_reason", "")), "no_suggested_track", "Straight-only E03 sets track_apply_reason=no_suggested_track")
 
+	# Faults must block an explicit track update even when the spin fit is in range.
+	var clean_e03_lines := raw_e03_jsonl.strip_edges().split("\n", false)
+	var first_e03_record := JSON.parse_string(clean_e03_lines[0]) as Dictionary
+	for fault_kind in ["estop", "stop reason", "sequence gap"]:
+		var fault_lines := clean_e03_lines.duplicate()
+		match fault_kind:
+			"estop":
+				fault_lines[0] = JSON.stringify(first_e03_record.merged({"estop": true}, true))
+			"stop reason":
+				fault_lines[0] = JSON.stringify(first_e03_record.merged({"stop_reason": "driver_fault"}, true))
+			"sequence gap":
+				fault_lines.remove_at(1)
+		var flagged_fit: Dictionary = main.import_e03_drive_jsonl("\n".join(fault_lines), {
+			"reference_yaw_deg": spin_yaw_e03 * 1.08,
+			"apply_suggested_track": true,
+			"notify_ui": false,
+		})
+		var candidate := float(flagged_fit.get("suggested_track_mm", 0.0))
+		t.assert_true(candidate >= 120.0 and candidate <= 260.0, "%s fixture has an in-range E03 fit" % fault_kind)
+		t.assert_gt(absf(candidate - track_pre_oor), 5.0, "%s fixture would change the track if applied" % fault_kind)
+		t.assert_true(bool(flagged_fit.get("ok", false)), "%s E03 still produces diagnostic analysis" % fault_kind)
+		t.assert_true(bool(flagged_fit.get("has_fault_or_gap", false)), "%s E03 is flagged" % fault_kind)
+		t.assert_false(bool(flagged_fit.get("applied_suggested_track", true)), "%s E03 does not apply the fit" % fault_kind)
+		t.assert_eq(str(flagged_fit.get("track_apply_reason", "")), "fault_or_gap", "%s E03 explains why the track was not applied" % fault_kind)
+		t.assert_near(float(main.get_robot_config().track_mm), track_pre_oor, 0.001, "%s E03 preserves RobotConfig.track_mm" % fault_kind)
+	var flagged_diag: Dictionary = main.get_diagnostics().get("virtual_e03_analysis", {}) as Dictionary
+	t.assert_eq(str(flagged_diag.get("track_apply_reason", "")), "fault_or_gap", "E03 diagnostics preserve the blocked track status")
+
 	# Clearing virtual_e03_analysis on robot patch, noise profile, and save import
 	main.apply_robot_patch({"track_mm": track_before_e03})
 	t.assert_true((main.get_diagnostics().get("virtual_e03_analysis", {}) as Dictionary).is_empty(), "apply_robot_patch clears virtual_e03_analysis")

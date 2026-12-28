@@ -2716,6 +2716,41 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         `Pass 3: dismissing faulted E03 warning did not reset toast aria-label/class: ${JSON.stringify(afterWarnClose)}`
       );
 
+      // The explicit JS bridge opt-in must not bypass the telemetry warnings.
+      const faultedE03Apply = await page.evaluate((jsonl) => {
+        const sim = window.__ARENA_SIM__;
+        const trackBefore = Number(sim.getDiagnostics().robot_config.track_mm);
+        const spinYaw = Number(sim.virtualE03Analysis.spin_net_yaw_deg);
+        const result = sim.importE03DriveJsonl(jsonl, {
+          referenceYawDeg: spinYaw * 1.08,
+          applySuggestedTrack: true,
+          notifyUi: false,
+        });
+        return {
+          ok: result.ok,
+          flagged: result.has_fault_or_gap,
+          applyRequested: result.apply_requested,
+          applied: result.applied_suggested_track,
+          reason: result.track_apply_reason,
+          reportedReason: sim.virtualE03Analysis.track_apply_reason,
+          candidate: result.suggested_track_mm,
+          trackBefore,
+          trackAfter: Number(sim.getDiagnostics().robot_config.track_mm),
+        };
+      }, faultedE03Jsonl);
+      assert(
+        faultedE03Apply.ok === true &&
+          faultedE03Apply.flagged === true &&
+          faultedE03Apply.applyRequested === true &&
+          faultedE03Apply.applied === false &&
+          faultedE03Apply.reason === 'fault_or_gap' &&
+          faultedE03Apply.reportedReason === 'fault_or_gap' &&
+          faultedE03Apply.candidate >= 120 && faultedE03Apply.candidate <= 260 &&
+          Math.abs(faultedE03Apply.candidate - faultedE03Apply.trackBefore) > 5 &&
+          faultedE03Apply.trackAfter === faultedE03Apply.trackBefore,
+        `Pass 3: faulted E03 bridge import did not leave the track unchanged: ${JSON.stringify(faultedE03Apply)}`
+      );
+
       // Drag overlay state machine: nested dragenter/dragleave, pointermove recovery, null edge leave, blur, drop
       const dragOverlayCheck = await (async () => {
         try {

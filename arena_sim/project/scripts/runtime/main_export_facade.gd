@@ -1085,11 +1085,19 @@ func import_e03_drive_jsonl(main: Node, text: String = "", opts: Dictionary = {}
 	var suppress_error_toast := _opt_bool(norm_opts, "suppress_error_toast", false)
 	var notify_ui := _opt_bool(norm_opts, "notify_ui", true)
 	var req_apply := _opt_bool(norm_opts, "apply_suggested_track", false)
+	var safety_d: Dictionary = res.get("safety", {}) as Dictionary
+	var estop_trig := bool(safety_d.get("estop_triggered", false))
+	var stop_reasons: Array = safety_d.get("stop_reasons", []) as Array
+	var seq_gaps := int(res.get("seq_gaps", 0))
+	var has_fault_or_gap := estop_trig or not stop_reasons.is_empty() or seq_gaps > 0
 	var applied_track := false
 	var track_apply_reason := "not_requested"
 	var track_apply_error := ""
 	if req_apply:
-		if not res.has("suggested_track_mm"):
+		# Keep metrics from interrupted trials for diagnosis, but don't apply their fit.
+		if has_fault_or_gap:
+			track_apply_reason = "fault_or_gap"
+		elif not res.has("suggested_track_mm"):
 			track_apply_reason = "no_suggested_track"
 		else:
 			var sug := float(res["suggested_track_mm"])
@@ -1108,11 +1116,6 @@ func import_e03_drive_jsonl(main: Node, text: String = "", opts: Dictionary = {}
 	out["applied_suggested_track"] = applied_track
 	out["track_apply_reason"] = track_apply_reason
 	out["track_apply_error"] = track_apply_error
-	var safety_d: Dictionary = out.get("safety", {}) as Dictionary
-	var estop_trig := bool(safety_d.get("estop_triggered", false))
-	var stop_reasons: Array = safety_d.get("stop_reasons", []) as Array
-	var seq_gaps := int(out.get("seq_gaps", 0))
-	var has_fault_or_gap := estop_trig or not stop_reasons.is_empty() or seq_gaps > 0
 	out["has_fault_or_gap"] = has_fault_or_gap
 	var stored := out.duplicate(true)
 	stored.erase("robot_config")
