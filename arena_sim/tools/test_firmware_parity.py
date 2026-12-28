@@ -1022,11 +1022,8 @@ func _init() -> void:
 \tvar txt := FileAccess.get_file_as_string("{mlog_path.as_posix()}")
 \tvar mr := MatchReplay.new()
 \tvar parsed := mr.import_mission_log_jsonl(txt)
-\tprint("MLOG_OK=", bool(parsed.get("ok", false)), " FRAMES=", mr.get_frame_count())
-\tif not bool(parsed.get("ok", false)) or mr.get_frame_count() < 50:
-\t\tpush_error(str(parsed.get("error", "parse failed")))
-\t\tquit(1)
-\t\treturn
+\tparsed["frames"] = mr.get_frame_count()
+\tprint("MLOG=", JSON.stringify(parsed))
 \tquit(0)
 """,
                 encoding="utf-8",
@@ -1040,8 +1037,14 @@ func _init() -> void:
                 check=False,
             )
             self.assertEqual(res.returncode, 0, f"Godot MatchReplay import failed: {res.stdout}\n{res.stderr}")
-            self.assertIn("MLOG_OK=true", res.stdout)
             self.assertNotIn("SCRIPT ERROR:", res.stderr)
+            replay = json.loads(res.stdout.split("MLOG=", 1)[1].splitlines()[0])
+            self.assertTrue(replay["ok"], replay.get("error"))
+            self.assertEqual(replay["frames"], len(m_lines) - 1)
+            # The replay must end where the robot's own estimate ended.
+            self.assertEqual((replay["final_phase"], replay["laps"]), ("DONE", 3))
+            for got, logged in zip(replay["final_pose_in"], json.loads(m_lines[-1])["pose"], strict=True):
+                self.assertAlmostEqual(got, logged, delta=0.02)
         finally:
             sys.path[:] = saved_path
 

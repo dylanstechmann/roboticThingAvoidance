@@ -164,6 +164,7 @@ func _init() -> void:
             self.assertIn("--e03-log-out", p_skip_combo.stderr)
             self.assertFalse(bad_e03_out.exists())
             self.assertGreater(rec10["mission"]["mission_log_records"], 2)
+            self.assertEqual(rec10["mission"]["mission_log_dropped"], 0)
             self.assertTrue(r10_log.is_file())
             ml_hdr = json.loads(r10_log.read_text(encoding="utf-8").splitlines()[0])
             self.assertEqual(ml_hdr.get("v"), 1)

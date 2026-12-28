@@ -113,11 +113,12 @@ def bench(motor="both", run_id=1, hal=None, out_dir="/", steps=None, hold_ms=200
     outcome = bench_e02.run(runner, motor, steps=eff_steps, hold_ms=hold_ms, settle_ms=settle_ms)
     out_path = _join_path(out_dir, "e02-%d.jsonl" % int(run_id))
     lines = bench_e02.save(runner, out_path, json.dumps)
-    print("E02 v2 run", run_id, outcome, lines, "records; dropped", runner.log.dropped)
+    print("E02 v2 run", run_id, outcome, lines, "records; dropped", runner.log.dropped, "worst late us", runner.worst_late_us)
     return {
         "outcome": outcome,
         "records": lines,
         "dropped": runner.log.dropped,
+        "worst_late_ms": runner.worst_late_us // 1000,
         "path": out_path,
         "calibrated": bool(runner.calibration.get("calibrated", False)),
     }
@@ -146,19 +147,24 @@ def floor(
         raise ValueError("trial must be 'straight' or 'spin'")
     out_path = _join_path(out_dir, "e03-%d.jsonl" % int(run_id))
     lines = floor_e03.save(runner, out_path, json.dumps)
-    print("E03 v2 run", run_id, summary, lines, "records; dropped", runner.log.dropped)
+    print("E03 v2 run", run_id, summary, lines, "records; dropped", runner.log.dropped, "worst late us", runner.worst_late_us)
     return {
         "summary": summary,
         "records": lines,
         "dropped": runner.log.dropped,
+        "worst_late_ms": runner.worst_late_us // 1000,
         "path": out_path,
         "calibrated": bool(runner.calibration.get("calibrated", False)),
     }
 
 
-def _dump_log_to_file(log_obj, path):
-    with open(path, "w") as fh:
-        return log_obj.dump(lambda line: fh.write(line + "\n"), json.dumps)
+def _save_log(log_obj, path):
+    """Write a log to flash after a run; returns (lines, error). A full flash must not lose the report too."""
+    try:
+        with open(path, "w") as fh:
+            return log_obj.dump(lambda line: fh.write(line + "\n"), json.dumps), None
+    except OSError as exc:
+        return 0, "%s is incomplete: %s" % (path, exc)
 
 
 def mission(
@@ -252,8 +258,14 @@ def mission(
 
     telem_path = _join_path(out_dir, "mission-%d-telemetry.jsonl" % int(run_id))
     mlog_path = _join_path(out_dir, "mission-%d-log.jsonl" % int(run_id))
-    telem_lines = _dump_log_to_file(sess.runner.log, telem_path)
-    mlog_lines = _dump_log_to_file(sess.mission_log, mlog_path)
+    # The mission log first: it covers the whole run and can be replayed, telemetry holds only the end.
+    mlog_lines, mlog_error = _save_log(sess.mission_log, mlog_path)
+    telem_lines, telem_error = _save_log(sess.runner.log, telem_path)
+    errors = [e for e in (mlog_error, telem_error) if e]
+    print(
+        "Mission v2 run", run_id, last_info["state"], "after", steps_run, "steps;",
+        mlog_lines, "mission log lines, dropped", sess.mission_log.dropped, *errors
+    )
     return {
         "ok": True,
         "reason": sess.runner.safety.stop_reason or "completed",
@@ -263,8 +275,12 @@ def mission(
         "steps": steps_run,
         "telemetry_path": telem_path,
         "telemetry_records": telem_lines,
+        "telemetry_dropped": sess.runner.log.dropped,
         "mission_log_path": mlog_path,
         "mission_log_records": mlog_lines,
+        "mission_log_dropped": sess.mission_log.dropped,
+        "log_errors": errors,
+        "worst_late_ms": sess.runner.worst_late_us // 1000,
         "preflight": pf_report,
     }
 
