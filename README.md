@@ -141,6 +141,8 @@ node tools/check-all.js --full   # adds a 3-minute reproduction check
 
 It was tested with Node v24.18.1, uv 0.13 and CPython 3.12.16. It checks software and reproducibility, not robot performance. `npm test` runs only the Node tests.
 
+After another model or agent edits the project, `node tools/scope-guard.js check` compares the working tree with `qa/scope-baseline.json` and exits 1 when tests, assertions, verifiers, CI steps/commands, required honesty or owner-constraint text, core npm scripts, or pinned `share/*.html` files were removed, weakened, or overwritten (and flags newly added test skips). Re-snapshot only after reviewing the diff with `node tools/scope-guard.js snapshot --force`.
+
 ## Repository map
 
 | Path | Contents |

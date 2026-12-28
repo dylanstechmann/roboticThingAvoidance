@@ -1,0 +1,1137 @@
+{
+  "tool": "tools/scope-guard.js",
+  "schema": 1,
+  "createdAt": "2026-12-28T18:05:17.721Z",
+  "commit": "43003fee9f7d5b2c86bfea569e8414a9e70a8272",
+  "branch": "arena-sim-v23",
+  "governance": {
+    "AGENTS.md": "addd0f5c38311b76cbd51e08a1d1497b496436a810b2a208bbf1974ec68829a5",
+    "CLAUDE.md": "fc77067084a480a5a1e24a0ff4957a222a002130e255efc758cae881d14a6d2a",
+    "README.md": "cb62e238f7f5f8f8a19471ea1fda818fe5cf110b06ab9e9fae8a372ccca91794",
+    "arena_sim/README.md": "d2d48299abcd0e23a3715cced8ae5eed680e6d92d708a07575725bd4257baaed",
+    "package.json": "5500beb9b6afebc6882faa779a79c0d3be3c4c4016634d35703847a0fd721804",
+    "tools/check-all.js": "889a9c06b60ee9dfaa68efdbcb80e281fdda9610891aebfd3838deb4628ea3dc",
+    ".github/workflows/arena-sim-ci-pages.yml": "cc53c75eea4447ad2df133985e312dba6e801f247bcc67f17ab7619efa5e5675"
+  },
+  "tests": {
+    "arena_sim/project/tests/test_arena_3d_and_jolt_physics.gd": {
+      "kind": "gd",
+      "testCount": 0,
+      "assertionCount": 213,
+      "skipMarkers": 0
+    },
+    "arena_sim/project/tests/test_arena_catalog.gd": {
+      "kind": "gd",
+      "testCount": 0,
+      "assertionCount": 53,
+      "skipMarkers": 0
+    },
+    "arena_sim/project/tests/test_audio_vault_and_wiring.gd": {
+      "kind": "gd",
+      "testCount": 0,
+      "assertionCount": 373,
+      "skipMarkers": 0
+    },
+    "arena_sim/project/tests/test_camera_occlusion_and_vehicle_obb.gd": {
+      "kind": "gd",
+      "testCount": 0,
+      "assertionCount": 80,
+      "skipMarkers": 0
+    },
+    "arena_sim/project/tests/test_cameras_overlays_and_build_mode.gd": {
+      "kind": "gd",
+      "testCount": 0,
+      "assertionCount": 167,
+      "skipMarkers": 0
+    },
+    "arena_sim/project/tests/test_custom_rl_policy_import.gd": {
+      "kind": "gd",
+      "testCount": 0,
+      "assertionCount": 245,
+      "skipMarkers": 0
+    },
+    "arena_sim/project/tests/test_drivetrain_slip_load_and_thermal.gd": {
+      "kind": "gd",
+      "testCount": 0,
+      "assertionCount": 82,
+      "skipMarkers": 0
+    },
+    "arena_sim/project/tests/test_ekf_analytic_and_surrogate.gd": {
+      "kind": "gd",
+      "testCount": 0,
+      "assertionCount": 167,
+      "skipMarkers": 0
+    },
+    "arena_sim/project/tests/test_hollow_tire_bare_floor_and_g02.gd": {
+      "kind": "gd",
+      "testCount": 0,
+      "assertionCount": 188,
+      "skipMarkers": 0
+    },
+    "arena_sim/project/tests/test_hud_and_workflow.gd": {
+      "kind": "gd",
+      "testCount": 0,
+      "assertionCount": 869,
+      "skipMarkers": 0
+    },
+    "arena_sim/project/tests/test_replay_fork_live.gd": {
+      "kind": "gd",
+      "testCount": 0,
+      "assertionCount": 92,
+      "skipMarkers": 0
+    },
+    "arena_sim/project/tests/test_robot_config_and_worlds.gd": {
+      "kind": "gd",
+      "testCount": 0,
+      "assertionCount": 172,
+      "skipMarkers": 0
+    },
+    "arena_sim/project/tests/test_sensors_ekf_and_mission.gd": {
+      "kind": "gd",
+      "testCount": 0,
+      "assertionCount": 372,
+      "skipMarkers": 0
+    },
+    "arena_sim/project/tests/test_soft_contact_benches.gd": {
+      "kind": "gd",
+      "testCount": 0,
+      "assertionCount": 200,
+      "skipMarkers": 0
+    },
+    "arena_sim/project/tests/test_tier1_pbr_assets.gd": {
+      "kind": "gd",
+      "testCount": 0,
+      "assertionCount": 100,
+      "skipMarkers": 0
+    },
+    "arena_sim/project/tests/test_ui_panels_and_minimap.gd": {
+      "kind": "gd",
+      "testCount": 0,
+      "assertionCount": 148,
+      "skipMarkers": 0
+    },
+    "arena_sim/project/tests/test_zero_oracle_and_r03.gd": {
+      "kind": "gd",
+      "testCount": 0,
+      "assertionCount": 484,
+      "skipMarkers": 0
+    },
+    "arena_sim/tools/test_benchmark_suite.py": {
+      "kind": "py",
+      "testCount": 13,
+      "assertionCount": 164,
+      "skipMarkers": 0
+    },
+    "arena_sim/tools/test_colab_rl_trainer.py": {
+      "kind": "py",
+      "testCount": 6,
+      "assertionCount": 58,
+      "skipMarkers": 0
+    },
+    "arena_sim/tools/test_compare_bench_telemetry.py": {
+      "kind": "py",
+      "testCount": 5,
+      "assertionCount": 103,
+      "skipMarkers": 0
+    },
+    "arena_sim/tools/test_export_compact_deck.py": {
+      "kind": "py",
+      "testCount": 3,
+      "assertionCount": 72,
+      "skipMarkers": 0
+    },
+    "arena_sim/tools/test_firmware_parity.py": {
+      "kind": "py",
+      "testCount": 15,
+      "assertionCount": 166,
+      "skipMarkers": 0
+    },
+    "arena_sim/tools/test_mission_log_parity.py": {
+      "kind": "py",
+      "testCount": 7,
+      "assertionCount": 57,
+      "skipMarkers": 0
+    },
+    "arena_sim/tools/test_pico2_bundle_cli.py": {
+      "kind": "py",
+      "testCount": 15,
+      "assertionCount": 281,
+      "skipMarkers": 0
+    },
+    "arena_sim/tools/test_sync_repo_data.py": {
+      "kind": "py",
+      "testCount": 8,
+      "assertionCount": 43,
+      "skipMarkers": 0
+    },
+    "arena_sim/tools/test_train_modular_rl.py": {
+      "kind": "py",
+      "testCount": 12,
+      "assertionCount": 219,
+      "skipMarkers": 0
+    },
+    "cad-v11/tests/test_structure.py": {
+      "kind": "py",
+      "testCount": 3,
+      "assertionCount": 11,
+      "skipMarkers": 0
+    },
+    "cad-v13/tests/test_cad_v13.py": {
+      "kind": "py",
+      "testCount": 6,
+      "assertionCount": 32,
+      "skipMarkers": 0
+    },
+    "derived/audits/2026-10-31-stopping-v6-prepair/baseline/tests/integration-studio-v6.test.js": {
+      "kind": "js",
+      "testCount": 8,
+      "assertionCount": 19,
+      "skipMarkers": 0
+    },
+    "derived/audits/2026-10-31-stopping-v6-prepair/baseline/tests/stopping-dynamics-v6.test.js": {
+      "kind": "js",
+      "testCount": 11,
+      "assertionCount": 30,
+      "skipMarkers": 0
+    },
+    "firmware/host_tests/test_bench_tools.py": {
+      "kind": "py",
+      "testCount": 3,
+      "assertionCount": 9,
+      "skipMarkers": 0
+    },
+    "firmware/host_tests/test_estimator_float32.py": {
+      "kind": "py",
+      "testCount": 1,
+      "assertionCount": 2,
+      "skipMarkers": 0
+    },
+    "firmware/host_tests/test_estimator_in_mission.py": {
+      "kind": "py",
+      "testCount": 1,
+      "assertionCount": 5,
+      "skipMarkers": 0
+    },
+    "firmware/host_tests/test_estimator_port.py": {
+      "kind": "py",
+      "testCount": 3,
+      "assertionCount": 12,
+      "skipMarkers": 0
+    },
+    "firmware/host_tests/test_estimator_v2_parity.py": {
+      "kind": "py",
+      "testCount": 7,
+      "assertionCount": 29,
+      "skipMarkers": 0
+    },
+    "firmware/host_tests/test_floor_e03.py": {
+      "kind": "py",
+      "testCount": 7,
+      "assertionCount": 46,
+      "skipMarkers": 0
+    },
+    "firmware/host_tests/test_main_v2.py": {
+      "kind": "py",
+      "testCount": 4,
+      "assertionCount": 40,
+      "skipMarkers": 0
+    },
+    "firmware/host_tests/test_micropython_lint.py": {
+      "kind": "py",
+      "testCount": 3,
+      "assertionCount": 5,
+      "skipMarkers": 0
+    },
+    "firmware/host_tests/test_mission_driver.py": {
+      "kind": "py",
+      "testCount": 23,
+      "assertionCount": 36,
+      "skipMarkers": 0
+    },
+    "firmware/host_tests/test_mission_v2.py": {
+      "kind": "py",
+      "testCount": 6,
+      "assertionCount": 41,
+      "skipMarkers": 0
+    },
+    "firmware/host_tests/test_motor_encoder_telemetry.py": {
+      "kind": "py",
+      "testCount": 9,
+      "assertionCount": 20,
+      "skipMarkers": 0
+    },
+    "firmware/host_tests/test_plant_in_the_loop.py": {
+      "kind": "py",
+      "testCount": 12,
+      "assertionCount": 25,
+      "skipMarkers": 0
+    },
+    "firmware/host_tests/test_preflight_v2.py": {
+      "kind": "py",
+      "testCount": 5,
+      "assertionCount": 22,
+      "skipMarkers": 0
+    },
+    "firmware/host_tests/test_route_tracking.py": {
+      "kind": "py",
+      "testCount": 5,
+      "assertionCount": 13,
+      "skipMarkers": 0
+    },
+    "firmware/host_tests/test_runner_bench.py": {
+      "kind": "py",
+      "testCount": 4,
+      "assertionCount": 13,
+      "skipMarkers": 0
+    },
+    "firmware/host_tests/test_runner_cal.py": {
+      "kind": "py",
+      "testCount": 7,
+      "assertionCount": 52,
+      "skipMarkers": 0
+    },
+    "firmware/host_tests/test_safety.py": {
+      "kind": "py",
+      "testCount": 8,
+      "assertionCount": 17,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_avoidance_planner.py": {
+      "kind": "py",
+      "testCount": 4,
+      "assertionCount": 9,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_build_field_tables.py": {
+      "kind": "py",
+      "testCount": 2,
+      "assertionCount": 6,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_collision_avoidance.py": {
+      "kind": "py",
+      "testCount": 7,
+      "assertionCount": 17,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_contact_attribution.py": {
+      "kind": "py",
+      "testCount": 8,
+      "assertionCount": 20,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_core.py": {
+      "kind": "py",
+      "testCount": 11,
+      "assertionCount": 20,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_dynamics.py": {
+      "kind": "py",
+      "testCount": 9,
+      "assertionCount": 27,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_e04_analysis.py": {
+      "kind": "py",
+      "testCount": 4,
+      "assertionCount": 8,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_envelope.py": {
+      "kind": "py",
+      "testCount": 13,
+      "assertionCount": 28,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_humans.py": {
+      "kind": "py",
+      "testCount": 5,
+      "assertionCount": 21,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_lane_profile.py": {
+      "kind": "py",
+      "testCount": 7,
+      "assertionCount": 19,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_lapmodel.py": {
+      "kind": "py",
+      "testCount": 4,
+      "assertionCount": 7,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_maneuver.py": {
+      "kind": "py",
+      "testCount": 25,
+      "assertionCount": 56,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_mission_avoid.py": {
+      "kind": "py",
+      "testCount": 5,
+      "assertionCount": 5,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_mission.py": {
+      "kind": "py",
+      "testCount": 8,
+      "assertionCount": 20,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_passage.py": {
+      "kind": "py",
+      "testCount": 3,
+      "assertionCount": 5,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_policies.py": {
+      "kind": "py",
+      "testCount": 10,
+      "assertionCount": 18,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_recovery_sensed.py": {
+      "kind": "py",
+      "testCount": 6,
+      "assertionCount": 26,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_recovery.py": {
+      "kind": "py",
+      "testCount": 11,
+      "assertionCount": 33,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_replay.py": {
+      "kind": "py",
+      "testCount": 7,
+      "assertionCount": 12,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_ruleset.py": {
+      "kind": "py",
+      "testCount": 8,
+      "assertionCount": 20,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_sensing_camera.py": {
+      "kind": "py",
+      "testCount": 13,
+      "assertionCount": 22,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_sensing.py": {
+      "kind": "py",
+      "testCount": 15,
+      "assertionCount": 34,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_sensors_vehicle.py": {
+      "kind": "py",
+      "testCount": 11,
+      "assertionCount": 16,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_simreal.py": {
+      "kind": "py",
+      "testCount": 5,
+      "assertionCount": 17,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_study_stats.py": {
+      "kind": "py",
+      "testCount": 6,
+      "assertionCount": 20,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_supervisor.py": {
+      "kind": "py",
+      "testCount": 6,
+      "assertionCount": 13,
+      "skipMarkers": 0
+    },
+    "software/stockcar/tests/test_worlds.py": {
+      "kind": "py",
+      "testCount": 7,
+      "assertionCount": 17,
+      "skipMarkers": 0
+    },
+    "software/test_match_logic.py": {
+      "kind": "py",
+      "testCount": 13,
+      "assertionCount": 35,
+      "skipMarkers": 0
+    },
+    "software/test_mission_v9.py": {
+      "kind": "py",
+      "testCount": 20,
+      "assertionCount": 67,
+      "skipMarkers": 0
+    },
+    "tests/ai-orchestrate.test.js": {
+      "kind": "js",
+      "testCount": 11,
+      "assertionCount": 47,
+      "skipMarkers": 0
+    },
+    "tests/ai-orchestration-provider.test.js": {
+      "kind": "js",
+      "testCount": 25,
+      "assertionCount": 74,
+      "skipMarkers": 0
+    },
+    "tests/ai-orchestration-tasks.test.js": {
+      "kind": "js",
+      "testCount": 11,
+      "assertionCount": 12,
+      "skipMarkers": 0
+    },
+    "tests/apriltag-41h12-v7.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 5,
+      "skipMarkers": 0
+    },
+    "tests/assembly-spec-v13.test.js": {
+      "kind": "js",
+      "testCount": 4,
+      "assertionCount": 17,
+      "skipMarkers": 0
+    },
+    "tests/avoid-v11.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/avoid-v12.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/avoidance-v3.test.js": {
+      "kind": "js",
+      "testCount": 6,
+      "assertionCount": 33,
+      "skipMarkers": 0
+    },
+    "tests/competition-mockup-v10.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/confirmation-packet-v3.test.js": {
+      "kind": "js",
+      "testCount": 8,
+      "assertionCount": 38,
+      "skipMarkers": 0
+    },
+    "tests/connected-navigation-v3.test.js": {
+      "kind": "js",
+      "testCount": 8,
+      "assertionCount": 29,
+      "skipMarkers": 0
+    },
+    "tests/constrained-field-v3.test.js": {
+      "kind": "js",
+      "testCount": 2,
+      "assertionCount": 13,
+      "skipMarkers": 0
+    },
+    "tests/contract-navigation-v3.test.js": {
+      "kind": "js",
+      "testCount": 6,
+      "assertionCount": 33,
+      "skipMarkers": 0
+    },
+    "tests/differential-drive-v3.test.js": {
+      "kind": "js",
+      "testCount": 6,
+      "assertionCount": 21,
+      "skipMarkers": 0
+    },
+    "tests/dr-registry-v1.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/dr-registry-v2.test.js": {
+      "kind": "js",
+      "testCount": 5,
+      "assertionCount": 16,
+      "skipMarkers": 0
+    },
+    "tests/drawing-layout-v3.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 6,
+      "skipMarkers": 0
+    },
+    "tests/drivetrain-mule-v10.test.js": {
+      "kind": "js",
+      "testCount": 4,
+      "assertionCount": 9,
+      "skipMarkers": 0
+    },
+    "tests/drivetrain-mule-v4.test.js": {
+      "kind": "js",
+      "testCount": 9,
+      "assertionCount": 51,
+      "skipMarkers": 0
+    },
+    "tests/dynamics-golden-v10.test.js": {
+      "kind": "js",
+      "testCount": 2,
+      "assertionCount": 2,
+      "skipMarkers": 0
+    },
+    "tests/electrical-selection-v6.test.js": {
+      "kind": "js",
+      "testCount": 8,
+      "assertionCount": 35,
+      "skipMarkers": 0
+    },
+    "tests/envelope-v10.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/estimation-v10.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/folder-breakdown.test.js": {
+      "kind": "js",
+      "testCount": 3,
+      "assertionCount": 9,
+      "skipMarkers": 0
+    },
+    "tests/full-mission-v10.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/full-mission-v11.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/hardware-development-v3.test.js": {
+      "kind": "js",
+      "testCount": 8,
+      "assertionCount": 26,
+      "skipMarkers": 0
+    },
+    "tests/history-v10.test.js": {
+      "kind": "js",
+      "testCount": 2,
+      "assertionCount": 7,
+      "skipMarkers": 0
+    },
+    "tests/humans-v1.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/input-supersession.test.js": {
+      "kind": "js",
+      "testCount": 4,
+      "assertionCount": 11,
+      "skipMarkers": 0
+    },
+    "tests/inspect-tire-stl.test.js": {
+      "kind": "js",
+      "testCount": 5,
+      "assertionCount": 16,
+      "skipMarkers": 0
+    },
+    "tests/integration-studio-v6.test.js": {
+      "kind": "js",
+      "testCount": 10,
+      "assertionCount": 33,
+      "skipMarkers": 0
+    },
+    "tests/lap-study-v10.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/live-physics-v11.test.js": {
+      "kind": "js",
+      "testCount": 8,
+      "assertionCount": 31,
+      "skipMarkers": 0
+    },
+    "tests/live-physics-v13.test.js": {
+      "kind": "js",
+      "testCount": 7,
+      "assertionCount": 26,
+      "skipMarkers": 0
+    },
+    "tests/maneuver-v10.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/mechanism-envelope-v6.test.js": {
+      "kind": "js",
+      "testCount": 11,
+      "assertionCount": 45,
+      "skipMarkers": 0
+    },
+    "tests/mechanism-prototyping-v3.test.js": {
+      "kind": "js",
+      "testCount": 7,
+      "assertionCount": 36,
+      "skipMarkers": 0
+    },
+    "tests/mission-timeline-v3.test.js": {
+      "kind": "js",
+      "testCount": 6,
+      "assertionCount": 15,
+      "skipMarkers": 0
+    },
+    "tests/mission-v10.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/mule-dynamics-v5.test.js": {
+      "kind": "js",
+      "testCount": 14,
+      "assertionCount": 53,
+      "skipMarkers": 0
+    },
+    "tests/mule-readiness-v4.test.js": {
+      "kind": "js",
+      "testCount": 10,
+      "assertionCount": 50,
+      "skipMarkers": 0
+    },
+    "tests/mule-studio-v4.test.js": {
+      "kind": "js",
+      "testCount": 10,
+      "assertionCount": 34,
+      "skipMarkers": 0
+    },
+    "tests/navigation-stress-v3.test.js": {
+      "kind": "js",
+      "testCount": 9,
+      "assertionCount": 36,
+      "skipMarkers": 0
+    },
+    "tests/navigation-v3.test.js": {
+      "kind": "js",
+      "testCount": 7,
+      "assertionCount": 34,
+      "skipMarkers": 0
+    },
+    "tests/order-a-procurement-v4.test.js": {
+      "kind": "js",
+      "testCount": 7,
+      "assertionCount": 46,
+      "skipMarkers": 0
+    },
+    "tests/organizer-cad-v10.test.js": {
+      "kind": "js",
+      "testCount": 4,
+      "assertionCount": 8,
+      "skipMarkers": 0
+    },
+    "tests/passability-atlas-v10.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/planner-diagnostics-v3.test.js": {
+      "kind": "js",
+      "testCount": 9,
+      "assertionCount": 35,
+      "skipMarkers": 0
+    },
+    "tests/practice-field-v10.test.js": {
+      "kind": "js",
+      "testCount": 2,
+      "assertionCount": 3,
+      "skipMarkers": 0
+    },
+    "tests/qa-pack-v10.test.js": {
+      "kind": "js",
+      "testCount": 5,
+      "assertionCount": 8,
+      "skipMarkers": 0
+    },
+    "tests/recovery-sensed-v1.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/recovery-v1.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/rl-v1.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/rl-v2.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/robot-lab-v3.test.js": {
+      "kind": "js",
+      "testCount": 12,
+      "assertionCount": 51,
+      "skipMarkers": 0
+    },
+    "tests/robot-lab-v4.test.js": {
+      "kind": "js",
+      "testCount": 15,
+      "assertionCount": 63,
+      "skipMarkers": 0
+    },
+    "tests/robot-studio-v7.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 5,
+      "skipMarkers": 0
+    },
+    "tests/robot-studio-v8.test.js": {
+      "kind": "js",
+      "testCount": 2,
+      "assertionCount": 11,
+      "skipMarkers": 0
+    },
+    "tests/scope-guard.test.js": {
+      "kind": "js",
+      "testCount": 9,
+      "assertionCount": 20,
+      "skipMarkers": 0
+    },
+    "tests/score-v3.test.js": {
+      "kind": "js",
+      "testCount": 5,
+      "assertionCount": 14,
+      "skipMarkers": 0
+    },
+    "tests/sensing-v11.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/showcase-v11.test.js": {
+      "kind": "js",
+      "testCount": 4,
+      "assertionCount": 15,
+      "skipMarkers": 0
+    },
+    "tests/showcase-v13.test.js": {
+      "kind": "js",
+      "testCount": 6,
+      "assertionCount": 44,
+      "skipMarkers": 0
+    },
+    "tests/simreal-v1.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/stopping-dynamics-v6-source-audit.test.js": {
+      "kind": "js",
+      "testCount": 5,
+      "assertionCount": 19,
+      "skipMarkers": 0
+    },
+    "tests/stopping-dynamics-v6.test.js": {
+      "kind": "js",
+      "testCount": 11,
+      "assertionCount": 30,
+      "skipMarkers": 0
+    },
+    "tests/strategy-v3.test.js": {
+      "kind": "js",
+      "testCount": 8,
+      "assertionCount": 13,
+      "skipMarkers": 0
+    },
+    "tests/studio-consistency-v12.test.js": {
+      "kind": "js",
+      "testCount": 4,
+      "assertionCount": 23,
+      "skipMarkers": 0
+    },
+    "tests/studio-dimensions-v11.test.js": {
+      "kind": "js",
+      "testCount": 6,
+      "assertionCount": 18,
+      "skipMarkers": 0
+    },
+    "tests/team-brief-v7.test.js": {
+      "kind": "js",
+      "testCount": 5,
+      "assertionCount": 18,
+      "skipMarkers": 0
+    },
+    "tests/tire-fixture-v10.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    },
+    "tests/tournament-v7.test.js": {
+      "kind": "js",
+      "testCount": 10,
+      "assertionCount": 29,
+      "skipMarkers": 0
+    },
+    "tests/worlds.test.js": {
+      "kind": "js",
+      "testCount": 1,
+      "assertionCount": 1,
+      "skipMarkers": 0
+    }
+  },
+  "verifiers": [
+    "arena_sim/soft_contact/verify_mjcf.py",
+    "arena_sim/tools/verify_web.cjs",
+    "tools/verify-apriltag-41h12-v7.js",
+    "tools/verify-avoid-v11.js",
+    "tools/verify-avoid-v12.js",
+    "tools/verify-cad-v13.js",
+    "tools/verify-competition-mockup-v10.js",
+    "tools/verify-confirmation-packet-v3.js",
+    "tools/verify-connected-navigation-v3.js",
+    "tools/verify-dr-registry-v1.js",
+    "tools/verify-dr-registry-v2.js",
+    "tools/verify-drivetrain-mule-v10.js",
+    "tools/verify-drivetrain-mule-v4.js",
+    "tools/verify-electrical-selection-v6.js",
+    "tools/verify-envelope-v10.js",
+    "tools/verify-estimation-v10.js",
+    "tools/verify-full-mission-v10.js",
+    "tools/verify-full-mission-v11.js",
+    "tools/verify-hardware-development-v3.js",
+    "tools/verify-humans-v1.js",
+    "tools/verify-integration-studio-v6.js",
+    "tools/verify-lap-study-v10.js",
+    "tools/verify-maneuver-v10.js",
+    "tools/verify-mechanism-envelope-v6.js",
+    "tools/verify-mechanism-prototyping-v3.js",
+    "tools/verify-mission-v10.js",
+    "tools/verify-mule-dynamics-v5.js",
+    "tools/verify-mule-studio-v4.js",
+    "tools/verify-order-a-procurement-v4.js",
+    "tools/verify-organizer-cad-v10.js",
+    "tools/verify-passability-atlas-v10.js",
+    "tools/verify-planner-diagnostics-v3.js",
+    "tools/verify-practice-field-v10.js",
+    "tools/verify-qa-pack-v10.js",
+    "tools/verify-recovery-sensed-v1.js",
+    "tools/verify-recovery-v1.js",
+    "tools/verify-rl-v1.js",
+    "tools/verify-rl-v2.js",
+    "tools/verify-robot-lab-v3.js",
+    "tools/verify-robot-lab-v4.js",
+    "tools/verify-robot-studio-v7.js",
+    "tools/verify-robot-studio-v8.js",
+    "tools/verify-sensing-v11.js",
+    "tools/verify-simreal-v1.js",
+    "tools/verify-stopping-dynamics-v6.js",
+    "tools/verify-tire-fixture-v10.js",
+    "tools/verify-world.js"
+  ],
+  "workflows": {
+    ".github/workflows/arena-sim-ci-pages.yml": {
+      "sha256": "cc53c75eea4447ad2df133985e312dba6e801f247bcc67f17ab7619efa5e5675",
+      "steps": [
+        "Checkout repository",
+        "Fetch sealed world-* branch refs for legacy simreal verifiers",
+        "Set up Python 3.12",
+        "Set up uv",
+        "Set up Node.js 24",
+        "Verify synced arena catalog & non-Godot Python unit suites",
+        "Verify MuJoCo 4.1.0 soft-contact MJCF benches",
+        "Cache pinned Godot 4.7.2-stable binary and export templates",
+        "Cache pinned @mujoco/mujoco 4.1.0 WASM tarball",
+        "Install pinned Godot 4.7.2-stable & verify SHA-256 checksums",
+        "Install pinned @mujoco/mujoco 4.1.0 WASM runtime & verify SHA-256",
+        "Import Godot project & run headless GDScript & parity suites",
+        "Export Dual MT/ST WebAssembly and Native Desktop targets",
+        "Smoke-test Linux native binary headlessly",
+        "Install Playwright Chromium for WebAssembly E2E verification",
+        "Run 3-pass Playwright WebAssembly E2E verifier",
+        "Prepare legacy check-all.js verifier caches",
+        "Run full repository gate (node tools/check-all.js)",
+        "Upload Linux desktop build artifact",
+        "Upload Windows desktop build artifact",
+        "Upload macOS desktop build artifact",
+        "Upload Playwright verification screenshots",
+        "Configure GitHub Pages",
+        "Upload static WebAssembly bundle for GitHub Pages",
+        "Deploy to GitHub Pages"
+      ],
+      "runLines": [
+        "git fetch origin '+refs/heads/world-*:refs/heads/world-*'",
+        "python3 -I tools/micropython_lint.py firmware/pico2",
+        "python3 -B arena_sim/tools/sync_repo_data.py --check --offline",
+        "python3 -B -m unittest arena_sim/tools/test_sync_repo_data.py -v",
+        "python3 -B -m unittest arena_sim/tools/test_benchmark_suite.py -v",
+        "python3 -B -m unittest arena_sim/tools/test_export_compact_deck.py -v",
+        "uv run --with numpy python -B -m unittest arena_sim/tools/test_colab_rl_trainer.py -v",
+        "uv run --with \"mujoco==4.1.0\" python -B -m unittest arena_sim/tools/test_train_modular_rl.py -v",
+        "uv run arena_sim/soft_contact/verify_mjcf.py --check",
+        "GODOT_BIN=\"$(bash arena_sim/tools/install_godot.sh)\"",
+        "echo \"bin=${GODOT_BIN}\" >> \"$GITHUB_OUTPUT\"",
+        "bash arena_sim/tools/install_mujoco_wasm.sh",
+        "bash arena_sim/tools/install_mujoco_wasm.sh --check",
+        "\"${{ steps.godot.outputs.bin }}\" --headless --path ./arena_sim/project --import --quit",
+        "\"${{ steps.godot.outputs.bin }}\" --headless --path ./arena_sim/project --script res://tests/run_tests.gd",
+        "python3 -B -m unittest arena_sim/tools/test_firmware_parity.py arena_sim/tools/test_mission_log_parity.py arena_sim/tools/test_compare_bench_telemetry.py arena_sim/tools/test_pico2_bundle_cli.py -v",
+        "bash arena_sim/tools/export_all.sh --target all --skip-import",
+        "./arena_sim/dist/linux/arena-sim.x86_64 --headless --quit-after 3",
+        "mkdir -p /tmp/arena-sim-pw",
+        "npm --prefix /tmp/arena-sim-pw install --no-save playwright-core@1.63.0",
+        "npx --prefix /tmp/arena-sim-pw playwright-core install chromium --with-deps",
+        "node arena_sim/tools/verify_web.cjs --dist arena_sim/dist/web --shots-dir arena_sim/dist/web-verify-screenshots",
+        "mkdir -p ~/.cache/ieee-studio-v7-build ~/.cache/node-copies/courselab-frontend",
+        "npm --prefix ~/.cache/ieee-studio-v7-build install --no-save --save-exact --ignore-scripts three@0.170.0 esbuild@0.24.0",
+        "npm --prefix ~/.cache/node-copies/courselab-frontend install --no-save --save-exact --ignore-scripts @dimforge/rapier3d-compat@0.12.0",
+        "uv run --no-project --python 3.12 --with cadquery==2.8.0 --with cascadio==0.1.1 --with trimesh==5.2.0 python -c \"import cadquery, cascadio, trimesh\"",
+        "node tools/check-all.js"
+      ]
+    }
+  },
+  "shareHtml": {
+    "share/deploy-alibaba/Road-to-Daytona.html": "c24196bfaa39e74eef1b82bbeb77451fef3b8d2ab6ad36e1c15a65fa38bcd05a",
+    "share/Mission-Replay-v10-bail-out.html": "4a76014f2d84e55c9ff7f104be40565b09fa01301268be4bd9771c420109a5ca",
+    "share/Mission-Replay-v10.html": "b1a68581e3a9f2e8eab1a1b050495a8dcdbf31f676437b6c9100538d67880128",
+    "share/Mule-Dynamics-Studio-v5.html": "090389221c51337d5b1346ce8d3c54e1eca5d7d551cc4729d0a39c3099a1907f",
+    "share/Mule-Integration-Studio-v6.html": "e4677f1cdb69fb8781d14c93b6caaf9b49fe35d49dc19946a257774e7d560a29",
+    "share/Mule-Studio-v4.html": "fd5687b5b7e57951c6a1c7811d4f34a3394800563848c4fb6c396a11b1df01e0",
+    "share/Road-to-Daytona.html": "c24196bfaa39e74eef1b82bbeb77451fef3b8d2ab6ad36e1c15a65fa38bcd05a",
+    "share/Robot-Lab-v3.html": "78b593e56f5b1bc649028c85a415f19dfc31c347c1385556913315000a415674",
+    "share/Robot-Lab-v4.html": "5ca14ec070047867cc9eea8a16f334c924203abad5c7b5408d3ee0e12623543f",
+    "share/Robot-Studio-v7.html": "d6dda02d416cab974b26c06a71d552ee779cd4f460ec05a3ee81add978283151",
+    "share/Robot-Studio-v8.html": "9af809fdb706cd818facd9d6424c3776e31351a40b6a86d35115d33558002e71",
+    "share/Showcase-v10.html": "36246781787e1f41e1f27b67ae2b35dcee521fbef5491af33dff1bce6d6f9048",
+    "share/Showcase-v11.html": "7cdd15512e227c8c34a39e09d82c25378d8ece93ec49ea0ec95648103a60cac4",
+    "share/Showcase-v12.html": "2d334c7e2f8f0007dc3b21fdbd3a1b668f8b5e8d4da1b2b444a05d39a30f372b",
+    "share/Showcase-v13.html": "d353cda188c07b7439bcf4ab526fb3ff00e954186b0298b87574525a0c8d12a1"
+  },
+  "checkAll": {
+    "sha256": "889a9c06b60ee9dfaa68efdbcb80e281fdda9610891aebfd3838deb4628ea3dc",
+    "markers": {
+      "node --test": true,
+      "verify-": true,
+      "unittest": true,
+      "NO-TESTS": true,
+      "working tree unchanged by the run": true
+    }
+  },
+  "packageScripts": {
+    "test": "node --test tests/*.test.js",
+    "check": "node tools/check-all.js",
+    "check:full": "node tools/check-all.js --full",
+    "scope:check": "node tools/scope-guard.js check",
+    "scope:snapshot": "node tools/scope-guard.js snapshot",
+    "ai:orchestrate": "node tools/ai-orchestrate.js"
+  },
+  "requiredPhrases": [
+    {
+      "file": "AGENTS.md",
+      "phrase": "No vendor CAD."
+    },
+    {
+      "file": "AGENTS.md",
+      "phrase": "Open-source software only."
+    },
+    {
+      "file": "AGENTS.md",
+      "phrase": "Geometry authority is owner measurement."
+    },
+    {
+      "file": "AGENTS.md",
+      "phrase": "front page drift to text-only"
+    },
+    {
+      "file": "AGENTS.md",
+      "phrase": "Never overwrite earlier pinned showcase HTML files."
+    },
+    {
+      "file": "AGENTS.md",
+      "phrase": "secrets-guard"
+    },
+    {
+      "file": "CLAUDE.md",
+      "phrase": "Owner-set constraints (no vendor CAD; open-source software only)"
+    },
+    {
+      "file": "README.md",
+      "phrase": "Launch Live 3D Arena Simulator"
+    },
+    {
+      "file": "README.md",
+      "phrase": "Nothing in this repository is a validated competition robot."
+    },
+    {
+      "file": "README.md",
+      "phrase": "not physically measured"
+    },
+    {
+      "file": "README.md",
+      "phrase": "QA01"
+    },
+    {
+      "file": "README.md",
+      "phrase": "share/Showcase-v13.html"
+    },
+    {
+      "file": "README.md",
+      "phrase": "synthetic"
+    },
+    {
+      "file": "arena_sim/README.md",
+      "phrase": "AI-agent-run synthetic software/simulation evaluations"
+    },
+    {
+      "file": "arena_sim/README.md",
+      "phrase": "Nothing here is physically measured hardware or a competition-qualified robot"
+    },
+    {
+      "file": "arena_sim/README.md",
+      "phrase": "never physical Pico 2 hardware"
+    },
+    {
+      "file": "arena_sim/README.md",
+      "phrase": "Host Verification Boundary"
+    },
+    {
+      "file": "package.json",
+      "phrase": "Not a validated competition robot."
+    }
+  ]
+}
