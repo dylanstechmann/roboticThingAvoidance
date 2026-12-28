@@ -3,6 +3,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const {spawnSync} = require('node:child_process');
 const sg = require('../tools/scope-guard');
 
 const root = path.resolve(__dirname, '..');
@@ -167,18 +168,82 @@ test('stripped baseline fingerprints or markers are flagged as baseline tamperin
   const noMarkers = clone(baseline);
   noMarkers.requiredMarkers = [];
   assert.ok(sg.compareStates(noMarkers, current).failures.some(f => f.includes('baseline has no requiredMarkers list')));
+
+  const noCodeFiles = clone(baseline);
+  delete noCodeFiles.codeFiles;
+  assert.ok(sg.compareStates(noCodeFiles, current).failures.some(f => f.includes('baseline has no codeFiles inventory')));
 });
 
-test('changed test files and verifiers produce review warnings without hiding failures', () => {
-  const file = Object.keys(baseline.tests)[0];
-  const cur = clone(current);
-  cur.tests[file].sha256 = '0'.repeat(64);
-  assert.ok(sg.compareStates(baseline, cur).warnings.some(w => w.includes('test file changed since baseline') && w.includes(file)));
+test('protected code inventory covers source, tests, verifiers, CI, and config JSON but not baseline or docs', () => {
+  for (const file of [
+    'tools/scope-guard.js',
+    'arena_sim/project/sim_core/sim_import_guards.gd',
+    'arena_sim/project/tests/test_harness.gd',
+    'software/stockcar/dynamics.py',
+    '.github/workflows/arena-sim-ci-pages.yml',
+    'package.json',
+    'opencode.json',
+    'schemas/telemetry-v1.json',
+    'software/stockcar/tests/fixtures/dynamics-golden-v10.json',
+  ]) {
+    assert.equal(sg.isCodeFile(file), true, `${file} should be protected`);
+  }
+  for (const file of [
+    'qa/scope-baseline.json',
+    'README.md',
+    'docs/folder-breakdown.md',
+    'share/Showcase-v13.html',
+    'arena_sim/assets/robot.glb',
+  ]) {
+    assert.equal(sg.isCodeFile(file), false, `${file} should not be in the code inventory`);
+  }
+});
 
-  const verifier = Object.keys(baseline.verifierHashes)[0];
+test('changing, adding, or deleting any protected code file fails even when behavior counts stay the same', () => {
+  const file = Object.keys(baseline.codeFiles).find(f => f.endsWith('.py') && !baseline.tests[f] && !sg.GOVERNANCE_FILES.includes(f));
+  assert.ok(file, 'baseline contains an ordinary Python source file');
+
+  const changed = clone(current);
+  changed.codeFiles[file] = '0'.repeat(64);
+  assert.ok(sg.compareStates(baseline, changed).failures.some(f => f.includes('protected code file changed since baseline') && f.includes(file)));
+
+  const added = clone(current);
+  added.codeFiles['tools/new-sneaky-bypass.js'] = '0'.repeat(64);
+  assert.ok(sg.compareStates(baseline, added).failures.some(f => f.includes('protected code file added since baseline') && f.includes('tools/new-sneaky-bypass.js')));
+
+  const deleted = clone(current);
+  delete deleted.codeFiles[file];
+  assert.ok(sg.compareStates(baseline, deleted).failures.some(f => f.includes('protected code file deleted since baseline') && f.includes(file)));
+});
+
+test('changed test files and verifiers fail through the protected code inventory', () => {
+  const testFile = Object.keys(baseline.tests)[0];
+  const changedTest = clone(current);
+  changedTest.codeFiles[testFile] = '0'.repeat(64);
+  assert.ok(sg.compareStates(baseline, changedTest).failures.some(f => f.includes('protected code file changed since baseline') && f.includes(testFile)));
+
+  const verifier = baseline.verifiers[0];
   const changedVerifier = clone(current);
-  changedVerifier.verifierHashes[verifier] = '0'.repeat(64);
-  assert.ok(sg.compareStates(baseline, changedVerifier).warnings.some(w => w.includes('verifier changed since baseline') && w.includes(verifier)));
+  changedVerifier.codeFiles[verifier] = '0'.repeat(64);
+  assert.ok(sg.compareStates(baseline, changedVerifier).failures.some(f => f.includes('protected code file changed since baseline') && f.includes(verifier)));
+});
+
+test('a baseline commit that is not an ancestor of HEAD fails', () => {
+  const forged = clone(baseline);
+  forged.commit = '0'.repeat(40);
+  forged._skipHistoryCheck = false;
+  const {failures} = sg.compareStates(forged, current);
+  assert.ok(failures.some(f => f.includes('is not an ancestor of HEAD')), failures.join('\n'));
+});
+
+test('the audit CLI dry run lists the static check, full repo gate, Godot suite, and final check', () => {
+  const res = spawnSync(process.execPath, [path.join(root, 'tools/scope-guard.js'), 'audit', '--dry-run'], {cwd: root, encoding: 'utf8'});
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  assert.match(res.stdout, /scope-guard\.js check/);
+  assert.match(res.stdout, /tools\/check-all\.js/);
+  assert.match(res.stdout, /install_godot\.sh --print-bin/);
+  assert.match(res.stdout, /res:\/\/tests\/run_tests\.gd/);
+  assert.ok((res.stdout.match(/scope-guard\.js check/g) || []).length >= 2, res.stdout);
 });
 
 test('changing critical test infrastructure fails until the baseline is deliberately refreshed', () => {

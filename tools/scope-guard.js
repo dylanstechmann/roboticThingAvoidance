@@ -3,8 +3,11 @@
 // Scope guard: detects scope narrowing, test/verifier erosion, rewritten or
 // weakened assertions, removed fail-closed source guards, dropped CI gates,
 // and removed honesty or owner-constraint text against a committed baseline snapshot.
-// It fingerprints assertions and required source markers; semantic changes to
-// unprotected code still deserve a normal diff review and test run.
+// It fingerprints assertions, required source markers, and every protected code,
+// test, verifier, CI, and config file, so arbitrary semantic weakening or dead-code
+// wrapping also fails until the change is reviewed and deliberately re-snapshotted.
+// The audit command runs the static check plus the full Node/verifier/Python and
+// Godot test gates, then re-checks that the tests did not alter protected files.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -97,17 +100,32 @@ const REQUIRED_MARKERS = [
 const USAGE = `Usage:
   node tools/scope-guard.js check [--baseline FILE] [--json FILE]
   node tools/scope-guard.js snapshot [--out FILE] [--force]
+  node tools/scope-guard.js audit [--baseline FILE] [--json FILE] [--dry-run] [--skip-godot]
 
 check    Compares the current working tree with the committed baseline snapshot.
-         Exits 1 when tests, test functions, assertion fingerprints, verifiers,
-         critical source guards, CI steps or commands, required honesty/constraint
-         text, core package scripts, or pinned showcase HTML were removed,
-         rewritten, weakened, or overwritten.
+         Exits 1 when protected code, test, verifier, CI, or config files were
+         added, removed, or changed since the baseline; when tests, test
+         functions, assertion fingerprints, verifiers, critical source guards,
+         CI steps or commands, required honesty/constraint text, core package
+         scripts, or pinned showcase HTML were removed, rewritten, weakened, or
+         overwritten; or when the baseline file itself is dirty or has rewritten
+         history. Changed docs and binary assets remain warnings.
 snapshot Writes qa/scope-baseline.json from the current tree. Refuses to
          overwrite an existing baseline without --force; only re-snapshot after
          reviewing what changed.
+audit    Runs the static check, then tools/check-all.js (Node tests, verifiers,
+         Python suites), then the Godot arena-sim test suite, then the static
+         check again. Exits 1 if any step fails. --dry-run prints the commands
+         without running them; --skip-godot skips the Godot suite explicitly.
 
-Run check after switching models or before accepting another agent's work.`;
+Run audit after switching models or before accepting another agent's work.`;
+
+const CODE_EXTENSIONS = new Set([
+  '.gd', '.gdshader', '.tscn', '.tres', '.godot',
+  '.py', '.js', '.cjs', '.mjs', '.ts',
+  '.sh', '.bash', '.ps1', '.bat', '.cmd',
+  '.yml', '.yaml', '.toml', '.cfg', '.ini',
+]);
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', '__pycache__', '.godot', 'sources']);
 
@@ -159,6 +177,15 @@ function isVerifierFile(rel) {
   if (/^tools\/verify-.*\.js$/.test(rel)) return true;
   const base = path.posix.basename(rel);
   return rel.startsWith('arena_sim/') && /^verify.*\.(py|cjs|js)$/.test(base);
+}
+
+function isCodeFile(rel) {
+  if (rel === DEFAULT_BASELINE) return false;
+  if (CODE_EXTENSIONS.has(path.posix.extname(rel).toLowerCase())) return true;
+  if (!rel.includes('/') && rel.endsWith('.json')) return true;
+  if (rel.startsWith('schemas/') && rel.endsWith('.json')) return true;
+  if (/(^|\/)(tests?|fixtures?)\/.*\.json$/.test(rel)) return true;
+  return false;
 }
 
 function skipQuoted(text, start, kind) {
@@ -440,11 +467,14 @@ function captureState(rootDir, options = {}) {
     const kind = testKind(rel);
     if (!kind) continue;
     const text = fs.readFileSync(path.join(rootDir, rel), 'utf8');
-    tests[rel] = {kind, sha256: sha256Text(text), ...scanTestText(kind, text)};
+    tests[rel] = {kind, ...scanTestText(kind, text)};
   }
   const verifiers = files.filter(isVerifierFile).sort();
-  const verifierHashes = {};
-  for (const rel of verifiers) verifierHashes[rel] = sha256File(path.join(rootDir, rel));
+  const codeFiles = {};
+  for (const rel of files) {
+    if (!isCodeFile(rel)) continue;
+    codeFiles[rel] = sha256File(path.join(rootDir, rel));
+  }
   const workflows = {};
   for (const rel of files) {
     if (!rel.startsWith('.github/workflows/') || !/\.ya?ml$/.test(rel)) continue;
@@ -472,7 +502,7 @@ function captureState(rootDir, options = {}) {
   }
   return {
     tool: 'tools/scope-guard.js',
-    schema: 2,
+    schema: 3,
     createdAt: new Date().toISOString(),
     commit: git(rootDir, ['rev-parse', 'HEAD']),
     branch: git(rootDir, ['rev-parse', '--abbrev-ref', 'HEAD']),
@@ -481,7 +511,7 @@ function captureState(rootDir, options = {}) {
     markers,
     tests,
     verifiers,
-    verifierHashes,
+    codeFiles,
     workflows,
     shareHtml,
     checkAll,
@@ -505,6 +535,7 @@ function summarize(state) {
     verifiers: (state.verifiers || []).length,
     workflows: Object.keys(state.workflows || {}).length,
     pinnedHtml: Object.keys(state.shareHtml || {}).length,
+    codeFiles: Object.keys(state.codeFiles || {}).length,
   };
 }
 
@@ -544,6 +575,28 @@ function compareStates(baseline, current) {
     }
   }
 
+  // Complete protected code/config inventory: any code, test, verifier, CI, or
+  // config file added, deleted, or edited since the baseline fails until the
+  // diff is reviewed and deliberately re-snapshotted. This catches semantic
+  // weakening and dead-code wrappers even when counts and guards are kept.
+  if (!baseline.codeFiles || typeof baseline.codeFiles !== 'object' || Array.isArray(baseline.codeFiles) || Object.keys(baseline.codeFiles).length === 0) {
+    failures.push('baseline has no codeFiles inventory; restore qa/scope-baseline.json from git');
+  } else {
+    const curCodeFiles = current.codeFiles && typeof current.codeFiles === 'object' && !Array.isArray(current.codeFiles) ? current.codeFiles : {};
+    for (const [file, hash] of Object.entries(baseline.codeFiles)) {
+      if (!(file in curCodeFiles)) {
+        failures.push(`protected code file deleted since baseline (review diff, then re-snapshot): ${file}`);
+      } else if (curCodeFiles[file] !== hash) {
+        failures.push(`protected code file changed since baseline (review diff, then re-snapshot): ${file}`);
+      }
+    }
+    for (const file of Object.keys(curCodeFiles)) {
+      if (!(file in baseline.codeFiles)) {
+        failures.push(`protected code file added since baseline (review diff, then re-snapshot): ${file}`);
+      }
+    }
+  }
+
   // Test inventory: deletions, lowered counts, rewritten assertions, and newly
   // added skip/only markers.
   const baseTests = baseline.tests || {};
@@ -562,9 +615,6 @@ function compareStates(baseline, current) {
     }
     if ((c.skipMarkers || 0) > (b.skipMarkers || 0)) {
       failures.push(`skip/only marker added in ${file}: ${b.skipMarkers} -> ${c.skipMarkers}`);
-    }
-    if (b.sha256 && c.sha256 && b.sha256 !== c.sha256) {
-      warnings.push(`test file changed since baseline (review diff): ${file}`);
     }
     const bCalls = b.assertionCalls;
     if (!bCalls || typeof bCalls !== 'object' || Array.isArray(bCalls)) {
@@ -604,10 +654,6 @@ function compareStates(baseline, current) {
   const curVerifiers = new Set(current.verifiers || []);
   for (const verifier of baseline.verifiers || []) {
     if (!curVerifiers.has(verifier)) failures.push(`verifier deleted: ${verifier}`);
-  }
-  for (const [file, hash] of Object.entries(baseline.verifierHashes || {})) {
-    const c = current.verifierHashes?.[file];
-    if (c && c !== hash) warnings.push(`verifier changed since baseline (review diff): ${file}`);
   }
 
   // CI gates: workflow files, step names, command lines, and skip flags on required checks.
@@ -678,7 +724,7 @@ function compareStates(baseline, current) {
   if (baseline.commit && current.commit && baseline.commit !== current.commit && !baseline._skipHistoryCheck) {
     const result = spawnSync('git', ['-c', `safe.directory=${root}`, 'merge-base', '--is-ancestor', baseline.commit, current.commit], {cwd: root});
     if (result.status !== 0) {
-      warnings.push(`baseline commit ${baseline.commit.slice(0, 12)} is not an ancestor of HEAD ${current.commit.slice(0, 12)} (history rewritten or a different base)`);
+      failures.push(`baseline commit ${baseline.commit.slice(0, 12)} is not an ancestor of HEAD ${current.commit.slice(0, 12)} (history rewritten or a different base); restore baseline history or re-snapshot after review`);
     }
   }
 
@@ -692,7 +738,7 @@ function optionValue(argv, name, fallback) {
 
 function printCounts(label, state) {
   const s = summarize(state);
-  console.log(`${label}: ${s.testFiles} test files, ${s.testFunctions} test functions, ${s.assertions} assertions, ${s.skipMarkers} skip markers, ${s.sourceMarkers} source guard markers, ${s.verifiers} verifiers, ${s.workflows} workflow(s), ${s.pinnedHtml} pinned HTML file(s)`);
+  console.log(`${label}: ${s.testFiles} test files, ${s.testFunctions} test functions, ${s.assertions} assertions, ${s.skipMarkers} skip markers, ${s.sourceMarkers} source guard markers, ${s.verifiers} verifiers, ${s.codeFiles} protected code/config file(s), ${s.workflows} workflow(s), ${s.pinnedHtml} pinned HTML file(s)`);
 }
 
 function snapshotCommand(argv) {
@@ -747,8 +793,12 @@ function checkCommand(argv) {
     console.error(`scope-guard: baseline ${baselineRel} has no requiredPhrases list; restore it from git history.`);
     return 2;
   }
-  if (baseline.schema !== 2) {
-    console.error(`scope-guard: baseline ${baselineRel} uses schema ${JSON.stringify(baseline.schema)}; expected schema 2 with assertion fingerprints and requiredMarkers. Review the tree, then re-snapshot.`);
+  if (baseline.schema !== 3) {
+    console.error(`scope-guard: baseline ${baselineRel} uses schema ${JSON.stringify(baseline.schema)}; expected schema 3 with assertion fingerprints, requiredMarkers, and the codeFiles inventory. Review the tree, then re-snapshot.`);
+    return 2;
+  }
+  if (!baseline.codeFiles || typeof baseline.codeFiles !== 'object' || Array.isArray(baseline.codeFiles) || Object.keys(baseline.codeFiles).length === 0) {
+    console.error(`scope-guard: baseline ${baselineRel} has no codeFiles inventory; restore it from git history.`);
     return 2;
   }
   if (!Array.isArray(baseline.requiredMarkers) || baseline.requiredMarkers.length === 0) {
@@ -758,12 +808,12 @@ function checkCommand(argv) {
   const current = captureState(root, {extraPhrases: baseline.requiredPhrases, extraMarkers: baseline.requiredMarkers});
   const {failures, warnings} = compareStates(baseline, current);
   const baselineDirty = git(root, ['status', '--porcelain', '--', path.relative(root, baselineAbs)]);
-  if (baselineDirty) warnings.push(`baseline file ${baselineRel} has uncommitted changes; restore it or confirm the change is deliberate`);
+  if (baselineDirty) failures.push(`baseline file ${baselineRel} has uncommitted changes; commit the reviewed baseline so the guard checks a fixed snapshot`);
 
   const short = value => value ? value.slice(0, 12) : 'unknown';
   console.log(`scope-guard check | baseline ${short(baseline.commit)} (${baseline.createdAt || 'unknown'}) | HEAD ${short(current.commit)} on ${current.branch || 'detached'}`);
   printCounts('current ', current);
-  printCounts('baseline', {tests: baseline.tests, markers: baseline.requiredMarkers, verifiers: baseline.verifiers, workflows: baseline.workflows, shareHtml: baseline.shareHtml});
+  printCounts('baseline', {tests: baseline.tests, markers: baseline.requiredMarkers, verifiers: baseline.verifiers, codeFiles: baseline.codeFiles, workflows: baseline.workflows, shareHtml: baseline.shareHtml});
   for (const failure of failures) console.log(`FAIL: ${failure}`);
   for (const warning of warnings) console.log(`WARN: ${warning}`);
   const verdict = failures.length ? 'FAIL' : 'PASS';
@@ -784,11 +834,105 @@ function checkCommand(argv) {
       failures,
       warnings,
       current: summarize(current),
-      baselineSummary: summarize({tests: baseline.tests, markers: baseline.requiredMarkers, verifiers: baseline.verifiers, workflows: baseline.workflows, shareHtml: baseline.shareHtml}),
+      baselineSummary: summarize({tests: baseline.tests, markers: baseline.requiredMarkers, verifiers: baseline.verifiers, codeFiles: baseline.codeFiles, workflows: baseline.workflows, shareHtml: baseline.shareHtml}),
     };
     fs.writeFileSync(path.resolve(root, jsonOut), JSON.stringify(summary, null, 2) + '\n');
   }
   return failures.length ? 1 : 0;
+}
+
+function auditCommand(argv) {
+  const baselineRel = optionValue(argv, '--baseline', DEFAULT_BASELINE);
+  const baselineArgs = ['--baseline', baselineRel];
+  const checkEntry = path.join(root, 'tools/scope-guard.js');
+  const skipGodot = argv.includes('--skip-godot');
+  const jsonOut = optionValue(argv, '--json', null);
+  const dryRun = argv.includes('--dry-run');
+  const checkLine = `node tools/scope-guard.js check --baseline ${baselineRel}`;
+  const godotLine = 'GODOT_BIN="$(bash arena_sim/tools/install_godot.sh --print-bin)" && "$GODOT_BIN" --headless --path arena_sim/project --script res://tests/run_tests.gd';
+
+  const plan = [
+    checkLine,
+    'node tools/check-all.js',
+    skipGodot ? '(Godot arena-sim suite skipped by --skip-godot)' : godotLine,
+    checkLine,
+  ];
+  if (dryRun) {
+    console.log('scope-guard audit plan (dry run):');
+    for (const item of plan) console.log(`  - ${item}`);
+    return 0;
+  }
+
+  const results = [];
+  const writeJson = (verdict, extra = {}) => {
+    if (!jsonOut) return;
+    const summary = {
+      tool: 'tools/scope-guard.js',
+      command: 'audit',
+      checkedAt: new Date().toISOString(),
+      baseline: baselineRel,
+      verdict,
+      results,
+      ...extra,
+    };
+    fs.writeFileSync(path.resolve(root, jsonOut), JSON.stringify(summary, null, 2) + '\n');
+  };
+  const runRecorded = (name, command, args) => {
+    console.log(`\n=== scope-guard audit: ${name} ===`);
+    console.log(`$ ${command} ${args.join(' ')}`);
+    const res = spawnSync(command, args, {cwd: root, stdio: 'inherit'});
+    const ok = res.status === 0;
+    results.push({name, command: [command, ...args], status: ok ? 'PASS' : 'FAIL', exitCode: res.status});
+    if (!ok) {
+      if (res.error) console.error(`audit: ${name} failed to start: ${res.error.message}`);
+      else console.error(`audit: ${name} exited with status ${res.status}`);
+    }
+    return ok;
+  };
+
+  console.log(`scope-guard audit | baseline ${baselineRel} | static check -> node/verifier/python gate -> ${skipGodot ? 'Godot suite skipped' : 'Godot suite'} -> static re-check`);
+  if (!runRecorded('static scope check (before tests)', process.execPath, [checkEntry, 'check', ...baselineArgs])) {
+    console.log('\nAUDIT RESULT: FAIL | static scope check failed; test suites not run');
+    writeJson('FAIL', {stoppedEarly: true});
+    return 1;
+  }
+  if (!runRecorded('repo gate: node tests, verifiers, python suites', process.execPath, [path.join(root, 'tools/check-all.js')])) {
+    console.log('\nAUDIT RESULT: FAIL | tools/check-all.js failed');
+    writeJson('FAIL');
+    return 1;
+  }
+  if (skipGodot) {
+    console.log('\n=== scope-guard audit: Godot arena sim test suite skipped by --skip-godot ===');
+    results.push({name: 'Godot arena sim test suite', command: null, status: 'SKIPPED', exitCode: null});
+  } else {
+    const probe = spawnSync('bash', ['arena_sim/tools/install_godot.sh', '--print-bin'], {cwd: root, encoding: 'utf8'});
+    const godotBin = probe.status === 0 ? String(probe.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() : '';
+    if (probe.status !== 0 || !godotBin) {
+      if (probe.stderr) console.error(String(probe.stderr).trim());
+      console.error('audit: could not resolve the Godot binary via arena_sim/tools/install_godot.sh --print-bin');
+      results.push({name: 'Godot arena sim test suite', command: null, status: 'FAIL', exitCode: probe.status ?? 1});
+      console.log('\nAUDIT RESULT: FAIL | Godot binary lookup failed');
+      writeJson('FAIL');
+      return 1;
+    }
+    const godotArgs = ['--headless', '--path', 'arena_sim/project', '--script', 'res://tests/run_tests.gd'];
+    if (!runRecorded('Godot arena sim test suite', godotBin, godotArgs)) {
+      console.log('\nAUDIT RESULT: FAIL | Godot arena sim test suite failed');
+      writeJson('FAIL');
+      return 1;
+    }
+  }
+  if (!runRecorded('static scope check (after tests)', process.execPath, [checkEntry, 'check', ...baselineArgs])) {
+    console.log('\nAUDIT RESULT: FAIL | static scope check failed after tests (tests may have modified protected files or the baseline)');
+    writeJson('FAIL');
+    return 1;
+  }
+  const passDetail = skipGodot
+    ? 'static check and full repo gate passed; Godot suite explicitly skipped by --skip-godot'
+    : 'static check, full repo gate, Godot suite, and final static check passed';
+  console.log(`\nAUDIT RESULT: PASS | ${passDetail}`);
+  writeJson('PASS');
+  return 0;
 }
 
 function main() {
@@ -800,6 +944,7 @@ function main() {
   }
   if (command === 'snapshot') return snapshotCommand(argv.slice(1));
   if (command === 'check') return checkCommand(argv.slice(1));
+  if (command === 'audit') return auditCommand(argv.slice(1));
   console.error(`scope-guard: unknown command "${command}"\n`);
   console.error(USAGE);
   return 2;
@@ -813,6 +958,8 @@ module.exports = {
   REQUIRED_MARKERS,
   CHECK_ALL_MARKERS,
   CORE_SCRIPTS,
+  CODE_EXTENSIONS,
+  isCodeFile,
   captureState,
   compareStates,
   summarize,

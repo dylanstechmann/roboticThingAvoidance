@@ -9,6 +9,7 @@
     "check:full": "node tools/check-all.js --full",
     "scope:check": "node tools/scope-guard.js check",
     "scope:snapshot": "node tools/scope-guard.js snapshot",
+    "scope:audit": "node tools/scope-guard.js audit",
     "ai:orchestrate": "node tools/ai-orchestrate.js"
   }
 }
