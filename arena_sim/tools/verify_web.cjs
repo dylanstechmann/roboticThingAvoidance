@@ -2720,20 +2720,20 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       const faultedE03Apply = await page.evaluate((jsonl) => {
         const sim = window.__ARENA_SIM__;
         const trackBefore = Number(sim.getDiagnostics().robot_config.track_mm);
-        const spinYaw = Number(sim.virtualE03Analysis.spin_net_yaw_deg);
+        const spinYaw = Number(sim.virtualE03Analysis && sim.virtualE03Analysis.spin_net_yaw_deg);
         const result = sim.importE03DriveJsonl(jsonl, {
           referenceYawDeg: spinYaw * 1.08,
           applySuggestedTrack: true,
           notifyUi: false,
         });
         return {
-          ok: result.ok,
-          flagged: result.has_fault_or_gap,
-          applyRequested: result.apply_requested,
-          applied: result.applied_suggested_track,
-          reason: result.track_apply_reason,
-          reportedReason: sim.virtualE03Analysis.track_apply_reason,
-          candidate: result.suggested_track_mm,
+          ok: Boolean(result && result.ok === true),
+          flagged: Boolean(result && result.has_fault_or_gap === true),
+          applyRequested: Boolean(result && result.apply_requested === true),
+          applied: Boolean(result && result.applied_suggested_track === true),
+          reason: result ? result.track_apply_reason : null,
+          reportedReason: sim.virtualE03Analysis ? sim.virtualE03Analysis.track_apply_reason : null,
+          candidate: result ? Number(result.suggested_track_mm) : NaN,
           trackBefore,
           trackAfter: Number(sim.getDiagnostics().robot_config.track_mm),
         };
@@ -2745,9 +2745,10 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
           faultedE03Apply.applied === false &&
           faultedE03Apply.reason === 'fault_or_gap' &&
           faultedE03Apply.reportedReason === 'fault_or_gap' &&
+          Number.isFinite(faultedE03Apply.candidate) &&
           faultedE03Apply.candidate >= 120 && faultedE03Apply.candidate <= 260 &&
           Math.abs(faultedE03Apply.candidate - faultedE03Apply.trackBefore) > 5 &&
-          faultedE03Apply.trackAfter === faultedE03Apply.trackBefore,
+          Math.abs(faultedE03Apply.trackAfter - faultedE03Apply.trackBefore) < 0.001,
         `Pass 3: faulted E03 bridge import did not leave the track unchanged: ${JSON.stringify(faultedE03Apply)}`
       );
 

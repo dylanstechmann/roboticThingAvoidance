@@ -923,6 +923,7 @@ static func analyze_e03_drive_jsonl(
 	## for Pico 2 E03 telemetry-v1 JSONL logs ("mode":"DRIVE").
 	if jsonl_text.length() > SimImportGuards.MAX_IMPORT_BYTES:
 		return {"ok": false, "error": "E03 JSONL log exceeds 10 MiB safety limit"}
+	var src_text := jsonl_text.trim_prefix("\uFEFF")
 
 	var c := cfg if cfg != null else RobotConfig.default_config(null)
 	var wheel_d_mm := c.wheel_diameter_mm
@@ -960,12 +961,12 @@ static func analyze_e03_drive_jsonl(
 
 	var parser := JSON.new()
 	var pos := 0
-	var n := jsonl_text.length()
+	var n := src_text.length()
 	var line_no := 0
 	while pos < n:
 		line_no += 1
-		var nl := jsonl_text.find("\n", pos)
-		var raw_line := jsonl_text.substr(pos, nl - pos) if nl >= 0 else jsonl_text.substr(pos)
+		var nl := src_text.find("\n", pos)
+		var raw_line := src_text.substr(pos, nl - pos) if nl >= 0 else src_text.substr(pos)
 		pos = (nl + 1) if nl >= 0 else n
 		var line := raw_line.strip_edges()
 		if line.is_empty():
@@ -985,6 +986,8 @@ static func analyze_e03_drive_jsonl(
 			if rec["estop"] as bool:
 				estop_triggered = true
 		var raw_sr: Variant = rec.get("stop_reason", null)
+		if raw_sr != null and not (raw_sr is String):
+			return {"ok": false, "error": "Invalid JSONL telemetry at line %d ('stop_reason' must be a string or null)" % line_no}
 		if raw_sr is String:
 			var sr := SimImportGuards.sanitize_echo_token(raw_sr as String, SimImportGuards.MAX_ECHO_TOKEN_LEN)
 			if not sr.is_empty() and not stop_reason_set.has(sr):
@@ -995,12 +998,16 @@ static func analyze_e03_drive_jsonl(
 					if overflow_reason_set.size() < 256:
 						overflow_reason_set[sr] = true
 					stop_reason_overflow += 1
-		if rec.has("seq") and HardwareBridge._is_finite_num(rec["seq"]):
-			var cur_seq := int(round(float(rec["seq"])))
-			if has_prev_seq and cur_seq != prev_seq + 1:
-				seq_gaps += 1
-			prev_seq = cur_seq
-			has_prev_seq = true
+		if not rec.has("seq") or not HardwareBridge._is_finite_num(rec["seq"]):
+			return {"ok": false, "error": "Invalid JSONL telemetry at line %d ('seq' must be a non-negative integer)" % line_no}
+		var seq_f := float(rec["seq"])
+		if seq_f < 0.0 or seq_f > 9007199254740991.0 or floor(seq_f) != seq_f:
+			return {"ok": false, "error": "Invalid JSONL telemetry at line %d ('seq' must be a non-negative integer)" % line_no}
+		var cur_seq := int(seq_f)
+		if has_prev_seq and cur_seq != prev_seq + 1:
+			seq_gaps += 1
+		prev_seq = cur_seq
+		has_prev_seq = true
 
 		if str(rec.get("mode", "")).strip_edges().to_upper() != "DRIVE":
 			skipped_non_drive_records += 1

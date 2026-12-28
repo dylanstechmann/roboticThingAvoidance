@@ -398,6 +398,54 @@ func run(t: TestHarness) -> void:
 		t.assert_near(float(main.get_robot_config().track_mm), track_pre_oor, 0.001, "%s E03 preserves RobotConfig.track_mm" % fault_kind)
 	var flagged_diag: Dictionary = main.get_diagnostics().get("virtual_e03_analysis", {}) as Dictionary
 	t.assert_eq(str(flagged_diag.get("track_apply_reason", "")), "fault_or_gap", "E03 diagnostics preserve the blocked track status")
+	if e_lbl_chk != null:
+		t.assert_contains(e_lbl_chk.text, "[track skipped: fault_or_gap]", "VirtualE02E03ResultLabel displays [track skipped: fault_or_gap]")
+		t.assert_eq(e_lbl_chk.get_theme_color("font_color"), HudThemeHelpers.COL_RED_TEXT, "Blocked fault_or_gap track update keeps COL_RED_TEXT")
+
+	# Fault on a skipped IDLE line (with contiguous seq, zero seq_gaps) still blocks track mutation
+	var idle_fault_lines := PackedStringArray([
+		"{\"v\":1,\"seq\":0,\"t_ms\":0,\"mode\":\"IDLE\",\"enc\":[0,0],\"cmd\":[0,0],\"rpm\":[0,0],\"estop\":true,\"stop_reason\":null}"
+	])
+	for ci in range(clean_e03_lines.size()):
+		var c_rec := JSON.parse_string(clean_e03_lines[ci]) as Dictionary
+		c_rec["seq"] = ci + 1
+		idle_fault_lines.append(JSON.stringify(c_rec))
+	var idle_fault_res: Dictionary = main.import_e03_drive_jsonl("\n".join(idle_fault_lines), {
+		"reference_yaw_deg": spin_yaw_e03 * 1.08,
+		"apply_suggested_track": true,
+		"notify_ui": false,
+	})
+	t.assert_true(bool(idle_fault_res.get("ok", false)), "IDLE-estop E03 log still produces diagnostic analysis")
+	t.assert_eq(int(idle_fault_res.get("seq_gaps", -1)), 0, "IDLE-estop fixture isolates estop with seq_gaps=0")
+	t.assert_true(bool(idle_fault_res.get("has_fault_or_gap", false)), "IDLE-estop E03 is flagged")
+	t.assert_false(bool(idle_fault_res.get("applied_suggested_track", true)), "IDLE-estop E03 does not apply track")
+	t.assert_eq(str(idle_fault_res.get("track_apply_reason", "")), "fault_or_gap", "IDLE-estop sets track_apply_reason=fault_or_gap")
+	t.assert_near(float(main.get_robot_config().track_mm), track_pre_oor, 0.001, "IDLE-estop preserves RobotConfig.track_mm")
+
+	# Precedence: fault_or_gap takes precedence over no_suggested_track and out_of_range, while apply=false stays not_requested
+	var estop_only_lines := clean_e03_lines.duplicate()
+	estop_only_lines[0] = JSON.stringify(first_e03_record.merged({"estop": true}, true))
+	var estop_only_jsonl := "\n".join(estop_only_lines)
+	var fault_no_ref: Dictionary = main.import_e03_drive_jsonl(estop_only_jsonl, {"apply_suggested_track": true, "notify_ui": false})
+	t.assert_eq(str(fault_no_ref.get("track_apply_reason", "")), "fault_or_gap", "fault_or_gap precedes no_suggested_track")
+	var fault_oor: Dictionary = main.import_e03_drive_jsonl(estop_only_jsonl, {"reference_yaw_deg": spin_yaw_e03 * 0.4, "apply_suggested_track": true, "notify_ui": false})
+	t.assert_eq(str(fault_oor.get("track_apply_reason", "")), "fault_or_gap", "fault_or_gap precedes out_of_range")
+	var fault_not_req: Dictionary = main.import_e03_drive_jsonl(estop_only_jsonl, {"reference_yaw_deg": spin_yaw_e03 * 1.08, "apply_suggested_track": false, "notify_ui": false})
+	t.assert_false(bool(fault_not_req.get("apply_requested", true)), "apply_suggested_track=false records apply_requested=false on faulted log")
+	t.assert_eq(str(fault_not_req.get("track_apply_reason", "")), "not_requested", "apply_suggested_track=false stays not_requested on faulted log")
+
+	# Auto-import never forwards track mutation options even on a clean E03 log; direct E03 strips UTF-8 BOM
+	var auto_no_mut: Variant = main.invoke_bridge_method("importAutoDetectFile", [
+		raw_e03_jsonl,
+		"clean_e03.jsonl",
+		{"referenceYawDeg": spin_yaw_e03 * 1.08, "applySuggestedTrack": true, "notifyUi": false},
+	])
+	t.assert_true((auto_no_mut is Dictionary) and bool((auto_no_mut as Dictionary).get("ok", false)), "importAutoDetectFile clean E03 succeeds")
+	t.assert_false(bool((auto_no_mut as Dictionary).get("applied_suggested_track", true)), "importAutoDetectFile ignores applySuggestedTrack")
+	t.assert_eq(str((auto_no_mut as Dictionary).get("track_apply_reason", "")), "not_requested", "importAutoDetectFile keeps track_apply_reason=not_requested")
+	t.assert_near(float(main.get_robot_config().track_mm), track_pre_oor, 0.001, "importAutoDetectFile never mutates track_mm")
+	var bom_direct_e03: Dictionary = main.import_e03_drive_jsonl("\uFEFF" + raw_e03_jsonl, {"notify_ui": false})
+	t.assert_true(bool(bom_direct_e03.get("ok", false)), "Direct import_e03_drive_jsonl strips leading UTF-8 BOM")
 
 	# Clearing virtual_e03_analysis on robot patch, noise profile, and save import
 	main.apply_robot_patch({"track_mm": track_before_e03})
@@ -534,6 +582,56 @@ func run(t: TestHarness) -> void:
 	var bad_estop_str := "{\"v\":1,\"seq\":0,\"t_ms\":0,\"mode\":\"DRIVE\",\"enc\":[0,0],\"cmd\":[50,50],\"rpm\":[48,49],\"estop\":\"false\"}\n{\"v\":1,\"seq\":1,\"t_ms\":20,\"mode\":\"DRIVE\",\"enc\":[10,10],\"cmd\":[50,50],\"rpm\":[48,49],\"estop\":false}\n"
 	var bad_estop_str_res: Dictionary = HardwareBridge.analyze_e03_drive_jsonl(bad_estop_str, main.get_robot_config(), {})
 	t.assert_false(bool(bad_estop_str_res.get("ok", true)), "E03 rejects string estop cleanly")
+
+	# Non-string stop_reason and missing/malformed seq must be rejected so they cannot bypass fault_or_gap
+	var track_before_malformed := float(main.get_robot_config().track_mm)
+	for bad_sr_case in [
+		["int stop_reason", 123],
+		["bool stop_reason", true],
+		["array stop_reason", ["estop"]],
+	]:
+		var bad_sr_lines := clean_e03_lines.duplicate()
+		bad_sr_lines[0] = JSON.stringify(first_e03_record.merged({"stop_reason": bad_sr_case[1]}, true))
+		var bad_sr_res: Dictionary = main.import_e03_drive_jsonl("\n".join(bad_sr_lines), {
+			"reference_yaw_deg": spin_yaw_e03 * 1.08,
+			"apply_suggested_track": true,
+			"notify_ui": false,
+		})
+		t.assert_false(bool(bad_sr_res.get("ok", true)), "E03 rejects %s" % str(bad_sr_case[0]))
+		t.assert_contains(str(bad_sr_res.get("error", "")), "stop_reason", "%s error names stop_reason" % str(bad_sr_case[0]))
+	for bad_seq_case in [
+		["null seq", null],
+		["string seq", "bad"],
+		["negative seq", -1],
+		["fractional seq", 1.5],
+		["large fractional seq", 100000.5],
+		["huge seq", 1e30],
+	]:
+		var bad_seq_lines := clean_e03_lines.duplicate()
+		bad_seq_lines[0] = JSON.stringify(first_e03_record.merged({"seq": bad_seq_case[1]}, true))
+		var bad_seq_res: Dictionary = main.import_e03_drive_jsonl("\n".join(bad_seq_lines), {
+			"reference_yaw_deg": spin_yaw_e03 * 1.08,
+			"apply_suggested_track": true,
+			"notify_ui": false,
+		})
+		t.assert_false(bool(bad_seq_res.get("ok", true)), "E03 rejects %s" % str(bad_seq_case[0]))
+		t.assert_contains(str(bad_seq_res.get("error", "")), "seq", "%s error names seq" % str(bad_seq_case[0]))
+	var missing_seq_rec := first_e03_record.duplicate(true)
+	missing_seq_rec.erase("seq")
+	var missing_seq_lines := clean_e03_lines.duplicate()
+	missing_seq_lines[0] = JSON.stringify(missing_seq_rec)
+	var missing_seq_res: Dictionary = main.import_e03_drive_jsonl("\n".join(missing_seq_lines), {
+		"reference_yaw_deg": spin_yaw_e03 * 1.08,
+		"apply_suggested_track": true,
+		"notify_ui": false,
+	})
+	t.assert_false(bool(missing_seq_res.get("ok", true)), "E03 rejects missing seq")
+	t.assert_contains(str(missing_seq_res.get("error", "")), "seq", "missing seq error names seq")
+	t.assert_near(float(main.get_robot_config().track_mm), track_before_malformed, 0.001, "Malformed stop_reason/seq inputs never mutate track_mm")
+
+	var checklist_md := HardwareBridge.format_pico2_bench_checklist_md(main.get_robot_config())
+	t.assert_contains(checklist_md, "fault_or_gap", "pico2_bench_checklist.md documents fault_or_gap E03 track guard")
+
 	var null_v_res: Dictionary = main.import_auto_detect_text("{\"v\":null,\"mode\":\"DRIVE\"}", "null_v.json", {"suppressErrorToast": null, "oversizedBytes": null, "notifyUi": null})
 	t.assert_false(bool(null_v_res.get("ok", true)), "import_auto_detect_text handles null v and null opts cleanly")
 

@@ -1088,8 +1088,9 @@ func import_e03_drive_jsonl(main: Node, text: String = "", opts: Dictionary = {}
 	var safety_d: Dictionary = res.get("safety", {}) as Dictionary
 	var estop_trig := bool(safety_d.get("estop_triggered", false))
 	var stop_reasons: Array = safety_d.get("stop_reasons", []) as Array
+	var stop_reason_overflow := int(safety_d.get("stop_reason_overflow", 0))
 	var seq_gaps := int(res.get("seq_gaps", 0))
-	var has_fault_or_gap := estop_trig or not stop_reasons.is_empty() or seq_gaps > 0
+	var has_fault_or_gap := estop_trig or not stop_reasons.is_empty() or stop_reason_overflow > 0 or seq_gaps > 0
 	var applied_track := false
 	var track_apply_reason := "not_requested"
 	var track_apply_error := ""
