@@ -304,10 +304,10 @@ func load_custom_policy_dict(root: Dictionary) -> Dictionary:
 	custom_weights = parsed_weights
 	custom_arch = parsed_arch
 	custom_hidden_dim = parsed_hidden
-	var safe_pid := SimImportGuards.sanitize_echo_token(str(root.get("policy_id", "custom_rl")))
+	var safe_pid := SimImportGuards.sanitize_echo_token(str(root.get("policy_id", "custom_rl")), 160)
 	if safe_pid.is_empty():
 		safe_pid = "custom_rl"
-	var safe_lbl := SimImportGuards.sanitize_echo_token(str(root.get("label", "Custom RL policy")), 120)
+	var safe_lbl := SimImportGuards.sanitize_echo_token(str(root.get("label", "Custom RL policy")), 240)
 	if safe_lbl.is_empty():
 		safe_lbl = "Custom RL policy"
 	custom_meta = {
@@ -315,8 +315,8 @@ func load_custom_policy_dict(root: Dictionary) -> Dictionary:
 		"schema": schema_str,
 		"arch": parsed_arch,
 		"hidden_dim": parsed_hidden,
-		"training_world_id": SimImportGuards.sanitize_echo_token(resolved_twid),
-		"world_id": SimImportGuards.sanitize_echo_token(resolved_wid),
+		"training_world_id": SimImportGuards.sanitize_echo_token(resolved_twid, 128),
+		"world_id": SimImportGuards.sanitize_echo_token(resolved_wid, 128),
 		"robot_config_sha256": SimImportGuards.sanitize_echo_token(str(root.get("robot_config_sha256", "")), 64),
 		"label": safe_lbl,
 	}

@@ -1014,7 +1014,7 @@ func _apply_parsed_caliper_or_bench(main: Node, parsed: Dictionary, notify_ui: b
 	var obs_updated := 0
 	if obs_sz is Vector2:
 		var osz := obs_sz as Vector2
-		var o_res: Dictionary = main.resize_all_obstacles(osz.x, osz.y, notify_ui)
+		var o_res: Dictionary = main.resize_all_obstacles(osz.x, osz.y, false)
 		if bool(o_res.get("ok", false)):
 			obs_updated = int(o_res.get("updated_count", 0))
 	var cfg = main._robot_cfg
@@ -1044,27 +1044,47 @@ func import_caliper_bench_parsed(main: Node, parsed_data: Variant, notify_ui: bo
 	return _apply_parsed_caliper_or_bench(main, parsed, notify_ui)
 
 
-static func _opt_bool(opts: Dictionary, key: String, fallback_key: String, default_val: bool) -> bool:
-	var v: Variant = null
-	if opts.has(key) and opts[key] != null:
-		v = opts[key]
-	elif not fallback_key.is_empty() and opts.has(fallback_key) and opts[fallback_key] != null:
-		v = opts[fallback_key]
-	if v is bool:
-		return v as bool
+static func _normalize_import_opts(raw: Dictionary) -> Dictionary:
+	var out := raw.duplicate(false)
+	var aliases := {
+		"suppressErrorToast": "suppress_error_toast",
+		"notifyUi": "notify_ui",
+		"oversizedBytes": "oversized_bytes",
+		"applySuggestedTrack": "apply_suggested_track",
+		"referenceYawDeg": "reference_yaw_deg",
+	}
+	for camel in aliases.keys():
+		var snake := str(aliases[camel])
+		if out.has(camel) and (not out.has(snake) or out[snake] == null):
+			out[snake] = out[camel]
+	return out
+
+
+static func _opt_bool(opts: Dictionary, key: String, default_val: bool) -> bool:
+	if opts.has(key) and opts[key] is bool:
+		return opts[key] as bool
 	return default_val
+
+
+static func _prioritize_e03_summary(summary: String, has_fault_or_gap: bool) -> String:
+	if has_fault_or_gap:
+		var warn_idx := summary.find("WARN:")
+		if warn_idx >= 0:
+			return summary.substr(warn_idx)
+	return summary
 
 
 func import_e03_drive_jsonl(main: Node, text: String = "", opts: Dictionary = {}) -> Dictionary:
 	if text.length() > SimImportGuards.MAX_IMPORT_BYTES:
 		return {"ok": false, "error": "Import file exceeds 10 MiB safety limit"}
+	var norm_opts := _normalize_import_opts(opts)
 	var cfg = main._robot_cfg
-	var res := HardwareBridge.analyze_e03_drive_jsonl(text, cfg, opts)
+	var res := HardwareBridge.analyze_e03_drive_jsonl(text, cfg, norm_opts)
 	if not bool(res.get("ok", false)):
 		return res
-	var suppress_error_toast := _opt_bool(opts, "suppress_error_toast", "suppressErrorToast", false)
-	var notify_ui := _opt_bool(opts, "notify_ui", "notifyUi", true)
-	var req_apply := _opt_bool(opts, "apply_suggested_track", "applySuggestedTrack", false)
+	var suppress_error_toast := _opt_bool(norm_opts, "suppress_error_toast", false)
+	var notify_ui := _opt_bool(norm_opts, "notify_ui", true)
+	var req_apply := _opt_bool(norm_opts, "apply_suggested_track", false)
 	var applied_track := false
 	var track_apply_reason := "not_requested"
 	var track_apply_error := ""
@@ -1104,8 +1124,9 @@ func import_e03_drive_jsonl(main: Node, text: String = "", opts: Dictionary = {}
 		if has_fault_or_gap and suppress_error_toast:
 			main.hud.hide_toast()
 		else:
+			var display_summ := _prioritize_e03_summary(str(out.get("summary", "ok")), has_fault_or_gap)
 			main.hud.show_toast(
-				"Analyzed E03 DRIVE log (Swap Parts → Show Bench Fit Editor): %s" % str(out.get("summary", "ok")),
+				"Analyzed E03 DRIVE log (Swap Parts → Bench Fit Editor): %s" % display_summ,
 				has_fault_or_gap
 			)
 	return out
@@ -1116,7 +1137,8 @@ func _notify_auto_import_ui(
 	msg: String,
 	filename: String = "",
 	show_toast_flag: bool = true,
-	is_error_tone: bool = false
+	is_error_tone: bool = false,
+	hide_stale_toast: bool = false
 ) -> void:
 	if main.hud == null:
 		return
@@ -1125,7 +1147,7 @@ func _notify_auto_import_ui(
 	main.hud.set_save_status_text(full_msg, is_error_tone)
 	if show_toast_flag:
 		main.hud.show_toast(full_msg, is_error_tone)
-	elif is_error_tone:
+	elif hide_stale_toast:
 		main.hud.hide_toast()
 
 
@@ -1138,7 +1160,14 @@ func _reject_auto_import(
 	suppress_error_toast: bool
 ) -> Dictionary:
 	if notify_ui:
-		_notify_auto_import_ui(main, "Rejected: %s" % err_msg, base_name, not suppress_error_toast, true)
+		_notify_auto_import_ui(
+			main,
+			"Rejected: %s" % err_msg,
+			base_name,
+			not suppress_error_toast,
+			true,
+			suppress_error_toast
+		)
 	return {
 		"ok": false,
 		"detected_kind": detected_kind,
@@ -1151,8 +1180,9 @@ func _reject_auto_import(
 func import_auto_detect_file_path(main: Node, path: String, opts: Dictionary = {}) -> Dictionary:
 	var clean_path := path.strip_edges()
 	var base_name := SimImportGuards.sanitize_echo_token(clean_path.get_file())
-	var suppress_error_toast := _opt_bool(opts, "suppress_error_toast", "suppressErrorToast", false)
-	var notify_ui := _opt_bool(opts, "notify_ui", "notifyUi", true)
+	var norm_opts := _normalize_import_opts(opts)
+	var suppress_error_toast := _opt_bool(norm_opts, "suppress_error_toast", false)
+	var notify_ui := _opt_bool(norm_opts, "notify_ui", true)
 	if main == null or not main.has_method("import_auto_detect_text"):
 		return {
 			"ok": false,
@@ -1175,21 +1205,23 @@ func import_auto_detect_file_path(main: Node, path: String, opts: Dictionary = {
 	var raw_bytes := f.get_buffer(file_len)
 	f.close()
 	var raw_text := raw_bytes.get_string_from_utf8().trim_prefix("\uFEFF")
-	return main.import_auto_detect_text(raw_text, clean_path, opts)
+	return main.import_auto_detect_text(raw_text, clean_path, norm_opts)
 
 
 func import_auto_detect_text(
 	main: Node,
 	text: String,
 	filename: String = "",
-	opts: Dictionary = {}
+	opts_or_notify: Variant = {},
+	extra_opts: Dictionary = {}
 ) -> Dictionary:
 	var base_name := SimImportGuards.sanitize_echo_token(filename.get_file())
-	var suppress_error_toast := _opt_bool(opts, "suppress_error_toast", "suppressErrorToast", false)
-	var eff_notify_ui := _opt_bool(opts, "notify_ui", "notifyUi", true)
-	var ov_raw: Variant = opts["oversized_bytes"] if (opts.has("oversized_bytes") and opts["oversized_bytes"] != null) else (
-		opts["oversizedBytes"] if (opts.has("oversizedBytes") and opts["oversizedBytes"] != null) else 0
-	)
+	var raw_opts: Dictionary = extra_opts if (opts_or_notify is bool) else (opts_or_notify as Dictionary if (opts_or_notify is Dictionary) else {})
+	var norm_opts := _normalize_import_opts(raw_opts)
+	var default_notify := (opts_or_notify as bool) if (opts_or_notify is bool) else true
+	var suppress_error_toast := _opt_bool(norm_opts, "suppress_error_toast", false)
+	var eff_notify_ui := _opt_bool(norm_opts, "notify_ui", default_notify)
+	var ov_raw: Variant = norm_opts.get("oversized_bytes", 0)
 	var oversized_bytes := int(round(float(ov_raw))) if ((ov_raw is int) or ((ov_raw is float) and is_finite(float(ov_raw)))) else 0
 	if text.length() > SimImportGuards.MAX_IMPORT_BYTES or (text.is_empty() and oversized_bytes > SimImportGuards.MAX_IMPORT_BYTES):
 		return _reject_auto_import(main, "oversized", base_name, "Import file exceeds 10 MiB safety limit", eff_notify_ui, suppress_error_toast)
@@ -1262,20 +1294,23 @@ func import_auto_detect_text(
 	if not detected_kind.is_empty():
 		match detected_kind:
 			"motor_calibration_v1", "caliper_or_motor_bench":
-				res = main.import_caliper_bench_parsed(parsed_root, eff_notify_ui) if parsed_root != null else main.import_caliper_bench_json(cleaned, eff_notify_ui)
+				res = import_caliper_bench_parsed(main, parsed_root, eff_notify_ui)
 				sub_importer_toasted = eff_notify_ui and bool(res.get("ok", false))
 			"arena_sim_save":
-				res = main.import_save_dict(parsed_root as Dictionary) if (parsed_root is Dictionary) else main.import_save_json(cleaned)
+				res = import_save_dict(main, parsed_root as Dictionary)
 			"arena_sim_replay":
-				res = main.import_replay_dict(parsed_root as Dictionary, eff_notify_ui) if (parsed_root is Dictionary) else main.import_replay_json(cleaned, eff_notify_ui)
+				res = main._replay_ghost.import_replay_dict(main, parsed_root as Dictionary, eff_notify_ui)
 				sub_importer_toasted = eff_notify_ui and bool(res.get("ok", false))
 			"rl_policy":
-				res = main.import_rl_policy_dict(parsed_root as Dictionary) if (parsed_root is Dictionary) else main.import_rl_policy_json(cleaned)
+				if main._mission == null:
+					res = {"ok": false, "error": "MissionController unavailable"}
+				else:
+					res = main._finalize_loaded_rl_policy(main._mission.load_custom_policy_dict(parsed_root as Dictionary))
 			"mission_log_v1":
 				res = main.import_mission_log_jsonl(cleaned, eff_notify_ui)
 				sub_importer_toasted = eff_notify_ui and bool(res.get("ok", false))
 			"e03_drive_jsonl":
-				res = main.import_e03_drive_jsonl(cleaned, {"suppress_error_toast": suppress_error_toast, "notify_ui": eff_notify_ui})
+				res = import_e03_drive_jsonl(main, cleaned, {"suppress_error_toast": suppress_error_toast, "notify_ui": eff_notify_ui})
 				sub_importer_toasted = eff_notify_ui and bool(res.get("ok", false))
 			"e02_telemetry_jsonl":
 				res = _apply_parsed_caliper_or_bench(main, HardwareBridge.apply_e02_telemetry_jsonl(cleaned, main._robot_cfg), eff_notify_ui)
@@ -1302,23 +1337,26 @@ func import_auto_detect_text(
 		var has_fault_or_gap := bool(out.get("has_fault_or_gap", false))
 		var is_err_tone := (not ok) or has_fault_or_gap
 		var show_t := (not sub_importer_toasted) and ((not is_err_tone) or (not suppress_error_toast))
+		var hide_stale := suppress_error_toast and is_err_tone
 		if ok:
 			var status_msg := "Auto-imported %s cleanly." % kind_lbl
 			if detected_kind == "e03_drive_jsonl":
 				var track_tag := "[track applied]" if bool(out.get("applied_suggested_track", false)) else "[display-only]"
-				status_msg = "Auto-imported %s %s (%s) — details in Swap Parts → Bench Fit Editor." % [
+				var display_summ := _prioritize_e03_summary(str(out.get("summary", "ok")), has_fault_or_gap)
+				status_msg = "Auto-imported %s %s (Swap Parts → Bench Fit Editor): %s" % [
 					kind_lbl,
 					track_tag,
-					str(out.get("summary", "ok")),
+					display_summ,
 				]
-			_notify_auto_import_ui(main, status_msg, base_name, show_t, has_fault_or_gap)
+			_notify_auto_import_ui(main, status_msg, base_name, show_t, has_fault_or_gap, hide_stale)
 		else:
 			_notify_auto_import_ui(
 				main,
 				"Rejected %s: %s" % [kind_lbl, str(out.get("error", "import failed"))],
 				base_name,
 				show_t,
-				true
+				true,
+				hide_stale
 			)
 	return out
 

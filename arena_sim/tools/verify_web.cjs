@@ -2227,6 +2227,8 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
           { suppressErrorToast: true, oversized_bytes: 0 }
         );
         const rGenericBig = window.__ARENA_SIM__.importSaveJson(oversizedStr);
+        // 4 MiB string of NULs is <= 10 MiB raw, but escapes to 24 MiB JSON (> MAX_BRIDGE_JSON_CHARS)
+        const rSerializedBig = window.__ARENA_SIM__.importSaveJson('\u0000'.repeat(4 * 1024 * 1024));
         // Escape key cleanup check when drop overlay becomes visible
         let escHidOverlay = false;
         if (overlay) {
@@ -2309,6 +2311,12 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
               typeof rGenericBig.error === 'string' &&
               rGenericBig.error.includes('10 MiB')
           ),
+          rSerializedBigOk: Boolean(
+            rSerializedBig &&
+              rSerializedBig.ok === false &&
+              typeof rSerializedBig.error === 'string' &&
+              rSerializedBig.error.includes('10 MiB')
+          ),
         };
       });
       await page.evaluate(() => window.__ARENA_SIM__.setPaused(true));
@@ -2330,7 +2338,8 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
           autoImportRes.rBadRejected &&
           autoImportRes.rDirectBigOk &&
           autoImportRes.rDirectBigOverrideOk &&
-          autoImportRes.rGenericBigOk,
+          autoImportRes.rGenericBigOk &&
+          autoImportRes.rSerializedBigOk,
         `Pass 3: browser smart file picker / E03 / error toast / importAutoDetectFile check failed: ${JSON.stringify(autoImportRes)}`
       );
 
@@ -2441,7 +2450,7 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         return Boolean(el && el.hidden === true && el.inert === true && txt && txt.textContent === '');
       }, { polling: 50, timeout: 9000 });
 
-      // Real keyboard Tab navigation from #canvas -> #import-error-toast-close -> #canvas + close focus return
+      // Real keyboard Tab / Shift+Tab navigation (WCAG 2.1.2 non-trapping): #canvas -> #import-error-toast-close -> Shift+Tab -> #canvas
       await page.evaluate(() => {
         const canvas = document.getElementById('canvas');
         if (canvas && typeof canvas.focus === 'function') canvas.focus();
@@ -2460,9 +2469,9 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       await page.keyboard.press('Tab');
       const tabToClose = await page.evaluate(() => document.activeElement === document.getElementById('import-error-toast-close'));
       assert(tabToClose === true, 'Pass 3: keyboard Tab from #canvas did not focus #import-error-toast-close');
-      await page.keyboard.press('Tab');
-      const tabBackToCanvas = await page.evaluate(() => document.activeElement === document.getElementById('canvas'));
-      assert(tabBackToCanvas === true, 'Pass 3: keyboard Tab from #import-error-toast-close did not return focus to #canvas');
+      await page.keyboard.press('Shift+Tab');
+      const shiftTabBackToCanvas = await page.evaluate(() => document.activeElement === document.getElementById('canvas'));
+      assert(shiftTabBackToCanvas === true, 'Pass 3: keyboard Shift+Tab from #import-error-toast-close did not return focus to #canvas');
       await page.keyboard.press('Tab');
       const tabToCloseAgain = await page.evaluate(() => document.activeElement === document.getElementById('import-error-toast-close'));
       assert(tabToCloseAgain === true, 'Pass 3: second keyboard Tab did not re-focus #import-error-toast-close');

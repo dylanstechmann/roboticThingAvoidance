@@ -526,6 +526,18 @@ func _on_export_firmware_params_pressed() -> void:
 	show_toast("Exported arena-sim/firmware-params/1 JSON.", false)
 
 
+func _on_export_caliper_bench_pressed() -> void:
+	if _main == null or not _main.has_method("export_caliper_bench_json"):
+		return
+	var json_str := str(_main.call("export_caliper_bench_json"))
+	var edit := _json_edit()
+	if edit != null:
+		edit.text = json_str
+	_trigger_download_or_clipboard("arena-sim-caliper-bench.json", json_str)
+	set_save_status_text("Exported caliper-bench/1 (%d bytes)" % json_str.length(), false)
+	show_toast("Exported caliper-bench/1 JSON (%d bytes)." % json_str.length(), false)
+
+
 func _on_export_deck_drill_svg_pressed() -> void:
 	if _main == null or not _main.has_method("export_deck_drill_svg"):
 		return
@@ -826,12 +838,15 @@ func _on_export_pico2_flash_bundle_pressed() -> void:
 	var include_rl := chk_rl != null and chk_rl.button_pressed
 	var zip_bytes: PackedByteArray = _main.call("export_pico2_flash_bundle_zip_bytes", include_rl)
 	if zip_bytes.size() < 64:
+		set_save_status_text("Failed to assemble Pico 2 Flash Bundle ZIP.", true)
 		show_toast("Failed to assemble Pico 2 Flash Bundle ZIP.", true)
 		return
 	var ch_id := str((_last_diag.get("robot_config", {}) as Dictionary).get("chassis_id", "robot"))
 	_trigger_binary_download("arena_sim_%s_pico2_flash_bundle.zip" % ch_id, zip_bytes, "application/zip")
 	var rl_suffix := ", rl_policy_sim_export.py" if include_rl else ""
-	show_toast("Downloaded Pico 2 Flash Bundle ZIP (%.1f KB) — routes/*.rt, field_tables_sim_export.py, config_sim_export.py%s." % [float(zip_bytes.size()) / 1024.0, rl_suffix], false)
+	var bundle_kb := float(zip_bytes.size()) / 1024.0
+	set_save_status_text("Downloaded Pico 2 Flash Bundle ZIP (%.1f KB%s)" % [bundle_kb, " + RL" if include_rl else ""], false)
+	show_toast("Downloaded Pico 2 Flash Bundle ZIP (%.1f KB) — routes/*.rt, field_tables_sim_export.py, config_sim_export.py%s." % [bundle_kb, rl_suffix], false)
 
 
 func _on_export_browser_cem_pressed() -> void:
@@ -839,6 +854,7 @@ func _on_export_browser_cem_pressed() -> void:
 		return
 	var txt := str(_main.call("export_browser_cem_policy_json"))
 	if txt.is_empty():
+		set_save_status_text("Train a browser CEM policy first before exporting JSON.", true)
 		show_toast("Train a browser CEM policy first before exporting JSON.", true)
 		return
 	var edit := _json_edit()

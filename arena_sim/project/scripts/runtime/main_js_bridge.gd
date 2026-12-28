@@ -97,7 +97,6 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         var safeName = (slashIdx >= 0 ? rawName.slice(slashIdx + 1) : rawName).slice(0, 512);
         var rawOpts = (arr[2] && typeof arr[2] === "object" && !Array.isArray(arr[2])) ? arr[2] : {};
         var fwdOpts = Object.assign({}, rawOpts, {
-          oversizedBytes: arr[0].length,
           oversized_bytes: arr[0].length
         });
         if (this._dispatch) {
@@ -797,14 +796,14 @@ func invoke_bridge_method(
 			var e03_opts: Variant = parse_dict_arg(args[1]) if args.size() > 1 else {}
 			result = main.import_e03_drive_jsonl(
 				arg_str(args, 0, ""),
-				_normalize_js_import_opts(e03_opts as Dictionary if (e03_opts is Dictionary) else {})
+				e03_opts as Dictionary if (e03_opts is Dictionary) else {}
 			)
 		"importAutoDetectFile":
 			var ad_opts: Variant = parse_dict_arg(args[2]) if args.size() > 2 else {}
 			result = main.import_auto_detect_text(
 				arg_str(args, 0, ""),
 				arg_str(args, 1, ""),
-				_normalize_js_import_opts(ad_opts as Dictionary if (ad_opts is Dictionary) else {})
+				ad_opts as Dictionary if (ad_opts is Dictionary) else {}
 			)
 		"getQualCardSummary":
 			result = main.get_qual_card_summary()
@@ -837,22 +836,6 @@ func register_web_js_bridge(main: Node, dispatch_callable: Callable) -> void:
 	if win != null and win.__ARENA_SIM__ != null:
 		win.__ARENA_SIM__._dispatch = dispatch_cb
 		main._js_bridge_registered = true
-
-
-static func _normalize_js_import_opts(raw: Dictionary) -> Dictionary:
-	var out := raw.duplicate(true)
-	var aliases := {
-		"suppressErrorToast": "suppress_error_toast",
-		"notifyUi": "notify_ui",
-		"oversizedBytes": "oversized_bytes",
-		"applySuggestedTrack": "apply_suggested_track",
-		"referenceYawDeg": "reference_yaw_deg",
-	}
-	for camel in aliases.keys():
-		var snake := str(aliases[camel])
-		if out.has(camel) and (not out.has(snake) or out[snake] == null):
-			out[snake] = out[camel]
-	return out
 
 
 func on_js_bridge_dispatch(

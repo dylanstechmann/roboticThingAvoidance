@@ -97,17 +97,20 @@ def load_validated_telemetry(paths: list[pathlib.Path]) -> tuple[list[dict[str, 
     telem_schema = _load_mod("telemetry_schema_cmp", TELEMETRY_SCHEMA_PATH)
     records: list[dict[str, Any]] = []
     sources: list[dict[str, str]] = []
-    total_bytes = 0
+    declared_total = 0
     for p in paths:
         if not p.is_file():
             raise tmr.ValidationError(f"Telemetry file not found: {p}")
         file_size = p.stat().st_size
         if file_size > MAX_TELEMETRY_BYTES:
             raise tmr.ValidationError(f"Telemetry file exceeds 10 MiB safety limit: {p.name}")
-        if total_bytes + file_size > MAX_TELEMETRY_TOTAL_BYTES:
+        declared_total += file_size
+        if declared_total > MAX_TELEMETRY_TOTAL_BYTES:
             raise tmr.ValidationError(
                 f"Combined telemetry inputs exceed {MAX_TELEMETRY_TOTAL_BYTES // (1024 * 1024)} MiB safety limit"
             )
+    total_bytes = 0
+    for p in paths:
         hasher = hashlib.sha256()
         file_bytes = 0
         file_records: list[dict[str, Any]] = []
@@ -335,6 +338,7 @@ def analyze_bench_telemetry(
     cpr_x1 = max(1, int(round(float(robot_cfg["motor_output_cpr"]) * 0.25)))
 
     motor_cal_sides: dict[str, dict[str, Any]] = {}
+    motor_fit_skipped: dict[str, str] = {}
     replay_metrics: dict[str, dict[str, float]] = {}
 
     for side_idx, side_name in ((0, "left"), (1, "right")):
@@ -342,13 +346,15 @@ def analyze_bench_telemetry(
             continue
         try:
             fitted = fit_motor.fit(bench_recs, side_name)
-        except (ValueError, ZeroDivisionError):
+        except (ValueError, ZeroDivisionError) as exc:
+            motor_fit_skipped[side_name] = f"{type(exc).__name__}: {exc}"
             continue
         k_fit = float(fitted["k_rpm_per_duty"])
         db_fit = max(0.0, float(fitted["deadband_duty"]))
         tau_fit = float(fitted["tau_s"]) if fitted.get("tau_s") is not None else nom_tau
         rms_fit_raw = float(fitted["rms_residual_rpm"])
         if not (_is_finite_number(k_fit) and _is_finite_number(db_fit) and _is_finite_number(tau_fit) and _is_finite_number(rms_fit_raw)):
+            motor_fit_skipped[side_name] = "non-finite motor calibration fit parameter"
             continue
 
         motor_cal_sides[side_name] = {
@@ -493,6 +499,8 @@ def analyze_bench_telemetry(
         "e02_replay_residuals": replay_metrics,
         "e03_drive_odometry": drive_summary,
     }
+    if motor_fit_skipped:
+        report["motor_fit_skipped"] = motor_fit_skipped
 
     caliper_payload: dict[str, Any] = {
         "schema": CALIPER_SCHEMA,
@@ -521,15 +529,17 @@ def analyze_bench_telemetry(
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
             "Compare Pico 2 E02/E03 telemetry-v1 JSONL logs (<=10 MiB/file, <=50 MiB total, "
             "strict finite UTF-8 JSON) against nominal vs fitted simulation models."
         ),
         epilog=(
-            "Example: python3 -B arena_sim/tools/compare_bench_telemetry.py "
+            "Example:\n"
+            "  python3 -B arena_sim/tools/compare_bench_telemetry.py "
             "--telemetry e02.jsonl e03.jsonl --config robot-config.json "
-            "--out-report report.json --out-caliper caliper.json\n"
-            "Exit codes: 0=ok, 2=validation/schema error, 1=unexpected error. "
+            "--out-report report.json --out-caliper caliper.json\n\n"
+            "Exit codes: 0=ok, 2=validation/schema error, 1=unexpected error.\n"
             "Per-file sequence gaps are reported at report['safety']['seq_gaps'] "
             "(vs top-level seq_gaps in Godot's arena-sim/e03-analysis/1)."
         ),
@@ -592,10 +602,12 @@ def main(argv: list[str] | None = None) -> int:
 
         safety = report["safety"]
         stops_suffix = f" stop_reasons={safety['stop_reasons']}" if safety["stop_reasons"] else ""
+        skipped_sides = report.get("motor_fit_skipped", {})
+        skipped_suffix = f" skipped_sides={sorted(skipped_sides.keys())}" if skipped_sides else ""
         print(
             f"COMPARED: total={report['record_counts']['total']} bench={report['record_counts']['bench']} "
             f"drive={report['record_counts']['drive']} fitted_sides={sorted(report['motor_calibration'].keys())} "
-            f"estop={safety['estop_triggered']} seq_gaps={safety['seq_gaps']}{stops_suffix}",
+            f"estop={safety['estop_triggered']} seq_gaps={safety['seq_gaps']}{stops_suffix}{skipped_suffix}",
             flush=True,
         )
         return 0

@@ -587,6 +587,25 @@ func _init() -> void:
             self.assertFalse(out_r.exists())
             self.assertFalse(out_c.exists())
 
+            # Aggregate files exceeding MAX_TELEMETRY_TOTAL_BYTES (50 MiB) must fail (rc=2) without writing outputs
+            total_cap_files = []
+            for idx_t in range(6):
+                p_t = tmp / f"part_{idx_t}.jsonl"
+                with p_t.open("wb") as fh:
+                    fh.truncate(9 * 1024 * 1024)
+                total_cap_files.append(p_t)
+            with self.assertRaisesRegex(tmr.ValidationError, "50 MiB"):
+                cbt.load_validated_telemetry(total_cap_files)
+            res_total = _run_cli([
+                "--telemetry", *[str(p) for p in total_cap_files],
+                "--config", str(cfg_path),
+                "--out-report", str(out_r),
+                "--out-caliper", str(out_c),
+            ])
+            self.assertEqual(res_total.returncode, 2, res_total.stderr)
+            self.assertFalse(out_r.exists())
+            self.assertFalse(out_c.exists())
+
             # Zero-variance / constant-RPM E02 bench logs must skip unfittable sides cleanly (no ZeroDivisionError)
             const_duty_recs = []
             for idx_c in range(20):
@@ -608,6 +627,8 @@ func _init() -> void:
                 robot_config_sha256=self.catalog_sha256,
             )
             self.assertEqual(rep_const["motor_calibration"], {})
+            self.assertIn("motor_fit_skipped", rep_const)
+            self.assertEqual(sorted(rep_const["motor_fit_skipped"].keys()), ["left", "right"])
 
     def test_multi_file_seq_boundaries_do_not_report_false_gaps(self) -> None:
         with tempfile.TemporaryDirectory(prefix="bench_cmp_multi_") as tmp_dir:
@@ -691,6 +712,38 @@ func _init() -> void:
             self.assertEqual(cli_gap.returncode, 0, cli_gap.stderr)
             self.assertIn("seq_gaps=1", cli_gap.stdout)
             self.assertIn("estop=False", cli_gap.stdout)
+
+            # Multi-file E02 BENCH boundary resets: file 1 trimmed mid-step at high RPM + file 2 restarting at t_ms=0
+            raw_e02_full = _synth_e02_jsonl(125.0, 0.05, 0.04, 118.0, 0.06, 0.05)
+            e02_rows = [json.loads(ln) for ln in raw_e02_full.splitlines() if ln.strip()]
+            # Drop the trailing zero-duty cooldown so file 1 ends at high RPM on the right motor (~90 RPM)
+            while (
+                e02_rows
+                and abs(float(e02_rows[-1]["cmd"][0])) < 1e-6
+                and abs(float(e02_rows[-1]["cmd"][1])) < 1e-6
+            ):
+                e02_rows.pop()
+            self.assertGreater(abs(float(e02_rows[-1]["rpm"][1])), 50.0)
+            trimmed_txt = "\n".join(json.dumps(r) for r in e02_rows) + "\n"
+            e02_a = tmp / "e02_a.jsonl"
+            e02_b = tmp / "e02_b.jsonl"
+            e02_a.write_text(trimmed_txt, encoding="utf-8")
+            e02_b.write_text(trimmed_txt, encoding="utf-8")
+            recs_e1, srcs_e1 = cbt.load_validated_telemetry([e02_a])
+            rep_e1, _ = cbt.analyze_bench_telemetry(
+                recs_e1, self.cfg, sources=srcs_e1, robot_config_sha256=self.catalog_sha256
+            )
+            recs_e2, srcs_e2 = cbt.load_validated_telemetry([e02_a, e02_b])
+            rep_e2, _ = cbt.analyze_bench_telemetry(
+                recs_e2, self.cfg, sources=srcs_e2, robot_config_sha256=self.catalog_sha256
+            )
+            self.assertEqual(rep_e2["safety"]["seq_gaps"], 0)
+            for side_k in ("left", "right"):
+                self.assertAlmostEqual(
+                    float(rep_e2["e02_replay_residuals"][side_k]["rms_err_calibrated_rpm"]),
+                    float(rep_e1["e02_replay_residuals"][side_k]["rms_err_calibrated_rpm"]),
+                    delta=0.05,
+                )
 
 
 if __name__ == "__main__":

@@ -584,16 +584,43 @@ func run(t: TestHarness) -> void:
 				t.assert_eq(save_lbl.get_theme_color("font_color"), HudThemeHelpers.COL_CYAN, "Pico2IncludeRlPolicyCheck toggle resets SaveStatusLabel color to COL_CYAN")
 				chk_rl_reset.button_pressed = false
 
-			# Faulted E03 via importAutoDetectFile honors suppressErrorToast and styles SaveStatusLabel with COL_RED_TEXT
-			main.hud.hide_toast()
+			# Faulted E03 via importAutoDetectFile honors suppressErrorToast (clearing stale toast) and keeps toast visible when unsuppressed
+			main.hud.show_toast("STALE_TOAST_BEFORE_SUPPRESSED_E03", false)
 			var fault_ad_raw: Variant = main.invoke_bridge_method("importAutoDetectFile", [fault_gap_jsonl, "faulted_e03.jsonl", {"suppressErrorToast": true}])
 			t.assert_true((fault_ad_raw is Dictionary) and bool((fault_ad_raw as Dictionary).get("ok", false)), "Faulted E03 importAutoDetectFile succeeds")
 			if fault_ad_raw is Dictionary:
 				var fad := fault_ad_raw as Dictionary
 				t.assert_true(bool(fad.get("has_fault_or_gap", false)), "Faulted E03 exposes has_fault_or_gap=true")
 				t.assert_eq(str(fad.get("detected_kind_label", "")), "E03 Floor Drive Telemetry (JSONL)", "E03 exposes detected_kind_label")
-			t.assert_false(toast_panel.visible, "suppressErrorToast=true suppresses Godot StatusToast for faulted E03")
+			t.assert_false(toast_panel.visible, "suppressErrorToast=true clears stale toast and suppresses Godot StatusToast for faulted E03")
 			t.assert_eq(save_lbl.get_theme_color("font_color"), HudThemeHelpers.COL_RED_TEXT, "Faulted E03 auto-import styles SaveStatusLabel with COL_RED_TEXT")
+			t.assert_contains(save_lbl.text, "Swap Parts → Bench Fit Editor", "Faulted E03 SaveStatusLabel keeps Bench Fit Editor hint before summary")
+			t.assert_contains(save_lbl.text, "WARN:", "Faulted E03 SaveStatusLabel prioritizes WARN details before 240-char clamp")
+
+			# Unsuppressed faulted E03 auto-import MUST keep StatusToast visible (regression guard for _notify_auto_import_ui)
+			main.hud.hide_toast()
+			var fault_unsup_ad: Dictionary = main.import_auto_detect_text(fault_gap_jsonl, "faulted_desktop.jsonl", {"suppressErrorToast": false})
+			t.assert_true(bool(fault_unsup_ad.get("ok", false)), "Unsuppressed faulted E03 auto-import succeeds")
+			t.assert_true(toast_panel.visible, "Unsuppressed faulted E03 auto-import keeps Godot StatusToast visible")
+			var fault_toast_lbl := toast_panel.get_child(0) as Label if toast_panel.get_child_count() > 0 else null
+			if fault_toast_lbl != null:
+				t.assert_contains(fault_toast_lbl.text, "WARN:", "Faulted E03 Godot StatusToast prioritizes WARN details")
+				t.assert_contains(fault_toast_lbl.text, "Swap Parts → Bench Fit Editor", "Faulted E03 Godot StatusToast uses consistent Bench Fit Editor label")
+
+			# Direct import_e03_drive_jsonl with suppress_error_toast=true clears an already-visible stale toast
+			main.hud.show_toast("STALE_BEFORE_DIRECT_E03", false)
+			var direct_sup_e03: Dictionary = main.import_e03_drive_jsonl(fault_gap_jsonl, {"suppress_error_toast": true})
+			t.assert_true(bool(direct_sup_e03.get("ok", false)), "Direct suppressed faulted E03 import succeeds")
+			t.assert_false(toast_panel.visible, "Direct import_e03_drive_jsonl with suppress_error_toast=true clears stale toast")
+
+			# ExportBenchJsonBtn in HudPartsTab exports valid caliper-bench/1 JSON
+			var exp_bench_btn := main.hud.find_child("ExportBenchJsonBtn", true, false) as Button
+			t.assert_not_null(exp_bench_btn, "ExportBenchJsonBtn exists in HudPartsTab")
+			if exp_bench_btn != null and edit_box != null:
+				edit_box.text = ""
+				exp_bench_btn.pressed.emit()
+				t.assert_contains(edit_box.text, "\"caliper-bench/1\"", "ExportBenchJsonBtn populates SaveRlJsonTextEdit with caliper-bench/1 JSON")
+				t.assert_eq(save_lbl.get_theme_color("font_color"), HudThemeHelpers.COL_CYAN, "ExportBenchJsonBtn resets SaveStatusLabel to COL_CYAN")
 
 			# Real >240-char error reaches StatusToast and gets clamped to exact 240 chars ending with "..."
 			var long_save_err := JSON.stringify({"schema": "arena-sim/save/1", "world_id": "bad_" + "w".repeat(280), "items": []})
@@ -760,10 +787,67 @@ func run(t: TestHarness) -> void:
 		t.assert_eq(str(big_res.get("detected_kind", "")), "oversized", "oversized file path sets detected_kind=oversized")
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(big_path))
 
-	# MainJsBridge raw JSON dispatch cap handles oversized raw_args_json cleanly
+	# MainJsBridge raw JSON dispatch cap genuinely blocks state-mutating oversized payloads
+	main.set_paused(false)
 	var bridge_helper := MainJsBridge.new()
-	bridge_helper.on_js_bridge_dispatch(main, ["importSaveJson", " ".repeat(MainJsBridge.MAX_BRIDGE_ARGS_JSON_CHARS + 16)], 1, 1)
-	t.assert_true(true, "MainJsBridge.on_js_bridge_dispatch cleanly guards oversized raw_args_json")
+	bridge_helper.on_js_bridge_dispatch(main, ["setPaused", " ".repeat(MainJsBridge.MAX_BRIDGE_ARGS_JSON_CHARS + 16) + "[true]"], 1, 1)
+	t.assert_false(bool(main.get_diagnostics().get("paused", true)), "MainJsBridge.on_js_bridge_dispatch rejects oversized raw_args_json without mutating state")
+
+	# Streaming fit_motor_calibration_from_jsonl matches fit_motor_calibration_side verbatim (including leading <4-sample glitch)
+	var glitch_prefix := JSON.stringify({"v": 1, "seq": 0, "t_ms": 100, "mode": "BENCH", "cmd": [0.15, 0.15], "rpm": [12.0, 11.0]}) + "\n" \
+		+ JSON.stringify({"v": 1, "seq": 1, "t_ms": 120, "mode": "BENCH", "cmd": [0.15, 0.15], "rpm": [14.0, 13.0]}) + "\n"
+	var parity_e02_jsonl := glitch_prefix + raw_e02_jsonl
+	var parity_recs: Array = []
+	for p_ln in parity_e02_jsonl.split("\n", false):
+		var p_obj: Variant = JSON.parse_string(p_ln)
+		if p_obj is Dictionary and str((p_obj as Dictionary).get("mode", "")) == "BENCH":
+			parity_recs.append(p_obj)
+	var stream_fit := HardwareBridge.fit_motor_calibration_from_jsonl(parity_e02_jsonl)
+	var batch_fit_l := HardwareBridge.fit_motor_calibration_side(parity_recs, "left")
+	var batch_fit_r := HardwareBridge.fit_motor_calibration_side(parity_recs, "right")
+	t.assert_true(bool(stream_fit.get("ok", false)) and bool(batch_fit_l.get("ok", false)) and bool(batch_fit_r.get("ok", false)), "Both streaming and batch E02 fits succeed with glitch prefix")
+	for side_pair in [["left", batch_fit_l], ["right", batch_fit_r]]:
+		var sk: String = str(side_pair[0])
+		var bf: Dictionary = side_pair[1] as Dictionary
+		var sf: Dictionary = stream_fit.get(sk, {}) as Dictionary
+		t.assert_eq(float(sf.get("k_rpm_per_duty", -1.0)), float(bf.get("k_rpm_per_duty", -2.0)), "Streaming vs batch E02 %s k_rpm_per_duty exact parity" % sk)
+		t.assert_eq(float(sf.get("deadband_duty", -1.0)), float(bf.get("deadband_duty", -2.0)), "Streaming vs batch E02 %s deadband_duty exact parity" % sk)
+		t.assert_eq(sf.get("tau_s", -1.0), bf.get("tau_s", -2.0), "Streaming vs batch E02 %s tau_s exact parity" % sk)
+		t.assert_eq(float(sf.get("rms_residual_rpm", -1.0)), float(bf.get("rms_residual_rpm", -2.0)), "Streaming vs batch E02 %s rms_residual_rpm exact parity" % sk)
+		t.assert_eq(sf.get("points", []), bf.get("points", ["diff"]), "Streaming vs batch E02 %s points exact parity" % sk)
+	var e02_given_drive := HardwareBridge.fit_motor_calibration_from_jsonl(raw_e03_jsonl)
+	t.assert_false(bool(e02_given_drive.get("ok", true)), "fit_motor_calibration_from_jsonl rejects DRIVE-only E03 log")
+	t.assert_contains(str(e02_given_drive.get("error", "")), "E03 DRIVE records", "fit_motor_calibration_from_jsonl gives actionable DRIVE hint")
+
+	# camelCase option normalization works across both JS bridge and direct GDScript E03 calls + legacy 4-arg facade bool
+	var camel_js_e03: Variant = main.invoke_bridge_method("importE03DriveJsonl", [raw_e03_jsonl, {"referenceYawDeg": spin_yaw_e03 * 0.9, "applySuggestedTrack": false}])
+	t.assert_true((camel_js_e03 is Dictionary) and (camel_js_e03 as Dictionary).has("suggested_track_mm"), "importE03DriveJsonl honors camelCase referenceYawDeg via bridge")
+	var camel_gd_e03: Dictionary = main.import_e03_drive_jsonl(raw_e03_jsonl, {"referenceYawDeg": spin_yaw_e03 * 0.9, "applySuggestedTrack": false})
+	t.assert_true(camel_gd_e03.has("suggested_track_mm"), "Direct GDScript import_e03_drive_jsonl honors camelCase referenceYawDeg")
+	var compat_4arg: Dictionary = main._export_facade.import_auto_detect_text(main, ad_save_json, "compat_4arg.json", false)
+	t.assert_true(bool(compat_4arg.get("ok", false)), "MainExportFacade.import_auto_detect_text keeps 4-arg bool backward compatibility")
+
+	# RL policy long policy_id preservation, control-char fallback, and Python backslash/quote escaping
+	var long_pid := "rl_mlp_sensed_pico2_cem_" + "a".repeat(80)
+	var rl_long_obj: Dictionary = JSON.parse_string(ad_rl_json) as Dictionary
+	rl_long_obj["policy_id"] = long_pid
+	rl_long_obj["label"] = "Long trainer label " + "b".repeat(120)
+	var rl_long_res: Dictionary = main.import_rl_policy_json(JSON.stringify(rl_long_obj))
+	t.assert_true(bool(rl_long_res.get("ok", false)), "Long trainer policy_id (>64 chars) imports cleanly")
+	t.assert_eq(str(rl_long_res.get("policy_id", "")), long_pid, "104-char trainer policy_id preserved without 64-char truncation")
+	rl_long_obj["policy_id"] = "\t\n  "
+	rl_long_obj["label"] = "\r\t"
+	var rl_ctrl_res: Dictionary = main.import_rl_policy_json(JSON.stringify(rl_long_obj))
+	t.assert_true(bool(rl_ctrl_res.get("ok", false)), "Control-char-only policy_id/label falls back cleanly")
+	t.assert_eq(str(rl_ctrl_res.get("policy_id", "")), "custom_rl", "Blank-after-sanitization policy_id falls back to custom_rl")
+	var py_rl_esc := HardwareBridgeVirtualBench.format_pico2_rl_policy_py({
+		"schema": "rl-policy/2",
+		"policy_id": "esc\\test\"quote\\",
+		"arch": "linear",
+		"hidden_dim": 0,
+		"weights": [0.0],
+	})
+	t.assert_contains(py_rl_esc, "POLICY_ID = \"esc\\\\test\\\"quote\\\\\"", "format_pico2_rl_policy_py escapes backslashes and quotes")
 
 	main.import_save_json(ad_save_json)
 	var ad_r_empty: Dictionary = main.import_auto_detect_text("   ", "empty.json")

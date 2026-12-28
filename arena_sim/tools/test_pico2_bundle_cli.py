@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 import zipfile
 from unittest import mock
 
@@ -417,9 +418,19 @@ func _init() -> void:
             dag_errs = cli._validate_sim_export_ast(pathlib.Path("rl_policy_sim_export.py"), "\n".join(dag_lines) + "\n")
             self.assertTrue(dag_errs, "Expected DAG amplification rejection")
 
+            # AST nesting depth cap: depth MAX_AST_DEPTH (6) passes, depth 7 fails
+            ok_depth_src = "X = " + ("[" * cli.MAX_AST_DEPTH) + "1" + ("]" * cli.MAX_AST_DEPTH) + "\n"
+            self.assertEqual(cli._validate_sim_export_ast(pathlib.Path("config_sim_export.py"), ok_depth_src), [])
+            bad_depth_src = "X = " + ("[" * (cli.MAX_AST_DEPTH + 1)) + "1" + ("]" * (cli.MAX_AST_DEPTH + 1)) + "\n"
+            depth_errs = cli._validate_sim_export_ast(pathlib.Path("config_sim_export.py"), bad_depth_src)
+            self.assertTrue(any("nesting" in e for e in depth_errs), depth_errs)
+
             deep_src = "X = " + ("1+" * 20000) + "1\n"
             deep_errs = cli._validate_sim_export_ast(pathlib.Path("config_sim_export.py"), deep_src)
-            self.assertTrue(deep_errs, "Expected deep AST parse error rather than uncaught RecursionError")
+            self.assertTrue(
+                any("AST parse limit exceeded" in e for e in deep_errs),
+                deep_errs,
+            )
 
     def _make_dry_run_subproc(
         self,
@@ -706,7 +717,20 @@ func _init() -> void:
             self.assertFalse(rep_big_st["ok"])
             self.assertTrue(any("byte limit" in e for e in rep_big_st["errors"]), rep_big_st["errors"])
 
-            # 3d) CLI rejects --verify-stage combined with --stage-dir
+            # 3c-2) Aggregate staged files exceeding MAX_ZIP_TOTAL_BYTES rejected cleanly
+            tot_stage = tmp / "tot_stage"
+            per_file_b = (cli.MAX_ZIP_TOTAL_BYTES // 11) + 4096
+            self.assertLessEqual(per_file_b, cli.MAX_ZIP_ENTRY_BYTES)
+            tot_overrides = {
+                entry: (b"#" + (b"a" * (per_file_b - 2)) + b"\n") if entry.endswith(".py") else (b"R" * per_file_b)
+                for entry in (*cli.BASE_BUNDLE_ENTRIES, cli.RL_BUNDLE_ENTRY)
+            }
+            self._build_valid_stage_dir(tot_stage, include_rl=True, file_overrides=tot_overrides)
+            rep_tot_st = cli.verify_staged_flash_dir(tot_stage, run_bench=False, run_floor=False)
+            self.assertFalse(rep_tot_st["ok"])
+            self.assertTrue(any("total limit" in e for e in rep_tot_st["errors"]), rep_tot_st["errors"])
+
+            # 3d) CLI rejects --verify-stage combined with --stage-dir or outputs placed inside --verify-stage
             p_conf = subprocess.run(
                 [sys.executable, "-B", str(CLI_SCRIPT), "--verify-stage", str(stage), "--stage-dir", str(tmp / "s2")],
                 cwd=str(REPO_ROOT),
@@ -716,6 +740,20 @@ func _init() -> void:
             )
             self.assertNotEqual(p_conf.returncode, 0)
             self.assertIn("--stage-dir cannot be combined with --verify-stage", p_conf.stderr)
+
+            with self.assertRaises(ValueError):
+                cli.verify_staged_flash_dir(stage, mission_log_out=stage / "ml.jsonl")
+            with self.assertRaises(ValueError):
+                cli.verify_staged_flash_dir(stage, e03_log_out=stage / "e03.jsonl")
+            p_vcoloc = subprocess.run(
+                [sys.executable, "-B", str(CLI_SCRIPT), "--verify-stage", str(stage), "--json-out", str(stage / "rep.json")],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(p_vcoloc.returncode, 0)
+            self.assertIn("cannot be placed inside --verify-stage", p_vcoloc.stderr)
 
             # 4) Tampered firmware module even when flash_manifest.json SHA-256 is updated to match
             tampered = b"# modified firmware\nX = 1\n"
@@ -742,10 +780,12 @@ func _init() -> void:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp = pathlib.Path(tmp_dir)
             dup_zip = tmp / "dup.zip"
-            with zipfile.ZipFile(dup_zip, "w") as zf:
-                for entry in cli.BASE_BUNDLE_ENTRIES:
-                    zf.writestr(entry, "VAL = 1\n" if entry.endswith(".py") else "RT10")
-                zf.writestr("config_sim_export.py", "VAL = 2\n")
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                with zipfile.ZipFile(dup_zip, "w") as zf:
+                    for entry in cli.BASE_BUNDLE_ENTRIES:
+                        zf.writestr(entry, "VAL = 1\n" if entry.endswith(".py") else "RT10")
+                    zf.writestr("config_sim_export.py", "VAL = 2\n")
             rep_dup = cli.verify_flash_bundle_zip(dup_zip)
             self.assertFalse(rep_dup["ok"])
             self.assertTrue(any("Duplicate ZIP entry" in e for e in rep_dup["errors"]), rep_dup["errors"])
@@ -922,7 +962,56 @@ func _init() -> void:
             self.assertFalse((reused_stage / "stale_dir").exists())
             self.assertTrue((reused_stage / "routes").is_dir())
 
-            # 3) Missing bench/floor receipt when run_bench/run_floor is True fails cleanly
+            # 2c) Trailing '..' traversal through non-existent subdirectory into REPO_ROOT or non-stage dir must be refused
+            with self.assertRaises(ValueError):
+                cli.stage_flash_directory(
+                    unpacked, cli.REPO_ROOT / "__nonexistent_probe__" / "..", mode="route", assigned_box=1, has_rl_policy=False
+                )
+            non_stage_parent = tmp / "precious_dir"
+            non_stage_parent.mkdir()
+            (non_stage_parent / "keep.txt").write_text("do not delete", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                cli.stage_flash_directory(
+                    unpacked, non_stage_parent / "nonexistent_sub" / "..", mode="route", assigned_box=1, has_rl_policy=False
+                )
+            self.assertTrue((non_stage_parent / "keep.txt").is_file())
+            self.assertFalse((non_stage_parent / "nonexistent_sub").exists())
+
+            # 2d) Relative '.' stage_dir works cleanly without tmp_stage self-deletion
+            dot_stage = tmp / "dot_stage"
+            dot_stage.mkdir()
+            orig_cwd = os.getcwd()
+            try:
+                os.chdir(dot_stage)
+                s_dot_1 = cli.stage_flash_directory(unpacked, pathlib.Path("."), mode="route", assigned_box=1, has_rl_policy=False)
+                self.assertTrue(s_dot_1["ok"])
+                self.assertTrue((dot_stage / "flash_manifest.json").is_file())
+                s_dot_2 = cli.stage_flash_directory(unpacked, pathlib.Path("."), mode="route", assigned_box=1, has_rl_policy=False)
+                self.assertTrue(s_dot_2["ok"])
+            finally:
+                os.chdir(orig_cwd)
+
+            # 2e) Lint failure during re-stage leaves existing stage_dir intact and cleans up .pico2_stage_tmp_*
+            prev_manifest = (reused_stage / "flash_manifest.json").read_text(encoding="utf-8")
+            with mock.patch.object(cli, "_run_micropython_lint", return_value=(False, "synthetic lint error")):
+                s_fail = cli.stage_flash_directory(unpacked, reused_stage, mode="route", assigned_box=1, has_rl_policy=False)
+            self.assertFalse(s_fail["ok"])
+            self.assertEqual((reused_stage / "flash_manifest.json").read_text(encoding="utf-8"), prev_manifest)
+            self.assertEqual(list(tmp.glob(".pico2_stage_tmp_*")), [])
+
+            # 2f) _sanitize_host_paths never corrupts punctuation '.' or '/' on relative/root paths
+            san = cli._sanitize_host_paths(
+                f"Failed to read pico2_flash_bundle.zip in {tmp}/sub (v1.0).",
+                pathlib.Path("pico2_flash_bundle.zip").parent,
+                pathlib.Path("/tmp").parent,
+                tmp,
+            )
+            self.assertIn("pico2_flash_bundle.zip", san)
+            self.assertIn("(v1.0).", san)
+            self.assertIn("<redacted>/sub", san)
+            self.assertNotIn(str(tmp), san)
+
+            # 3) Missing bench/floor receipt when run_bench/run_floor is True fails cleanly, and unwritable log_out returns redacted OSError
             import_dir = tmp / "imp"
             import_dir.mkdir()
             with mock.patch.object(cli.subprocess, "run", side_effect=self._make_dry_run_subproc(bench=None, floor=None)):
@@ -939,6 +1028,35 @@ func _init() -> void:
             self.assertFalse(res_missing["ok"])
             self.assertTrue(any("E02 bench dry-run did not return a valid receipt" in e for e in res_missing["errors"]))
             self.assertTrue(any("E03 floor dry-run did not return a valid receipt" in e for e in res_missing["errors"]))
+
+            unwritable_dir = tmp / "dir_not_file"
+            unwritable_dir.mkdir()
+            with mock.patch.object(
+                cli.subprocess,
+                "run",
+                side_effect=self._make_dry_run_subproc(
+                    run_out_files={"mission.jsonl": "{}\n", "e03.jsonl": "{}\n"},
+                    mission_log_name="mission.jsonl",
+                    e03_log_name="e03.jsonl",
+                ),
+            ):
+                res_copy_err = cli._run_isolated_dry_run(
+                    import_dir,
+                    mode="route",
+                    assigned_box=1,
+                    max_steps=10,
+                    run_bench=True,
+                    has_rl=False,
+                    run_floor=True,
+                    check_stage_isolation=False,
+                    mission_log_out=unwritable_dir,
+                    e03_log_out=unwritable_dir,
+                )
+            self.assertFalse(res_copy_err["ok"])
+            self.assertTrue(any("Failed to write --mission-log-out" in e for e in res_copy_err["errors"]), res_copy_err["errors"])
+            self.assertTrue(any("Failed to write --e03-log-out" in e for e in res_copy_err["errors"]), res_copy_err["errors"])
+            for err_line in res_copy_err["errors"]:
+                self.assertNotIn(str(tmp), err_line)
 
     def test_max_steps_bounds_missing_log_outs_and_bench_dropped(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

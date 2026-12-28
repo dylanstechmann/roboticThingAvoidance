@@ -82,10 +82,13 @@ _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 def _sanitize_host_paths(text: str, *roots: pathlib.Path) -> str:
     out = text
+    candidates: set[str] = set()
     for root in roots:
         for cand in (str(root.resolve()), str(root)):
-            if cand:
-                out = out.replace(cand, "<redacted>")
+            if cand and cand not in (".", "..", "/", "\\") and len(cand) >= 2:
+                candidates.add(cand)
+    for cand in sorted(candidates, key=len, reverse=True):
+        out = out.replace(cand, "<redacted>")
     return out
 
 
@@ -151,20 +154,19 @@ def _path_within_dir(target: pathlib.Path, root: pathlib.Path) -> bool:
         return False
 
 
-def _bundle_receipt(ok: bool, errors: list[str], **extra: Any) -> dict[str, Any]:
-    return {
-        "schema": SCHEMA_VERSION,
-        "ok": ok,
-        "synthetic_host_only": True,
-        "not_flashed_on_hardware": True,
-        **extra,
-        "errors": errors,
-    }
+def _assert_outputs_outside_dir(
+    root_dir: pathlib.Path,
+    named_paths: list[tuple[str, pathlib.Path | None]],
+    root_label: str = "stage_dir",
+) -> None:
+    for name, path in named_paths:
+        if path is not None and _path_within_dir(path, root_dir):
+            raise ValueError(f"{name} cannot be placed inside {root_label}")
 
 
-def _stage_verify_receipt(ok: bool, errors: list[str], **extra: Any) -> dict[str, Any]:
+def _make_receipt(schema: str, ok: bool, errors: list[str], **extra: Any) -> dict[str, Any]:
     return {
-        "schema": STAGE_VERIFY_SCHEMA,
+        "schema": schema,
         "ok": ok,
         "synthetic_host_only": True,
         "not_flashed_on_hardware": True,
@@ -310,9 +312,6 @@ def _validate_sim_exports_in_dir(export_dir: pathlib.Path, has_rl: bool) -> list
     errors: list[str] = []
     for name in names:
         fp = export_dir / name
-        if fp.is_symlink() or not fp.is_file():
-            errors.append(f"Missing or symlinked export module: {name}")
-            continue
         raw, read_err = _read_bounded_regular_file(fp, MAX_ZIP_ENTRY_BYTES, name, export_dir)
         if read_err is not None or raw is None:
             errors.append(read_err or f"Failed to read {name}")
@@ -539,41 +538,45 @@ func _init() -> void:
 def _assert_safe_stage_dir(
     stage_dir: pathlib.Path,
     unpacked_bundle_dir: pathlib.Path | None = None,
-) -> None:
+) -> pathlib.Path:
+    if ".." in stage_dir.parts:
+        raise ValueError(f"Refusing to stage into path with '..' traversal: {stage_dir.name}")
     if stage_dir.is_symlink():
         raise ValueError(f"Refusing to stage into symlinked directory: {stage_dir.name}")
-    stage_resolved = stage_dir.resolve() if stage_dir.exists() else (stage_dir.parent.resolve() / stage_dir.name)
+    stage_resolved = stage_dir.resolve()
     protected = [REPO_ROOT.resolve(), FIRMWARE_DIR.resolve(), PICO2_DIR.resolve()]
     if unpacked_bundle_dir is not None:
         protected.append(unpacked_bundle_dir.resolve())
     for prot in protected:
         if stage_resolved == prot or prot.is_relative_to(stage_resolved):
-            raise ValueError(f"Refusing to stage into protected or ancestor directory: {stage_dir.name}")
+            raise ValueError(f"Refusing to stage into protected or ancestor directory: {stage_resolved.name}")
     if stage_resolved.is_relative_to(FIRMWARE_DIR.resolve()):
-        raise ValueError(f"Refusing to stage inside firmware directory: {stage_dir.name}")
-    if stage_dir.exists():
-        if not stage_dir.is_dir():
-            raise ValueError(f"Stage target exists and is not a directory: {stage_dir.name}")
+        raise ValueError(f"Refusing to stage inside firmware directory: {stage_resolved.name}")
+    if stage_resolved.exists():
+        if not stage_resolved.is_dir():
+            raise ValueError(f"Stage target exists and is not a directory: {stage_resolved.name}")
         has_entries = False
-        for root_str, dirnames, filenames in os.walk(stage_dir, followlinks=False):
+        for root_str, dirnames, filenames in os.walk(stage_resolved, followlinks=False):
             root_p = pathlib.Path(root_str)
             for dname in dirnames:
                 has_entries = True
                 dp = root_p / dname
                 if dp.is_symlink():
                     raise ValueError(
-                        f"Refusing to stage through existing symlinked directory: {dp.relative_to(stage_dir).as_posix()}"
+                        f"Refusing to stage through existing symlinked directory: {dp.relative_to(stage_resolved).as_posix()}"
                     )
             for fname in filenames:
                 has_entries = True
                 fp = root_p / fname
                 if fp.is_symlink():
                     raise ValueError(
-                        f"Refusing to stage through existing symlinked file: {fp.relative_to(stage_dir).as_posix()}"
+                        f"Refusing to stage through existing symlinked file: {fp.relative_to(stage_resolved).as_posix()}"
                     )
         if has_entries:
-            manifest_p = stage_dir / "flash_manifest.json"
-            raw_m, m_err = _read_bounded_regular_file(manifest_p, MAX_ZIP_ENTRY_BYTES, "flash_manifest.json", stage_dir)
+            manifest_p = stage_resolved / "flash_manifest.json"
+            raw_m, m_err = _read_bounded_regular_file(
+                manifest_p, MAX_ZIP_ENTRY_BYTES, "flash_manifest.json", stage_resolved
+            )
             valid_stage_marker = False
             if m_err is None and raw_m is not None:
                 try:
@@ -583,9 +586,10 @@ def _assert_safe_stage_dir(
                     valid_stage_marker = False
             if not valid_stage_marker:
                 raise ValueError(
-                    f"Refusing to overwrite non-empty directory '{stage_dir.name}' lacking a valid "
+                    f"Refusing to overwrite non-empty directory '{stage_resolved.name}' lacking a valid "
                     f"{FLASH_STAGE_SCHEMA} flash_manifest.json; pass a dedicated empty or previously staged --stage-dir"
                 )
+    return stage_resolved
 
 
 def stage_flash_directory(
@@ -603,9 +607,10 @@ def stage_flash_directory(
     inside a reused stage directory are recursively deleted once the new tree
     passes MicroPython lint in an isolated temporary sibling directory.
     """
-    _assert_safe_stage_dir(stage_dir, unpacked_bundle_dir)
-    stage_dir.parent.mkdir(parents=True, exist_ok=True)
-    tmp_stage = pathlib.Path(tempfile.mkdtemp(prefix=".pico2_stage_tmp_", dir=str(stage_dir.parent)))
+    stage_resolved = _assert_safe_stage_dir(stage_dir, unpacked_bundle_dir)
+    stage_parent = stage_resolved.parent
+    stage_parent.mkdir(parents=True, exist_ok=True)
+    tmp_stage = pathlib.Path(tempfile.mkdtemp(prefix=".pico2_stage_tmp_", dir=str(stage_parent)))
     try:
         origin_map: dict[str, str] = {}
 
@@ -624,7 +629,7 @@ def stage_flash_directory(
             origin_map[rel] = "bundle"
 
         # Run MicroPython lint across the assembled tree BEFORE mutating stage_dir or writing flash_manifest.json
-        stage_lint_ok, lint_error = _run_micropython_lint(tmp_stage, stage_dir.parent)
+        stage_lint_ok, lint_error = _run_micropython_lint(tmp_stage, stage_parent)
         if not stage_lint_ok:
             return {
                 "ok": False,
@@ -676,30 +681,30 @@ def stage_flash_directory(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
 
-        # Commit cleanly into stage_dir
-        if not stage_dir.exists():
-            tmp_stage.rename(stage_dir)
+        # Commit cleanly into stage_resolved
+        if not stage_resolved.exists():
+            tmp_stage.rename(stage_resolved)
         else:
             keep_files = set(origin_map.keys()) | {"flash_manifest.json"}
             keep_dirs = {"routes"}
             # Prune stale/colliding entries FIRST so name clashes (e.g., stale file named 'routes') never fail copies
-            for root_str, dirnames, filenames in os.walk(stage_dir, topdown=False, followlinks=False):
+            for root_str, dirnames, filenames in os.walk(stage_resolved, topdown=False, followlinks=False):
                 root_p = pathlib.Path(root_str)
                 for fname in filenames:
                     fp = root_p / fname
-                    rel_f = fp.relative_to(stage_dir).as_posix()
+                    rel_f = fp.relative_to(stage_resolved).as_posix()
                     if rel_f not in keep_files or rel_f in keep_dirs:
                         fp.unlink()
                 for dname in dirnames:
                     dp = root_p / dname
-                    rel_d = dp.relative_to(stage_dir).as_posix()
+                    rel_d = dp.relative_to(stage_resolved).as_posix()
                     if rel_d not in keep_dirs or rel_d in keep_files:
                         shutil.rmtree(dp)
             for rel_posix in sorted(origin_map):
-                dst = stage_dir / rel_posix
+                dst = stage_resolved / rel_posix
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(tmp_stage / rel_posix, dst)
-            shutil.copyfile(tmp_stage / "flash_manifest.json", stage_dir / "flash_manifest.json")
+            shutil.copyfile(tmp_stage / "flash_manifest.json", stage_resolved / "flash_manifest.json")
 
         return {
             "ok": True,
@@ -1018,7 +1023,15 @@ def _run_isolated_dry_run(
 
         if proc.returncode != 0 or not sub_payload.get("ok", False):
             err_msg = str(sub_payload.get("error", "")).strip()
-            detail = _sanitize_host_paths(err_msg, import_dir, REPO_ROOT, run_out, tmp_run)[-400:] if err_msg else _format_proc_failure(proc, import_dir, REPO_ROOT, run_out, tmp_run)
+            if err_msg:
+                sanitized_err = _sanitize_host_paths(err_msg, import_dir, REPO_ROOT, run_out, tmp_run)
+                detail = (
+                    f"{sanitized_err[:220]} ... {sanitized_err[-175:]}"
+                    if len(sanitized_err) > 400
+                    else sanitized_err
+                )
+            else:
+                detail = _format_proc_failure(proc, import_dir, REPO_ROOT, run_out, tmp_run)
             return {
                 "ok": False,
                 "isolated_stage_import": False,
@@ -1193,28 +1206,28 @@ def verify_staged_flash_dir(
 ) -> dict[str, Any]:
     """Verify an assembled --stage-dir manifest, SHA-256 digests, lint, and isolated FakeHal dry-run."""
     _validate_dry_run_args(mode, assigned_box, max_steps, run_floor, e03_log_out)
+    _assert_outputs_outside_dir(
+        stage_dir,
+        [("mission_log_out", mission_log_out), ("e03_log_out", e03_log_out)],
+        root_label="stage_dir",
+    )
 
     errors: list[str] = []
     if stage_dir.is_symlink() or not stage_dir.is_dir():
-        return _stage_verify_receipt(
+        return _make_receipt(
+            STAGE_VERIFY_SCHEMA,
             False,
             [f"Staged directory not found or is a symlink: {stage_dir.name}"],
             isolated_stage_import=False,
         )
 
     manifest_path = stage_dir / "flash_manifest.json"
-    if manifest_path.is_symlink() or not manifest_path.is_file():
-        return _stage_verify_receipt(
-            False,
-            ["Missing or symlinked flash_manifest.json in staged directory"],
-            isolated_stage_import=False,
-        )
-
     manifest_raw, manifest_read_err = _read_bounded_regular_file(
         manifest_path, MAX_ZIP_ENTRY_BYTES, "flash_manifest.json", stage_dir
     )
     if manifest_read_err is not None or manifest_raw is None:
-        return _stage_verify_receipt(
+        return _make_receipt(
+            STAGE_VERIFY_SCHEMA,
             False,
             [manifest_read_err or "Failed to read flash_manifest.json"],
             isolated_stage_import=False,
@@ -1224,7 +1237,8 @@ def verify_staged_flash_dir(
         manifest = json.loads(manifest_raw.decode("utf-8"))
     except Exception as exc:
         detail = _sanitize_host_paths(str(exc), stage_dir, REPO_ROOT)
-        return _stage_verify_receipt(
+        return _make_receipt(
+            STAGE_VERIFY_SCHEMA,
             False,
             [f"Failed to parse flash_manifest.json: {detail}"],
             isolated_stage_import=False,
@@ -1302,24 +1316,16 @@ def verify_staged_flash_dir(
         if not isinstance(exp_bytes, int) or isinstance(exp_bytes, bool) or exp_bytes < 0:
             errors.append(f"Invalid declared byte-size for {rel}: {exp_bytes!r}")
             continue
-        try:
-            st = os.lstat(fp)
-        except OSError as exc:
-            errors.append(_sanitize_host_paths(f"Failed to stat {rel}: {exc}", stage_dir, REPO_ROOT))
-            continue
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-            errors.append(f"Symlinked or non-regular staged file not permitted: {rel}")
-            continue
-        if st.st_size > MAX_ZIP_ENTRY_BYTES:
+        if exp_bytes > MAX_ZIP_ENTRY_BYTES:
             errors.append(f"Staged file exceeds {MAX_ZIP_ENTRY_BYTES} byte limit: {rel}")
             continue
-        if total_bytes + st.st_size > MAX_ZIP_TOTAL_BYTES:
+        remaining_total = MAX_ZIP_TOTAL_BYTES - total_bytes
+        if exp_bytes > remaining_total:
             errors.append(f"Staged files exceed {MAX_ZIP_TOTAL_BYTES} byte total limit")
             break
-        if st.st_size != exp_bytes:
-            errors.append(f"Byte-size mismatch for {rel}: expected {exp_bytes}, actual {st.st_size}")
-            continue
-        raw, read_err = _read_bounded_regular_file(fp, MAX_ZIP_ENTRY_BYTES, rel, stage_dir)
+        raw, read_err = _read_bounded_regular_file(
+            fp, min(MAX_ZIP_ENTRY_BYTES, remaining_total), rel, stage_dir
+        )
         if read_err is not None or raw is None:
             errors.append(read_err or f"Failed to read {rel}")
             continue
@@ -1371,7 +1377,8 @@ def verify_staged_flash_dir(
                 errors.append(lint_error)
 
     if errors:
-        return _stage_verify_receipt(
+        return _make_receipt(
+            STAGE_VERIFY_SCHEMA,
             False,
             errors,
             isolated_stage_import=False,
@@ -1400,44 +1407,40 @@ def verify_staged_flash_dir(
         godot_bin=godot_bin,
     )
     if "preflight" not in dry_res:
-        return {
-            "schema": STAGE_VERIFY_SCHEMA,
-            "ok": False,
-            "synthetic_host_only": True,
-            "not_flashed_on_hardware": True,
-            "isolated_stage_import": False,
-            "manifest_schema": FLASH_STAGE_SCHEMA,
-            "verified_files": verified_files,
-            "total_bytes": total_bytes,
-            "has_rl_policy": has_rl,
-            "mode": eff_mode,
-            "lint_ok": lint_ok,
-            "errors": list(dry_res.get("errors", [])),
-        }
+        return _make_receipt(
+            STAGE_VERIFY_SCHEMA,
+            False,
+            list(dry_res.get("errors", [])),
+            isolated_stage_import=False,
+            manifest_schema=FLASH_STAGE_SCHEMA,
+            verified_files=verified_files,
+            total_bytes=total_bytes,
+            has_rl_policy=has_rl,
+            mode=eff_mode,
+            lint_ok=lint_ok,
+        )
 
-    return {
-        "schema": STAGE_VERIFY_SCHEMA,
-        "ok": bool(dry_res["ok"]) and lint_ok,
-        "synthetic_host_only": True,
-        "not_flashed_on_hardware": True,
-        "isolated_stage_import": bool(dry_res["isolated_stage_import"]),
-        "disclaimer": (
+    return _make_receipt(
+        STAGE_VERIFY_SCHEMA,
+        bool(dry_res["ok"]) and lint_ok,
+        list(dry_res["errors"]),
+        isolated_stage_import=bool(dry_res["isolated_stage_import"]),
+        disclaimer=(
             "AI-assisted isolated staged-directory verification using FakeHal — "
             "not physical Pico 2 hardware, flashed MicroPython, or competition qualification."
         ),
-        "manifest_schema": FLASH_STAGE_SCHEMA,
-        "verified_files": verified_files,
-        "total_bytes": total_bytes,
-        "has_rl_policy": has_rl,
-        "mode": eff_mode,
-        "lint_ok": lint_ok,
-        "preflight": dry_res["preflight"],
-        "bench": dry_res["bench"],
-        "floor": dry_res["floor"],
-        "mission": dry_res["mission"],
-        "godot_replay": dry_res["godot_replay"],
-        "errors": list(dry_res["errors"]),
-    }
+        manifest_schema=FLASH_STAGE_SCHEMA,
+        verified_files=verified_files,
+        total_bytes=total_bytes,
+        has_rl_policy=has_rl,
+        mode=eff_mode,
+        lint_ok=lint_ok,
+        preflight=dry_res["preflight"],
+        bench=dry_res["bench"],
+        floor=dry_res["floor"],
+        mission=dry_res["mission"],
+        godot_replay=dry_res["godot_replay"],
+    )
 
 
 def verify_flash_bundle_zip(
@@ -1458,14 +1461,15 @@ def verify_flash_bundle_zip(
     """Validate manifest, MicroPython lint, RT10 routes, and run synthetic main_v2 dry-run."""
     _validate_dry_run_args(mode, assigned_box, max_steps, run_floor, e03_log_out)
     if stage_dir is not None:
-        if mission_log_out is not None and _path_within_dir(mission_log_out, stage_dir):
-            raise ValueError("mission_log_out cannot be placed inside stage_dir")
-        if e03_log_out is not None and _path_within_dir(e03_log_out, stage_dir):
-            raise ValueError("e03_log_out cannot be placed inside stage_dir")
+        _assert_outputs_outside_dir(
+            stage_dir,
+            [("mission_log_out", mission_log_out), ("e03_log_out", e03_log_out)],
+            root_label="stage_dir",
+        )
 
     errors: list[str] = []
     if not bundle_zip.is_file():
-        return _bundle_receipt(False, [f"Bundle ZIP not found: {bundle_zip.name}"])
+        return _make_receipt(SCHEMA_VERSION, False, [f"Bundle ZIP not found: {bundle_zip.name}"])
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp = pathlib.Path(tmp_dir)
@@ -1554,7 +1558,7 @@ def verify_flash_bundle_zip(
                             break
         except Exception as exc:
             detail = _sanitize_host_paths(str(exc), bundle_zip.parent, unpacked, REPO_ROOT)
-            return _bundle_receipt(False, [f"Failed to read ZIP archive: {detail}"])
+            return _make_receipt(SCHEMA_VERSION, False, [f"Failed to read ZIP archive: {detail}"])
 
         eff_mode = ("rl" if has_rl else "route") if mode == "auto" else mode
         if eff_mode == "rl" and not has_rl:
@@ -1573,7 +1577,8 @@ def verify_flash_bundle_zip(
                     errors.append(lint_error)
 
         if errors:
-            return _bundle_receipt(
+            return _make_receipt(
+                SCHEMA_VERSION,
                 False,
                 errors,
                 entry_count=len(names),
@@ -1599,7 +1604,8 @@ def verify_flash_bundle_zip(
         )
         all_errors = list(dry_res.get("errors", []))
         if "preflight" not in dry_res:
-            return _bundle_receipt(
+            return _make_receipt(
+                SCHEMA_VERSION,
                 False,
                 all_errors,
                 entry_count=len(names),
@@ -1631,7 +1637,8 @@ def verify_flash_bundle_zip(
             and (stage_dir is None or (stage_rep is not None and bool(stage_rep.get("ok"))))
             and not all_errors
         )
-        return _bundle_receipt(
+        return _make_receipt(
+            SCHEMA_VERSION,
             ok,
             all_errors,
             disclaimer=(
@@ -1725,8 +1732,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.verify_stage:
         if args.stage_dir:
             ap.error("--stage-dir cannot be combined with --verify-stage")
+        verify_p = pathlib.Path(args.verify_stage)
+        try:
+            _assert_outputs_outside_dir(
+                verify_p,
+                [
+                    ("--mission-log-out", pathlib.Path(args.mission_log_out) if args.mission_log_out else None),
+                    ("--e03-log-out", pathlib.Path(args.e03_log_out) if args.e03_log_out else None),
+                    ("--json-out", pathlib.Path(args.json_out) if args.json_out else None),
+                ],
+                root_label="--verify-stage",
+            )
+        except ValueError as exc:
+            ap.error(str(exc))
         receipt = verify_staged_flash_dir(
-            pathlib.Path(args.verify_stage),
+            verify_p,
             mode=str(args.mode),
             assigned_box=int(args.assigned_box),
             max_steps=int(args.max_steps),
@@ -1741,13 +1761,18 @@ def main(argv: list[str] | None = None) -> int:
     else:
         stage_p = pathlib.Path(args.stage_dir) if args.stage_dir else None
         if stage_p is not None:
-            for flag_name, flag_val in (
-                ("--mission-log-out", args.mission_log_out),
-                ("--e03-log-out", args.e03_log_out),
-                ("--json-out", args.json_out),
-            ):
-                if flag_val and _path_within_dir(pathlib.Path(flag_val), stage_p):
-                    ap.error(f"{flag_name} cannot be placed inside --stage-dir")
+            try:
+                _assert_outputs_outside_dir(
+                    stage_p,
+                    [
+                        ("--mission-log-out", pathlib.Path(args.mission_log_out) if args.mission_log_out else None),
+                        ("--e03-log-out", pathlib.Path(args.e03_log_out) if args.e03_log_out else None),
+                        ("--json-out", pathlib.Path(args.json_out) if args.json_out else None),
+                    ],
+                    root_label="--stage-dir",
+                )
+            except ValueError as exc:
+                ap.error(str(exc))
         with tempfile.TemporaryDirectory() as tmp_gen:
             gen_error: str | None = None
             if args.generate_from_godot:
@@ -1766,7 +1791,7 @@ def main(argv: list[str] | None = None) -> int:
                 bundle_path = pathlib.Path(args.bundle)
 
             if gen_error is not None:
-                receipt = _bundle_receipt(False, [gen_error])
+                receipt = _make_receipt(SCHEMA_VERSION, False, [gen_error])
             else:
                 receipt = verify_flash_bundle_zip(
                     bundle_path,

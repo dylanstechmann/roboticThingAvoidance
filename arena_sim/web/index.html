@@ -502,6 +502,7 @@
       let importToastRaf = null;
       let srAnnounceRaf = null;
       let importInFlight = false;
+      let lastFocusBeforeToast = null;
 
       function setDropOverlayVisible(visible) {
         if (!dropOverlayEl) return;
@@ -547,7 +548,7 @@
           srAlertEl.textContent = '';
         }
         if (!importErrorToastEl) return;
-        const shouldRestoreCanvasFocus = importErrorToastEl.contains(document.activeElement);
+        const shouldRestoreFocus = importErrorToastEl.contains(document.activeElement);
         if (toastTextEl) {
           toastTextEl.textContent = '';
         }
@@ -558,13 +559,22 @@
         }
         importErrorToastEl.hidden = true;
         importErrorToastEl.inert = true;
-        if (shouldRestoreCanvasFocus && canvasEl && typeof canvasEl.focus === 'function') {
-          canvasEl.focus({ preventScroll: true });
+        const restoreEl = lastFocusBeforeToast;
+        lastFocusBeforeToast = null;
+        if (shouldRestoreFocus) {
+          if (restoreEl && restoreEl.isConnected && !restoreEl.inert && !restoreEl.hidden && typeof restoreEl.focus === 'function') {
+            restoreEl.focus({ preventScroll: true });
+          } else if (canvasEl && canvasEl.tabIndex >= 0 && typeof canvasEl.focus === 'function') {
+            canvasEl.focus({ preventScroll: true });
+          }
         }
       }
 
       function showImportErrorToast(message, isWarning = false) {
         if (!importErrorToastEl || !toastTextEl) return;
+        if (document.activeElement && document.activeElement !== document.body && !importErrorToastEl.contains(document.activeElement)) {
+          lastFocusBeforeToast = document.activeElement;
+        }
         clearImportToastTimer();
         if (importToastRaf !== null) {
           cancelAnimationFrame(importToastRaf);
@@ -638,6 +648,31 @@
         });
       }
 
+      function formatE03WarningDetail(res) {
+        const parts = [];
+        const seqGaps = Number(res && res.seq_gaps ? res.seq_gaps : 0);
+        if (seqGaps > 0) {
+          parts.push(`WARN: seq_gaps=${seqGaps}`);
+        }
+        const safety = res && res.safety && typeof res.safety === 'object' ? res.safety : null;
+        if (safety) {
+          const estop = Boolean(safety.estop_triggered);
+          const reasons = Array.isArray(safety.stop_reasons) ? safety.stop_reasons.map((r) => String(r)) : [];
+          const overflow = Number(safety.stop_reason_overflow || 0);
+          if (estop || reasons.length > 0 || overflow > 0) {
+            let stopsStr = reasons.join(',');
+            if (overflow > 0) {
+              stopsStr = stopsStr ? `${stopsStr},+${overflow} more` : `+${overflow} more`;
+            }
+            parts.push(`WARN: estop=${estop ? 'true' : 'false'} stops=[${stopsStr}]`);
+          }
+        }
+        if (parts.length > 0) {
+          return sanitizeToken(parts.join(' · '), 140);
+        }
+        return sanitizeToken(res && res.summary ? String(res.summary) : 'safety fault or sequence gap detected', 140);
+      }
+
       async function importLocalFile(file) {
         if (importInFlight) {
           const msg = 'Import already in progress.';
@@ -682,10 +717,7 @@
           if (!res || res.ok !== true) {
             showImportErrorToast(res && res.error ? res.error : 'File import failed.', false);
           } else if (isFaultedE03) {
-            const rawSumm = res.summary ? String(res.summary) : 'safety fault or sequence gap detected';
-            const warnIdx = rawSumm.indexOf('WARN:');
-            const prioritized = warnIdx >= 0 ? rawSumm.slice(warnIdx) : rawSumm;
-            const e03Summary = sanitizeToken(prioritized, 140);
+            const e03Summary = formatE03WarningDetail(res);
             const e03Name = sanitizeToken(res.filename || String(file.name || '').split(/[\\/]/).pop() || '', 40);
             const warnMsg = e03Name
               ? `Imported E03 (${e03Name}) with warning — Swap Parts → Bench Fit Editor: ${e03Summary}`
@@ -815,13 +847,29 @@
           !importErrorToastEl.hidden &&
           toastCloseEl
         ) {
-          ev.preventDefault();
-          ev.stopImmediatePropagation();
-          const nextTarget = importErrorToastEl.contains(document.activeElement) ? canvasEl : toastCloseEl;
-          if (nextTarget && typeof nextTarget.focus === 'function') {
-            nextTarget.focus({ preventScroll: true });
+          const bootVisible = Boolean(overlayEl && overlayEl.isConnected && !overlayEl.classList.contains('hidden'));
+          const canvasFocusable = Boolean(canvasEl && canvasEl.tabIndex >= 0 && typeof canvasEl.focus === 'function');
+          if (!bootVisible && canvasFocusable) {
+            const inToast = importErrorToastEl.contains(document.activeElement);
+            if (!ev.shiftKey && document.activeElement === canvasEl) {
+              ev.preventDefault();
+              ev.stopImmediatePropagation();
+              lastFocusBeforeToast = canvasEl;
+              toastCloseEl.focus({ preventScroll: true });
+              return;
+            }
+            if (ev.shiftKey && inToast) {
+              ev.preventDefault();
+              ev.stopImmediatePropagation();
+              canvasEl.focus({ preventScroll: true });
+              return;
+            }
+            if (!ev.shiftKey && inToast) {
+              // Let native forward Tab leave the toast cleanly without trapping focus (WCAG 2.1.2)
+              ev.stopImmediatePropagation();
+              return;
+            }
           }
-          return;
         }
         if (ev.key !== 'Escape') return;
         if (dropOverlayEl && !dropOverlayEl.hidden) {

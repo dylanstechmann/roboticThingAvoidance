@@ -1282,10 +1282,6 @@ func import_replay_json(json_text: String, notify_ui: bool = true) -> Dictionary
 	return _replay_ghost.import_replay_json(self, json_text, notify_ui)
 
 
-func import_replay_dict(data: Dictionary, notify_ui: bool = true) -> Dictionary:
-	return _replay_ghost.import_replay_dict(self, data, notify_ui)
-
-
 func _build_current_replay_ghost_dict(source_tag: String, custom_label: String = "") -> Dictionary:
 	return _replay_ghost.build_current_replay_ghost_dict(self, source_tag, custom_label)
 
@@ -1468,26 +1464,18 @@ func reset_match() -> Dictionary:
 	return {"ok": true, "phase": str(_last_mission_out.get("phase", "WAIT_START"))}
 
 
+func _finalize_loaded_rl_policy(res: Dictionary) -> Dictionary:
+	if not bool(res.get("ok", false)):
+		return res
+	_controller_mode = "custom_rl_policy"
+	_rebuild_simulation_state(true, true, true)
+	return res
+
+
 func import_rl_policy_json(text: String) -> Dictionary:
 	if _mission == null:
 		return {"ok": false, "error": "MissionController unavailable"}
-	var res := _mission.load_custom_policy_json(text)
-	if not bool(res.get("ok", false)):
-		return res
-	_controller_mode = "custom_rl_policy"
-	_rebuild_simulation_state(true, true, true)
-	return res
-
-
-func import_rl_policy_dict(data: Dictionary) -> Dictionary:
-	if _mission == null:
-		return {"ok": false, "error": "MissionController unavailable"}
-	var res := _mission.load_custom_policy_dict(data)
-	if not bool(res.get("ok", false)):
-		return res
-	_controller_mode = "custom_rl_policy"
-	_rebuild_simulation_state(true, true, true)
-	return res
+	return _finalize_loaded_rl_policy(_mission.load_custom_policy_json(text))
 
 
 func set_hardware_noise_profile(profile_id: String) -> Dictionary:
@@ -1506,10 +1494,6 @@ func set_hardware_noise_profile(profile_id: String) -> Dictionary:
 
 func import_caliper_bench_json(text: String, notify_ui: bool = true) -> Dictionary:
 	return _export_facade.import_caliper_bench_json(self, text, notify_ui)
-
-
-func import_caliper_bench_parsed(parsed_data: Variant, notify_ui: bool = true) -> Dictionary:
-	return _export_facade.import_caliper_bench_parsed(self, parsed_data, notify_ui)
 
 
 func import_auto_detect_text(text: String, filename: String = "", opts: Dictionary = {}) -> Dictionary:
@@ -1767,10 +1751,6 @@ func export_save_json() -> String:
 
 func import_save_json(text: String) -> Dictionary:
 	return _export_facade.import_save_json(self, text)
-
-
-func import_save_dict(data: Dictionary) -> Dictionary:
-	return _export_facade.import_save_dict(self, data)
 
 
 func export_run_telemetry_json() -> String:
