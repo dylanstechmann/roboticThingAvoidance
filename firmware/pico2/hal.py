@@ -7,6 +7,8 @@ from machine import ADC, PWM, Pin
 import config
 from encoder import PioEncoder
 
+_HALF_COUNTER = 1 << 29
+
 
 class PicoHal:
     def __init__(self):
@@ -27,7 +29,10 @@ class PicoHal:
         return time.ticks_ms()
 
     def ticks_us(self):
-        return time.ticks_us()
+        # MicroPython's counter restarts at zero every 2^30 us (18 minutes). The control loop's deadline keeps growing,
+        # and time.ticks_diff() returns nonsense for a deadline above 2^30: the loop would then wait for minutes with
+        # the motors on. Counting from -2^29 leaves any run that is shorter than 9 minutes enough room.
+        return time.ticks_us() - _HALF_COUNTER
 
     def ticks_diff(self, a, b):
         return time.ticks_diff(a, b)

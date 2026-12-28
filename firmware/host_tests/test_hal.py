@@ -1,4 +1,4 @@
-"""hal.py and main.idle() against a stand-in for MicroPython's `machine` module.
+"""hal.py and main.idle() against stand-ins for MicroPython's `machine` and `time` modules.
 
 This checks pin numbers, signal polarity, and the safe start state in software. It says nothing
 about real wiring, which still needs the bench checks.
@@ -9,6 +9,8 @@ import unittest
 from unittest import mock
 
 import config
+from runner import Runner
+from runner_cal import CalibratedRunner
 
 
 class FakePin:
@@ -50,6 +52,26 @@ class FakeEncoder:
 
     def poll(self):
         return self.args[0] + 100
+
+
+class FakeTime:
+    """The board's clock. ticks_us() restarts at zero after 2^30 us (18 minutes), and each look at it takes 10 us."""
+
+    def __init__(self, now_us):
+        self.now_us = now_us
+
+    def ticks_us(self):
+        self.now_us += 10
+        return self.now_us % (1 << 30)
+
+    def ticks_ms(self):
+        return self.now_us // 1000 % (1 << 30)
+
+    def ticks_diff(self, a, b):
+        for ticks in (a, b):
+            if not -(1 << 30) <= ticks < 1 << 30:
+                raise AssertionError("the board would calculate with the memory address of %d" % ticks)
+        return (a - b + (1 << 29)) % (1 << 30) - (1 << 29)
 
 
 class HalTests(unittest.TestCase):
@@ -130,6 +152,25 @@ class HalTests(unittest.TestCase):
             self.assertAlmostEqual(self.hal.battery_v(), 6.6, places=3)
         for read in (self.hal.read_gyro, self.hal.read_reflectance, self.hal.read_ranges, self.hal.read_camera):
             self.assertRaises(NotImplementedError, read)
+
+    def test_the_control_loop_keeps_its_pace_when_the_clock_restarts(self):
+        import hal
+
+        self.pin("estop_sense").level, self.pin("driver_fault").level = 0, 1
+        for loop_class in (Runner, CalibratedRunner):
+            with self.subTest(loop=loop_class.__name__), mock.patch.object(hal, "time", FakeTime((1 << 30) - 100000)) as clock:
+                loop = loop_class(self.hal, telemetry_capacity=10)
+                self.assertTrue(loop.arm())
+                deadline = self.hal.ticks_us() + loop.period_us
+                starts = []
+                for _ in range(40):
+                    starts.append(clock.now_us)
+                    loop.step((0.2, 0.2), False)
+                    deadline = loop.wait_next(deadline)
+                self.assertGreater(starts[-1], 1 << 30)
+                self.assertLess(max(abs(b - a - 5000) for a, b in zip(starts, starts[1:])), 50)
+                clock.now_us = (1 << 31) - 11
+                self.assertLess(self.hal.ticks_us() + config.AUTO_STOP_MS * 1000, 1 << 30, "the longest run has to fit")
 
     def test_boot_leaves_the_motors_off(self):
         # Whatever state the pins were in, idle() ends with zero duty and the driver disabled.
