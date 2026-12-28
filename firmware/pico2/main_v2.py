@@ -139,12 +139,17 @@ def floor(
     h = _make_hal(hal)
     exports = load_sim_exports(rl_optional=True)
     runner = CalibratedRunner(h, mode="DRIVE", cfg=exports["config"])
-    if trial == "straight":
-        summary = floor_e03.straight(runner, speed_in_s, length_m)
-    elif trial == "spin":
-        summary = floor_e03.spin(runner, direction, yaw_rate_rad_s, revolutions)
-    else:
-        raise ValueError("trial must be 'straight' or 'spin'")
+    built_in = floor_e03.config
+    floor_e03.config = exports["config"]  # it has to measure with this robot's wheels, track and encoders
+    try:
+        if trial == "straight":
+            summary = floor_e03.straight(runner, speed_in_s, length_m)
+        elif trial == "spin":
+            summary = floor_e03.spin(runner, direction, yaw_rate_rad_s, revolutions)
+        else:
+            raise ValueError("trial must be 'straight' or 'spin'")
+    finally:
+        floor_e03.config = built_in
     out_path = _join_path(out_dir, "e03-%d.jsonl" % int(run_id))
     lines = floor_e03.save(runner, out_path, json.dumps)
     print("E03 v2 run", run_id, summary, lines, "records; dropped", runner.log.dropped, "worst late us", runner.worst_late_us)
@@ -180,7 +185,11 @@ def mission(
     sensor_step_fn=None,
     rl_policy_override=None,
 ):
-    """Run a preflight-gated MissionSessionV2 in 'route' or 'rl' mode and write replay logs."""
+    """Run a preflight-gated MissionSessionV2 in 'route' or 'rl' mode and write replay logs.
+
+    sensor_step_fn(step, session) returns what the sensors see. Without it no start signal arrives, so the robot
+    stays at the start until the time is up. hal.py has no drivers for those sensors yet.
+    """
     if mode not in ("route", "rl"):
         raise ValueError("mode must be 'route' or 'rl'")
     h = _make_hal(hal)
@@ -262,13 +271,14 @@ def mission(
     mlog_lines, mlog_error = _save_log(sess.mission_log, mlog_path)
     telem_lines, telem_error = _save_log(sess.runner.log, telem_path)
     errors = [e for e in (mlog_error, telem_error) if e]
+    reason = last_info.get("stop_reason") or ("completed" if last_info["state"] == "DONE" else "step_limit")
     print(
-        "Mission v2 run", run_id, last_info["state"], "after", steps_run, "steps;",
+        "Mission v2 run", run_id, last_info["state"], reason, "after", steps_run, "steps;",
         mlog_lines, "mission log lines, dropped", sess.mission_log.dropped, *errors
     )
     return {
         "ok": True,
-        "reason": sess.runner.safety.stop_reason or "completed",
+        "reason": reason,
         "mode": mode,
         "state": last_info["state"],
         "laps": int(last_info["laps"]),
