@@ -52,6 +52,16 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(replay.validate(self.header, self.records[178:]),
                          ["the first 178 records are missing, so the log cannot be replayed from its start pose"])
 
+    def test_validator_reports_records_it_cannot_read(self):
+        self.assertEqual(replay.validate([1, 2], []), ["header must be an object"])
+        self.assertEqual(replay.validate(self.header, []), ["the log has no records"])
+        self.assertEqual(replay.validate(self.header, [["not", "a", "record"]]),
+                         ["record 0: record must be an object"])
+        self.assertEqual(replay.validate(self.header, [dict(self.records[0], seq="0")]),
+                         ["record 0: seq is 0"])
+        self.assertEqual(replay.validate(self.header, [dict(self.records[0], changes=7)]),
+                         ["record 0: changes must index white"])
+
     def test_a_board_log_reruns_the_estimator_only(self):
         board = {**self.header, "preset": "mission_v2"}
         result = replay.replay(board, self.records)

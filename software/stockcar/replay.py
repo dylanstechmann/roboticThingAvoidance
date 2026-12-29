@@ -75,6 +75,8 @@ def _is_pose(x):
 def validate(header, records):
     """Problems found in a log; an empty list means it can be replayed."""
     problems = []
+    if not isinstance(header, dict):
+        return ["header must be an object"]
     if set(header) != set(HEADER_KEYS):
         return [f"header keys differ: {sorted(set(header) ^ set(HEADER_KEYS))}"]
     if header["v"] != VERSION or header["log"] != "mission":
@@ -85,11 +87,18 @@ def validate(header, records):
         problems.append("header dt_s must be positive")
     if header["sensing"] not in SENSING:
         problems.append("header sensing is not a known mode")
-    missing = records[0].get("seq", 0) if records else 0
+    if not records:
+        problems.append("the log has no records")
+    first = records[0] if records and isinstance(records[0], dict) else {}
+    seq = first.get("seq", 0)
+    missing = seq if isinstance(seq, int) and not isinstance(seq, bool) and seq > 0 else 0
     if missing:
         problems.append(f"the first {missing} records are missing, so the log cannot be replayed from its start pose")
     for n, r in enumerate(records):
         label = f"record {n}"
+        if not isinstance(r, dict):
+            problems.append(f"{label}: record must be an object")
+            continue
         if set(r) != set(RECORD_KEYS):
             problems.append(f"{label}: keys differ: {sorted(set(r) ^ set(RECORD_KEYS))}")
             continue
@@ -101,7 +110,7 @@ def validate(header, records):
             problems.append(f"{label}: gyro must be a number")
         if not (isinstance(r["white"], list) and all(isinstance(x, bool) for x in r["white"])):
             problems.append(f"{label}: white must be booleans")
-        elif not all(isinstance(k, int) and 0 <= k < len(r["white"]) for k in r["changes"]):
+        elif not (isinstance(r["changes"], list) and all(isinstance(k, int) and 0 <= k < len(r["white"]) for k in r["changes"])):
             problems.append(f"{label}: changes must index white")
         if not (isinstance(r["tof"], list) and all(x is None or _is_number(x) for x in r["tof"])):
             problems.append(f"{label}: tof must be numbers or null")
