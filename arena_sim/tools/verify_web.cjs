@@ -454,6 +454,7 @@ async function runPass1_iOSSafariST(browser, plainPort, opts) {
     isMobile: true,
     deviceScaleFactor: 2,
   });
+  context.setDefaultTimeout(opts.timeoutMs);
   try {
     const page = await context.newPage();
     const guards = attachPageGuards(page, origin);
@@ -600,6 +601,7 @@ async function runPass2_PlainHttpDesktopCoiGuard(browser, plainPort, opts) {
   // sets sessionStorage 1-reload guard, reloads into crossOriginIsolated === true + Web_MT.
   let subA;
   const ctxA = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  ctxA.setDefaultTimeout(opts.timeoutMs);
   try {
     const page = await ctxA.newPage();
     const guards = attachPageGuards(page, origin);
@@ -757,6 +759,7 @@ async function runPass2_PlainHttpDesktopCoiGuard(browser, plainPort, opts) {
   // and must immediately fall back to Web_ST with navigationCount === 1.
   let subB;
   const ctxB = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  ctxB.setDefaultTimeout(opts.timeoutMs);
   try {
     await ctxB.addInitScript(() => {
       try {
@@ -815,6 +818,7 @@ async function runPass2_PlainHttpDesktopCoiGuard(browser, plainPort, opts) {
   // must NEVER register SW or reload, and must boot Web_ST cleanly with navigationCount === 1.
   let subC;
   const ctxC = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  ctxC.setDefaultTimeout(opts.timeoutMs);
   try {
     const page = await ctxC.newPage();
     await page.addInitScript(() => {
@@ -871,6 +875,7 @@ async function runPass2_PlainHttpDesktopCoiGuard(browser, plainPort, opts) {
 async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
   const origin = `http://127.0.0.1:${isolatedPort}/`;
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  context.setDefaultTimeout(opts.timeoutMs);
   try {
     const page = await context.newPage();
     const guards = attachPageGuards(page, origin);
@@ -963,9 +968,13 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         diag0.audio_enabled === false &&
         diag0.vault_auto_restored === false &&
         Array.isArray(diag0.soft_contact_benches) &&
-        diag0.soft_contact_benches.length === 5 &&
-        diag0.soft_contact_benches.includes('flat_floor_tire_acquisition_bench') &&
-        diag0.soft_contact_benches.includes('bore_mandrel_fork_bench') &&
+        JSON.stringify(diag0.soft_contact_benches) === JSON.stringify([
+          'tire_acquisition_bench',
+          'plush_obstacle_contact_bench',
+          'drivetrain_traction_curb_bench',
+          'flat_floor_tire_acquisition_bench',
+          'bore_mandrel_fork_bench',
+        ]) &&
         diag0.pip_fpv_enabled === false &&
         diag0.minimap_enabled === false &&
         diag0.reference_ghost_pinned === false &&
@@ -2402,7 +2411,10 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       const toastBoxHandle = await page.waitForFunction(() => {
         const el = document.getElementById('import-error-toast');
         const txt = document.getElementById('import-error-toast-text');
-        if (!el || el.hidden !== false || el.inert !== false || !txt || txt.textContent.trim().length === 0) return null;
+        const btn = document.getElementById('import-error-toast-close');
+        if (!el || el.hidden !== false || el.inert !== false || !txt || txt.textContent.trim().length === 0 || !btn) return null;
+        btn.focus();
+        if (document.activeElement !== btn) return null;
         const r = el.getBoundingClientRect();
         if (!(r.width > 0 && r.height > 0)) return null;
         return { x: r.left, y: r.top, width: r.width, height: r.height };
@@ -2416,15 +2428,26 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       const longErrState = await page.evaluate(() => {
         const el = document.getElementById('import-error-toast');
         const txt = document.getElementById('import-error-toast-text');
+        const btn = document.getElementById('import-error-toast-close');
         const srA = document.getElementById('import-sr-alert');
+        if (btn && document.activeElement === btn) {
+          btn.blur();
+        }
         return el && txt
-          ? { hidden: el.hidden, text: txt.textContent, srAlert: srA ? srA.textContent : '', hovered: el.matches(':hover') }
+          ? {
+              hidden: el.hidden,
+              text: txt.textContent,
+              srAlert: srA ? srA.textContent : '',
+              hovered: el.matches(':hover'),
+              focusedWithin: el.matches(':focus-within'),
+            }
           : null;
       });
       assert(
         longErrState &&
           longErrState.hidden === false &&
           longErrState.hovered === true &&
+          longErrState.focusedWithin === false &&
           longErrState.text.length === 240 &&
           longErrState.text.endsWith('...') &&
           longErrState.srAlert === longErrState.text,
@@ -2434,12 +2457,15 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
       const hoveredToastState = await page.evaluate(() => {
         const el = document.getElementById('import-error-toast');
         const txt = document.getElementById('import-error-toast-text');
-        return el && txt ? { hidden: el.hidden, inert: el.inert, textLen: txt.textContent.length } : null;
+        return el && txt
+          ? { hidden: el.hidden, inert: el.inert, textLen: txt.textContent.length, focusedWithin: el.matches(':focus-within') }
+          : null;
       });
       assert(
         hoveredToastState &&
           hoveredToastState.hidden === false &&
           hoveredToastState.inert === false &&
+          hoveredToastState.focusedWithin === false &&
           hoveredToastState.textLen === 240,
         `Pass 3: #import-error-toast did not stay visible during >5s hover pause: ${JSON.stringify(hoveredToastState)}`
       );
@@ -2460,46 +2486,61 @@ async function runPass3_IsolatedDesktopMT(browser, isolatedPort, opts) {
         mimeType: 'application/json',
         buffer: Buffer.from('{corrupt_close', 'utf8'),
       });
-      await page.waitForFunction(() => {
+      const tabToastBoxHandle = await page.waitForFunction(() => {
         const el = document.getElementById('import-error-toast');
         const txt = document.getElementById('import-error-toast-text');
         const btn = document.getElementById('import-error-toast-close');
-        return Boolean(el && el.hidden === false && el.inert === false && txt && txt.textContent.trim().length > 0 && btn);
+        if (!el || el.hidden !== false || el.inert !== false || !txt || txt.textContent.trim().length === 0 || !btn) return null;
+        btn.focus();
+        if (document.activeElement !== btn) return null;
+        const r = el.getBoundingClientRect();
+        if (!(r.width > 0 && r.height > 0)) return null;
+        return { x: r.left, y: r.top, width: r.width, height: r.height };
       }, { polling: 50, timeout: 10000 });
-      await page.keyboard.press('Tab');
-      const tabToClose = await page.evaluate(() => document.activeElement === document.getElementById('import-error-toast-close'));
-      assert(tabToClose === true, 'Pass 3: keyboard Tab from #canvas did not focus #import-error-toast-close');
-      await page.keyboard.press('Shift+Tab');
-      const shiftTabBackToCanvas = await page.evaluate(() => document.activeElement === document.getElementById('canvas'));
-      assert(shiftTabBackToCanvas === true, 'Pass 3: keyboard Shift+Tab from #import-error-toast-close did not return focus to #canvas');
-      await page.keyboard.press('Tab');
-      const tabToCloseAgain = await page.evaluate(() => document.activeElement === document.getElementById('import-error-toast-close'));
-      assert(tabToCloseAgain === true, 'Pass 3: second keyboard Tab did not re-focus #import-error-toast-close');
-      // Verify forward Tab from #import-error-toast-close leaves the toast onto the next DOM element (WCAG 2.1.2 non-trapping)
-      await page.evaluate(() => {
-        const toast = document.getElementById('import-error-toast');
-        const sentinel = document.createElement('button');
-        sentinel.id = 'arena-tab-sentinel';
-        sentinel.type = 'button';
-        sentinel.textContent = 'Sentinel';
-        if (toast && toast.parentNode) {
-          toast.parentNode.insertBefore(sentinel, toast.nextSibling);
-        }
-      });
+      const tabToastBox = await tabToastBoxHandle.jsonValue();
       try {
-        await page.keyboard.press('Tab');
-        const tabEscapedToast = await page.evaluate(() => document.activeElement === document.getElementById('arena-tab-sentinel'));
-        assert(tabEscapedToast === true, 'Pass 3: forward Tab from #import-error-toast-close was trapped instead of advancing to next focusable element');
-        await page.keyboard.press('Shift+Tab');
-        const shiftTabReturnedClose = await page.evaluate(() => document.activeElement === document.getElementById('import-error-toast-close'));
-        assert(shiftTabReturnedClose === true, 'Pass 3: Shift+Tab from sentinel did not return focus to #import-error-toast-close');
-      } finally {
+        await page.mouse.move(tabToastBox.x + tabToastBox.width / 2, tabToastBox.y + tabToastBox.height / 2);
         await page.evaluate(() => {
-          const sentinel = document.getElementById('arena-tab-sentinel');
-          if (sentinel) sentinel.remove();
+          const canvas = document.getElementById('canvas');
+          if (canvas && typeof canvas.focus === 'function') canvas.focus();
         });
+        await page.keyboard.press('Tab');
+        const tabToClose = await page.evaluate(() => document.activeElement === document.getElementById('import-error-toast-close'));
+        assert(tabToClose === true, 'Pass 3: keyboard Tab from #canvas did not focus #import-error-toast-close');
+        await page.keyboard.press('Shift+Tab');
+        const shiftTabBackToCanvas = await page.evaluate(() => document.activeElement === document.getElementById('canvas'));
+        assert(shiftTabBackToCanvas === true, 'Pass 3: keyboard Shift+Tab from #import-error-toast-close did not return focus to #canvas');
+        await page.keyboard.press('Tab');
+        const tabToCloseAgain = await page.evaluate(() => document.activeElement === document.getElementById('import-error-toast-close'));
+        assert(tabToCloseAgain === true, 'Pass 3: second keyboard Tab did not re-focus #import-error-toast-close');
+        // Verify forward Tab from #import-error-toast-close leaves the toast onto the next DOM element (WCAG 2.1.2 non-trapping)
+        await page.evaluate(() => {
+          const toast = document.getElementById('import-error-toast');
+          const sentinel = document.createElement('button');
+          sentinel.id = 'arena-tab-sentinel';
+          sentinel.type = 'button';
+          sentinel.textContent = 'Sentinel';
+          if (toast && toast.parentNode) {
+            toast.parentNode.insertBefore(sentinel, toast.nextSibling);
+          }
+        });
+        try {
+          await page.keyboard.press('Tab');
+          const tabEscapedToast = await page.evaluate(() => document.activeElement === document.getElementById('arena-tab-sentinel'));
+          assert(tabEscapedToast === true, 'Pass 3: forward Tab from #import-error-toast-close was trapped instead of advancing to next focusable element');
+          await page.keyboard.press('Shift+Tab');
+          const shiftTabReturnedClose = await page.evaluate(() => document.activeElement === document.getElementById('import-error-toast-close'));
+          assert(shiftTabReturnedClose === true, 'Pass 3: Shift+Tab from sentinel did not return focus to #import-error-toast-close');
+        } finally {
+          await page.evaluate(() => {
+            const sentinel = document.getElementById('arena-tab-sentinel');
+            if (sentinel) sentinel.remove();
+          });
+        }
+        await page.click('#import-error-toast-close');
+      } finally {
+        await page.mouse.move(0, 0);
       }
-      await page.click('#import-error-toast-close');
       const afterCloseFocus = await page.evaluate(() => {
         const el = document.getElementById('import-error-toast');
         const txt = document.getElementById('import-error-toast-text');

@@ -161,7 +161,7 @@
 
 ## Explicit coverage gaps
 
-23 of 153 tools currently have an explicit GAP. These are follow-up test gaps, not claims that the tools failed.
+23 of 154 tools currently have an explicit GAP. These are follow-up test gaps, not claims that the tools failed.
 
 - `tools/build-cad-v11.py`
 - `tools/build-team-brief-page-v7.py`

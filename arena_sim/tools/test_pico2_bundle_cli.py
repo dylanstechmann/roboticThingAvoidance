@@ -165,6 +165,11 @@ func _init() -> void:
             self.assertFalse(bad_e03_out.exists())
             self.assertGreater(rec10["mission"]["mission_log_records"], 2)
             self.assertEqual(rec10["mission"]["mission_log_dropped"], 0)
+            self.assertEqual(rec10["mission"]["telemetry_dropped"], 0)
+            self.assertEqual(rec10["mission"]["log_errors"], [])
+            self.assertGreaterEqual(rec10["mission"]["worst_late_ms"], 0)
+            self.assertGreaterEqual(rec10["bench"]["worst_late_ms"], 0)
+            self.assertGreaterEqual(rec10["floor"]["worst_late_ms"], 0)
             self.assertTrue(r10_log.is_file())
             ml_hdr = json.loads(r10_log.read_text(encoding="utf-8").splitlines()[0])
             self.assertEqual(ml_hdr.get("v"), 1)
@@ -1283,6 +1288,88 @@ func _init() -> void:
             self.assertFalse(res_imp_err["ok"])
             self.assertFalse(res_imp_err["isolated_stage_import"])
             self.assertTrue(any("outside target directory" in e for e in res_imp_err["errors"]))
+
+    def test_mission_log_drops_empty_records_and_log_errors_fail_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            import_dir = tmp / "imp"
+            import_dir.mkdir()
+
+            base_mission = {
+                "ok": True,
+                "reason": "completed",
+                "mode": "route",
+                "state": "DONE",
+                "steps": 10,
+                "telemetry_records": 10,
+                "telemetry_dropped": 0,
+                "mission_log_records": 4,
+                "mission_log_dropped": 0,
+                "log_errors": [],
+                "worst_late_ms": 1,
+            }
+
+            with mock.patch.object(
+                cli.subprocess,
+                "run",
+                side_effect=self._make_dry_run_subproc(
+                    bench={"outcome": "completed", "records": 10, "dropped": 0, "worst_late_ms": 2, "calibrated": False},
+                    floor={"summary": {"result": "completed"}, "records": 10, "dropped": 0, "worst_late_ms": 3, "calibrated": False},
+                    mission=dict(base_mission),
+                ),
+            ):
+                ok_res = cli._run_isolated_dry_run(
+                    import_dir, mode="route", assigned_box=1, max_steps=10,
+                    run_bench=True, has_rl=False, run_floor=True, check_stage_isolation=False,
+                )
+            self.assertTrue(ok_res["ok"], ok_res)
+            self.assertEqual(ok_res["bench"]["worst_late_ms"], 2)
+            self.assertEqual(ok_res["floor"]["worst_late_ms"], 3)
+            self.assertEqual(ok_res["mission"]["worst_late_ms"], 1)
+            self.assertEqual(ok_res["mission"]["telemetry_dropped"], 0)
+            self.assertEqual(ok_res["mission"]["log_errors"], [])
+
+            cases = (
+                ("mission_log_dropped", {"mission_log_dropped": 1}, "dropped 1 mission log"),
+                ("telemetry_dropped", {"telemetry_dropped": 2}, "dropped 2 telemetry"),
+                ("empty_mission_log", {"mission_log_records": 0}, "no mission log records"),
+                ("flash_write_error", {"log_errors": [f"{import_dir}/mission-1-log.jsonl is incomplete: ENOSPC"]}, "ENOSPC"),
+            )
+            for label, overrides, expected_substr in cases:
+                with self.subTest(case=label):
+                    mission_payload = dict(base_mission)
+                    mission_payload.update(overrides)
+                    ml_out = tmp / f"should_not_write_{label}.jsonl"
+                    with mock.patch.object(
+                        cli.subprocess,
+                        "run",
+                        side_effect=self._make_dry_run_subproc(
+                            bench=None,
+                            floor=None,
+                            mission=mission_payload,
+                            mission_log_name="mission-1-log.jsonl",
+                            run_out_files={"mission-1-log.jsonl": '{"v":1,"log":"mission"}\n'},
+                        ),
+                    ):
+                        res = cli._run_isolated_dry_run(
+                            import_dir, mode="route", assigned_box=1, max_steps=10,
+                            run_bench=False, has_rl=False, run_floor=False, check_stage_isolation=False,
+                            mission_log_out=ml_out,
+                        )
+                    self.assertFalse(res["ok"], f"{label} unexpectedly passed: {res}")
+                    self.assertFalse(res["mission"]["ok"], f"{label} mission.ok should be False: {res}")
+                    self.assertFalse(ml_out.exists(), f"{label} must not write --mission-log-out")
+                    self.assertTrue(
+                        any(expected_substr in e for e in res["errors"]),
+                        f"{label} missing {expected_substr!r} in {res['errors']}",
+                    )
+                    if label == "flash_write_error":
+                        self.assertNotIn(str(import_dir), " ".join(res["errors"]))
+                        self.assertNotIn(str(import_dir), " ".join(res["mission"]["log_errors"]))
+                        self.assertTrue(
+                            any("<redacted>" in e for e in res["mission"]["log_errors"]),
+                            res["mission"]["log_errors"],
+                        )
 
     def test_python_api_rejects_run_floor_false_with_e03_log_out(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

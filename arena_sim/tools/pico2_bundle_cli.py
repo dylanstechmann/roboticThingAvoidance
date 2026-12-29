@@ -913,12 +913,14 @@ try:
             "outcome": bench_rep["outcome"],
             "records": int(bench_rep["records"]),
             "dropped": int(bench_rep.get("dropped", 0)),
+            "worst_late_ms": int(bench_rep.get("worst_late_ms", 0)),
             "calibrated": bool(bench_rep["calibrated"]),
         },
         "floor": None if floor_rep is None else {
             "summary": dict(floor_rep["summary"]),
             "records": int(floor_rep["records"]),
             "dropped": int(floor_rep.get("dropped", 0)),
+            "worst_late_ms": int(floor_rep.get("worst_late_ms", 0)),
             "calibrated": bool(floor_rep["calibrated"]),
         },
         "mission": {
@@ -928,8 +930,11 @@ try:
             "state": mission_rep.get("state"),
             "steps": int(mission_rep.get("steps", 0)),
             "telemetry_records": int(mission_rep.get("telemetry_records", 0)),
+            "telemetry_dropped": int(mission_rep.get("telemetry_dropped", 0)),
             "mission_log_records": int(mission_rep.get("mission_log_records", 0)),
             "mission_log_dropped": int(mission_rep.get("mission_log_dropped", 0)),
+            "log_errors": [str(e) for e in (mission_rep.get("log_errors") or [])],
+            "worst_late_ms": int(mission_rep.get("worst_late_ms", 0)),
         },
         "mission_log_name": ml_name,
         "e03_log_name": e03_name,
@@ -1117,11 +1122,35 @@ def _run_isolated_dry_run(
                     )
 
         mission_reason = str(mission_rep.get("reason", ""))
-        mission_ok = bool(mission_rep.get("ok")) and (mission_reason not in MISSION_SAFETY_FAULT_REASONS)
+        mission_log_records = int(mission_rep.get("mission_log_records", 0))
+        mission_log_dropped = int(mission_rep.get("mission_log_dropped", 0))
+        telemetry_dropped = int(mission_rep.get("telemetry_dropped", 0))
+        mission_log_errors = [
+            _sanitize_host_paths(str(e), import_dir, REPO_ROOT, run_out, tmp_run)
+            for e in (mission_rep.get("log_errors") or [])
+        ]
+        mission_worst_late_ms = int(mission_rep.get("worst_late_ms", 0))
+        mission_ok = (
+            bool(mission_rep.get("ok"))
+            and (mission_reason not in MISSION_SAFETY_FAULT_REASONS)
+            and mission_log_records > 0
+            and mission_log_dropped == 0
+            and telemetry_dropped == 0
+            and len(mission_log_errors) == 0
+        )
         if not mission_rep.get("ok"):
             errors.append(f"Mission dry-run failed: {mission_reason}")
         elif mission_reason in MISSION_SAFETY_FAULT_REASONS:
             errors.append(f"Mission dry-run safety stop: {mission_reason}")
+        else:
+            if mission_log_records <= 0:
+                errors.append(f"Mission dry-run produced no mission log records: {mission_log_records}")
+            if mission_log_dropped > 0:
+                errors.append(f"Mission dry-run dropped {mission_log_dropped} mission log records")
+            if telemetry_dropped > 0:
+                errors.append(f"Mission dry-run dropped {telemetry_dropped} telemetry records")
+            for log_err in mission_log_errors:
+                errors.append(f"Mission dry-run log error: {log_err}")
 
         if mission_log_out is not None and mission_ok:
             if ml_path is not None:
@@ -1200,8 +1229,11 @@ def _run_isolated_dry_run(
                 "state": mission_rep.get("state"),
                 "steps": int(mission_rep.get("steps", 0)),
                 "telemetry_records": int(mission_rep.get("telemetry_records", 0)),
-                "mission_log_records": int(mission_rep.get("mission_log_records", 0)),
-                "mission_log_dropped": int(mission_rep.get("mission_log_dropped", 0)),
+                "telemetry_dropped": telemetry_dropped,
+                "mission_log_records": mission_log_records,
+                "mission_log_dropped": mission_log_dropped,
+                "log_errors": mission_log_errors,
+                "worst_late_ms": mission_worst_late_ms,
             },
             "godot_replay": godot_replay_rep,
             "errors": errors,

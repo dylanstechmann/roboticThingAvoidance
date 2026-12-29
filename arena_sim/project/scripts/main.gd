@@ -26,9 +26,9 @@ const CEM_TRAIN_TICKS_PER_FRAME: int = MainBatchCem.CEM_TRAIN_TICKS_PER_FRAME
 const MAX_CEM_SNAPSHOTS: int = MainBatchCem.MAX_CEM_SNAPSHOTS
 const ProceduralAudioScript := preload("res://scripts/runtime/procedural_audio.gd")
 const SOFT_CONTACT_BENCHES: Array[String] = [
-	"wall_plush_squeeze_bench",
-	"plush_tire_drag_bench",
-	"gate_retention_sweep_bench",
+	"tire_acquisition_bench",
+	"plush_obstacle_contact_bench",
+	"drivetrain_traction_curb_bench",
 	"flat_floor_tire_acquisition_bench",
 	"bore_mandrel_fork_bench",
 ]

@@ -39,6 +39,12 @@ func run(t: TestHarness) -> void:
 	t.assert_false(bool(boot_diag.get("adaptive_fps_governor", true)), "Boot adaptive_fps_governor is false")
 	t.assert_false(bool(boot_diag.get("vault_auto_restored", true)), "Boot vault_auto_restored is false")
 	t.assert_contains(boot_diag.get("soft_contact_benches", []) as Array, "flat_floor_tire_acquisition_bench", "soft_contact_benches includes flat_floor_tire_acquisition_bench")
+	var diag_benches: Array = boot_diag.get("soft_contact_benches", []) as Array
+	t.assert_eq(diag_benches, SoftContactSolverAdapter.BENCH_ORDER, "soft_contact_benches matches SoftContactSolverAdapter.BENCH_ORDER exactly")
+	for bench_id in diag_benches:
+		var open_res: Dictionary = main.open_soft_contact_bench(str(bench_id))
+		t.assert_true(bool(open_res.get("ok", false)), "open_soft_contact_bench accepts %s" % str(bench_id))
+	main.open_soft_contact_bench(SoftContactSolverAdapter.BENCH_ORDER[0])
 
 	# 2. ProceduralAudio muted at boot, U hotkey toggle, safe synthesis under headless
 	t.assert_not_null(main.procedural_audio, "ProceduralAudio created on Main")
