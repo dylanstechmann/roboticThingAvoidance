@@ -804,6 +804,24 @@ def wrap_cmd_with_core_affinity(
     return [ts, "-c", cpu_expr, *base_cmd]
 
 
+def _checked_godot_output(proc: subprocess.CompletedProcess[str], what: str) -> str:
+    """Combined output of a finished Godot run; raises if it failed or any script crashed.
+
+    A GDScript runtime error ends only the function it happens in. The episode carries on and still
+    prints a RESULT line, so the exit code alone would let a broken run be scored as a normal one.
+    """
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    lines = combined.strip().splitlines()
+    crash = next((i for i, line in enumerate(lines) if line.lstrip().startswith("SCRIPT ERROR:")), None)
+    if crash is not None:
+        excerpt = "\n".join(lines[crash : crash + 10])
+        raise RuntimeError(f"{what} hit a script error, so its results are not usable:\n{excerpt}")
+    if proc.returncode != 0:
+        tail = "\n".join(lines[-10:])
+        raise RuntimeError(f"{what} failed (rc={proc.returncode}):\n{tail}")
+    return combined
+
+
 def _run_godot_seed_batch(
     godot_bin: str,
     spec: SuiteSpec,
@@ -821,11 +839,8 @@ def _run_godot_seed_batch(
         timeout=batch_timeout,
         check=False,
     )
-    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
     seed_desc = str(seeds[0]) if len(seeds) == 1 else f"{seeds[0]}..{seeds[-1]} (n={len(seeds)})"
-    if proc.returncode != 0:
-        tail = "\n".join(combined.strip().splitlines()[-10:])
-        raise RuntimeError(f"Sweep failed for {spec.label} seeds={seed_desc} (rc={proc.returncode}):\n{tail}")
+    combined = _checked_godot_output(proc, f"Sweep for {spec.label} seeds={seed_desc}")
     try:
         episodes = parse_multi_seed_sweep_output(combined)
     except ValueError as exc:
@@ -1198,11 +1213,7 @@ def _run_e04_concept_godot(
         timeout=max(float(timeout_s), 180.0),
         check=False,
     )
-    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-    if proc.returncode != 0:
-        tail = "\n".join(combined.strip().splitlines()[-10:])
-        raise RuntimeError(f"E04 DOE failed for {concept_spec.concept} (rc={proc.returncode}):\n{tail}")
-    return parse_e04_output(combined, concept_spec)
+    return parse_e04_output(_checked_godot_output(proc, f"E04 DOE for {concept_spec.concept}"), concept_spec)
 
 
 def run_e04_doe(

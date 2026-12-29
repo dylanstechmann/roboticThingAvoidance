@@ -1,13 +1,17 @@
 """Host tests for additive firmware/pico2/main_v2.py (idle-on-boot REPL entrypoint)."""
 from __future__ import annotations
 
+import contextlib
 import json
+import math
 import pathlib
 import struct
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 FIRMWARE_ROOT = pathlib.Path(__file__).resolve().parents[1]
 REPO_ROOT = FIRMWARE_ROOT.parent
@@ -17,7 +21,11 @@ if str(FIRMWARE_ROOT) not in sys.path:
 if str(PICO2_DIR) not in sys.path:
     sys.path.insert(0, str(PICO2_DIR))
 
+from host_tests import fakes  # noqa: E402
 from host_tests.fakes import FakeHal  # noqa: E402
+from host_tests.test_mission_v2 import _build_synthetic_route_dir  # noqa: E402
+import config  # noqa: E402
+import floor_e03  # noqa: E402
 import main_v2  # noqa: E402
 import preflight_v2  # noqa: E402
 import route_store  # noqa: E402
@@ -144,6 +152,7 @@ class TestMainV2(unittest.TestCase):
             first_rec = json.loads(e02_lines[0])
             self.assertEqual(first_rec.get("v"), 1)
             self.assertEqual(first_rec.get("mode"), "BENCH")
+            self.assertEqual({json.loads(line)["cmd"][0] for line in e02_lines}, {0.0, 0.2, 0.4})
 
             hal_f = _BenchFakeHal()
             res_f = main_v2.floor(
@@ -220,6 +229,120 @@ class TestMainV2(unittest.TestCase):
             self.assertFalse(hal_rl.enabled)
             self.assertTrue(pathlib.Path(rep_rl["telemetry_path"]).is_file())
             self.assertTrue(pathlib.Path(rep_rl["mission_log_path"]).is_file())
+
+
+@contextlib.contextmanager
+def _exported_config(**values):
+    """The commands load config.py with these values changed, like a config_sim_export.py from the simulator."""
+    cfg = types.SimpleNamespace(**{name: value for name, value in vars(config).items() if name.isupper()})
+    vars(cfg).update(values)
+    with mock.patch.dict(sys.modules, {"config_sim_export": cfg}):
+        yield cfg
+
+
+class CommandTests(unittest.TestCase):
+    """What each command makes the robot do, and whether its report says so."""
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tmp = folder.name
+        _build_synthetic_route_dir(pathlib.Path(self.tmp))
+
+    def mission(self, hal, **options):
+        return main_v2.mission(routes_dir=self.tmp, hal=hal, out_dir=self.tmp, **options)
+
+    def drive_mission(self, stop_step=None, stop=None):
+        """A mission whose gyro follows the wheels. At `stop_step`, `stop(hal)` returns extra observations."""
+        hal = _BenchFakeHal()
+
+        def sense(step, session):
+            session.supervisor.lap_length_m = 2.0  # these routes are short
+            wheels = (hal.right.rpm - hal.left.rpm) / 60.0 * 2.0 * math.pi * config.WHEEL_RADIUS_M
+            seen = stop(hal) if step == stop_step else {}
+            return {"gyro_rad_s": wheels / (2.0 * config.HALF_TRACK_M), "observations": {"start_signal": step >= 10, **seen}}
+
+        report = self.mission(hal, assigned_box=2, sensor_step_fn=sense)
+        self.assertEqual((hal.duty, hal.enabled), ((0.0, 0.0), False))
+        return report
+
+    def test_floor_trials_measure_with_the_exported_robot(self) -> None:
+        # 90 mm wheels, a 190 mm track and 50:1 motors. With config.py's values it drove 1.6 m instead of 1 m.
+        with _exported_config(WHEEL_RADIUS_M=0.045, HALF_TRACK_M=0.095, COUNTS_PER_OUTPUT_REV=800) as cfg, mock.patch.object(fakes, "config", cfg):
+            hal = FakeHal()
+            report = main_v2.floor("straight", length_m=1.0, hal=hal, out_dir=self.tmp)
+            travelled_m = (hal.left.position_rev + hal.right.position_rev) / 2 * 2 * math.pi * 0.045
+            self.assertAlmostEqual(travelled_m, 1.0, delta=0.02)
+            self.assertAlmostEqual(report["summary"]["distance_m"], travelled_m, delta=0.005)
+            for direction, degrees in (("left", 360), ("right", -360)):
+                hal = FakeHal()
+                report = main_v2.floor("spin", direction, hal=hal, out_dir=self.tmp)
+                turned = (hal.right.position_rev - hal.left.position_rev) * 360 * 0.045 / (2 * 0.095)
+                self.assertAlmostEqual(turned, degrees, delta=5)
+                self.assertAlmostEqual(report["summary"]["yaw_deg"], turned, delta=1)
+        self.assertIs(floor_e03.config, config, "main.py's floor trials use the robot of config.py")
+
+    def test_unknown_names_are_refused_before_the_motors_turn_on(self) -> None:
+        for command in (
+            lambda hal: main_v2.floor("circle", hal=hal, out_dir=self.tmp),
+            lambda hal: main_v2.floor("spin", "up", hal=hal, out_dir=self.tmp),
+            lambda hal: self.mission(hal, mode="auto"),
+        ):
+            hal = FakeHal()
+            with self.assertRaises(ValueError):
+                command(hal)
+            self.assertEqual(hal.enable_history, [])
+        self.assertIs(floor_e03.config, config)
+
+    def test_a_refused_mission_turns_the_motors_off(self) -> None:
+        for mode, reason in (("rl", "missing_rl_policy"), ("route", "preflight_failed")):
+            hal = _BenchFakeHal(bus_v=8.2)
+            hal.set_enabled(True)
+            hal.set_duty(0.4, 0.4)
+            report = self.mission(hal, mode=mode)
+            self.assertEqual((report["ok"], report["reason"]), (False, reason))
+            self.assertEqual((hal.duty, hal.enabled), ((0.0, 0.0), False))
+
+    def test_a_finished_mission_ends_by_itself(self) -> None:
+        report = self.drive_mission()
+        self.assertEqual((report["state"], report["laps"], report["reason"]), ("DONE", 3, "completed"))
+        log = [json.loads(line) for line in pathlib.Path(report["mission_log_path"]).read_text(encoding="utf-8").splitlines()]
+        self.assertEqual((len(log), report["mission_log_dropped"]), (report["mission_log_records"], 0))
+        self.assertEqual([r["state"] for r in log[-2:]], ["PARK", "DONE"])
+        self.assertTrue(13.5 < log[-1]["pose"][1] < 25.5, "it parks in the assigned box")
+
+    def test_a_stopped_mission_says_why(self) -> None:
+        # The motor loop sees a stop at once. The supervisor sees one that only the observations tell about, every tenth step.
+        for step, reason, state, stop in (
+            (105, "estop", "ENTER", lambda hal: setattr(hal, "estop", True) or {}),
+            (105, "driver_fault", "ENTER", lambda hal: setattr(hal, "fault", True) or {}),
+            (110, "estop", "STOPPED", lambda hal: {"estop": True}),
+        ):
+            report = self.drive_mission(step, stop)
+            self.assertEqual((report["reason"], report["state"], report["steps"]), (reason, state, step + 1))
+
+    def test_a_mission_without_sensors_waits_until_the_time_is_up(self) -> None:
+        hal = _BenchFakeHal(bus_v=8.2)  # would not pass the preflight, which is off
+        with _exported_config(AUTO_STOP_MS=500):
+            report = self.mission(hal, require_preflight=False)
+        self.assertEqual((report["reason"], report["state"], report["steps"]), ("step_limit", "WAIT_START", 100))
+        self.assertIsNone(report["preflight"])
+        self.assertEqual((hal.left.position_rev, hal.right.position_rev), (0.0, 0.0))
+
+    def test_a_pressed_estop_keeps_the_motors_off(self) -> None:
+        hal = _BenchFakeHal()
+        hal.estop = True
+        report = self.mission(hal, require_preflight=False)
+        self.assertEqual((report["reason"], report["steps"]), ("not_armed", 1))
+        self.assertNotIn(True, hal.enable_history)
+
+    def test_the_policy_drives_only_in_rl_mode(self) -> None:
+        policy = {"weights": [0.0] * 38, "arch": "linear"}
+        for mode, expected in (("route", None), ("rl", policy)):
+            seen = []
+            self.mission(FakeHal(), mode=mode, rl_policy_override=policy, max_steps=1, require_preflight=False,
+                         sensor_step_fn=lambda step, session: seen.append(session.rl_policy) or {})
+            self.assertEqual(seen, [expected])
 
 
 if __name__ == "__main__":

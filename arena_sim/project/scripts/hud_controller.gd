@@ -40,6 +40,7 @@ const COL_MUTED := HudThemeHelpers.COL_MUTED
 const COL_EMERALD := HudThemeHelpers.COL_EMERALD
 const COL_AMBER := HudThemeHelpers.COL_AMBER
 const COL_RED := HudThemeHelpers.COL_RED
+const COL_RED_TEXT := HudThemeHelpers.COL_RED_TEXT
 const COL_CYAN := HudThemeHelpers.COL_CYAN
 
 const TOAST_DEFAULT_DURATION_S := HudOverlayWidgets.TOAST_DEFAULT_DURATION_S
@@ -200,6 +201,14 @@ func hide_toast() -> void:
 	_overlays.hide_toast(_refs)
 
 
+func set_save_status_text(message: String, is_error: bool = false) -> void:
+	_ensure_ui_built()
+	var lbl := _save_status_lbl()
+	if lbl != null:
+		lbl.text = HudThemeHelpers.clamp_toast_text(message, 240) if not message.is_empty() else ""
+		lbl.add_theme_color_override("font_color", COL_RED_TEXT if is_error else COL_CYAN)
+
+
 func set_active_demo_highlight(demo_id: String) -> void:
 	_world_tab.set_active_demo_highlight(demo_id, _refs)
 
@@ -340,6 +349,7 @@ func _init_refs() -> void:
 	_refs["drawer_tab_buttons"] = {}
 	_refs["preset_buttons"] = {}
 	_refs["show_toast"] = Callable(self, "show_toast")
+	_refs["set_save_status_text"] = Callable(self, "set_save_status_text")
 	_refs["request_drawer"] = Callable(self, "_request_drawer")
 	_refs["on_preset_pressed"] = Callable(self, "_on_preset_pressed")
 	_refs["toggle_help_modal"] = Callable(self, "toggle_help_modal")
@@ -374,6 +384,7 @@ func _init_refs() -> void:
 	_refs["on_export_telemetry"] = Callable(self, "_on_export_telemetry_pressed")
 	_refs["on_import_bench_json"] = Callable(self, "_on_import_bench_json_pressed")
 	_refs["on_load_local_file"] = Callable(self, "_on_load_local_file_pressed")
+	_refs["on_auto_import_text"] = Callable(self, "_on_auto_import_text_pressed")
 	_refs["on_export_replay_json"] = Callable(self, "_on_export_replay_json_pressed")
 	_refs["on_import_replay_json"] = Callable(self, "_on_import_replay_json_pressed")
 	_refs["on_export_mission_log"] = Callable(self, "_on_export_mission_log_pressed")
@@ -499,9 +510,7 @@ func _on_export_pico2_config_pressed() -> void:
 	if edit != null:
 		edit.text = py_str
 	_trigger_download_or_clipboard("config_sim_export.py", py_str)
-	var lbl := _save_status_lbl()
-	if lbl != null:
-		lbl.text = "Exported config_sim_export.py (%d bytes — unvalidated starting values)" % py_str.length()
+	set_save_status_text("Exported config_sim_export.py (%d bytes — unvalidated starting values)" % py_str.length(), false)
 	show_toast("Exported Pico 2 config_sim_export.py (unvalidated sim starting values).", false)
 
 
@@ -513,10 +522,20 @@ func _on_export_firmware_params_pressed() -> void:
 	if edit != null:
 		edit.text = json_str
 	_trigger_download_or_clipboard("arena-sim-firmware-params.json", json_str)
-	var lbl := _save_status_lbl()
-	if lbl != null:
-		lbl.text = "Exported arena-sim/firmware-params/1 (%d bytes)" % json_str.length()
+	set_save_status_text("Exported arena-sim/firmware-params/1 (%d bytes)" % json_str.length(), false)
 	show_toast("Exported arena-sim/firmware-params/1 JSON.", false)
+
+
+func _on_export_caliper_bench_pressed() -> void:
+	if _main == null or not _main.has_method("export_caliper_bench_json"):
+		return
+	var json_str := str(_main.call("export_caliper_bench_json"))
+	var edit := _json_edit()
+	if edit != null:
+		edit.text = json_str
+	_trigger_download_or_clipboard("arena-sim-caliper-bench.json", json_str)
+	set_save_status_text("Exported caliper-bench/1 (%d bytes)" % json_str.length(), false)
+	show_toast("Exported caliper-bench/1 JSON (%d bytes)." % json_str.length(), false)
 
 
 func _on_export_deck_drill_svg_pressed() -> void:
@@ -524,9 +543,7 @@ func _on_export_deck_drill_svg_pressed() -> void:
 		return
 	var svg_str := str(_main.call("export_deck_drill_svg"))
 	_trigger_download_or_clipboard("arena-sim-deck-drill-1to1.svg", svg_str)
-	var lbl := _save_status_lbl()
-	if lbl != null:
-		lbl.text = "Exported 1:1 Deck Drill SVG (%d bytes — print at 100%%, verify 100.0 mm bar)" % svg_str.length()
+	set_save_status_text("Exported 1:1 Deck Drill SVG (%d bytes — print at 100%%, verify 100.0 mm bar)" % svg_str.length(), false)
 	show_toast("Exported 1:1 Deck Drill SVG (verify 100.0 mm scale bar before drilling).", false)
 
 
@@ -535,9 +552,7 @@ func _on_export_pico2_wiring_svg_pressed() -> void:
 		return
 	var svg_str := str(_main.call("export_pico2_wiring_svg"))
 	_trigger_download_or_clipboard("arena-sim-pico2-wiring.svg", svg_str)
-	var lbl := _save_status_lbl()
-	if lbl != null:
-		lbl.text = "Exported Provisional Pico 2 Wiring SVG (%d bytes — verify 5V to 3.3V level shift)" % svg_str.length()
+	set_save_status_text("Exported Provisional Pico 2 Wiring SVG (%d bytes — verify 5V to 3.3V level shift)" % svg_str.length(), false)
 	show_toast("Exported Provisional Pico 2 Wiring SVG (matches firmware/pico2/config.py).", false)
 
 
@@ -546,25 +561,58 @@ func _on_import_bench_json_pressed() -> void:
 	if _main == null or not _main.has_method("import_caliper_bench_json") or edit == null:
 		return
 	var res: Dictionary = _main.call("import_caliper_bench_json", edit.text)
-	var lbl := _save_status_lbl()
 	if bool(res.get("ok", false)):
-		if lbl != null:
-			lbl.text = "Imported %s: %s" % [str(res.get("schema", "bench")), str(res.get("summary", "ok"))]
+		set_save_status_text("Imported %s: %s" % [str(res.get("schema", "bench")), str(res.get("summary", "ok"))], false)
 	else:
 		var err := str(res.get("error", "Bench JSON rejected"))
-		if lbl != null:
-			lbl.text = "Rejected: %s" % err
+		set_save_status_text("Rejected: %s" % err, true)
 		show_toast("Bench JSON rejected: %s" % err, true)
+
+
+func _on_auto_import_text_pressed() -> void:
+	var edit := _json_edit()
+	if _main == null or not _main.has_method("import_auto_detect_text") or edit == null:
+		return
+	_main.call("import_auto_detect_text", edit.text, "")
 
 
 func _on_load_local_file_pressed() -> void:
 	if OS.has_feature("web"):
 		JavaScriptBridge.eval("if(window.__ARENA_SIM_OPEN_FILE_PICKER__){window.__ARENA_SIM_OPEN_FILE_PICKER__();}", true)
 		return
-	var edit := _json_edit()
-	if _main == null or not _main.has_method("import_auto_detect_text") or edit == null:
+	if DisplayServer.get_name() == "headless":
+		_on_auto_import_text_pressed()
 		return
-	_main.call("import_auto_detect_text", edit.text, "")
+	if DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
+		var err := DisplayServer.file_dialog_show(
+			"Import Arena Sim File",
+			"",
+			"",
+			false,
+			DisplayServer.FILE_DIALOG_MODE_OPEN_FILE,
+			PackedStringArray(["*.json,*.jsonl,*.txt ; Arena Sim JSON/JSONL"]),
+			Callable(self, "_on_native_file_selected")
+		)
+		if err == OK:
+			return
+		var err_msg := "Native file dialog unavailable (%s) — paste into editor and click Auto-Import Editor Text." % error_string(err)
+		set_save_status_text(err_msg, true)
+		show_toast(err_msg, true)
+		return
+	var unavail_msg := "Native file dialog unavailable on this platform — paste into editor and click Auto-Import Editor Text."
+	set_save_status_text(unavail_msg, true)
+	show_toast(unavail_msg, true)
+
+
+func _on_native_file_selected(
+	status: bool,
+	selected_paths: PackedStringArray,
+	_selected_filter_index: int
+) -> void:
+	if not status or selected_paths.is_empty():
+		return
+	if _main != null and _main.has_method("import_auto_detect_file_path"):
+		_main.call("import_auto_detect_file_path", str(selected_paths[0]))
 
 
 func _on_export_robot_config_pressed() -> void:
@@ -575,6 +623,7 @@ func _on_export_robot_config_pressed() -> void:
 	if edit != null:
 		edit.text = json_str
 	_trigger_download_or_clipboard("robot-config.json", json_str)
+	set_save_status_text("Exported robot-config/1 JSON (%d bytes)" % json_str.length(), false)
 	show_toast("Exported robot-config/1 JSON.", false)
 
 
@@ -586,9 +635,7 @@ func _on_export_save_pressed() -> void:
 	if edit != null:
 		edit.text = json_str
 	_trigger_download_or_clipboard("arena-sim-save.json", json_str)
-	var lbl := _save_status_lbl()
-	if lbl != null:
-		lbl.text = "Exported arena-sim/save/1 (%d bytes)" % json_str.length()
+	set_save_status_text("Exported arena-sim/save/1 (%d bytes)" % json_str.length(), false)
 	show_toast("Exported arena-sim/save/1 JSON.", false)
 
 
@@ -597,15 +644,12 @@ func _on_import_save_pressed() -> void:
 	if _main == null or not _main.has_method("import_save_json") or edit == null:
 		return
 	var res: Dictionary = _main.call("import_save_json", edit.text)
-	var lbl := _save_status_lbl()
 	if bool(res.get("ok", false)):
-		if lbl != null:
-			lbl.text = "Imported save cleanly (%s)" % str(res.get("world_id", ""))
+		set_save_status_text("Imported save cleanly (%s)" % str(res.get("world_id", "")), false)
 		show_toast("Imported arena-sim/save/1 cleanly.", false)
 	else:
 		var err := str(res.get("error", "Import rejected"))
-		if lbl != null:
-			lbl.text = "Rejected: %s" % err
+		set_save_status_text("Rejected: %s" % err, true)
 		show_toast("Save rejected: %s" % err, true)
 
 
@@ -614,15 +658,15 @@ func _on_import_rl_pressed() -> void:
 	if _main == null or not _main.has_method("import_rl_policy_json") or edit == null:
 		return
 	var res: Dictionary = _main.call("import_rl_policy_json", edit.text)
-	var lbl := _save_status_lbl()
 	if bool(res.get("ok", false)):
-		if lbl != null:
-			lbl.text = "Loaded custom rl-policy/1: %s" % str(res.get("policy_id", ""))
-		show_toast("Loaded rl-policy/1 (%s)." % str(res.get("policy_id", "")), false)
+		var sch_lbl := str(res.get("schema", "")).strip_edges()
+		if sch_lbl.is_empty():
+			sch_lbl = "rl-policy/2" if str(res.get("arch", "")) == "mlp" else "rl-policy/1"
+		set_save_status_text("Loaded custom %s: %s" % [sch_lbl, str(res.get("policy_id", ""))], false)
+		show_toast("Loaded %s (%s)." % [sch_lbl, str(res.get("policy_id", ""))], false)
 	else:
 		var err := str(res.get("error", "Policy rejected"))
-		if lbl != null:
-			lbl.text = "Rejected: %s" % err
+		set_save_status_text("Rejected: %s" % err, true)
 		show_toast("Policy rejected: %s" % err, true)
 
 
@@ -634,9 +678,7 @@ func _on_export_telemetry_pressed() -> void:
 	if edit != null:
 		edit.text = json_str
 	_trigger_download_or_clipboard("arena-sim-telemetry.json", json_str)
-	var lbl := _save_status_lbl()
-	if lbl != null:
-		lbl.text = "Exported Run Telemetry JSON (%d bytes)" % json_str.length()
+	set_save_status_text("Exported Run Telemetry JSON (%d bytes)" % json_str.length(), false)
 	show_toast("Exported Run Telemetry JSON.", false)
 
 
@@ -648,9 +690,7 @@ func _on_export_replay_json_pressed() -> void:
 	if edit != null:
 		edit.text = json_str
 	_trigger_download_or_clipboard("arena-sim-replay.json", json_str)
-	var lbl := _save_status_lbl()
-	if lbl != null:
-		lbl.text = "Exported arena-sim/replay/1 JSON (%d bytes)" % json_str.length()
+	set_save_status_text("Exported arena-sim/replay/1 JSON (%d bytes)" % json_str.length(), false)
 	show_toast("Exported 20 Hz Replay JSON (%d bytes)." % json_str.length(), false)
 
 
@@ -659,15 +699,12 @@ func _on_import_replay_json_pressed() -> void:
 	if _main == null or not _main.has_method("import_replay_json") or edit == null:
 		return
 	var res: Dictionary = _main.call("import_replay_json", edit.text)
-	var lbl := _save_status_lbl()
 	if bool(res.get("ok", false)):
 		var sm: Dictionary = res.get("summary", {}) as Dictionary
-		if lbl != null:
-			lbl.text = "Imported replay: %d frames (%.1fs)" % [int(sm.get("frame_count", 0)), float(sm.get("duration_s", 0.0))]
+		set_save_status_text("Imported replay: %d frames (%.1fs)" % [int(sm.get("frame_count", 0)), float(sm.get("duration_s", 0.0))], false)
 	else:
 		var err := str(res.get("error", "invalid replay JSON"))
-		if lbl != null:
-			lbl.text = "Replay rejected: %s" % err
+		set_save_status_text("Replay rejected: %s" % err, true)
 		show_toast("Replay rejected: %s" % err, true)
 
 
@@ -676,9 +713,7 @@ func _on_copy_share_link_pressed() -> void:
 	var edit := _json_edit()
 	if edit != null:
 		edit.text = url
-	var lbl := _save_status_lbl()
-	if lbl != null:
-		lbl.text = "Share link ready: %s" % url
+	set_save_status_text("Share link ready: %s" % url, false)
 	_copy_text_to_clipboard(url)
 	show_toast("Copied shareable scenario link.", false)
 
@@ -803,12 +838,15 @@ func _on_export_pico2_flash_bundle_pressed() -> void:
 	var include_rl := chk_rl != null and chk_rl.button_pressed
 	var zip_bytes: PackedByteArray = _main.call("export_pico2_flash_bundle_zip_bytes", include_rl)
 	if zip_bytes.size() < 64:
+		set_save_status_text("Failed to assemble Pico 2 Flash Bundle ZIP.", true)
 		show_toast("Failed to assemble Pico 2 Flash Bundle ZIP.", true)
 		return
 	var ch_id := str((_last_diag.get("robot_config", {}) as Dictionary).get("chassis_id", "robot"))
 	_trigger_binary_download("arena_sim_%s_pico2_flash_bundle.zip" % ch_id, zip_bytes, "application/zip")
 	var rl_suffix := ", rl_policy_sim_export.py" if include_rl else ""
-	show_toast("Downloaded Pico 2 Flash Bundle ZIP (%.1f KB) — routes/*.rt, field_tables_sim_export.py, config_sim_export.py%s." % [float(zip_bytes.size()) / 1024.0, rl_suffix], false)
+	var bundle_kb := float(zip_bytes.size()) / 1024.0
+	set_save_status_text("Downloaded Pico 2 Flash Bundle ZIP (%.1f KB%s)" % [bundle_kb, " + RL" if include_rl else ""], false)
+	show_toast("Downloaded Pico 2 Flash Bundle ZIP (%.1f KB) — routes/*.rt, field_tables_sim_export.py, config_sim_export.py%s." % [bundle_kb, rl_suffix], false)
 
 
 func _on_export_browser_cem_pressed() -> void:
@@ -816,6 +854,7 @@ func _on_export_browser_cem_pressed() -> void:
 		return
 	var txt := str(_main.call("export_browser_cem_policy_json"))
 	if txt.is_empty():
+		set_save_status_text("Train a browser CEM policy first before exporting JSON.", true)
 		show_toast("Train a browser CEM policy first before exporting JSON.", true)
 		return
 	var edit := _json_edit()
@@ -823,6 +862,7 @@ func _on_export_browser_cem_pressed() -> void:
 		edit.text = txt
 	var schema_lbl := "rl-policy/2" if txt.contains("\"rl-policy/2\"") else "rl-policy/1"
 	_trigger_download_or_clipboard("arena-sim-browser-cem-policy.json", txt)
+	set_save_status_text("Exported browser-trained %s JSON (%d bytes)" % [schema_lbl, txt.length()], false)
 	show_toast("Exported browser-trained %s JSON (%d bytes) — 20 Hz synthetic CEM." % [schema_lbl, txt.length()], false)
 
 
@@ -835,6 +875,7 @@ func _on_export_mission_log_pressed() -> void:
 		edit.text = jsonl
 	_trigger_download_or_clipboard("arena-sim-mission-log-v1.jsonl", jsonl)
 	var line_cnt := maxi(0, jsonl.split("\n", false).size() - 1)
+	set_save_status_text("Exported mission-log-v1 JSONL (%d records)" % line_cnt, false)
 	show_toast("Exported schemas/mission-log-v1.json JSONL (%d records — compatible with tools/replay-log.py)." % line_cnt, false)
 
 
@@ -847,6 +888,7 @@ func _on_export_virtual_e02_jsonl_pressed() -> void:
 		edit.text = jsonl
 	_trigger_download_or_clipboard("arena-sim-virtual-e02.jsonl", jsonl)
 	var line_cnt := jsonl.split("\n", false).size()
+	set_save_status_text("Exported Virtual E02 JSONL (%d records)" % line_cnt, false)
 	show_toast("Downloaded Virtual E02 telemetry JSONL (%d records — compatible with tools/bench/fit_motor.py)." % line_cnt, false)
 
 
@@ -859,6 +901,7 @@ func _on_export_virtual_e03_jsonl_pressed() -> void:
 		edit.text = jsonl
 	_trigger_download_or_clipboard("arena-sim-virtual-e03.jsonl", jsonl)
 	var line_cnt := jsonl.split("\n", false).size()
+	set_save_status_text("Exported Virtual E03 JSONL (%d records)" % line_cnt, false)
 	show_toast("Downloaded Virtual E03 floor-trial JSONL (%d records — synthetic/unmeasured)." % line_cnt, false)
 
 
@@ -868,8 +911,15 @@ func _on_import_mission_log_pressed() -> void:
 	var edit := _json_edit()
 	var raw_txt := edit.text if edit != null else ""
 	var res: Variant = _main.call("import_mission_log_jsonl", raw_txt)
-	if res is Dictionary and not bool((res as Dictionary).get("ok", false)):
-		show_toast("Mission log import failed: %s" % str((res as Dictionary).get("error", "invalid JSONL")), true)
+	if res is Dictionary:
+		var d := res as Dictionary
+		if bool(d.get("ok", false)):
+			var sm: Dictionary = d.get("summary", {}) as Dictionary
+			set_save_status_text("Imported mission-log-v1 (%d frames, %.1fs)" % [int(sm.get("frame_count", 0)), float(sm.get("duration_s", 0.0))], false)
+		else:
+			var err := str(d.get("error", "invalid JSONL"))
+			set_save_status_text("Mission log rejected: %s" % err, true)
+			show_toast("Mission log import failed: %s" % err, true)
 
 
 func _copy_text_to_clipboard(txt: String) -> void:

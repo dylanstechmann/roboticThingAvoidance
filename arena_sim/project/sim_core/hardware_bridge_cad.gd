@@ -853,8 +853,8 @@ static func build_deck_fit_report_dict(cfg: RobotConfig) -> Dictionary:
 	var overall_w_in := overall_w_mm / 25.4
 	var overall_l_in := length_mm / 25.4
 	var overall_h_in := maxf(c.mechanism_height_in, c.sensor_height_in)
-	var sizing_box_pass := bool(gates.get("sizing_box_pass", true))
-	var r01_start_cube_pass := bool(gates.get("r01_max_start_cube_12in_pass", true))
+	var sizing_box_pass := bool(gates.get("sizing_box_pass", false))
+	var r01_start_cube_pass := bool(gates.get("r01_max_start_cube_12in_pass", false))
 	var r01_cube_w := float(gates.get("r01_start_cube_width_in", overall_w_in))
 	var r01_cube_l := float(gates.get("r01_start_cube_length_in", overall_l_in))
 	var r01_cube_h := float(gates.get("r01_start_cube_height_in", overall_h_in))

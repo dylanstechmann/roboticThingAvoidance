@@ -635,6 +635,8 @@ func import_mission_log_jsonl(
 	cfg: RobotConfig = null,
 	world: RulesetWorld = null
 ) -> Dictionary:
+	if jsonl_text.length() > SimImportGuards.MAX_IMPORT_BYTES:
+		return {"ok": false, "error": "Mission log JSONL exceeds 10 MiB safety limit"}
 	var raw_lines := jsonl_text.split("\n")
 	var clean_lines: Array[String] = []
 	for ln in raw_lines:
@@ -660,6 +662,15 @@ func import_mission_log_jsonl(
 	if not (is_finite(start_pose.x) and is_finite(start_pose.y) and is_finite(start_pose.z)):
 		return {"ok": false, "error": "mission-log-v1 header has non-finite start_pose_in"}
 	var sensing := str(hdr.get("sensing", "full"))
+	var use_lines := sensing in ["full", "lines_only"]
+	var use_ranges := sensing in ["full", "ranges_only"]
+	var nominal_dt := float(hdr.get("dt_s", 0.05))
+	if not is_finite(nominal_dt) or nominal_dt <= 0.0:
+		return {"ok": false, "error": "mission-log-v1 header needs a positive dt_s"}
+	# The board's estimator counts every record as one nominal step, even when its loop ran late.
+	var from_board := str(hdr.get("preset", "")) == "mission_v2"
+	# Both supervisors ignore a crossing that comes too soon after the last one. The board allows half the distance.
+	var min_lap_m := 0.85 * float(hdr.get("lap_length_m", 0.0)) * (0.5 if from_board else 1.0)
 
 	var ekf := EkfEstimator.new()
 	var wr_in := EkfEstimator.DEFAULT_WHEEL_RADIUS_IN
@@ -682,12 +693,14 @@ func import_mission_log_jsonl(
 
 	var parsed_frames: Array[Dictionary] = []
 	var prev_t := -1.0
+	var clock_start := 0.0
 	var wheel_ang := Vector2.ZERO
 	var rad_per_count := TAU / float(maxi(1, cpr))
 	var phase := "WAIT_START"
 	var laps := 0
 	var flag_seen_up := false
 	var prev_white: Array[bool] = []
+	var lap_start_m := 0.0
 	var last_pose := start_pose
 
 	for line_i in range(1, clean_lines.size()):
@@ -697,6 +710,12 @@ func import_mission_log_jsonl(
 		var rec: Dictionary = jp_rec.data as Dictionary
 		if int(rec.get("v", 0)) != 1:
 			return {"ok": false, "error": "Unsupported record version on line %d" % (line_i + 1)}
+		# The replay starts from the start pose and adds up every record, so one missing record makes it wrong.
+		var seq := int(rec.get("seq", -1))
+		if seq != line_i - 1:
+			if line_i == 1 and seq > 0:
+				return {"ok": false, "error": "The log's first %d records are missing, so it cannot be replayed from its start pose" % seq}
+			return {"ok": false, "error": "Expected record %d on line %d but found %d. Records are missing or out of order" % [line_i - 1, line_i + 1, seq]}
 		var t_s := float(rec.get("t_s", rec.get("t", -1.0)))
 		if not is_finite(t_s) or t_s < 0.0:
 			return {"ok": false, "error": "Invalid timestamp 't_s' on line %d" % (line_i + 1)}
@@ -715,12 +734,17 @@ func import_mission_log_jsonl(
 		if not (tof_v is Array) or (tof_v as Array).size() != 4:
 			return {"ok": false, "error": "Missing 4-element 'tof' on line %d" % (line_i + 1)}
 
-		var dt := (t_s - prev_t) if prev_t >= 0.0 else 0.05
+		var dt := (t_s - prev_t) if prev_t >= 0.0 else nominal_dt
 		if dt < 0.0:
 			return {"ok": false, "error": "Non-monotonic timestamp on line %d" % (line_i + 1)}
 		prev_t = t_s
+		if from_board:
+			dt = nominal_dt
+			if line_i == 1:
+				clock_start = t_s  # its clock runs since it was switched on
 
-		if line_i > 1 and dt > 0.0:
+		# The first record counts too: the robot learns its gyro bias from the steps before it moves.
+		if dt > 0.0:
 			ekf.predict(enc_delta, gyro, dt)
 			if enc_delta == Vector2.ZERO:
 				ekf.update_stillness(gyro)
@@ -730,21 +754,23 @@ func import_mission_log_jsonl(
 		var cur_white: Array[bool] = []
 		for wb in white_a:
 			cur_white.append(bool(wb))
-		if sensing == "full":
+		if use_lines:
 			var changes_v: Variant = rec.get("changes", [])
 			if changes_v is Array and not (changes_v as Array).is_empty():
 				for ch in (changes_v as Array):
-					if ch is Array and (ch as Array).size() >= 2:
-						var ci := int((ch as Array)[0])
-						if ci >= 0 and ci < replay_refl_offsets.size():
-							ekf.update_line_crossing(replay_refl_offsets[ci], bool((ch as Array)[1]), outer_ring, inner_ring)
+					# The schema lists sensor numbers. An older form also gave the new color: [sensor, is_white].
+					var with_color := ch is Array and (ch as Array).size() >= 2
+					var ci := int((ch as Array)[0]) if with_color else (int(ch) if ch is float or ch is int else -1)
+					if ci >= 0 and ci < replay_refl_offsets.size():
+						var turned_white := bool((ch as Array)[1]) if with_color else cur_white[ci]
+						ekf.update_line_crossing(replay_refl_offsets[ci], turned_white, outer_ring, inner_ring)
 			elif prev_white.size() == 8:
 				for ci in range(8):
 					if cur_white[ci] != prev_white[ci]:
 						ekf.update_line_crossing(replay_refl_offsets[ci], cur_white[ci], outer_ring, inner_ring)
 		prev_white = cur_white
 
-		if not barriers.is_empty():
+		if use_ranges and not barriers.is_empty():
 			var tof_a: Array = tof_v as Array
 			for ri in range(mini(4, replay_ekf_wall_rays.size())):
 				var rv: Variant = tof_a[ri]
@@ -761,7 +787,20 @@ func import_mission_log_jsonl(
 
 		var obs_v: Variant = rec.get("obs", {})
 		var obs: Dictionary = (obs_v as Dictionary) if (obs_v is Dictionary) else {}
-		if bool(obs.get("estop", false)):
+		var crossing := bool(obs.get("checker_crossing", false))
+		var logged_state := str(rec.get("state", ""))
+		if logged_state in MissionController.PHASE_ORDER:
+			# The robot's supervisor decides when a phase ends, so follow the phases it logged.
+			var odometry_m := float(obs.get("odometry_m", 0.0))
+			if crossing and phase in ["ENTER", "EXIT_PIT"]:
+				lap_start_m = odometry_m
+			elif crossing and phase == "LAP" and odometry_m - lap_start_m >= min_lap_m:
+				laps += 1
+				lap_start_m = odometry_m
+			if phase == "WAIT_START" and logged_state == "ENTER":
+				flag_seen_up = true
+			phase = logged_state
+		elif bool(obs.get("estop", false)):
 			phase = "STOPPED"
 		elif phase != "STOPPED" and phase != "DONE":
 			if phase == "WAIT_START":
@@ -799,7 +838,7 @@ func import_mission_log_jsonl(
 		last_pose = ekf.get_pose_in()
 		var est_score := laps * 50 + (15 if phase == "DONE" else 0) + (10 if flag_seen_up else 0)
 		parsed_frames.append({
-			"time_s": t_s,
+			"time_s": t_s - clock_start,
 			"pose_in": last_pose,
 			"ekf_pose_in": last_pose,
 			"wheel_angles": wheel_ang,

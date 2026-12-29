@@ -7,6 +7,9 @@
     "test": "node --test tests/*.test.js",
     "check": "node tools/check-all.js",
     "check:full": "node tools/check-all.js --full",
+    "scope:save": "node tools/scope-guard.js save",
+    "scope:check": "node tools/scope-guard.js check",
+    "scope:audit": "node tools/scope-guard.js audit",
     "ai:orchestrate": "node tools/ai-orchestrate.js"
   }
 }

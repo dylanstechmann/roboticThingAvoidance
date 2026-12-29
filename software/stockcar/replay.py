@@ -2,16 +2,18 @@
 
 A log holds what the robot's software receives each tick. Replay feeds it through a fresh estimator and
 supervisor, so a recorded run can be reproduced exactly or tried with other sensing options. The
-simulator writes these logs today; real robot logs need the same fields.
+simulator and the board firmware (firmware/pico2/mission_v2.py) write these logs. The board has its own
+supervisor with other inputs, so for its logs only the estimator is rerun.
 """
 import json
+import math
 import random
 
 from stockcar import lapmodel, mission
 from stockcar.estimator import Estimator
 from stockcar.field import Field
 from stockcar.sensors import Band
-from stockcar.supervisor import Supervisor
+from stockcar.supervisor import PRESETS, Supervisor
 
 VERSION = 1
 SENSING = ("full", "lines_only", "ranges_only", "odometry_only")
@@ -73,6 +75,8 @@ def _is_pose(x):
 def validate(header, records):
     """Problems found in a log; an empty list means it can be replayed."""
     problems = []
+    if not isinstance(header, dict):
+        return ["header must be an object"]
     if set(header) != set(HEADER_KEYS):
         return [f"header keys differ: {sorted(set(header) ^ set(HEADER_KEYS))}"]
     if header["v"] != VERSION or header["log"] != "mission":
@@ -83,12 +87,22 @@ def validate(header, records):
         problems.append("header dt_s must be positive")
     if header["sensing"] not in SENSING:
         problems.append("header sensing is not a known mode")
+    if not records:
+        problems.append("the log has no records")
+    first = records[0] if records and isinstance(records[0], dict) else {}
+    seq = first.get("seq", 0)
+    missing = seq if isinstance(seq, int) and not isinstance(seq, bool) and seq > 0 else 0
+    if missing:
+        problems.append(f"the first {missing} records are missing, so the log cannot be replayed from its start pose")
     for n, r in enumerate(records):
         label = f"record {n}"
+        if not isinstance(r, dict):
+            problems.append(f"{label}: record must be an object")
+            continue
         if set(r) != set(RECORD_KEYS):
             problems.append(f"{label}: keys differ: {sorted(set(r) ^ set(RECORD_KEYS))}")
             continue
-        if r["seq"] != n:
+        if r["seq"] != missing + n:
             problems.append(f"{label}: seq is {r['seq']}")
         if not (isinstance(r["enc"], list) and len(r["enc"]) == 2 and all(isinstance(x, int) and not isinstance(x, bool) for x in r["enc"])):
             problems.append(f"{label}: enc must be two integers")
@@ -96,7 +110,7 @@ def validate(header, records):
             problems.append(f"{label}: gyro must be a number")
         if not (isinstance(r["white"], list) and all(isinstance(x, bool) for x in r["white"])):
             problems.append(f"{label}: white must be booleans")
-        elif not all(isinstance(k, int) and 0 <= k < len(r["white"]) for k in r["changes"]):
+        elif not (isinstance(r["changes"], list) and all(isinstance(k, int) and 0 <= k < len(r["white"]) for k in r["changes"])):
             problems.append(f"{label}: changes must index white")
         if not (isinstance(r["tof"], list) and all(x is None or _is_number(x) for x in r["tof"])):
             problems.append(f"{label}: tof must be numbers or null")
@@ -108,27 +122,38 @@ def validate(header, records):
 
 
 def replay(header, records, sensing=None, configure=None):
-    """Reruns a log. Pass sensing to try another mode and configure(estimator) to change its options."""
+    """Reruns a log. Pass sensing to try another mode and configure(estimator) to change its options.
+
+    `states` is None for a log from the board, whose supervisor is not rerun."""
     mode = sensing or header["sensing"]
     field = Field()
     est = Estimator(tuple(header["start_pose"]), Band(field), field.barriers())
     if configure:
         configure(est)
-    sup = Supervisor(header["preset"], lap_length_m=header["lap_length_m"], stop_at_s=header["stop_at_s"])
-    sup.update(0.0, {})
+    sup = None
+    if header["preset"] in PRESETS:
+        sup = Supervisor(header["preset"], lap_length_m=header["lap_length_m"], stop_at_s=header["stop_at_s"])
+        sup.update(0.0, {})
     poses, states = [], []
     for r in records:
         reading = {"encoder_delta": r["enc"], "gyro": r["gyro"], "white": r["white"], "line_changes": r["changes"], "tof": r["tof"]}
         est.predict(r["enc"], r["gyro"], header["dt_s"])
         est.correct(reading, use_lines=mode in ("full", "lines_only"), use_ranges=mode in ("full", "ranges_only"))
         poses.append(list(est.pose()))
-        states.append(sup.update(r["t_s"], r["obs"])["state"])
-    return {"poses": poses, "states": states, "estimator": est}
+        if sup:
+            states.append(sup.update(r["t_s"], r["obs"])["state"])
+    return {"poses": poses, "states": states if sup else None, "estimator": est}
+
+
+def _pose_difference(a, b):
+    turn = abs(a[2] - b[2]) % (2 * math.pi)
+    return max(abs(a[0] - b[0]), abs(a[1] - b[1]), min(turn, 2 * math.pi - turn))
 
 
 def compare(records, result):
     """How far a replay is from what the log recorded."""
     logged = [(r["pose"], p) for r, p in zip(records, result["poses"]) if r["pose"] is not None]
-    gap = max((max(abs(a - b) for a, b in zip(x, y)) for x, y in logged), default=None)
-    state_mismatches = sum(1 for r, s in zip(records, result["states"]) if r["state"] is not None and r["state"] != s)
+    gap = max((_pose_difference(x, y) for x, y in logged), default=None)
+    states = result["states"]
+    state_mismatches = None if states is None else sum(1 for r, s in zip(records, states) if r["state"] is not None and r["state"] != s)
     return {"largest_pose_difference": gap, "state_mismatches": state_mismatches}

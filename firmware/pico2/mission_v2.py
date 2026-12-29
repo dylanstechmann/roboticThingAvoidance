@@ -15,6 +15,7 @@ import config
 from estimator_v2 import EstimatorBoardV2
 import field_tables
 from mission_driver import MissionDriver, wrap
+from packed_log import PackedRecords, PackedTelemetry
 import route_store
 from runner_cal import CalibratedRunner
 
@@ -329,8 +330,10 @@ class MissionSupervisorV2:
         self.exchange_done = False
         self.flag_up = False
         self.stop_reason = None
+        self.received = {}
 
     def update(self, now_s, obs):
+        self.received = obs
         if self.state in ("DONE", "STOPPED"):
             return self._snapshot("stop", 0.0)
 
@@ -412,8 +415,33 @@ class MissionSupervisorV2:
         }
 
 
+# One 40-byte record: time (0.1 ms), encoder counts (2), gyro, white mask, changes mask, state, observations,
+# ranges (4, in 1/500 in), odometry (m), pose (3).
+_RECORD = "<ihhfBBBBHHHHffff"
+_WHITE_COUNT = 8
+_TOF_COUNT = 4
+_TOF_STEPS_PER_IN = 500  # 0.002 in; the sensors resolve about 0.04 in
+_NO_RANGE = 0xFFFF
+_MAX_OBSERVATION_SETS = 255
+# Kept free for the control loop, which makes about 40 KB of garbage between two collections and loads the
+# route tables (about 15 KB) while driving.
+RESERVED_BYTES = 96 * 1024
+
+
+def _mask(flags):
+    bits = 0
+    for k in range(min(len(flags), _WHITE_COUNT)):
+        if flags[k]:
+            bits |= 1 << k
+    return bits
+
+
 class MissionLogV2:
-    """In-RAM mission log buffer conforming strictly to schemas/mission-log-v1.json."""
+    """Mission log for schemas/mission-log-v1.json, in memory that is reserved before the robot moves.
+
+    A replay starts from the start pose, so a full log keeps the beginning and counts what it could not keep
+    in `dropped`. On the board it holds fewer records than asked for if more would not leave RESERVED_BYTES.
+    """
 
     def __init__(
         self,
@@ -423,7 +451,7 @@ class MissionLogV2:
         lap_length_m=4.95,
         stop_at_s=178.0,
         sensing="full",
-        capacity=1200,
+        capacity=None,
     ):
         self.header = {
             "v": 1,
@@ -435,46 +463,89 @@ class MissionLogV2:
             "stop_at_s": round(float(stop_at_s), 3),
             "sensing": str(sensing),
         }
-        self.capacity = int(capacity)
-        self.records = []
+        whole_match = int(stop_at_s / dt_s) + 1
+        self.rows = PackedRecords(_RECORD, whole_match if capacity is None else int(capacity), RESERVED_BYTES)
+        self.size = 0
         self.dropped = 0
-        self.seq = 0
+        self._states = [None]
+        self._observations = [{}]  # each distinct set once; records refer to it by index
+        self._last_observations = 0
+
+    def _observations_index(self, obs):
+        if obs != self._observations[self._last_observations]:
+            if obs in self._observations:
+                self._last_observations = self._observations.index(obs)
+            elif len(self._observations) < _MAX_OBSERVATION_SETS:
+                self._observations.append(obs)
+                self._last_observations = len(self._observations) - 1
+            else:
+                return None
+        return self._last_observations
 
     def record(self, t_s, enc_delta, gyro, white, changes, tof, obs, state, pose):
-        clean_tof = []
-        for d in tof:
-            if d is None or not _is_finite(d):
-                clean_tof.append(None)
-            else:
-                clean_tof.append(round(float(d), 4))
-        clean_pose = None
-        if pose is not None:
-            clean_pose = [round(float(pose[0]), 4), round(float(pose[1]), 4), round(float(pose[2]), 5)]
-        rec = {
-            "v": 1,
-            "seq": self.seq,
-            "t_s": round(float(t_s), 4),
-            "enc": [int(enc_delta[0]), int(enc_delta[1])],
-            "gyro": round(float(gyro), 5),
-            "white": [bool(w) for w in white],
-            "changes": [int(c) for c in changes],
-            "tof": clean_tof,
-            "obs": dict(obs),
-            "state": None if state is None else str(state),
-            "pose": clean_pose,
-        }
-        self.seq += 1
-        if len(self.records) >= self.capacity:
-            self.records.pop(0)
+        """Keep one tick. `obs` is what the supervisor received; its odometry_m may change every tick."""
+        observations = {k: v for k, v in obs.items() if k != "odometry_m"}
+        index = None if self.dropped or self.size >= self.rows.capacity else self._observations_index(observations)
+        if index is None:
             self.dropped += 1
-        self.records.append(rec)
+            return
+        if state not in self._states:
+            self._states.append(state)
+        changed = 0
+        for k in changes:
+            changed |= 1 << k
+        ranges = [_NO_RANGE] * _TOF_COUNT
+        for k in range(min(len(tof), _TOF_COUNT)):
+            if tof[k] is not None and _is_finite(tof[k]):
+                ranges[k] = _clamp(int(round(tof[k] * _TOF_STEPS_PER_IN)), 0, _NO_RANGE - 1)
+        x, y, heading = (float("nan"), 0.0, 0.0) if pose is None else pose
+        self.rows.put(
+            self.size,
+            int(round(t_s * 10000)),
+            _clamp(int(enc_delta[0]), -32768, 32767),
+            _clamp(int(enc_delta[1]), -32768, 32767),
+            gyro,
+            _mask(white),
+            changed & 0xFF,
+            self._states.index(state),
+            index,
+            ranges[0],
+            ranges[1],
+            ranges[2],
+            ranges[3],
+            obs.get("odometry_m", float("nan")),
+            x,
+            y,
+            heading,
+        )
+        self.size += 1
+
+    def item(self, n):
+        """Record n as schemas/mission-log-v1.json describes it."""
+        r = self.rows.get(n)
+        obs = dict(self._observations[r[7]])
+        if r[12] == r[12]:
+            obs["odometry_m"] = round(r[12], 4)
+        return {
+            "v": 1,
+            "seq": n,
+            "t_s": round(r[0] / 10000, 4),
+            "enc": [r[1], r[2]],
+            "gyro": round(r[3], 5),
+            "white": [bool(r[4] >> k & 1) for k in range(_WHITE_COUNT)],
+            "changes": [k for k in range(_WHITE_COUNT) if r[5] >> k & 1],
+            "tof": [None if d == _NO_RANGE else round(d / _TOF_STEPS_PER_IN, 3) for d in r[8:12]],
+            "obs": obs,
+            "state": self._states[r[6]],
+            "pose": None if r[13] != r[13] else [round(r[13], 4), round(r[14], 4), round(r[15], 5)],
+        }
 
     def dump(self, write_line, dumps=None):
         enc = json.dumps if dumps is None else dumps
         write_line(enc(self.header))
-        for rec in self.records:
-            write_line(enc(rec))
-        return 1 + len(self.records)
+        for n in range(self.size):
+            write_line(enc(self.item(n)))
+        return 1 + self.size
 
 
 class MissionSessionV2:
@@ -495,7 +566,7 @@ class MissionSessionV2:
         control_decimation=10,
         quantize_pwm_16bit=True,
         telemetry_capacity=3000,
-        mission_log_capacity=1200,
+        mission_log_capacity=None,
         rl_policy=None,
     ):
         self.hal = hal
@@ -515,10 +586,13 @@ class MissionSessionV2:
         self.runner = CalibratedRunner(
             hal,
             mode="DRIVE",
-            telemetry_capacity=telemetry_capacity,
+            telemetry_capacity=1,  # its telemetry is replaced below
             cfg=self.cfg,
             motor_cal=motor_cal,
             quantize_pwm_16bit=quantize_pwm_16bit,
+            # Each estimator update makes about 40 KB of garbage. Halfway to the next one, the loop has time to catch up.
+            collect_every=self.control_decimation,
+            collect_after=self.control_decimation // 2,
         )
         self.estimator = EstimatorBoardV2(start_pose, tables=self.tables)
         wheel_r_in = float(getattr(self.cfg, "WHEEL_RADIUS_M", config.WHEEL_RADIUS_M)) * M_TO_IN
@@ -557,6 +631,9 @@ class MissionSessionV2:
             sensing="full",
             capacity=mission_log_capacity,
         )
+        # The mission log has its memory first, because it can hold the whole match and be replayed. Telemetry
+        # keeps the newest records in what is left.
+        self.runner.log = PackedTelemetry(telemetry_capacity, RESERVED_BYTES)
 
         self._prev_counts = hal.poll_encoders()
         self._outer_enc_acc = [0, 0]
@@ -672,7 +749,7 @@ class MissionSessionV2:
 
             state_str = None if self.driver.out is None else self.driver.out.get("state")
             self.mission_log.record(
-                now_s, enc_d, float(gyro_rad_s), white, changes, tof_list, obs, state_str, pose
+                now_s, enc_d, float(gyro_rad_s), white, changes, tof_list, self.supervisor.received, state_str, pose
             )
             self._outer_ticks += 1
 

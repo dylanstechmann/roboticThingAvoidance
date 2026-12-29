@@ -1079,6 +1079,10 @@ func load_custom_policy_json(json_text: String) -> Dictionary:
 	return _rl_policy.load_custom_policy_json(json_text)
 
 
+func load_custom_policy_dict(root: Dictionary) -> Dictionary:
+	return _rl_policy.load_custom_policy_dict(root)
+
+
 func get_custom_policy_meta() -> Dictionary:
 	return _rl_policy.get_custom_policy_meta()
 
@@ -1215,7 +1219,7 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 			_maybe_replan_sensed(ctrl_pose)
 		elif sensed_replan_active and _phase == "ENTER":
 			_maybe_replan_sensed_cw_enter(ctrl_pose)
-		cmd = _compute_command(state, ctrl_pose, ctrl_v_in_s, ctrl_w_rad_s, cur_lift_m, cur_gate_open, step_dt)
+		cmd = MissionCommandController.compute_command(self, state, ctrl_pose)
 		if step_dt > 0.0 and watchdog_active and (_phase in DRIVE_PHASES):
 			var prev_rec := _recovery_phase
 			_update_stall_watchdog(state, ctrl_pose, cmd, step_dt)
@@ -1223,7 +1227,7 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 				cmd["v_cmd"] = 0.0
 				cmd["w_cmd"] = 0.0
 			elif _recovery_phase != prev_rec:
-				cmd = _compute_command(state, ctrl_pose, ctrl_v_in_s, ctrl_w_rad_s, cur_lift_m, cur_gate_open, step_dt)
+				cmd = MissionCommandController.compute_command(self, state, ctrl_pose)
 		else:
 			_watchdog.reset_anchors(ctrl_pose, _t)
 		if pico2_firmware_loop_enabled and step_dt > 0.0 and not (_phase in ["DONE", "STOPPED", "WAIT_START", "SWITCH_HOLD"]):
@@ -1255,7 +1259,7 @@ func step(state: Dictionary, dt: float) -> Dictionary:
 			_pico2_prev_phase = _phase
 			_pico2_prev_rec_phase = _recovery_phase
 			_pico2_prev_exch_sub = _exchange_subphase if _phase == "EXCHANGE" else ""
-		cmd = _compute_command(state, ctrl_pose_pre, _sensed_v_in_s if zero_oracle else cur_v_in_s, _sensed_w_rad_s if zero_oracle else cur_w_rad_s, cur_lift_m, cur_gate_open, step_dt)
+		cmd = MissionCommandController.compute_command(self, state, ctrl_pose_pre)
 
 		if step_dt > 0.0 and not (_phase in ["DONE", "STOPPED"]):
 			_step_internal_kinematics(float(cmd["v_cmd"]), float(cmd["w_cmd"]), float(cmd["lift_target_m"]), float(cmd["gate_target_open"]), step_dt)
@@ -1857,20 +1861,16 @@ func _update_supervisor_and_exchange(
 	MissionSupervisor.update_supervisor_and_exchange(self, state, nav_pose, true_pose, lift_m, gate_open, cam_read, dt)
 
 
-func _step_exchange_machine(state: Dictionary, pose_in: Vector3, lift_m: float, gate_open: float, dt: float) -> void:
-	MissionCommandController.step_exchange_machine(self, state, pose_in, lift_m, gate_open, dt)
-
-
 func _compute_command(
 	state: Dictionary,
 	pose_in: Vector3,
-	cur_v_in_s: float,
-	cur_w_rad_s: float,
-	lift_m: float,
-	gate_open: float,
-	dt: float
+	_cur_v_in_s: float,
+	_cur_w_rad_s: float,
+	_lift_m: float,
+	_gate_open: float,
+	_dt: float
 ) -> Dictionary:
-	return MissionCommandController.compute_command(self, state, pose_in, cur_v_in_s, cur_w_rad_s, lift_m, gate_open, dt)
+	return MissionCommandController.compute_command(self, state, pose_in)
 
 
 func _drive_to_pit_corner(pose_in: Vector3, c_pt: Vector2, lift: float, gate: float) -> Dictionary:
@@ -1887,10 +1887,6 @@ func _pit_entry_command(pose_in: Vector3, lift: float, gate: float) -> Dictionar
 
 func _update_stall_watchdog(state: Dictionary, pose_in: Vector3, cmd: Dictionary, dt: float) -> void:
 	MissionCommandController.update_stall_watchdog(self, state, pose_in, cmd, dt)
-
-
-func _handle_stall_replan(state: Dictionary, pose_in: Vector3, nearest_obs: Dictionary, nearest_dist: float) -> void:
-	MissionCommandController.handle_stall_replan(self, state, pose_in, nearest_obs, nearest_dist)
 
 
 func _exchange_subphase_command(state: Dictionary, pose_in: Vector3) -> Dictionary:

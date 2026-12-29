@@ -129,7 +129,7 @@ func _init() -> void:
             text=True,
             timeout=60,
         )
-        if proc.returncode != 0:
+        if proc.returncode != 0 or "SCRIPT ERROR:" in proc.stderr:
             raise RuntimeError(f"Godot W60 dump failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
 
     @classmethod
@@ -302,6 +302,7 @@ func _init() -> void:
             timeout=60,
         )
         self.assertEqual(proc.returncode, 0, f"Track 1A referee script failed:\n{proc.stdout}\n{proc.stderr}")
+        self.assertNotIn("SCRIPT ERROR:", proc.stderr)
         res = json.loads(out_path.read_text(encoding="utf-8"))
         self.assertFalse(res["blue_acquired"])
         self.assertEqual(res["blue_pickup_pts"], 0)
@@ -331,6 +332,7 @@ func _init() -> void:
             timeout=60,
         )
         self.assertEqual(proc.returncode, 0, f"Square 10in fit report script failed:\n{proc.stdout}\n{proc.stderr}")
+        self.assertNotIn("SCRIPT ERROR:", proc.stderr)
         browser_fit = json.loads(out_path.read_text(encoding="utf-8"))
         cli_fit = export_compact_deck.build_deck_spec(
             export_compact_deck.load_deck_config(None, preset="square_10in_bare_floor")

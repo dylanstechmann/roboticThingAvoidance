@@ -165,12 +165,21 @@ class CalibratedRunnerTests(unittest.TestCase):
             RIGHT_K_RPM_PER_DUTY=134.0,
             LEFT_DEADBAND_DUTY=0.036,
             RIGHT_DEADBAND_DUTY=0.072,
+            CONTROL_HZ=100,
+            AUTO_STOP_MS=1000,
+            COMMAND_TIMEOUT_MS=50,
         )
         hal = FakeHal()
         r = CalibratedRunner(hal, mode="DRIVE", telemetry_capacity=200, cfg=cfg_custom, quantize_pwm_16bit=True)
         self.assertEqual(r.counts_per_rev, 1600)
         self.assertAlmostEqual(r.shaper.wheel_radius, 0.030)
         self.assertAlmostEqual(r.shaper.half_track, 0.095)
+        self.assertEqual(r.period_us, 10000)
+        self.assertEqual((r.safety.auto_stop_ms, r.safety.command_timeout_ms), (1000, 50))
+        for wheel, k_rpm, deadband in ((r.left, 166.0, 0.036), (r.right, 134.0, 0.072)):
+            self.assertEqual((wheel.kff, wheel.static_duty), (1.0 / k_rpm, deadband))
+        for exact, sent in zip((0.3, -0.7), r._quantize_duty((0.3, -0.7))):
+            self.assertAlmostEqual(sent, exact, delta=0.5 / 65535)
         self.assertTrue(r.arm())
         r.step((60.0, 60.0), closed_loop=True)
         for d in r.applied:

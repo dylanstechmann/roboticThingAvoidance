@@ -258,15 +258,20 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	btn_row.add_child(imp_bench)
 
 	var load_file_btn := HudThemeHelpers.make_chip_button("Load File (.json/.jsonl)", "LoadLocalFileBtn", HudThemeHelpers.COL_EMERALD, false)
-	load_file_btn.tooltip_text = "Pick a local .json or .jsonl file (or drag-and-drop onto the simulator) to auto-import Save, Replay, RL Policy, Caliper/Motor Cal, E02/E03 JSONL, or Mission Log"
+	load_file_btn.tooltip_text = "Pick a local .json or .jsonl file (or drag-and-drop onto the web simulator) to auto-import Save, Replay, RL Policy, Caliper/Motor Cal, E02/E03 JSONL, or Mission Log"
 	load_file_btn.pressed.connect(func() -> void: _invoke_cb(refs, "on_load_local_file"))
 	btn_row.add_child(load_file_btn)
+
+	var auto_import_btn := HudThemeHelpers.make_chip_button("Auto-Import Editor Text", "AutoImportTextBtn", HudThemeHelpers.COL_CYAN, false)
+	auto_import_btn.tooltip_text = "Auto-detect and import pasted text from the editor below (Save, Replay, RL Policy, Caliper/Motor Cal, E02/E03 DRIVE JSONL, or Mission Log)"
+	auto_import_btn.pressed.connect(func() -> void: _invoke_cb(refs, "on_auto_import_text"))
+	btn_row.add_child(auto_import_btn)
 
 	var json_text_edit := TextEdit.new()
 	json_text_edit.name = "SaveRlJsonTextEdit"
 	json_text_edit.custom_minimum_size = Vector2(40.0, 200.0)
 	json_text_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	json_text_edit.placeholder_text = "Paste arena-sim/save/1 or rl-policy/1 JSON here, or click Export..."
+	json_text_edit.placeholder_text = "Paste arena-sim/save/1, arena-sim/replay/1, rl-policy/1|2, caliper/motor-cal, E02/E03 JSONL, or mission-log-v1 here, or click Export..."
 	json_text_edit.add_theme_font_size_override("font_size", 11)
 	refs["json_text_edit"] = json_text_edit
 
@@ -275,6 +280,9 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	tpl_bench.pressed.connect(func() -> void:
 		if json_text_edit != null:
 			json_text_edit.text = HardwareBridge.sample_caliper_bench_json()
+		var status_cb: Variant = refs.get("set_save_status_text")
+		if status_cb is Callable:
+			(status_cb as Callable).call("Loaded caliper-bench/1 template into editor.", false)
 		var toast_cb: Variant = refs.get("show_toast")
 		if toast_cb is Callable:
 			(toast_cb as Callable).call("Loaded caliper-bench/1 template into editor.", false)
@@ -325,13 +333,19 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 			if on
 			else "Download turnkey Pico 2 MicroPython flash bundle ZIP (10 files: routes/*.rt, field_tables_sim_export.py, config_sim_export.py)"
 		)
-		var st_lbl := refs.get("lbl_save_status") as Label
-		if st_lbl != null:
-			st_lbl.text = (
-				"Pico 2 Flash Bundle set to 11 files (+ rl_policy_sim_export.py when RL controller is active)."
-				if on
-				else "Pico 2 Flash Bundle set to standard 10 files (routes + field tables + config)."
-			)
+		var status_msg := (
+			"Pico 2 Flash Bundle set to 11 files (+ rl_policy_sim_export.py when RL controller is active)."
+			if on
+			else "Pico 2 Flash Bundle set to standard 10 files (routes + field tables + config)."
+		)
+		var set_status_cb: Variant = refs.get("set_save_status_text")
+		if set_status_cb is Callable:
+			(set_status_cb as Callable).call(status_msg, false)
+		else:
+			var st_lbl := refs.get("lbl_save_status") as Label
+			if st_lbl != null:
+				st_lbl.text = status_msg
+				st_lbl.add_theme_color_override("font_color", HudThemeHelpers.COL_CYAN)
 	)
 	act_card.add_child(chk_pico2_rl)
 	refs["chk_pico2_include_rl"] = chk_pico2_rl
@@ -358,6 +372,7 @@ func build(parent: Control, refs: Dictionary, call_main: Callable) -> void:
 	act_card.add_child(json_text_edit)
 
 	var lbl_save_status := HudThemeHelpers.make_label("", HudThemeHelpers.COL_CYAN, 11)
+	lbl_save_status.name = "SaveStatusLabel"
 	lbl_save_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lbl_save_status.custom_minimum_size = Vector2(40.0, 0.0)
 	lbl_save_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL

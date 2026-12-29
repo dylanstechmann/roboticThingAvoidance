@@ -29,13 +29,14 @@ def main():
     report = replay.compare(records, result)
     est = result["estimator"]
     x, y, heading = result["poses"][-1]
+    states = result["states"] or [r["state"] for r in records]
     print(f"{len(records)} ticks, {records[-1]['t_s']:.2f} s, sensing {args.sensing or header['sensing']}")
-    print(f"final estimate: x {x:.2f} in, y {y:.2f} in, heading {heading:.3f} rad; final state {result['states'][-1]}")
+    print(f"final estimate: x {x:.2f} in, y {y:.2f} in, heading {heading:.3f} rad; final state {states[-1]}")
     print(f"updates: {est.line_updates} line, {est.line_skipped} shallow crossings skipped, {est.range_updates} range, {est.range_rejected} range rejected, {est.bias_updates} gyro bias")
     gap = report["largest_pose_difference"]
-    print(f"against the log: largest pose difference {'n/a' if gap is None else format(gap, '.6g')}, supervisor state mismatches {report['state_mismatches']}")
+    print(f"against the log: largest pose difference {'n/a' if gap is None else format(gap, '.6g')}, supervisor state mismatches {'n/a (states as logged by the board)' if report['state_mismatches'] is None else report['state_mismatches']}")
     if args.poses_csv:
-        lines = ["t_s,x_in,y_in,heading_rad,state"] + [f"{r['t_s']:.3f},{p[0]:.4f},{p[1]:.4f},{p[2]:.5f},{s}" for r, p, s in zip(records, result["poses"], result["states"])]
+        lines = ["t_s,x_in,y_in,heading_rad,state"] + [f"{r['t_s']:.3f},{p[0]:.4f},{p[1]:.4f},{p[2]:.5f},{s}" for r, p, s in zip(records, result["poses"], states)]
         args.poses_csv.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return 0
 

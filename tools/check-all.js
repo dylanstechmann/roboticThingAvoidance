@@ -156,10 +156,13 @@ async function nodeStage() {
     return match ? Number(match[1]) : null;
   };
   const counts = {tests: count('tests'), pass: count('pass'), fail: count('fail'), skipped: count('skipped'), todo: count('todo'), cancelled: count('cancelled')};
+  // A file that exits before its tests finish, or has none, is reported as one passing test named after the file.
+  const names = new Set([...result.output.matchAll(/^ok \d+ - (.+)$/gm)].map(match => match[1]));
+  const silent = files.filter(file => names.has(file));
   let status = statusOf(result);
-  if (status === 'PASS' && (counts.pass === null || counts.pass === 0)) status = 'NO-TESTS';
+  if (status === 'PASS' && (counts.pass === null || counts.pass === 0 || silent.length)) status = 'NO-TESTS';
   const detail = counts.tests === null ? lastLine(result.output)
-    : `${counts.pass} pass, ${counts.fail} fail, ${counts.skipped} skipped, ${counts.todo} todo, ${counts.cancelled} cancelled`;
+    : `${silent.length ? `tests did not run in ${silent.join(', ')}; ` : ''}${counts.pass} pass, ${counts.fail} fail, ${counts.skipped} skipped, ${counts.todo} todo, ${counts.cancelled} cancelled`;
   return {...result, stage: 'node', status, counts, detail};
 }
 

@@ -1,73 +1,16 @@
 class_name MissionCommandController
 extends RefCounted
-## Extracted command computation, exchange machine stepping, stall watchdog
-## dispatch, and stall replan handlers for MissionController.
+## Extracted command computation, stall watchdog dispatch, and stall replan
+## handlers for MissionController.
 ##
 ## Keeps all state on MissionController for 100% backward compatibility and
 ## bitwise 120 Hz Jolt parity while reducing mission_controller.gd complexity.
 
 
-static func step_exchange_machine(
-	mc: MissionController,
-	state: Dictionary,
-	pose_in: Vector3,
-	lift_m: float,
-	gate_open: float,
-	dt: float
-) -> void:
-	var zero_oracle := mc._is_zero_oracle_active()
-	var has_ext_tire := state.has("blue_tire_in_intake")
-	var pit_fixture_on := mc._world.pit_fixture_enabled if mc._world != null else true
-	var mech_id := mc._cfg.mechanism_id if mc._cfg != null else "fork_and_54mm_gate"
-	var bare_floor_capable := (mech_id == "beveled_wedge_roller_scoop" or mech_id == "bore_mandrel_fork")
-	var surrogate_bare_floor_blocked := (not has_ext_tire) and (not pit_fixture_on) and (not bare_floor_capable)
-	var sensed_p := mc._ekf.get_pose_in() if zero_oracle else pose_in
-	var ps_read := mc._sample_pocket_sensor(state)
-	var ctx := {
-		"state": state,
-		"sensed_pose_in": sensed_p,
-		"true_pose_in": mc._sim_pose_in,
-		"pose_in": sensed_p,
-		"lift_m": lift_m,
-		"gate_open": gate_open,
-		"t_s": mc._t,
-		"sim_v_in_s": mc._sensed_v_in_s if zero_oracle else mc._sim_v_in_s,
-		"phase": mc._phase,
-		"resolved_box": mc._resolved_box,
-		"cam_read": mc._last_cam_read,
-		"tine_touch": bool(state.get("tine_touch", state.get("blue_tire_in_intake", mc._sim_blue_tire_in_intake))),
-		"gate_touch": bool(state.get("gate_touch", mc._sim_gate_open <= 0.15 and mc._sim_blue_tire_in_intake)),
-		"has_pocket_sensor": bool(ps_read.get("enabled", false)),
-		"pocket_sensor_detected": bool(ps_read.get("detected", false)),
-		"pocket_sensor_range_mm": float(ps_read.get("range_mm", -1.0)),
-		"pocket_sensor_seated": bool(ps_read.get("seated", false)),
-		"live_physics": has_ext_tire,
-		"oracle_free": zero_oracle,
-		"pit_fixture_enabled": pit_fixture_on,
-		"surrogate_intake_ok": mc._sim_blue_tire_in_intake,
-		"surrogate_bare_floor_blocked": surrogate_bare_floor_blocked,
-	}
-	var prev_sub := mc._exchange_subphase
-	var res := mc._exchange_sm.step_exchange_machine(ctx, dt)
-	var evs: Dictionary = res.get("events", {}) as Dictionary
-	for k in evs.keys():
-		mc._events[k] = evs[k]
-	if mc._exchange_subphase == "stage_blue" and prev_sub != "stage_blue":
-		mc._has_sensed_blue_tire_est = false
-	var next_p := str(res.get("next_phase", mc._phase))
-	if next_p != mc._phase:
-		mc._phase = next_p
-
-
 static func compute_command(
 	mc: MissionController,
 	state: Dictionary,
-	pose_in: Vector3,
-	_cur_v_in_s: float,
-	_cur_w_rad_s: float,
-	_lift_m: float,
-	_gate_open: float,
-	_dt: float
+	pose_in: Vector3
 ) -> Dictionary:
 	var has_pickup_cfg := mc._cfg == null or mc._cfg.has_pickup
 	var blue_carry_active := mc._blue_tire_carried or mc._exchange_sm.is_blue_carry_pending() or (mc._phase == "EXIT_PIT" and mc._exchange_result == "done" and not mc._blue_revoked)
@@ -198,11 +141,12 @@ static func compute_command(
 	if mc._is_rl_mode(mc.controller_mode):
 		var obs_state := state
 		if mc._is_zero_oracle_active():
-			obs_state = state.duplicate()
-			obs_state["use_ekf_obs"] = true
-			obs_state["pose_in"] = pose_in
-			obs_state["v_in_s"] = mc._sensed_v_in_s
-			obs_state["w_rad_s"] = mc._sensed_w_rad_s
+			obs_state = {
+				"use_ekf_obs": true,
+				"pose_in": pose_in,
+				"v_in_s": mc._sensed_v_in_s,
+				"w_rad_s": mc._sensed_w_rad_s,
+			}
 		var obs := mc.build_observation(obs_state)
 		mc._last_obs_vec = obs
 		var eval_res := mc._rl_policy.evaluate_mode(mc.controller_mode, obs)

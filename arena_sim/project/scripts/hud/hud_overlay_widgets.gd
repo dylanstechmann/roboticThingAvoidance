@@ -1200,7 +1200,7 @@ func refresh_top_bar(diag: Dictionary, refs: Dictionary) -> void:
 		HudThemeHelpers.style_chip_button(btn_top_audio, HudThemeHelpers.COL_EMERALD if a_on else HudThemeHelpers.COL_BORDER, a_on)
 
 	var gates: Dictionary = diag.get("gates", {})
-	var box_pass := bool(gates.get("sizing_box_pass", true))
+	var box_pass := bool(gates.get("sizing_box_pass", false))
 	var gap_pass := bool(gates.get("motor_gap_pass", false))
 	var lbl_gate_10in_top := refs.get("lbl_gate_10in_top") as Label
 	if lbl_gate_10in_top != null:
@@ -1299,8 +1299,9 @@ func show_toast(owner_node: Node, message: String, is_error: bool, duration_s: f
 	var status_toast_label := refs.get("status_toast_label") as Label
 	if status_toast == null or status_toast_label == null:
 		return
-	status_toast_label.text = message
-	var show_it := not message.is_empty()
+	var clean_msg := HudThemeHelpers.clamp_toast_text(message, 240) if not message.is_empty() else ""
+	status_toast_label.text = clean_msg
+	var show_it := not clean_msg.is_empty()
 	status_toast.visible = show_it
 	status_toast.modulate.a = 1.0
 	if show_it:

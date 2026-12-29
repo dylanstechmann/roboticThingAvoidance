@@ -26,9 +26,9 @@ const CEM_TRAIN_TICKS_PER_FRAME: int = MainBatchCem.CEM_TRAIN_TICKS_PER_FRAME
 const MAX_CEM_SNAPSHOTS: int = MainBatchCem.MAX_CEM_SNAPSHOTS
 const ProceduralAudioScript := preload("res://scripts/runtime/procedural_audio.gd")
 const SOFT_CONTACT_BENCHES: Array[String] = [
-	"wall_plush_squeeze_bench",
-	"plush_tire_drag_bench",
-	"gate_retention_sweep_bench",
+	"tire_acquisition_bench",
+	"plush_obstacle_contact_bench",
+	"drivetrain_traction_curb_bench",
 	"flat_floor_tire_acquisition_bench",
 	"bore_mandrel_fork_bench",
 ]
@@ -140,6 +140,7 @@ var _vault_last_status: String = "idle"
 var _vault_memory_cache: String = ""
 var _last_virtual_bench: Dictionary = {}
 var _last_virtual_e03_analysis: Dictionary = {}
+var _virtual_e03_rev: int = 0
 var _last_virtual_preflight: Dictionary = {}
 var _gamepad_gate_prev: bool = false
 
@@ -302,9 +303,11 @@ func _process(delta: float) -> void:
 	if _hud_refresh_accum >= HUD_REFRESH_INTERVAL_S:
 		_hud_refresh_accum = 0.0
 		_hud_dirty = false
-		if hud != null:
-			hud.refresh_from_diagnostics(get_diagnostics())
-		_push_js_bridge_state()
+		if hud != null or OS.has_feature("web"):
+			var diag := get_diagnostics()
+			if hud != null:
+				hud.refresh_from_diagnostics(diag)
+			_push_js_bridge_state(diag)
 
 
 func _input(event: InputEvent) -> void:
@@ -348,7 +351,98 @@ func _unhandled_input(event: InputEvent) -> void:
 # ==============================================================================
 
 func apply_headless_sweep_config(opts: Dictionary) -> Dictionary:
-	return MainDiagnosticsBuilder.apply_headless_sweep_config(self, opts)
+	if _catalog == null or not _catalog.is_valid() or _robot_cfg == null or _mission == null:
+		return {"ok": false, "error": "Simulator not initialized yet"}
+
+	var wid := str(opts.get("world_id", opts.get("world", _world.world_id if _world != null else _catalog.get_default_world_id()))).strip_edges()
+	if not _catalog.has_world(wid):
+		return {"ok": false, "error": "Unknown world_id '%s'" % wid}
+
+	var eff_seed := int(opts.get("seed", _world.seed if _world != null else 100))
+	var eff_div := str(opts.get("divider_variant", opts.get("divider", _world.divider_variant if _world != null else "cad_1x1"))).strip_edges()
+	var eff_wall := float(opts.get("wall_thickness_in", opts.get("wall_in", _world.wall_thickness_in if _world != null else 1.0)))
+	var eff_preset := str(opts.get("obstacle_preset", opts.get("obs", _obstacle_preset))).strip_edges().to_lower()
+	if not (eff_preset in RulesetWorld.VALID_OBSTACLE_PRESETS):
+		return {"ok": false, "error": "Unknown obstacle_preset '%s'" % eff_preset}
+
+	var norm_noise: String = _hardware_noise_profile
+	var raw_noise := str(opts.get("noise_profile", opts.get("hardware_noise_profile", ""))).strip_edges()
+	if not raw_noise.is_empty():
+		if not HardwareNoiseProfile.is_valid_profile(raw_noise):
+			return {"ok": false, "error": "Unknown hardware noise profile '%s'" % raw_noise}
+		norm_noise = HardwareNoiseProfile.normalize_profile_id(raw_noise)
+
+	var patch := {}
+	if opts.get("robot_patch", null) is Dictionary:
+		patch = (opts["robot_patch"] as Dictionary).duplicate(true)
+	for pk in ["chassis_id", "mechanism_id", "motor_id", "wheel_id", "sensor_suite_id", "track_mm", "chassis_width_in", "chassis_length_in", "chassis_mass_kg", "wheel_diameter_mm", "surface_mu"]:
+		if opts.has(pk) and not patch.has(pk):
+			patch[pk] = opts[pk]
+
+	var candidate_cfg: RobotConfig = _robot_cfg.clone()
+	if not patch.is_empty():
+		var pres := candidate_cfg.apply_patch(patch)
+		if not bool(pres.get("ok", false)):
+			return pres
+
+	var policy_json := str(opts.get("policy_json", ""))
+	if policy_json.is_empty() and opts.has("policy_path"):
+		var ppath := str(opts.get("policy_path", "")).strip_edges()
+		if not ppath.is_empty():
+			if not FileAccess.file_exists(ppath):
+				return {"ok": false, "error": "Policy file not found: %s" % ppath}
+			policy_json = FileAccess.get_file_as_string(ppath)
+			if policy_json.is_empty():
+				return {"ok": false, "error": "Policy file is empty: %s" % ppath}
+
+	var target_ctrl: String = _controller_mode
+	var has_ctrl_opt := opts.has("controller_mode") or opts.has("controller") or opts.has("mode")
+	if has_ctrl_opt:
+		target_ctrl = str(opts.get("controller_mode", opts.get("controller", opts.get("mode", "")))).strip_edges()
+		if policy_json.is_empty() and not (target_ctrl in MissionController.VALID_MODES):
+			return {"ok": false, "error": "Unknown controller mode '%s'" % target_ctrl}
+
+	var next_world := RulesetWorld.build(_catalog, wid, eff_div, eff_wall, eff_seed, eff_preset, _build_world_options())
+	if next_world == null:
+		return {"ok": false, "error": "Failed to build world '%s'" % wid}
+
+	if not policy_json.is_empty():
+		var lres: Dictionary = _mission.load_custom_policy_json(policy_json)
+		if not bool(lres.get("ok", false)):
+			return lres
+		_controller_mode = "custom_rl_policy"
+	elif has_ctrl_opt:
+		_controller_mode = target_ctrl
+
+	_obstacle_preset = eff_preset
+	_world = next_world
+	_layout = ArenaLayoutModel.from_world(_world)
+	_robot_cfg = candidate_cfg
+	_hardware_noise_profile = norm_noise
+	clear_virtual_bench_caches()
+	if opts.has("physical_exchange"):
+		_physical_exchange = bool(opts["physical_exchange"])
+	if opts.has("movable_plush"):
+		_movable_plush = bool(opts["movable_plush"])
+	if bool(_headless_sweep_mode) or str(opts.get("visual_tier", "")).strip_edges().to_lower() == "tier0":
+		_visual_tier = "tier0"
+		if _asset_library != null:
+			_asset_library.set_visual_tier("tier0")
+	if build_mode != null:
+		build_mode.clear_undo_history()
+	if mujoco_bridge != null:
+		mujoco_bridge.update_robot_config(_robot_cfg)
+
+	_rebuild_simulation_state(true, true, true)
+	return {
+		"ok": true,
+		"world_id": _world.world_id,
+		"seed": _world.seed,
+		"obstacle_preset": _obstacle_preset,
+		"controller_mode": _controller_mode,
+		"hardware_noise_profile": _hardware_noise_profile,
+		"visual_tier": _visual_tier,
+	}
 
 
 func get_world_environment() -> WorldEnvironment:
@@ -437,10 +531,6 @@ func _get_active_ekf_pose_in(fallback: Vector3) -> Vector3:
 
 func get_diagnostics() -> Dictionary:
 	return MainDiagnosticsBuilder.build_diagnostics(self, PROVENANCE_NOTICE, SOFT_CONTACT_BENCHES)
-
-
-func _summarize_camera_read() -> Dictionary:
-	return MainDiagnosticsBuilder.summarize_camera_read(self)
 
 
 func clear_run_history() -> Dictionary:
@@ -592,6 +682,7 @@ func set_world(
 	_obstacle_preset = eff_preset
 	_world = next_world
 	_layout = ArenaLayoutModel.from_world(_world)
+	clear_virtual_bench_caches()
 	if build_mode != null:
 		build_mode.clear_undo_history()
 	_rebuild_simulation_state(true, true, true)
@@ -756,7 +847,7 @@ func set_sensor_realism_options(opts: Dictionary) -> Dictionary:
 		_reflectance_scuff_dropout = bool(opts["reflectance_scuff_dropout"])
 	if opts.has("realistic_i2c_tof"):
 		_realistic_i2c_tof = bool(opts["realistic_i2c_tof"])
-	_last_virtual_bench.clear()
+	clear_virtual_bench_caches()
 	_rebuild_simulation_state(false, true, true)
 	return {
 		"ok": true,
@@ -856,7 +947,7 @@ func apply_robot_patch(patch: Dictionary) -> Dictionary:
 	var res := _robot_cfg.apply_patch(patch)
 	if not bool(res.get("ok", false)):
 		return res
-	_last_virtual_bench.clear()
+	clear_virtual_bench_caches()
 	if mujoco_bridge != null:
 		mujoco_bridge.update_robot_config(_robot_cfg)
 	_rebuild_simulation_state(true, true, true)
@@ -1002,12 +1093,12 @@ func resize_selected_build_item(length_in: float, width_in: float) -> Dictionary
 	return res
 
 
-func resize_all_obstacles(length_in: float, width_in: float) -> Dictionary:
+func resize_all_obstacles(length_in: float, width_in: float, notify_ui: bool = true) -> Dictionary:
 	if build_mode == null:
 		return {"ok": false, "error": "BuildModeController unavailable"}
 	var res := build_mode.resize_all_plush(Vector2(length_in, width_in))
 	_refresh_overlays_and_hud(true)
-	if hud != null and bool(res.get("ok", false)):
+	if notify_ui and hud != null and bool(res.get("ok", false)):
 		hud.show_toast(
 			"Applied caliper size %.2f x %.2f in to %d obstacle(s) (Ctrl+Z to undo)." % [
 				length_in, width_in, int(res.get("updated_count", 0))
@@ -1187,8 +1278,8 @@ func export_replay_json() -> String:
 	return _replay_ghost.export_replay_json(self)
 
 
-func import_replay_json(json_text: String) -> Dictionary:
-	return _replay_ghost.import_replay_json(self, json_text)
+func import_replay_json(json_text: String, notify_ui: bool = true) -> Dictionary:
+	return _replay_ghost.import_replay_json(self, json_text, notify_ui)
 
 
 func _build_current_replay_ghost_dict(source_tag: String, custom_label: String = "") -> Dictionary:
@@ -1245,8 +1336,8 @@ func export_mission_log_jsonl() -> String:
 	return _mission.export_mission_log_jsonl()
 
 
-func import_mission_log_jsonl(jsonl_text: String) -> Dictionary:
-	return _replay_ghost.import_mission_log_jsonl(self, jsonl_text)
+func import_mission_log_jsonl(jsonl_text: String, notify_ui: bool = true) -> Dictionary:
+	return _replay_ghost.import_mission_log_jsonl(self, jsonl_text, notify_ui)
 
 
 func _capture_replay_live_snapshot() -> void:
@@ -1373,10 +1464,7 @@ func reset_match() -> Dictionary:
 	return {"ok": true, "phase": str(_last_mission_out.get("phase", "WAIT_START"))}
 
 
-func import_rl_policy_json(text: String) -> Dictionary:
-	if _mission == null:
-		return {"ok": false, "error": "MissionController unavailable"}
-	var res := _mission.load_custom_policy_json(text)
+func _finalize_loaded_rl_policy(res: Dictionary) -> Dictionary:
 	if not bool(res.get("ok", false)):
 		return res
 	_controller_mode = "custom_rl_policy"
@@ -1384,12 +1472,18 @@ func import_rl_policy_json(text: String) -> Dictionary:
 	return res
 
 
+func import_rl_policy_json(text: String) -> Dictionary:
+	if _mission == null:
+		return {"ok": false, "error": "MissionController unavailable"}
+	return _finalize_loaded_rl_policy(_mission.load_custom_policy_json(text))
+
+
 func set_hardware_noise_profile(profile_id: String) -> Dictionary:
 	if not HardwareNoiseProfile.is_valid_profile(profile_id):
 		return {"ok": false, "error": "Unknown hardware noise profile '%s'" % profile_id}
 	var clean := HardwareNoiseProfile.normalize_profile_id(profile_id)
 	_hardware_noise_profile = clean
-	_last_virtual_bench.clear()
+	clear_virtual_bench_caches()
 	_rebuild_simulation_state(true, true, true)
 	return {
 		"ok": true,
@@ -1398,12 +1492,16 @@ func set_hardware_noise_profile(profile_id: String) -> Dictionary:
 	}
 
 
-func import_caliper_bench_json(text: String) -> Dictionary:
-	return _export_facade.import_caliper_bench_json(self, text)
+func import_caliper_bench_json(text: String, notify_ui: bool = true) -> Dictionary:
+	return _export_facade.import_caliper_bench_json(self, text, notify_ui)
 
 
-func import_auto_detect_text(text: String, filename: String = "") -> Dictionary:
-	return _export_facade.import_auto_detect_text(self, text, filename)
+func import_auto_detect_text(text: String, filename: String = "", opts: Dictionary = {}) -> Dictionary:
+	return _export_facade.import_auto_detect_text(self, text, filename, opts)
+
+
+func import_auto_detect_file_path(path: String, opts: Dictionary = {}) -> Dictionary:
+	return _export_facade.import_auto_detect_file_path(self, path, opts)
 
 
 func export_caliper_bench_json() -> String:
@@ -1490,6 +1588,7 @@ func run_virtual_e02_e03_bench(opts: Dictionary = {}) -> Dictionary:
 		)
 	var res := _export_facade.run_virtual_e02_e03_bench(self, eff_opts)
 	_last_virtual_bench = res
+	_last_virtual_e03_analysis.clear()
 	_refresh_overlays_and_hud(true)
 	return res
 
@@ -1506,11 +1605,18 @@ func export_virtual_e03_jsonl() -> String:
 	return str(_last_virtual_bench.get("e03_jsonl", ""))
 
 
+func clear_virtual_bench_caches() -> void:
+	_last_virtual_bench.clear()
+	_last_virtual_e03_analysis.clear()
+
+
 func import_e03_drive_jsonl(jsonl_text: String = "", opts: Dictionary = {}) -> Dictionary:
 	return _export_facade.import_e03_drive_jsonl(self, jsonl_text, opts)
 
 
 func fit_and_apply_virtual_e02_motor_cal(jsonl_text: String = "") -> Dictionary:
+	if jsonl_text.length() > SimImportGuards.MAX_IMPORT_BYTES:
+		return {"ok": false, "error": "E02 JSONL log exceeds 10 MiB safety limit"}
 	var src_jsonl := jsonl_text.strip_edges()
 	if src_jsonl.is_empty():
 		src_jsonl = export_virtual_e02_jsonl()
@@ -2092,10 +2198,12 @@ func _refresh_overlays_and_hud(push_js: bool) -> void:
 	if _headless_sweep_mode:
 		return
 	_update_overlays()
-	if hud != null:
-		hud.refresh_from_diagnostics(get_diagnostics())
-	if push_js:
-		_push_js_bridge_state()
+	if hud != null or (push_js and OS.has_feature("web")):
+		var diag := get_diagnostics()
+		if hud != null:
+			hud.refresh_from_diagnostics(diag)
+		if push_js:
+			_push_js_bridge_state(diag)
 
 
 func _collect_manual_teleop_input(dt: float) -> Dictionary:
@@ -2192,9 +2300,11 @@ func _on_hud_drawer_changed(drawer_id: String) -> void:
 func _on_mujoco_snapshot_updated(_state: Dictionary) -> void:
 	if not is_ready:
 		return
-	if hud != null:
-		hud.refresh_from_diagnostics(get_diagnostics())
-	_push_js_bridge_state()
+	if hud != null or OS.has_feature("web"):
+		var diag := get_diagnostics()
+		if hud != null:
+			hud.refresh_from_diagnostics(diag)
+		_push_js_bridge_state(diag)
 
 
 func _ensure_child_node(node_name: String, script_cls: Variant) -> Node:
@@ -2368,8 +2478,8 @@ func duel_browser_cem_vs_classical(
 # Web JS Bridge (MainJsBridge)
 # ==============================================================================
 
-func _build_js_bridge_state() -> Dictionary:
-	return _js_bridge.build_js_bridge_state(self, PROVENANCE_NOTICE)
+func _build_js_bridge_state(diag: Dictionary = {}) -> Dictionary:
+	return _js_bridge.build_js_bridge_state(self, PROVENANCE_NOTICE, diag if not diag.is_empty() else null)
 
 
 func _soft_contact_state_to_js(st: Dictionary) -> Dictionary:
@@ -2392,10 +2502,10 @@ func _on_js_bridge_dispatch(js_args: Array) -> void:
 	)
 
 
-func _push_js_bridge_state() -> void:
+func _push_js_bridge_state(diag: Dictionary = {}) -> void:
 	if _headless_sweep_mode:
 		return
-	_js_bridge.push_js_bridge_state(self, PROVENANCE_NOTICE)
+	_js_bridge.push_js_bridge_state(self, PROVENANCE_NOTICE, diag if not diag.is_empty() else null)
 
 
 func _sync_web_url_query() -> void:

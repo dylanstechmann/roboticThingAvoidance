@@ -7,20 +7,28 @@
 #   config module while keeping all Runner safety latches and telemetry-v1 logging intact.
 #
 # Not flashed or validated on physical hardware; synthetic host/simulator parity only.
+import gc
 import math
 
 import config
 from drive import DriveShaper
 from motor import WheelSpeedController, rpm_from_counts
+from packed_log import PackedTelemetry
 from runner import Runner
 from safety import SafetyMonitor, clamp
-from telemetry import Telemetry
 
 K_RPM_MIN = 10.0
 K_RPM_MAX = 5000.0
 DEADBAND_MIN = -0.5
 DEADBAND_MAX = 0.95
 STATIC_DUTY_MAX = 0.9
+# One garbage collection takes about 9 ms on an RP2350 with 256 KB of live buffers (measured in CircuitPython
+# pull request 11708), and a control tick is 5 ms. Inside step() it counts as an overrun, and 21 of those stop
+# the robot, so collect between steps, before the memory runs out and MicroPython does it at a random place.
+# The step after a collection starts late and the next two catch up, so their speed readings are wrong. Bench and
+# floor logs calibrate the motors, so here it follows a logged step and is over before the next one.
+COLLECT_EVERY = 100  # steps; a floor trial makes about 130 KB of garbage in that time
+COLLECT_AFTER = 1
 
 
 def _is_finite_num(value):
@@ -191,8 +199,11 @@ class CalibratedRunner(Runner):
         ki=0.03,
         max_slew_per_s=4.0,
         quantize_pwm_16bit=False,
+        collect_every=COLLECT_EVERY,
+        collect_after=COLLECT_AFTER,
     ):
-        super().__init__(hal, mode=mode, telemetry_capacity=telemetry_capacity)
+        super().__init__(hal, mode=mode, telemetry_capacity=1)  # its telemetry is replaced on the next line
+        self.log = PackedTelemetry(telemetry_capacity)
         self.cfg = config if cfg is None else cfg
         self.calibration = load_motor_calibration(self.cfg, motor_cal)
         self.quantize_pwm_16bit = bool(quantize_pwm_16bit)
@@ -234,7 +245,17 @@ class CalibratedRunner(Runner):
             float(getattr(self.cfg, "WHEEL_RADIUS_M", config.WHEEL_RADIUS_M)),
             float(getattr(self.cfg, "HALF_TRACK_M", config.HALF_TRACK_M)),
         )
-        self.log = Telemetry(telemetry_capacity)
+        self.collect_every = collect_every
+        self.collect_after = collect_after
+        self.worst_late_us = 0
+
+    def wait_next(self, deadline_us):
+        if self.tick % self.collect_every == self.collect_after and hasattr(gc, "mem_free"):
+            gc.collect()
+        late_us = self.hal.ticks_diff(self.hal.ticks_us(), deadline_us)
+        if late_us > self.worst_late_us:
+            self.worst_late_us = late_us
+        return super().wait_next(deadline_us)
 
     def _quantize_duty(self, duty):
         if not self.quantize_pwm_16bit:

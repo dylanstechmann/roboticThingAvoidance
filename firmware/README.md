@@ -33,8 +33,9 @@
 | `route_store.py` | Reads the packed route files, one at a time |
 | `geom.py` | MicroPython-safe planar geometry and 4×4 matrix helpers for the on-board EKF |
 | `estimator.py` | On-board EKF port (`EstimatorBoard`) of `software/stockcar/estimator.py`; not wired into `main.py` |
+| `packed_log.py` | Telemetry and mission log for the `main_v2.py` path, in small blocks of memory reserved before the robot moves. The mission log has room for a whole match (143 KB), and telemetry keeps the last 35 to 50 s in the memory that is left. |
 | `field_tables.py` | Generated static map (barrier polygons, marking band) and estimator constants (`tools/build_field_tables.py`) |
-| `host_tests/` | 79 CPython tests: safety latch, auto-stop, watchdog, controller, drive shaping, all 16 encoder transitions, ring buffer, a full simulated bench run, MicroPython lint, bench tools, the E03 floor trials, and the real control loop against the corrected drivetrain model (`plant_hal.py`), including whole laps and pit legs (`route_follow.py`) and whole missions (`full_mission.py`) |
+| `host_tests/` | CPython tests: safety latch, auto-stop, watchdog, controller, drive shaping, all 16 encoder transitions, ring buffer, a full simulated bench run, MicroPython lint, bench tools, the E03 floor trials, and the real control loop against the corrected drivetrain model (`plant_hal.py`), including whole laps and pit legs (`route_follow.py`) and whole missions (`full_mission.py`) |
 
 The plant-backed tests catch control bugs, but their friction, mass and inertia values are placeholders, so passing them does not show that the gains suit a real robot. The motion limits in `config.py` come from the conservative envelope in `../derived/envelope-v10/`. Replace them after the E03 floor trials.
 

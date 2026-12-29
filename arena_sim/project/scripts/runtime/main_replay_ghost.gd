@@ -26,17 +26,25 @@ func export_replay_json(main: Node) -> String:
 	return JSON.stringify(main._to_json_safe(main._replay.export_replay_dict(meta)), "\t")
 
 
-func import_replay_json(main: Node, json_text: String) -> Dictionary:
+func import_replay_json(main: Node, json_text: String, notify_ui: bool = true) -> Dictionary:
 	if main._replay == null:
 		return {"ok": false, "error": "Replay recorder unavailable"}
+	if json_text.length() > SimImportGuards.MAX_IMPORT_BYTES:
+		return {"ok": false, "error": "Replay JSON exceeds 10 MiB safety limit"}
 	var cleaned := json_text.strip_edges()
 	if cleaned.is_empty():
 		return {"ok": false, "error": "Replay JSON text cannot be empty"}
 	var jp := JSON.new()
 	if jp.parse(cleaned) != OK or not (jp.data is Dictionary):
 		return {"ok": false, "error": "Invalid replay JSON at line %d: %s" % [jp.get_error_line(), jp.get_error_message()]}
+	return import_replay_dict(main, jp.data as Dictionary, notify_ui)
+
+
+func import_replay_dict(main: Node, data: Dictionary, notify_ui: bool = true) -> Dictionary:
+	if main._replay == null:
+		return {"ok": false, "error": "Replay recorder unavailable"}
 	var imported_rep := MatchReplay.new()
-	var res: Dictionary = imported_rep.import_replay_dict(jp.data as Dictionary)
+	var res: Dictionary = imported_rep.import_replay_dict(data)
 	if not bool(res.get("ok", false)):
 		return res
 	if main._live_replay_backup == null and main._imported_replay_meta.is_empty():
@@ -49,15 +57,17 @@ func import_replay_json(main: Node, json_text: String) -> Dictionary:
 	if bool(act_res.get("ok", false)):
 		scrub_replay_index(main, 0)
 	main._refresh_overlays_and_hud(true)
-	if main.hud != null:
+	if notify_ui and main.hud != null:
 		var sm: Dictionary = res.get("summary", {}) as Dictionary
 		main.hud.show_toast("Loaded replay (%d frames, %.1fs)." % [int(sm.get("frame_count", 0)), float(sm.get("duration_s", 0.0))], false)
 	return res
 
 
-func import_mission_log_jsonl(main: Node, jsonl_text: String) -> Dictionary:
+func import_mission_log_jsonl(main: Node, jsonl_text: String, notify_ui: bool = true) -> Dictionary:
 	if main._replay == null:
 		return {"ok": false, "error": "Replay recorder unavailable"}
+	if jsonl_text.length() > SimImportGuards.MAX_IMPORT_BYTES:
+		return {"ok": false, "error": "Mission log JSONL exceeds 10 MiB safety limit"}
 	var imported_rep := MatchReplay.new()
 	var res: Dictionary = imported_rep.import_mission_log_jsonl(jsonl_text, main._robot_cfg, main._world)
 	if not bool(res.get("ok", false)):
@@ -80,7 +90,7 @@ func import_mission_log_jsonl(main: Node, jsonl_text: String) -> Dictionary:
 	if bool(act_res.get("ok", false)):
 		scrub_replay_index(main, 0)
 	main._refresh_overlays_and_hud(true)
-	if main.hud != null:
+	if notify_ui and main.hud != null:
 		var sm: Dictionary = res.get("summary", {}) as Dictionary
 		main.hud.show_toast(
 			"Loaded mission-log-v1 (%d frames, %.1fs, %s) — EKF-reconstructed 3D replay." % [

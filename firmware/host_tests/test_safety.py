@@ -63,6 +63,43 @@ class SafetyTests(unittest.TestCase):
         s.update(1001, estop_active=True, driver_fault=True)
         self.assertEqual(s.stop_reason, STOP_ESTOP)
 
+    def test_default_limits_are_250_ms_and_20_overruns(self):
+        s = self.armed()
+        s.update(1250, estop_active=False)
+        self.assertFalse(s.stopped)
+        s.update(1251, estop_active=False)
+        self.assertEqual(s.stop_reason, STOP_WATCHDOG)
+        s = self.armed()
+        for _ in range(20):
+            s.note_overrun()
+        self.assertFalse(s.stopped)
+        s.note_overrun()
+        self.assertEqual(s.stop_reason, STOP_OVERRUN)
+
+    def test_reset_forgets_the_previous_run(self):
+        s = self.armed()
+        s.note_overrun()
+        s.note_command(1200)
+        s.update(1200, estop_active=True)
+        s.reset()
+        self.assertTrue(s.stopped)
+        self.assertEqual(s.stop_reason, "not_armed")
+        self.assertIsNone(s.armed_at_ms)
+        self.assertIsNone(s.last_command_ms)
+        self.assertIsNone(s.elapsed_ms(1300))
+        self.assertEqual(s.overruns, 0)
+        self.assertEqual(s.filter(1.0, 1.0), (0.0, 0.0))
+
+    def test_arming_again_starts_a_new_overrun_count(self):
+        s = self.armed(max_overruns=2)
+        s.note_overrun()
+        s.note_overrun()
+        s.update(1001, estop_active=True)
+        self.assertTrue(s.arm(2000, estop_active=False, commands_are_zero=True))
+        s.note_overrun()
+        s.note_overrun()
+        self.assertFalse(s.stopped)
+
 
 if __name__ == "__main__":
     unittest.main()

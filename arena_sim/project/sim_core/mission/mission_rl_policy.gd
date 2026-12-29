@@ -217,6 +217,8 @@ func get_bundled_summary() -> Dictionary:
 
 
 func load_custom_policy_json(json_text: String) -> Dictionary:
+	if json_text.length() > SimImportGuards.MAX_IMPORT_BYTES:
+		return {"ok": false, "error": "Policy JSON exceeds 10 MiB safety limit"}
 	if json_text.strip_edges().is_empty():
 		return {"ok": false, "error": "Policy JSON text cannot be empty"}
 
@@ -229,8 +231,10 @@ func load_custom_policy_json(json_text: String) -> Dictionary:
 		}
 	if not (json.data is Dictionary):
 		return {"ok": false, "error": "Policy JSON root must be a Dictionary"}
+	return load_custom_policy_dict(json.data as Dictionary)
 
-	var root: Dictionary = json.data
+
+func load_custom_policy_dict(root: Dictionary) -> Dictionary:
 	var schema_val: Variant = root.get("schema", "")
 	var schema_str := str(schema_val) if (schema_val is String) else ""
 	var parsed_arch := "linear"
@@ -251,14 +255,24 @@ func load_custom_policy_json(json_text: String) -> Dictionary:
 				return {"ok": false, "error": "Policy 'hidden_dim' must be an integer in [%d, %d]" % [MLP_HIDDEN_MIN, MLP_HIDDEN_MAX]}
 			parsed_hidden = int(h_v)
 			if parsed_hidden < MLP_HIDDEN_MIN or parsed_hidden > MLP_HIDDEN_MAX or float(h_v) != float(parsed_hidden):
-				return {"ok": false, "error": "Policy 'hidden_dim' must be an integer in [%d, %d] (got %s)" % [MLP_HIDDEN_MIN, MLP_HIDDEN_MAX, str(h_v)]}
+				return {
+					"ok": false,
+					"error": "Policy 'hidden_dim' must be an integer in [%d, %d] (got %s)" % [
+						MLP_HIDDEN_MIN, MLP_HIDDEN_MAX, SimImportGuards.sanitize_echo_token(str(h_v))
+					],
+				}
 			expected_len = parsed_hidden * (OBS_LEN + 3) + 2
 		else:
-			return {"ok": false, "error": "Unsupported rl-policy/2 arch '%s' (expected 'linear' or 'mlp')" % arch_str}
+			return {
+				"ok": false,
+				"error": "Unsupported rl-policy/2 arch '%s' (expected 'linear' or 'mlp')" % SimImportGuards.sanitize_echo_token(arch_str),
+			}
 	else:
 		return {
 			"ok": false,
-			"error": "Unexpected policy schema '%s' (expected '%s' or '%s')" % [str(schema_val), RL_POLICY_SCHEMA, RL_POLICY_V2_SCHEMA],
+			"error": "Unexpected policy schema '%s' (expected '%s' or '%s')" % [
+				SimImportGuards.sanitize_echo_token(str(schema_val)), RL_POLICY_SCHEMA, RL_POLICY_V2_SCHEMA
+			],
 		}
 
 	var weights_val: Variant = root.get("weights", null)
@@ -290,19 +304,26 @@ func load_custom_policy_json(json_text: String) -> Dictionary:
 	custom_weights = parsed_weights
 	custom_arch = parsed_arch
 	custom_hidden_dim = parsed_hidden
+	var safe_pid := SimImportGuards.sanitize_echo_token(str(root.get("policy_id", "custom_rl")), 160)
+	if safe_pid.is_empty():
+		safe_pid = "custom_rl"
+	var safe_lbl := SimImportGuards.sanitize_echo_token(str(root.get("label", "Custom RL policy")), 240)
+	if safe_lbl.is_empty():
+		safe_lbl = "Custom RL policy"
 	custom_meta = {
-		"policy_id": str(root.get("policy_id", "custom_rl")),
+		"policy_id": safe_pid,
 		"schema": schema_str,
 		"arch": parsed_arch,
 		"hidden_dim": parsed_hidden,
-		"training_world_id": resolved_twid,
-		"world_id": resolved_wid,
-		"robot_config_sha256": str(root.get("robot_config_sha256", "")),
-		"label": str(root.get("label", "Custom RL policy")),
+		"training_world_id": SimImportGuards.sanitize_echo_token(resolved_twid, 128),
+		"world_id": SimImportGuards.sanitize_echo_token(resolved_wid, 128),
+		"robot_config_sha256": SimImportGuards.sanitize_echo_token(str(root.get("robot_config_sha256", "")), 64),
+		"label": safe_lbl,
 	}
 	return {
 		"ok": true,
 		"error": "",
+		"schema": schema_str,
 		"policy_id": custom_meta["policy_id"],
 		"world_id": custom_meta["world_id"],
 		"robot_config_sha256": custom_meta["robot_config_sha256"],

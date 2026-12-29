@@ -28,7 +28,7 @@
 | `tools/` | `build-team-brief-page-v7.py` | Build the shareable HTML page for derived/team-brief-v7/TEAM-BRIEF.md. | GAP | No direct test or same-study verifier found in the audited test suites. |
 | `tools/` | `build_field_tables.py` | Generate firmware/pico2/field_tables.py — the board's static map (barrier polygons and the marking | `software/stockcar/tests/test_build_field_tables.py` | — |
 | `tools/` | `build_pico_bundle.py` | Builds the folder to copy onto the Pico 2: firmware, the shared logic files and packed route tables. | `firmware/host_tests/test_estimator_in_mission.py`<br>`firmware/host_tests/test_mission_driver.py` | — |
-| `tools/` | `check-all.js` | One-command project check: the Node test suite, every tools/verify-*.js artifact verifier, the Python suites, and a working-tree cleanliness check. | `tests/history-v10.test.js` | — |
+| `tools/` | `check-all.js` | One-command project check: the Node test suite, every tools/verify-*.js artifact verifier, the Python suites, and a working-tree cleanliness check. | `tests/check-all.test.js` | — |
 | `tools/` | `check-fit-v13.py` | Evaluate nominal interfaces and sampled exact-solid v13 gate travel. | `tools/verify-cad-v13.py` | — |
 | `tools/` | `check-live-v11.js` | Project utility: check live v11. | GAP | No direct test or same-study verifier found in the audited test suites. |
 | `tools/` | `check-live-v13.js` | Project utility: check live v13. | GAP | No direct test or same-study verifier found in the audited test suites. |
@@ -100,6 +100,7 @@
 | `tools/` | `robot-studio-v7-parts.py` | Convert the Order A vendor CAD to render meshes and check the mule assembly. | GAP | No direct test or same-study verifier found in the audited test suites. |
 | `tools/` | `route-progress-v3.js` | Strict partition-crossing engineering audit: crossing a gate's infinite partition outside its finite span is a bypass, not earned progress. | `tests/connected-navigation-v3.test.js`<br>`tests/planner-diagnostics-v3.test.js` | — |
 | `tools/` | `score-v3.js` | Provisional arithmetic over referee-style achievement decisions, not a rules engine. | `tests/score-v3.test.js`<br>`tests/tournament-v7.test.js` | — |
+| `tools/` | `scope-guard.js` | Checks whether another model (or anyone) narrowed, weakened, or censored the project: `save` stores the exact files, `check` compares them, and `audit` also runs the saved tests against the current code. | `tests/scope-guard.test.js` | — |
 | `tools/` | `seal-integration-studio-v6.js` | Project utility: seal integration studio v6. | `tools/verify-integration-studio-v6.js` | — |
 | `tools/` | `sensor-plane-figure-v7.py` | Cross-section of one straightaway showing why a top-mounted 2D LiDAR misses the | GAP | No direct test or same-study verifier found in the audited test suites. |
 | `tools/` | `stopping-dynamics-v6.js` | Solve Vbus = Vsource - Rsource * Pterminal/Vbus. Signed current permits returned power into an explicitly unresolved ideal source boundary. | `tests/stopping-dynamics-v6-source-audit.test.js`<br>`tests/stopping-dynamics-v6.test.js` | — |
@@ -160,7 +161,7 @@
 
 ## Explicit coverage gaps
 
-23 of 153 tools currently have an explicit GAP. These are follow-up test gaps, not claims that the tools failed.
+23 of 154 tools currently have an explicit GAP. These are follow-up test gaps, not claims that the tools failed.
 
 - `tools/build-cad-v11.py`
 - `tools/build-team-brief-page-v7.py`
