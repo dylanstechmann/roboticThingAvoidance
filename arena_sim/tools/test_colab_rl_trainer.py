@@ -463,6 +463,22 @@ class TestColabRlTrainerParity(unittest.TestCase):
                 self.assertNotEqual(r_bad.returncode, 0)
             self.assertFalse(bad_out.exists())
 
+    def test_v24_torch_pico2_one_substep_decomposition(self) -> None:
+        # Wave v24: _torch_pico2_substeps_fn must delegate to a 1-substep helper
+        # (_torch_pico2_one_substep_fn) compiled via get_compiled("pico2_one_substep", ...)
+        # so PyTorch 2.14 Inductor does not stall compiling a 10x6 unrolled graph.
+        import inspect
+
+        self.assertTrue(
+            hasattr(crt, "_torch_pico2_one_substep_fn"),
+            "colab_rl_trainer must expose _torch_pico2_one_substep_fn for 1-substep Triton compilation",
+        )
+        sig = inspect.signature(crt._torch_pico2_substeps_fn)
+        self.assertIn("step_fn", sig.parameters, "_torch_pico2_substeps_fn must accept optional step_fn")
+        src = pathlib.Path(crt.__file__).read_text(encoding="utf-8")
+        self.assertIn('xp.get_compiled("pico2_one_substep", _torch_pico2_one_substep_fn)', src)
+        self.assertNotIn('xp.get_compiled("pico2_substeps", _torch_pico2_substeps_fn)', src)
+
 
 if __name__ == "__main__":
     unittest.main()

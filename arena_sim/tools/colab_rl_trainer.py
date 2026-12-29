@@ -589,6 +589,83 @@ def _torch_nom_substeps_fn(
     return v_m_s, w_cur, x, y, th
 
 
+def _torch_pico2_one_substep_fn(
+    req_v: Any, req_w: Any, v_m_s: Any, w_cur: Any, x: Any, y: Any, th: Any,
+    sv: Any, sw: Any, enc_acc_l: Any, enc_acc_r: Any, enc_cnt_l: Any, enc_cnt_r: Any,
+    pi_int_l: Any, pi_int_r: Any, pi_out_l: Any, pi_out_r: Any,
+    dyn: Any, roll_weight_n: Any, eff_mass_kg: Any, eff_yaw_inertia: Any,
+    v_max_m_s: Any, w_max_rad_s: Any,
+    ht: float, max_ws: float, max_accel: float, max_brake: float, yaw_step: float,
+    inv_wr: float, scale_enc: float, rpm_scale: float, max_step_pwm: float,
+    kp: float, ki: float, kff_l: float, kff_r: float, static_l: float, static_r: float,
+) -> tuple[Any, ...]:
+    import torch  # type: ignore[import-not-found]
+
+    dt_s = tmr.PICO2_DT_S
+    slowing = (req_v * sv < 0.0) | (torch.abs(req_v) < torch.abs(sv))
+    speed_step = torch.where(slowing, max_brake * dt_s, max_accel * dt_s)
+    dv = torch.clamp(req_v - sv, -speed_step, speed_step)
+    dw = torch.clamp(req_w - sw, -yaw_step, yaw_step)
+    load = torch.abs(dv) / torch.clamp(speed_step, min=1e-9) + torch.abs(dw) / max(1e-9, yaw_step)
+    inv_load = torch.where(load > 1.0, 1.0 / torch.clamp(load, min=1e-9), 1.0)
+    nv = sv + dv * inv_load
+    nw = sw + dw * inv_load
+    fastest_n = torch.abs(nv) + ht * torch.abs(nw)
+    scn = torch.where(fastest_n > max_ws, max_ws / torch.clamp(fastest_n, min=1e-9), 1.0)
+    sv = nv * scn
+    sw = nw * scn
+
+    target_rpm_l = ((sv - ht * sw) * inv_wr) * tmr.RAD_S_TO_RPM
+    target_rpm_r = ((sv + ht * sw) * inv_wr) * tmr.RAD_S_TO_RPM
+
+    omega_l = (v_m_s - ht * w_cur) * inv_wr
+    omega_r = (v_m_s + ht * w_cur) * inv_wr
+    enc_acc_l = enc_acc_l + omega_l * scale_enc
+    enc_acc_r = enc_acc_r + omega_r * scale_enc
+    cl = torch.floor(enc_acc_l)
+    cr = torch.floor(enc_acc_r)
+    meas_rpm_l = (cl - enc_cnt_l) * rpm_scale
+    meas_rpm_r = (cr - enc_cnt_r) * rpm_scale
+    enc_cnt_l = cl
+    enc_cnt_r = cr
+
+    zero_l = torch.abs(target_rpm_l) <= 1e-9
+    err_l = target_rpm_l - meas_rpm_l
+    ff_l = kff_l * target_rpm_l + torch.where(target_rpm_l > 0.0, static_l, -static_l)
+    cand_l = pi_int_l + ki * err_l * dt_s
+    unsat_l = ff_l + kp * err_l + cand_l
+    windup_l = ((unsat_l > 1.0) & (err_l > 0.0)) | ((unsat_l < -1.0) & (err_l < 0.0))
+    pi_int_l = torch.where(zero_l, 0.0, torch.where(windup_l, pi_int_l, cand_l))
+    des_l = torch.where(zero_l, 0.0, torch.clamp(ff_l + kp * err_l + pi_int_l, -1.0, 1.0))
+    pi_out_l = torch.clamp(des_l, pi_out_l - max_step_pwm, pi_out_l + max_step_pwm)
+
+    zero_r = torch.abs(target_rpm_r) <= 1e-9
+    err_r = target_rpm_r - meas_rpm_r
+    ff_r = kff_r * target_rpm_r + torch.where(target_rpm_r > 0.0, static_r, -static_r)
+    cand_r = pi_int_r + ki * err_r * dt_s
+    unsat_r = ff_r + kp * err_r + cand_r
+    windup_r = ((unsat_r > 1.0) & (err_r > 0.0)) | ((unsat_r < -1.0) & (err_r < 0.0))
+    pi_int_r = torch.where(zero_r, 0.0, torch.where(windup_r, pi_int_r, cand_r))
+    des_r = torch.where(zero_r, 0.0, torch.clamp(ff_r + kp * err_r + pi_int_r, -1.0, 1.0))
+    pi_out_r = torch.clamp(des_r, pi_out_r - max_step_pwm, pi_out_r + max_step_pwm)
+
+    duty_l = torch.round(pi_out_l * 65535.0) / 65535.0
+    duty_r = torch.round(pi_out_r * 65535.0) / 65535.0
+    ev = torch.clamp(0.5 * (duty_l + duty_r), -1.0, 1.0)
+    ew = torch.clamp(0.5 * (duty_r - duty_l), -1.0, 1.0)
+
+    ff, yt = _torch_wheel_forces_fn(ev, ew, v_m_s, w_cur, dyn)
+    rf = roll_weight_n * torch.tanh(v_m_s / 0.03)
+    v_m_s = torch.clamp(v_m_s + ((ff - rf) / eff_mass_kg) * dt_s, -v_max_m_s, v_max_m_s)
+    w_cur = torch.clamp(w_cur + ((yt - 0.14 * w_cur) / eff_yaw_inertia) * dt_s, -w_max_rad_s, w_max_rad_s)
+    th_m = th + 0.5 * w_cur * dt_s
+    v_st_in = v_m_s * tmr.M_TO_IN
+    x = x + v_st_in * torch.cos(th_m) * dt_s
+    y = y + v_st_in * torch.sin(th_m) * dt_s
+    th = ((th + w_cur * dt_s + math.pi) % math.tau) - math.pi
+    return v_m_s, w_cur, x, y, th, sv, sw, enc_acc_l, enc_acc_r, enc_cnt_l, enc_cnt_r, pi_int_l, pi_int_r, pi_out_l, pi_out_r
+
+
 def _torch_pico2_substeps_fn(
     v_cmd: Any, w_cmd: Any, v_m_s: Any, w_cur: Any, x: Any, y: Any, th: Any,
     sv: Any, sw: Any, enc_acc_l: Any, enc_acc_r: Any, enc_cnt_l: Any, enc_cnt_r: Any,
@@ -598,6 +675,7 @@ def _torch_pico2_substeps_fn(
     ht: float, max_ws: float, max_accel: float, max_brake: float, max_yaw_accel: float,
     inv_wr: float, scale_enc: float, rpm_scale: float, max_step_pwm: float,
     kp: float, ki: float, kff_l: float, kff_r: float, static_l: float, static_r: float,
+    step_fn: Any = None,
 ) -> tuple[Any, ...]:
     import torch  # type: ignore[import-not-found]
 
@@ -609,69 +687,23 @@ def _torch_pico2_substeps_fn(
     req_v = req_v_base * sc0
     req_w = req_w_base * sc0
     yaw_step = max_yaw_accel * dt_s
+    tick_fn = _torch_pico2_one_substep_fn if step_fn is None else step_fn
 
     for _ in range(tmr.PICO2_SUBSTEPS_PER_STEP):
-        slowing = (req_v * sv < 0.0) | (torch.abs(req_v) < torch.abs(sv))
-        speed_step = torch.where(slowing, max_brake * dt_s, max_accel * dt_s)
-        dv = torch.clamp(req_v - sv, -speed_step, speed_step)
-        dw = torch.clamp(req_w - sw, -yaw_step, yaw_step)
-        load = torch.abs(dv) / torch.clamp(speed_step, min=1e-9) + torch.abs(dw) / max(1e-9, yaw_step)
-        inv_load = torch.where(load > 1.0, 1.0 / torch.clamp(load, min=1e-9), 1.0)
-        nv = sv + dv * inv_load
-        nw = sw + dw * inv_load
-        fastest_n = torch.abs(nv) + ht * torch.abs(nw)
-        scn = torch.where(fastest_n > max_ws, max_ws / torch.clamp(fastest_n, min=1e-9), 1.0)
-        sv = nv * scn
-        sw = nw * scn
-
-        target_rpm_l = ((sv - ht * sw) * inv_wr) * tmr.RAD_S_TO_RPM
-        target_rpm_r = ((sv + ht * sw) * inv_wr) * tmr.RAD_S_TO_RPM
-
-        omega_l = (v_m_s - ht * w_cur) * inv_wr
-        omega_r = (v_m_s + ht * w_cur) * inv_wr
-        enc_acc_l = enc_acc_l + omega_l * scale_enc
-        enc_acc_r = enc_acc_r + omega_r * scale_enc
-        cl = torch.floor(enc_acc_l)
-        cr = torch.floor(enc_acc_r)
-        meas_rpm_l = (cl - enc_cnt_l) * rpm_scale
-        meas_rpm_r = (cr - enc_cnt_r) * rpm_scale
-        enc_cnt_l = cl
-        enc_cnt_r = cr
-
-        zero_l = torch.abs(target_rpm_l) <= 1e-9
-        err_l = target_rpm_l - meas_rpm_l
-        ff_l = kff_l * target_rpm_l + torch.where(target_rpm_l > 0.0, static_l, -static_l)
-        cand_l = pi_int_l + ki * err_l * dt_s
-        unsat_l = ff_l + kp * err_l + cand_l
-        windup_l = ((unsat_l > 1.0) & (err_l > 0.0)) | ((unsat_l < -1.0) & (err_l < 0.0))
-        pi_int_l = torch.where(zero_l, 0.0, torch.where(windup_l, pi_int_l, cand_l))
-        des_l = torch.where(zero_l, 0.0, torch.clamp(ff_l + kp * err_l + pi_int_l, -1.0, 1.0))
-        pi_out_l = torch.clamp(des_l, pi_out_l - max_step_pwm, pi_out_l + max_step_pwm)
-
-        zero_r = torch.abs(target_rpm_r) <= 1e-9
-        err_r = target_rpm_r - meas_rpm_r
-        ff_r = kff_r * target_rpm_r + torch.where(target_rpm_r > 0.0, static_r, -static_r)
-        cand_r = pi_int_r + ki * err_r * dt_s
-        unsat_r = ff_r + kp * err_r + cand_r
-        windup_r = ((unsat_r > 1.0) & (err_r > 0.0)) | ((unsat_r < -1.0) & (err_r < 0.0))
-        pi_int_r = torch.where(zero_r, 0.0, torch.where(windup_r, pi_int_r, cand_r))
-        des_r = torch.where(zero_r, 0.0, torch.clamp(ff_r + kp * err_r + pi_int_r, -1.0, 1.0))
-        pi_out_r = torch.clamp(des_r, pi_out_r - max_step_pwm, pi_out_r + max_step_pwm)
-
-        duty_l = torch.round(pi_out_l * 65535.0) / 65535.0
-        duty_r = torch.round(pi_out_r * 65535.0) / 65535.0
-        ev = torch.clamp(0.5 * (duty_l + duty_r), -1.0, 1.0)
-        ew = torch.clamp(0.5 * (duty_r - duty_l), -1.0, 1.0)
-
-        ff, yt = _torch_wheel_forces_fn(ev, ew, v_m_s, w_cur, dyn)
-        rf = roll_weight_n * torch.tanh(v_m_s / 0.03)
-        v_m_s = torch.clamp(v_m_s + ((ff - rf) / eff_mass_kg) * dt_s, -v_max_m_s, v_max_m_s)
-        w_cur = torch.clamp(w_cur + ((yt - 0.14 * w_cur) / eff_yaw_inertia) * dt_s, -w_max_rad_s, w_max_rad_s)
-        th_m = th + 0.5 * w_cur * dt_s
-        v_st_in = v_m_s * tmr.M_TO_IN
-        x = x + v_st_in * torch.cos(th_m) * dt_s
-        y = y + v_st_in * torch.sin(th_m) * dt_s
-        th = ((th + w_cur * dt_s + math.pi) % math.tau) - math.pi
+        (
+            v_m_s, w_cur, x, y, th,
+            sv, sw, enc_acc_l, enc_acc_r, enc_cnt_l, enc_cnt_r,
+            pi_int_l, pi_int_r, pi_out_l, pi_out_r,
+        ) = tick_fn(
+            req_v, req_w, v_m_s, w_cur, x, y, th,
+            sv, sw, enc_acc_l, enc_acc_r, enc_cnt_l, enc_cnt_r,
+            pi_int_l, pi_int_r, pi_out_l, pi_out_r,
+            dyn, roll_weight_n, eff_mass_kg, eff_yaw_inertia,
+            v_max_m_s, w_max_rad_s,
+            ht, max_ws, max_accel, max_brake, yaw_step,
+            inv_wr, scale_enc, rpm_scale, max_step_pwm,
+            kp, ki, kff_l, kff_r, static_l, static_r,
+        )
 
     return v_m_s, w_cur, x, y, th, sv, sw, enc_acc_l, enc_acc_r, enc_cnt_l, enc_cnt_r, pi_int_l, pi_int_r, pi_out_l, pi_out_r
 
@@ -1565,7 +1597,7 @@ def _run_batched_rollout_impl(
         if pw.any_pico2:
             drive_p2 = drive_mask & pico2_flag
             if xp.is_torch:
-                p2_fn = xp.get_compiled("pico2_substeps", _torch_pico2_substeps_fn)
+                p2_one_fn = xp.get_compiled("pico2_one_substep", _torch_pico2_one_substep_fn)
                 inv_wr = 1.0 / pw.p2_wheel_r_m
                 scale_enc = (tmr.PICO2_DT_S / math.tau) * pw.p2_cpr_x1
                 rpm_scale = 60.0 / (pw.p2_cpr_x1 * tmr.PICO2_DT_S)
@@ -1573,7 +1605,7 @@ def _run_batched_rollout_impl(
                 (
                     vx_p2, wx_p2, x_p2, y_p2, th_p2,
                     sv2, sw2, ea_l, ea_r, ec_l, ec_r, pi_l, pi_r, po_l, po_r,
-                ) = p2_fn(
+                ) = _torch_pico2_substeps_fn(
                     v_cmd, w_cmd, v_m_s, w_cur, x, y, th,
                     p2_state["shaper_v"], p2_state["shaper_w"],
                     p2_state["enc_acc_l"], p2_state["enc_acc_r"],
@@ -1584,6 +1616,7 @@ def _run_batched_rollout_impl(
                     pw.p2_half_track_m, pw.p2_max_wheel_speed_m_s, pw.p2_max_accel, pw.p2_max_brake,
                     pw.p2_max_yaw_accel, inv_wr, scale_enc, rpm_scale, max_step_pwm,
                     pw.p2_kp, pw.p2_ki, pw.p2_kff_l, pw.p2_kff_r, pw.p2_static_l, pw.p2_static_r,
+                    step_fn=p2_one_fn,
                 )
                 p2_state["shaper_v"] = xp.where(drive_p2, sv2, p2_state["shaper_v"])
                 p2_state["shaper_w"] = xp.where(drive_p2, sw2, p2_state["shaper_w"])
