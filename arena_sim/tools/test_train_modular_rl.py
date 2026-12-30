@@ -1218,6 +1218,126 @@ class TrainModularRlTests(unittest.TestCase):
             self.assertNotEqual(r_bad_lvm.returncode, 0)
             self.assertFalse(bad_init.exists())
 
+    def test_v25_open_loop_g02_schedule_and_turn_throttle_penalty(self) -> None:
+        from arena_sim.tools import train_modular_rl as tmr
+
+        # 1. _build_regime_schedule: opt-in include_open_loop_g02 adds sensed_g02 only when g02 > 0
+        sched_default = tmr._build_regime_schedule(True, True, 1.0, True)
+        self.assertEqual([s[0] for s in sched_default], ["sensed_nom", "sensed_pico2", "sensed_pico2_g02"])
+        sched_open = tmr._build_regime_schedule(True, True, 1.0, True, include_open_loop_g02=True)
+        self.assertEqual(
+            sched_open,
+            [
+                ("sensed_nom", True, False, 0.0),
+                ("sensed_g02", True, False, 1.0),
+                ("sensed_pico2", True, True, 0.0),
+                ("sensed_pico2_g02", True, True, 1.0),
+            ],
+        )
+        sched_zero = tmr._build_regime_schedule(True, True, 0.0, True, include_open_loop_g02=True)
+        self.assertEqual(
+            sched_zero,
+            [("sensed_nom", True, False, 0.0), ("sensed_pico2", True, True, 0.0)],
+            "include_open_loop_g02 with g02=0.0 must not append a duplicate 0.0 regime",
+        )
+
+        # 2. run_episode: turn_throttle_penalty penalizes open-loop (pico2_loop=False) only
+        catalog, catalog_sha = tmr.load_catalog(CATALOG_PATH)
+        cfg = _make_full_robot_config(
+            catalog_sha,
+            chassis_id="round_8_5in",
+            motor_id="pololu_4754_70to1",
+            wheel_id="80mm_rubber",
+            mechanism_id="compliant_roller_scoop",
+            track_mm=190.0,
+        )
+        gates = tmr.evaluate_robot_gates(cfg)
+        wi = tmr.WorldInstance(
+            catalog, "world-ccw-line-sq-adv-align", cfg, gates,
+            seed=0, master_seed=20261250, obstacle_preset="single_plush", g02_tolerance_in=1.0,
+        )
+        bundled_mlp = json.loads(
+            (ARENA_SIM_ROOT / "project" / "data" / "rl_mlp_sensed_pico2_cem.json").read_text(encoding="utf-8")
+        )
+        w = bundled_mlp["weights"]
+
+        ol_zero = tmr.run_episode(
+            w, wi, cfg, max_steps=160, noise_seed_offset=42, rigid_walls=True,
+            arch="mlp", hidden_dim=6, sensed_mode=True, pico2_loop=False, turn_throttle_penalty=0.0,
+        )
+        ol_pen = tmr.run_episode(
+            w, wi, cfg, max_steps=160, noise_seed_offset=42, rigid_walls=True,
+            arch="mlp", hidden_dim=6, sensed_mode=True, pico2_loop=False, turn_throttle_penalty=0.5,
+        )
+        self.assertLess(
+            ol_pen["reward"],
+            ol_zero["reward"] - 0.5,
+            "turn_throttle_penalty must reduce open-loop (pico2_loop=False) episode reward",
+        )
+
+        p2_zero = tmr.run_episode(
+            w, wi, cfg, max_steps=160, noise_seed_offset=42, rigid_walls=True,
+            arch="mlp", hidden_dim=6, sensed_mode=True, pico2_loop=True, turn_throttle_penalty=0.0,
+        )
+        p2_pen = tmr.run_episode(
+            w, wi, cfg, max_steps=160, noise_seed_offset=42, rigid_walls=True,
+            arch="mlp", hidden_dim=6, sensed_mode=True, pico2_loop=True, turn_throttle_penalty=0.5,
+        )
+        self.assertAlmostEqual(
+            p2_pen["reward"],
+            p2_zero["reward"],
+            places=9,
+            msg="turn_throttle_penalty must be strictly 0.0 when pico2_loop=True",
+        )
+
+        # 3. CLI determinism, metadata emission, and bounds validation
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg_path = tmp / "r85.json"
+            cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+            out_a = tmp / "v25_a.json"
+            out_b = tmp / "v25_b.json"
+            cmd = [
+                "--config", str(cfg_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0",
+                "--generations", "1",
+                "--population", "4",
+                "--max-steps", "80",
+                "--ego-symmetric",
+                "--mix-regimes",
+                "--g02-tolerance-in", "1.0",
+                "--include-open-loop-g02",
+                "--turn-throttle-penalty", "0.05",
+                "--seed", "20261250",
+            ]
+            ra = _run_cli(cmd + ["--out", str(out_a)])
+            rb = _run_cli(cmd + ["--out", str(out_b)])
+            self.assertEqual(ra.returncode, 0, ra.stderr)
+            self.assertEqual(rb.returncode, 0, rb.stderr)
+            self.assertEqual(out_a.read_text(encoding="utf-8"), out_b.read_text(encoding="utf-8"))
+            pol = json.loads(out_a.read_text(encoding="utf-8"))
+            tmr.validate_policy_payload(pol)
+            self.assertTrue(pol.get("include_open_loop_g02"))
+            self.assertAlmostEqual(float(pol.get("turn_throttle_penalty", 0.0)), 0.05, places=4)
+            self.assertIn("sensed_g02", pol.get("eval_summary", {}).get("by_regime", {}))
+
+            bad_out = tmp / "bad_ttp.json"
+            for bad_v in ("-0.1", "2.5", "nan", "inf"):
+                r_bad = _run_cli(cmd + ["--turn-throttle-penalty", bad_v, "--out", str(bad_out)])
+                self.assertNotEqual(r_bad.returncode, 0, f"Expected rejection for --turn-throttle-penalty {bad_v}")
+                self.assertIn("--turn-throttle-penalty", r_bad.stderr, f"Expected validation error for {bad_v}, got: {r_bad.stderr}")
+            self.assertFalse(bad_out.exists())
+
+            # --include-open-loop-g02 with --g02-tolerance-in 0.0 must not emit misleading include_open_loop_g02=True
+            out_zero = tmp / "v25_g02_zero.json"
+            r_zero = _run_cli(cmd + ["--g02-tolerance-in", "0.0", "--out", str(out_zero)])
+            self.assertEqual(r_zero.returncode, 0, r_zero.stderr)
+            pol_zero = json.loads(out_zero.read_text(encoding="utf-8"))
+            self.assertNotIn("include_open_loop_g02", pol_zero)
+            self.assertNotIn("sensed_g02", pol_zero.get("eval_summary", {}).get("by_regime", {}))
+
 
 if __name__ == "__main__":
     unittest.main()

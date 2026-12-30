@@ -2370,6 +2370,7 @@ def run_episode(
     pico2_loop: bool = False,
     lv_penalty: float = 3.5,
     lv_margin_in: float = 0.0,
+    turn_throttle_penalty: float = 0.0,
 ) -> dict[str, float]:
     """Run one domain-randomized episode returning reward, score, progress, and stats."""
     rng = random.Random((noise_seed_offset * 1315423911 + int(world_inst.mu_scale * 1e6) + world_inst.assigned_box) & 0xFFFFFFFF)
@@ -2774,12 +2775,18 @@ def run_episode(
             heading_pen = 0.03 * abs(math.atan2(ly, lx)) / math.pi
             crosstrack_pen = 0.006 * min(4.0, abs(ly))
             idle_pen = 0.025 if abs(v_in_s) < 1.0 else 0.0
+            turn_pen = (
+                float(turn_throttle_penalty) * abs(v_cmd * w_cmd)
+                if (turn_throttle_penalty > 0.0 and not pico2_loop)
+                else 0.0
+            )
         else:
             rev_pen = 0.0
             fwd_align_bonus = 0.0
             heading_pen = 0.0
             crosstrack_pen = 0.0
             idle_pen = 0.0
+            turn_pen = 0.0
 
         # GM2 V3.1 §3.6 point-aligned shaping: reward completing laps cleanly (+15 gray wall,
         # +25 vehicle) and keep vehicle overlap 1.67x steeper than wall overlap, while keeping
@@ -2798,6 +2805,7 @@ def run_episode(
             - overlap_pen
             + fwd_align_bonus
             - rev_pen
+            - turn_pen
             - line_pen
             + mission_pts / 15.0
         )
@@ -2888,13 +2896,16 @@ def _build_regime_schedule(
     pico2_loop: bool,
     g02_tolerance_in: float,
     mix_regimes: bool,
+    include_open_loop_g02: bool = False,
 ) -> list[tuple[str, bool, bool, float]]:
     if not mix_regimes:
         return [("single", sensed_mode, pico2_loop, g02_tolerance_in)]
     schedule: list[tuple[str, bool, bool, float]] = [
         ("sensed_nom", True, False, 0.0),
-        ("sensed_pico2", True, True, 0.0),
     ]
+    if include_open_loop_g02 and g02_tolerance_in > 0.0:
+        schedule.append(("sensed_g02", True, False, g02_tolerance_in))
+    schedule.append(("sensed_pico2", True, True, 0.0))
     if g02_tolerance_in > 0.0:
         schedule.append(("sensed_pico2_g02", True, True, g02_tolerance_in))
     return schedule
@@ -2916,6 +2927,7 @@ def _score_candidate_regimes(
     lv_penalty: float = 3.5,
     lv_margin_in: float = 0.0,
     worst_regime_weight: float = 0.35,
+    turn_throttle_penalty: float = 0.0,
 ) -> float:
     is_mlp = (arch == "mlp")
     reg_coeff = 0.015 if is_mlp else 0.25
@@ -2935,6 +2947,7 @@ def _score_candidate_regimes(
                 pico2_loop=p2_flag,
                 lv_penalty=lv_penalty,
                 lv_margin_in=lv_margin_in,
+                turn_throttle_penalty=turn_throttle_penalty,
             )["reward"]
             for idx, wi in enumerate(worlds)
         )
@@ -2959,6 +2972,7 @@ def _score_candidate_regimes(
                 pico2_loop=p2_flag,
                 lv_penalty=lv_penalty,
                 lv_margin_in=lv_margin_in,
+                turn_throttle_penalty=turn_throttle_penalty,
             )
             speed_bonus = speed_bonus_scale * max(0.0, 130.0 - res["finish_s"]) if res["completed"] > 0.5 else 0.0
             r_sum += res["reward"] + speed_bonus
@@ -2993,6 +3007,7 @@ def _eval_candidate_worker(weights: list[float]) -> float:
         lv_penalty=float(_WORKER_EVAL_CTX.get("lv_penalty", 3.5)),
         lv_margin_in=float(_WORKER_EVAL_CTX.get("lv_margin_in", 0.0)),
         worst_regime_weight=float(_WORKER_EVAL_CTX.get("worst_regime_weight", 0.35)),
+        turn_throttle_penalty=float(_WORKER_EVAL_CTX.get("turn_throttle_penalty", 0.0)),
     )
 
 
@@ -3054,11 +3069,16 @@ def train_cem(
     lv_penalty: float = 3.5,
     lv_margin_in: float = 0.0,
     worst_regime_weight: float = 0.35,
+    include_open_loop_g02: bool = False,
+    turn_throttle_penalty: float = 0.0,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, float]]:
     """Run deterministic domain-randomized CEM over train_seeds, then evaluate on EVAL_SEEDS."""
     gates = evaluate_robot_gates(robot_cfg)
     all_world_ids = (world_id,) + tuple(w for w in extra_world_ids if w != world_id)
-    regime_schedule = _build_regime_schedule(sensed_mode, pico2_loop, g02_tolerance_in, mix_regimes)
+    regime_schedule = _build_regime_schedule(
+        sensed_mode, pico2_loop, g02_tolerance_in, mix_regimes,
+        include_open_loop_g02=include_open_loop_g02,
+    )
 
     train_worlds_cache: dict[float, list[WorldInstance]] = {}
     eval_worlds_cache: dict[float, list[WorldInstance]] = {}
@@ -3119,6 +3139,7 @@ def train_cem(
             lv_penalty=lv_penalty,
             lv_margin_in=lv_margin_in,
             worst_regime_weight=worst_regime_weight,
+            turn_throttle_penalty=turn_throttle_penalty,
         )
 
     rng = random.Random(master_seed)
@@ -3187,6 +3208,7 @@ def train_cem(
                 "lv_penalty": lv_penalty,
                 "lv_margin_in": lv_margin_in,
                 "worst_regime_weight": worst_regime_weight,
+                "turn_throttle_penalty": turn_throttle_penalty,
             },),
         )
     try:
@@ -3299,6 +3321,8 @@ def train_curriculum(
     lv_penalty: float = 3.5,
     lv_margin_in: float = 0.0,
     worst_regime_weight: float = 0.35,
+    include_open_loop_g02: bool = False,
+    turn_throttle_penalty: float = 0.0,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, Any], list[dict[str, Any]]]:
     """3-stage curriculum: Stage 1 (nominal sensed) -> Stage 2 (+pico2 mix) -> Stage 3 (+G02 full mix)."""
     eff_g02 = g02_tolerance_in if g02_tolerance_in > 0.0 else 1.0
@@ -3355,6 +3379,8 @@ def train_curriculum(
             lv_penalty=lv_penalty,
             lv_margin_in=lv_margin_in,
             worst_regime_weight=worst_regime_weight,
+            include_open_loop_g02=include_open_loop_g02,
+            turn_throttle_penalty=turn_throttle_penalty,
         )
         for pt in s_curve:
             all_curve.append({
@@ -3807,6 +3833,17 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=0.35,
         help="Worst-regime floor weight in --mix-regimes / --curriculum objective in [0.0, 2.0] (default: 0.35).",
     )
+    parser.add_argument(
+        "--include-open-loop-g02",
+        action="store_true",
+        help="Include open-loop sensed_g02 (pico2_loop=False, g02>0) inside --mix-regimes / --curriculum.",
+    )
+    parser.add_argument(
+        "--turn-throttle-penalty",
+        type=float,
+        default=0.0,
+        help="Optional open-loop combined turn-throttle penalty in [0.0, 2.0] applied only when pico2_loop=False (default: 0.0).",
+    )
     parser.add_argument("--seed", type=int, default=DEFAULT_MASTER_SEED, help="Deterministic master training seed.")
     parser.add_argument("--emit-mjcf", default=None, help="Optional output path for parametric MuJoCo 4.1.0 XML.")
     parser.add_argument("--catalog", default=str(DEFAULT_CATALOG_PATH), help="Optional path to arena-catalog.json.")
@@ -3836,6 +3873,12 @@ def main(argv: list[str] | None = None) -> int:
         worst_regime_weight = float(args.worst_regime_weight)
         if not (0.0 <= worst_regime_weight <= 2.0):
             raise ValidationError(f"--worst-regime-weight must be in [0.0, 2.0] (got {args.worst_regime_weight})")
+        include_open_loop_g02 = bool(args.include_open_loop_g02)
+        turn_throttle_penalty = float(args.turn_throttle_penalty)
+        if not _is_finite_number(turn_throttle_penalty) or not (0.0 <= turn_throttle_penalty <= 2.0):
+            raise ValidationError(
+                f"--turn-throttle-penalty must be in [0.0, 2.0] (got {args.turn_throttle_penalty})"
+            )
         obstacle_preset = str(args.obstacle_preset).strip().lower()
         if obstacle_preset not in VALID_OBSTACLE_PRESETS:
             raise ValidationError(
@@ -3952,6 +3995,8 @@ def main(argv: list[str] | None = None) -> int:
                 lv_penalty=lv_penalty,
                 lv_margin_in=lv_margin_in,
                 worst_regime_weight=worst_regime_weight,
+                include_open_loop_g02=include_open_loop_g02,
+                turn_throttle_penalty=turn_throttle_penalty,
             )
         else:
             weights, curve, eval_summary = train_cem(
@@ -3982,6 +4027,8 @@ def main(argv: list[str] | None = None) -> int:
                 lv_penalty=lv_penalty,
                 lv_margin_in=lv_margin_in,
                 worst_regime_weight=worst_regime_weight,
+                include_open_loop_g02=include_open_loop_g02,
+                turn_throttle_penalty=turn_throttle_penalty,
             )
 
         mjcf_xml = build_parametric_mjcf(robot_cfg) if args.emit_mjcf else None
@@ -4044,6 +4091,10 @@ def main(argv: list[str] | None = None) -> int:
             policy_payload["curriculum_stages"] = curriculum_stages
         if lv_margin_in > 0.0:
             policy_payload["lv_margin_in"] = round(lv_margin_in, 4)
+        if include_open_loop_g02 and (mix_regimes or curriculum) and g02_tol_in > 0.0:
+            policy_payload["include_open_loop_g02"] = True
+        if turn_throttle_penalty > 0.0:
+            policy_payload["turn_throttle_penalty"] = round(turn_throttle_penalty, 4)
         if arch == "mlp":
             policy_payload["arch"] = "mlp"
             policy_payload["hidden_dim"] = hidden_dim

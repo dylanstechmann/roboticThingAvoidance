@@ -479,6 +479,116 @@ class TestColabRlTrainerParity(unittest.TestCase):
         self.assertIn('xp.get_compiled("pico2_one_substep", _torch_pico2_one_substep_fn)', src)
         self.assertNotIn('xp.get_compiled("pico2_substeps", _torch_pico2_substeps_fn)', src)
 
+    def test_v25_open_loop_g02_and_turn_throttle_parity(self) -> None:
+        # Wave v25: verify run_batched_rollout forwards turn_throttle_penalty identically to scalar
+        # train_modular_rl.run_episode (penalizing open-loop pico2_loop=False only, 0.0 delta on
+        # pico2_loop=True), plus CLI --include-open-loop-g02 & --turn-throttle-penalty determinism/bounds.
+        wi = tmr.WorldInstance(
+            self.catalog, "world-ccw-line-sq-adv-align", self.cfg_r85, tmr.evaluate_robot_gates(self.cfg_r85),
+            seed=0, master_seed=20261250, obstacle_preset="single_plush", g02_tolerance_in=1.0,
+        )
+        xp = crt._ArrayOps("numpy", None, "cpu", dtype_name="float64")
+        pw = crt.PackedWorlds(
+            [
+                ("sensed_g02", False, False, 1.0, wi),
+                ("sensed_pico2_g02", False, True, 1.0, wi),
+            ],
+            self.cfg_r85,
+            xp,
+        )
+        bundled_mlp = json.loads(
+            (REPO_ROOT / "arena_sim" / "project" / "data" / "rl_mlp_sensed_pico2_cem.json").read_text(encoding="utf-8")
+        )
+        w_arr = np.array([bundled_mlp["weights"]], dtype=np.float64)
+
+        b_zero = crt.run_batched_rollout(
+            w_arr, pw, max_steps=160, noise_seed=42, rigid_walls=True,
+            arch="mlp", hidden_dim=6, turn_throttle_penalty=0.0,
+        )
+        b_pen_01 = crt.run_batched_rollout(
+            w_arr, pw, max_steps=160, noise_seed=42, rigid_walls=True,
+            arch="mlp", hidden_dim=6, turn_throttle_penalty=0.1,
+        )
+        b_pen = crt.run_batched_rollout(
+            w_arr, pw, max_steps=160, noise_seed=42, rigid_walls=True,
+            arch="mlp", hidden_dim=6, turn_throttle_penalty=0.5,
+        )
+        # World 0 is pico2_loop=False -> exact linear scaling and matches scalar delta within PRNG noise
+        s_zero = tmr.run_episode(
+            w_arr[0].tolist(), wi, self.cfg_r85, max_steps=160, noise_seed_offset=42,
+            rigid_walls=True, arch="mlp", hidden_dim=6, sensed_mode=False, pico2_loop=False,
+            turn_throttle_penalty=0.0,
+        )
+        s_pen = tmr.run_episode(
+            w_arr[0].tolist(), wi, self.cfg_r85, max_steps=160, noise_seed_offset=42,
+            rigid_walls=True, arch="mlp", hidden_dim=6, sensed_mode=False, pico2_loop=False,
+            turn_throttle_penalty=0.5,
+        )
+        b_delta_01 = float(b_zero["reward"][0, 0] - b_pen_01["reward"][0, 0])
+        b_delta_ol = float(b_zero["reward"][0, 0] - b_pen["reward"][0, 0])
+        s_delta_ol = float(s_zero["reward"] - s_pen["reward"])
+        self.assertGreater(b_delta_ol, 0.5, "run_batched_rollout must forward turn_throttle_penalty on open-loop worlds")
+        self.assertAlmostEqual(b_delta_ol, 5.0 * b_delta_01, places=9, msg="turn_throttle_penalty must scale linearly in batched rollout")
+        self.assertLess(abs(b_delta_ol - s_delta_ol), 0.05, msg="Batched vs scalar open-loop turn_throttle_penalty delta mismatch")
+
+        # World 1 is pico2_loop=True -> strictly zero delta
+        self.assertAlmostEqual(
+            float(b_zero["reward"][0, 1] - b_pen["reward"][0, 1]),
+            0.0,
+            places=9,
+            msg="turn_throttle_penalty must produce 0.0 delta when pico2_loop=True",
+        )
+
+        # CLI determinism, by_regime coverage, metadata emission, and bounds rejection
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg_path = tmp / "r85.json"
+            cfg_path.write_text(json.dumps(self.cfg_r85, indent=2), encoding="utf-8")
+            out_a = tmp / "v25_a.json"
+            out_b = tmp / "v25_b.json"
+            cmd = [
+                "--config", str(cfg_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0",
+                "--generations", "1",
+                "--population", "4",
+                "--max-steps", "80",
+                "--ego-symmetric",
+                "--mix-regimes",
+                "--g02-tolerance-in", "1.0",
+                "--include-open-loop-g02",
+                "--turn-throttle-penalty", "0.05",
+                "--backend", "numpy",
+                "--seed", "20261250",
+                "--quiet",
+            ]
+            ra = _run_cli(cmd + ["--out", str(out_a)])
+            rb = _run_cli(cmd + ["--out", str(out_b)])
+            self.assertEqual(ra.returncode, 0, ra.stderr)
+            self.assertEqual(rb.returncode, 0, rb.stderr)
+            self.assertEqual(out_a.read_text(encoding="utf-8"), out_b.read_text(encoding="utf-8"))
+            pol = json.loads(out_a.read_text(encoding="utf-8"))
+            tmr.validate_policy_payload(pol)
+            self.assertTrue(pol.get("include_open_loop_g02"))
+            self.assertAlmostEqual(float(pol.get("turn_throttle_penalty", 0.0)), 0.05, places=4)
+            self.assertIn("sensed_g02", pol.get("eval_summary", {}).get("by_regime", {}))
+
+            bad_out = tmp / "bad_ttp.json"
+            for bad_v in ("-0.1", "2.5", "nan", "inf"):
+                r_bad = _run_cli(cmd + ["--turn-throttle-penalty", bad_v, "--out", str(bad_out)])
+                self.assertNotEqual(r_bad.returncode, 0, f"Expected rejection for --turn-throttle-penalty {bad_v}")
+                self.assertIn("--turn-throttle-penalty", r_bad.stderr, f"Expected validation error for {bad_v}, got: {r_bad.stderr}")
+            self.assertFalse(bad_out.exists())
+
+            # --include-open-loop-g02 with --g02-tolerance-in 0.0 must not emit misleading include_open_loop_g02=True
+            out_zero = tmp / "v25_g02_zero.json"
+            r_zero = _run_cli(cmd + ["--g02-tolerance-in", "0.0", "--out", str(out_zero)])
+            self.assertEqual(r_zero.returncode, 0, r_zero.stderr)
+            pol_zero = json.loads(out_zero.read_text(encoding="utf-8"))
+            self.assertNotIn("include_open_loop_g02", pol_zero)
+            self.assertNotIn("sensed_g02", pol_zero.get("eval_summary", {}).get("by_regime", {}))
+
 
 if __name__ == "__main__":
     unittest.main()

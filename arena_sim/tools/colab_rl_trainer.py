@@ -1161,6 +1161,7 @@ def run_batched_rollout(
     hidden_dim: int = 0,
     lv_penalty: float = 3.5,
     lv_margin_in: float = 0.0,
+    turn_throttle_penalty: float = 0.0,
 ) -> dict[str, np.ndarray]:
     """Run C candidate policies across W PackedWorlds in parallel on GPU or CPU.
 
@@ -1174,11 +1175,13 @@ def run_batched_rollout(
                 weights_batch, pw, max_steps=max_steps, noise_seed=noise_seed,
                 rigid_walls=rigid_walls, arch=arch, hidden_dim=hidden_dim,
                 lv_penalty=lv_penalty, lv_margin_in=lv_margin_in,
+                turn_throttle_penalty=turn_throttle_penalty,
             )
     return _run_batched_rollout_impl(
         weights_batch, pw, max_steps=max_steps, noise_seed=noise_seed,
         rigid_walls=rigid_walls, arch=arch, hidden_dim=hidden_dim,
         lv_penalty=lv_penalty, lv_margin_in=lv_margin_in,
+        turn_throttle_penalty=turn_throttle_penalty,
     )
 
 
@@ -1193,6 +1196,7 @@ def _run_batched_rollout_impl(
     hidden_dim: int = 0,
     lv_penalty: float = 3.5,
     lv_margin_in: float = 0.0,
+    turn_throttle_penalty: float = 0.0,
 ) -> dict[str, np.ndarray]:
     xp = pw.xp
     c_sz = int(weights_batch.shape[0])
@@ -1871,6 +1875,14 @@ def _run_batched_rollout_impl(
         head_pen = xp.where(in_exch, 0.0, 0.03 * xp.abs(xp.atan2(ly, lx)) / math.pi)
         ct_pen = xp.where(in_exch, 0.0, 0.006 * xp.minimum(xp.abs(ly), 4.0))
         idle_pen = xp.where(in_exch, 0.0, xp.where(xp.abs(v_in_s) < 1.0, 0.025, 0.0))
+        if turn_throttle_penalty > 0.0:
+            turn_pen = xp.where(
+                (phase == PHASE_EXCHANGE) | in_exch | pico2_flag,
+                0.0,
+                float(turn_throttle_penalty) * xp.abs(v_cmd * w_cmd),
+            )
+        else:
+            turn_pen = 0.0
 
         wall_pen = 0.06 if rigid_walls else 0.04
         overlap_pen = xp.where(gray_wall_hit, wall_pen, xp.where(wall_hit, 0.02, 0.0)) + xp.where(veh_hit, 0.10, 0.0)
@@ -1886,6 +1898,7 @@ def _run_batched_rollout_impl(
             - overlap_pen
             + fwd_bonus
             - rev_pen
+            - turn_pen
             - line_pen
             + mission_pts / 15.0
         )
@@ -2050,6 +2063,8 @@ def train_batched_stage(
     lv_penalty: float = 3.5,
     lv_margin_in: float = 0.0,
     worst_regime_weight: float = 0.35,
+    include_open_loop_g02: bool = False,
+    turn_throttle_penalty: float = 0.0,
     extra_robot_cfgs: tuple[dict[str, Any], ...] = (),
     mix_bare_floor: bool = False,
     stage_label: str = "train",
@@ -2061,7 +2076,10 @@ def train_batched_stage(
         if (mix_bare_floor and float(pit_rail_height_mm) > 0.0)
         else (float(pit_rail_height_mm),)
     )
-    schedule = tmr._build_regime_schedule(sensed_mode, pico2_loop, g02_tolerance_in, mix_regimes)
+    schedule = tmr._build_regime_schedule(
+        sensed_mode, pico2_loop, g02_tolerance_in, mix_regimes,
+        include_open_loop_g02=include_open_loop_g02,
+    )
     pw_trains: list[PackedWorlds] = []
     pw_evals: list[PackedWorlds] = []
     cfg_tags: list[str] = []
@@ -2145,6 +2163,7 @@ def train_batched_stage(
             best_weights[None, :], pw, max_steps=max_steps, noise_seed=master_seed + ci * 97,
             rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden,
             lv_penalty=lv_penalty, lv_margin_in=lv_margin_in,
+            turn_throttle_penalty=turn_throttle_penalty,
         )
         for ci, pw in enumerate(pw_trains)
     ]
@@ -2193,6 +2212,7 @@ def train_batched_stage(
                 cands, pw, max_steps=max_steps, noise_seed=master_seed + gen * 17 + ci * 97,
                 rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden,
                 lv_penalty=lv_penalty, lv_margin_in=lv_margin_in,
+                turn_throttle_penalty=turn_throttle_penalty,
             )
             for ci, pw in enumerate(pw_trains)
         ]
@@ -2312,6 +2332,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--lv-penalty", type=float, default=3.5, help="Enforced-lane white-line violation penalty per LV in [0, 50] (default: 3.5).")
     parser.add_argument("--lv-margin-in", type=float, default=0.0, help="Optional extra enforced-lane white-line guard margin in inches [0, 3] during training (default: 0.0).")
     parser.add_argument("--worst-regime-weight", type=float, default=0.35, help="Worst-regime floor weight in [0, 2] (default: 0.35).")
+    parser.add_argument("--include-open-loop-g02", action="store_true", help="Include open-loop sensed_g02 (pico2_loop=False, g02>0) inside --mix-regimes / --curriculum.")
+    parser.add_argument("--turn-throttle-penalty", type=float, default=0.0, help="Optional open-loop combined turn-throttle penalty in [0, 2] applied only when pico2_loop=False (default: 0.0).")
     parser.add_argument("--backend", default="auto", choices=["auto", "torch", "numpy"], help="Array backend.")
     parser.add_argument("--device", default="auto", help="PyTorch device (auto, cuda, cpu).")
     parser.add_argument("--dtype", default="float32", choices=["float32", "float64"], help="Array precision.")
@@ -2346,6 +2368,10 @@ def main(argv: list[str] | None = None) -> int:
         worst_regime_weight = float(args.worst_regime_weight)
         if not (0.0 <= worst_regime_weight <= 2.0):
             raise tmr.ValidationError(f"--worst-regime-weight must be in [0, 2] (got {args.worst_regime_weight})")
+        include_open_loop_g02 = bool(args.include_open_loop_g02)
+        turn_throttle_penalty = float(args.turn_throttle_penalty)
+        if not tmr._is_finite_number(turn_throttle_penalty) or not (0.0 <= turn_throttle_penalty <= 2.0):
+            raise tmr.ValidationError(f"--turn-throttle-penalty must be in [0, 2] (got {args.turn_throttle_penalty})")
 
         obstacle_preset = str(args.obstacle_preset).strip().lower()
         if obstacle_preset not in tmr.VALID_OBSTACLE_PRESETS:
@@ -2495,6 +2521,8 @@ def main(argv: list[str] | None = None) -> int:
                     lv_penalty=lv_penalty,
                     lv_margin_in=lv_margin_in,
                     worst_regime_weight=worst_regime_weight,
+                    include_open_loop_g02=include_open_loop_g02,
+                    turn_throttle_penalty=turn_throttle_penalty,
                     extra_robot_cfgs=extra_robot_cfgs,
                     mix_bare_floor=mix_bare_floor,
                     stage_label=s_name, verbose=not bool(args.quiet),
@@ -2539,6 +2567,8 @@ def main(argv: list[str] | None = None) -> int:
                 lv_penalty=lv_penalty,
                 lv_margin_in=lv_margin_in,
                 worst_regime_weight=worst_regime_weight,
+                include_open_loop_g02=include_open_loop_g02,
+                turn_throttle_penalty=turn_throttle_penalty,
                 extra_robot_cfgs=extra_robot_cfgs,
                 mix_bare_floor=mix_bare_floor,
                 stage_label="batched_cem", verbose=not bool(args.quiet),
@@ -2651,6 +2681,10 @@ def main(argv: list[str] | None = None) -> int:
             payload["mix_bare_floor"] = True
         if lv_margin_in > 0.0:
             payload["lv_margin_in"] = round(lv_margin_in, 4)
+        if include_open_loop_g02 and (mix_regimes or curriculum) and g02_tol > 0.0:
+            payload["include_open_loop_g02"] = True
+        if turn_throttle_penalty > 0.0:
+            payload["turn_throttle_penalty"] = round(turn_throttle_penalty, 4)
 
         tmr.validate_policy_payload(payload)
         out_text = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
