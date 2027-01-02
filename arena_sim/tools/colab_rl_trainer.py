@@ -309,6 +309,11 @@ class _ArrayOps:
             return self.torch.stack(arrs, dim=-1)
         return np.stack(arrs, axis=-1)
 
+    def cat0(self, a: Any, b: Any) -> Any:
+        if self.is_torch:
+            return self.torch.cat((a, b), dim=0)
+        return np.concatenate((a, b), axis=0)
+
     def to_numpy(self, x: Any) -> np.ndarray:
         if self.is_torch:
             return x.detach().cpu().numpy()
@@ -366,6 +371,8 @@ class PackedWorlds:
         world_entries: list[tuple[str, bool, bool, float, tmr.WorldInstance]],
         robot_cfg: dict[str, Any],
         xp: _ArrayOps,
+        *,
+        regime_weights: dict[str, float] | None = None,
     ) -> None:
         self.xp = xp
         self.robot_cfg = robot_cfg
@@ -373,16 +380,34 @@ class PackedWorlds:
         self.regime_labels = [e[0] for e in world_entries]
         self.unique_regimes = list(dict.fromkeys(self.regime_labels))
         self.regime_idx_np = np.array([self.unique_regimes.index(lbl) for lbl in self.regime_labels], dtype=np.int64)
+        self.is_enforced_np = np.array([e[4].lane_rule == "enforced" for e in world_entries], dtype=np.bool_)
+        self.pico2_flag_orig_np = np.array([bool(e[2]) for e in world_entries], dtype=np.bool_)
+        self.regime_weights_np = np.array(
+            [float(regime_weights.get(lbl, 1.0)) if regime_weights else 1.0 for lbl in self.unique_regimes],
+            dtype=np.float64,
+        )
+
+        # Stable-partition packed world tensors into [pico2 | open-loop] so GPU physics
+        # runs strictly on active contiguous slices while outputs unpermute to caller order.
+        p2_orig = [i for i, e in enumerate(world_entries) if bool(e[2])]
+        nom_orig = [i for i, e in enumerate(world_entries) if not bool(e[2])]
+        self.p2_world_count = len(p2_orig)
+        self.nom_world_count = len(nom_orig)
+        self.packed_to_orig_np = np.array(p2_orig + nom_orig, dtype=np.int64)
+        orig_to_packed = np.empty((self.count,), dtype=np.int64)
+        orig_to_packed[self.packed_to_orig_np] = np.arange(self.count, dtype=np.int64)
+        self.orig_to_packed_np = orig_to_packed
+        packed_entries = [world_entries[int(oi)] for oi in self.packed_to_orig_np]
 
         w_count = self.count
         l_max = max(
             len(wi.routes[rname].pts)
-            for _, _, _, _, wi in world_entries
+            for _, _, _, _, wi in packed_entries
             for rname in ROUTE_PHASE_NAMES
         )
-        b_max = max(len(wi.barriers) for _, _, _, _, wi in world_entries)
-        nb_max = max(len(wi.nominal_barrier_aabbs) for _, _, _, _, wi in world_entries)
-        o_max = max(1, max(len(wi.obstacles) for _, _, _, _, wi in world_entries))
+        b_max = max(len(wi.barriers) for _, _, _, _, wi in packed_entries)
+        nb_max = max(len(wi.nominal_barrier_aabbs) for _, _, _, _, wi in packed_entries)
+        o_max = max(1, max(len(wi.obstacles) for _, _, _, _, wi in packed_entries))
 
         self.l_max = l_max
         self.b_max = b_max
@@ -432,7 +457,7 @@ class PackedWorlds:
 
         roll_coeff = float(robot_cfg["rolling_resistance_coeff"])
 
-        for w_i, (_lbl, s_flag, p2_flag, g_tol, wi) in enumerate(world_entries):
+        for w_i, (_lbl, s_flag, p2_flag, g_tol, wi) in enumerate(packed_entries):
             for r_slot, rname in enumerate(ROUTE_PHASE_NAMES):
                 rt = wi.routes[rname]
                 n_pts = len(rt.pts)
@@ -1217,22 +1242,40 @@ def _eval_policies_batched(
     obs_cw: Any,
     arch: str,
     hidden_dim: int,
+    *,
+    layout: str = "cw",
 ) -> tuple[Any, Any]:
     """Evaluate C candidate policies across W worlds simultaneously.
 
     weights_mat: [C, D]
-    obs_cw: [C, W, 18]
-    Returns (v_cmd [C*W], w_cmd [C*W]) in [-1, 1].
+    obs_cw: [C, W, 18] when layout == 'cw', or [W, C, 18] when layout == 'wc'.
+    Returns (v_cmd [C*W], w_cmd [C*W]) in [-1, 1] matching the input flat layout.
     """
-    c_sz, w_sz, _ = obs_cw.shape
+    if layout not in ("cw", "wc"):
+        raise ValueError(f"Unsupported policy eval layout {layout!r}; expected 'cw' or 'wc'")
+    is_wc = (layout == "wc")
+    if is_wc:
+        w_sz, c_sz, _ = obs_cw.shape
+    else:
+        c_sz, w_sz, _ = obs_cw.shape
     if arch == "mlp" and hidden_dim >= tmr.MLP_HIDDEN_MIN:
         h = hidden_dim
         w1_end = h * tmr.OBS_LEN
         b1_end = w1_end + h
         w2_end = b1_end + 2 * h
         w1 = weights_mat[:, :w1_end].reshape(c_sz, h, tmr.OBS_LEN)
-        b1 = weights_mat[:, w1_end:b1_end].reshape(c_sz, 1, h)
         w2 = weights_mat[:, b1_end:w2_end].reshape(c_sz, 2, h)
+        if is_wc:
+            b1 = weights_mat[:, w1_end:b1_end].reshape(1, c_sz, h)
+            b2 = weights_mat[:, w2_end:w2_end + 2].reshape(1, c_sz, 2)
+            if xp.is_torch:
+                hid = xp.tanh(xp.torch.einsum("wcf,chf->wch", obs_cw, w1) + b1)
+                out = xp.tanh(xp.torch.einsum("wch,ckh->wck", hid, w2) + b2)
+            else:
+                hid = xp.tanh(np.einsum("wcf,chf->wch", obs_cw, w1) + b1)
+                out = xp.tanh(np.einsum("wch,ckh->wck", hid, w2) + b2)
+            return out[:, :, 0].reshape(w_sz * c_sz), out[:, :, 1].reshape(w_sz * c_sz)
+        b1 = weights_mat[:, w1_end:b1_end].reshape(c_sz, 1, h)
         b2 = weights_mat[:, w2_end:w2_end + 2].reshape(c_sz, 1, 2)
         if xp.is_torch:
             hid = xp.tanh(xp.torch.einsum("cwf,chf->cwh", obs_cw, w1) + b1)
@@ -1243,8 +1286,18 @@ def _eval_policies_batched(
         return out[:, :, 0].reshape(c_sz * w_sz), out[:, :, 1].reshape(c_sz * w_sz)
 
     wv = weights_mat[:, :tmr.OBS_LEN]        # [C, 18]
-    bv = weights_mat[:, tmr.OBS_LEN:tmr.OBS_LEN + 1]  # [C, 1]
     ww = weights_mat[:, tmr.OBS_LEN + 1:2 * tmr.OBS_LEN + 1]  # [C, 18]
+    if is_wc:
+        bv = weights_mat[:, tmr.OBS_LEN:tmr.OBS_LEN + 1].reshape(1, c_sz)
+        bw = weights_mat[:, 2 * tmr.OBS_LEN + 1:2 * tmr.OBS_LEN + 2].reshape(1, c_sz)
+        if xp.is_torch:
+            v_raw = xp.torch.einsum("wcf,cf->wc", obs_cw, wv) + bv
+            w_raw = xp.torch.einsum("wcf,cf->wc", obs_cw, ww) + bw
+        else:
+            v_raw = np.einsum("wcf,cf->wc", obs_cw, wv) + bv
+            w_raw = np.einsum("wcf,cf->wc", obs_cw, ww) + bw
+        return xp.tanh(v_raw).reshape(w_sz * c_sz), xp.tanh(w_raw).reshape(w_sz * c_sz)
+    bv = weights_mat[:, tmr.OBS_LEN:tmr.OBS_LEN + 1]  # [C, 1]
     bw = weights_mat[:, 2 * tmr.OBS_LEN + 1:2 * tmr.OBS_LEN + 2]  # [C, 1]
     if xp.is_torch:
         v_raw = xp.torch.einsum("cwf,cf->cw", obs_cw, wv) + bv
@@ -1270,12 +1323,17 @@ def run_batched_rollout(
 ) -> dict[str, np.ndarray]:
     """Run C candidate policies across W PackedWorlds in parallel on GPU or CPU.
 
-    Returns dict of [C, W] float64 arrays: reward, score, laps, completed, finish_s,
-    progress_in, wall_contacts, vehicle_contacts, line_violations.
+    Returns dict of [C, W] float64 arrays in exact caller world order: reward, score,
+    laps, completed, finish_s, progress_in, wall_contacts, vehicle_contacts,
+    line_violations, mean_open_loop_turn_throttle.
     """
     xp = pw.xp
-    # Avoid TorchDynamo 0/1 size specialization when compiling a 1-candidate x 1-world batch.
-    pad_single = xp.use_compile and int(weights_batch.shape[0]) == 1 and pw.count == 1
+    # Avoid TorchDynamo 0/1 size specialization when compiling a batch where N, n_p2, or n_nom == 1.
+    pad_single = (
+        xp.use_compile
+        and int(weights_batch.shape[0]) == 1
+        and (pw.count == 1 or pw.p2_world_count == 1 or pw.nom_world_count == 1)
+    )
     eff_weights = np.repeat(weights_batch, 2, axis=0) if pad_single else weights_batch
     ctx = xp.torch.inference_mode() if xp.is_torch else contextlib.nullcontext()
     with ctx:
@@ -1305,10 +1363,13 @@ def _run_batched_rollout_impl(
     c_sz = int(weights_batch.shape[0])
     w_sz = pw.count
     n_sz = c_sz * w_sz
+    n_p2 = pw.p2_world_count * c_sz
+    n_nom = pw.nom_world_count * c_sz
 
     w_mat = xp.f(weights_batch)
-    # World index for each flat episode [N]: 0..W-1 tiled C times
-    w_idx = xp.i(np.tile(np.arange(w_sz, dtype=np.int64), c_sz))
+    # World index for each flat episode [N] in [W_packed, C] layout:
+    # [:n_p2] are contiguous pico2 lanes; [n_p2:] are contiguous open-loop lanes.
+    w_idx = xp.i(np.repeat(np.arange(w_sz, dtype=np.int64), c_sz))
     # Tile static world tensors to [N, ...] via indexing
     phys_bar = pw.phys_bar[w_idx]
     phys_bar_valid = pw.phys_bar_valid[w_idx]
@@ -1318,7 +1379,6 @@ def _run_batched_rollout_impl(
     obs_valid = pw.obs_valid[w_idx]
 
     dyn = pw.dyn_cols[w_idx]
-    xp.mark_static_dim(dyn, 1)
     eff_mass_kg = pw.eff_mass_kg[w_idx]
     eff_yaw_inertia = pw.eff_yaw_inertia[w_idx]
     roll_weight_n = pw.roll_weight_n[w_idx]
@@ -1384,19 +1444,39 @@ def _run_batched_rollout_impl(
     prev_in_contact = xp.zeros_b((n_sz,))
     prev_v_cmd = xp.zeros((n_sz,))
 
-    # Pico 2 state [N]
-    p2_state: dict[str, Any] = {
-        "shaper_v": xp.zeros((n_sz,)),
-        "shaper_w": xp.zeros((n_sz,)),
-        "enc_acc_l": xp.zeros((n_sz,)),
-        "enc_acc_r": xp.zeros((n_sz,)),
-        "enc_cnt_l": xp.zeros((n_sz,)),
-        "enc_cnt_r": xp.zeros((n_sz,)),
-        "pi_int_l": xp.zeros((n_sz,)),
-        "pi_int_r": xp.zeros((n_sz,)),
-        "pi_out_l": xp.zeros((n_sz,)),
-        "pi_out_r": xp.zeros((n_sz,)),
-    }
+    # Pre-sliced contiguous physics views & active-only Pico 2 / open-loop telemetry state
+    if n_p2 > 0:
+        dyn_p2 = dyn[:n_p2]
+        xp.mark_static_dim(dyn_p2, 1)
+        roll_w_p2 = roll_weight_n[:n_p2]
+        eff_m_p2 = eff_mass_kg[:n_p2]
+        eff_j_p2 = eff_yaw_inertia[:n_p2]
+        vmax_m_p2 = v_max_m_s[:n_p2]
+        wmax_p2 = w_max_rad_s[:n_p2]
+        p2_state: dict[str, Any] = {
+            "shaper_v": xp.zeros((n_p2,)),
+            "shaper_w": xp.zeros((n_p2,)),
+            "enc_acc_l": xp.zeros((n_p2,)),
+            "enc_acc_r": xp.zeros((n_p2,)),
+            "enc_cnt_l": xp.zeros((n_p2,)),
+            "enc_cnt_r": xp.zeros((n_p2,)),
+            "pi_int_l": xp.zeros((n_p2,)),
+            "pi_int_r": xp.zeros((n_p2,)),
+            "pi_out_l": xp.zeros((n_p2,)),
+            "pi_out_r": xp.zeros((n_p2,)),
+        }
+    else:
+        p2_state = {}
+    if n_nom > 0:
+        dyn_nom = dyn[n_p2:]
+        xp.mark_static_dim(dyn_nom, 1)
+        roll_w_nom = roll_weight_n[n_p2:]
+        eff_m_nom = eff_mass_kg[n_p2:]
+        eff_j_nom = eff_yaw_inertia[n_p2:]
+        vmax_m_nom = v_max_m_s[n_p2:]
+        wmax_nom = w_max_rad_s[n_p2:]
+        ol_tt_sum = xp.zeros((n_nom,))
+        ol_tt_steps = xp.zeros((n_nom,))
 
     # Sensed EKF + VehicleMap state [N]
     x_hat = x + 0.0
@@ -1686,40 +1766,42 @@ def _run_batched_rollout_impl(
             ones_n,
             cd_flag,
         ])
-        v_cmd, w_cmd = _eval_policies_batched(xp, w_mat, obs_n.reshape(c_sz, w_sz, tmr.OBS_LEN), arch, hidden_dim)
+        v_cmd, w_cmd = _eval_policies_batched(
+            xp, w_mat, obs_n.reshape(w_sz, c_sz, tmr.OBS_LEN), arch, hidden_dim, layout="wc"
+        )
         in_exch = (phase == PHASE_EXCHANGE)
         v_cmd = xp.where(active & (~in_exch), v_cmd, 0.0)
         w_cmd = xp.where(active & (~in_exch), w_cmd, 0.0)
         prev_v_cmd = xp.where(active, v_cmd, prev_v_cmd)
 
-        # ---- 2. Physics Integration (3 substeps nominal / 10 substeps 200 Hz pico2) ----
+        # ---- 2. Physics Integration (contiguous [:n_p2] 200 Hz pico2 / [n_p2:] 3-substep nominal) ----
         prev_x = x
         prev_y = y
         v_m_s = v_in_s * tmr.IN_TO_M
         w_cur = w_rad_s
 
-        # Reset pico2 state during EXCHANGE (branchless, zero GPU sync)
-        if pw.any_pico2:
-            reset_p2 = active & in_exch
+        drive_mask = active & (~in_exch)
+        if n_p2 > 0:
+            reset_p2 = active[:n_p2] & in_exch[:n_p2]
             for k_st in p2_state:
                 p2_state[k_st] = xp.where(reset_p2, 0.0, p2_state[k_st])
-
-        drive_mask = active & (~in_exch)
-        if pw.any_pico2:
-            drive_p2 = drive_mask & pico2_flag
+            drive_p2 = drive_mask[:n_p2]
+            v_p2_in, w_p2_in = v_m_s[:n_p2], w_cur[:n_p2]
+            x_p2_in, y_p2_in, th_p2_in = x[:n_p2], y[:n_p2], th[:n_p2]
+            vc_p2, wc_p2 = v_cmd[:n_p2], w_cmd[:n_p2]
             if xp.is_torch:
                 assert p2_one_fn is not None and p2_scale_fn is not None
                 (
                     vx_p2, wx_p2, x_p2, y_p2, th_p2,
                     sv2, sw2, ea_l, ea_r, ec_l, ec_r, pi_l, pi_r, po_l, po_r,
                 ) = _torch_pico2_substeps_fn(
-                    v_cmd, w_cmd, v_m_s, w_cur, x, y, th,
+                    vc_p2, wc_p2, v_p2_in, w_p2_in, x_p2_in, y_p2_in, th_p2_in,
                     p2_state["shaper_v"], p2_state["shaper_w"],
                     p2_state["enc_acc_l"], p2_state["enc_acc_r"],
                     p2_state["enc_cnt_l"], p2_state["enc_cnt_r"],
                     p2_state["pi_int_l"], p2_state["pi_int_r"],
                     p2_state["pi_out_l"], p2_state["pi_out_r"],
-                    dyn, roll_weight_n, eff_mass_kg, eff_yaw_inertia, v_max_m_s, w_max_rad_s,
+                    dyn_p2, roll_w_p2, eff_m_p2, eff_j_p2, vmax_m_p2, wmax_p2,
                     pw.p2_params,
                     step_fn=p2_one_fn,
                     scale_fn=p2_scale_fn,
@@ -1735,51 +1817,68 @@ def _run_batched_rollout_impl(
                 p2_state["pi_out_l"] = xp.where(drive_p2, po_l, p2_state["pi_out_l"])
                 p2_state["pi_out_r"] = xp.where(drive_p2, po_r, p2_state["pi_out_r"])
             else:
-                vx_p2, wx_p2, x_p2, y_p2, th_p2 = v_m_s, w_cur, x, y, th
+                vx_p2, wx_p2, x_p2, y_p2, th_p2 = v_p2_in, w_p2_in, x_p2_in, y_p2_in, th_p2_in
+                p2_next = dict(p2_state)
                 for _sub in range(tmr.PICO2_SUBSTEPS_PER_STEP):
                     ev, ew = _batched_pico2_tick(
-                        xp, pw, v_cmd, w_cmd, vx_p2, wx_p2, v_max_m_s, w_max_rad_s, p2_state, tmr.PICO2_DT_S
+                        xp, pw, vc_p2, wc_p2, vx_p2, wx_p2, vmax_m_p2, wmax_p2, p2_next, tmr.PICO2_DT_S
                     )
-                    ff, yt = _batched_wheel_forces(xp, ev, ew, vx_p2, wx_p2, dyn)
-                    rf = roll_weight_n * xp.tanh(vx_p2 / 0.03)
-                    vx_p2 = xp.clamp(vx_p2 + ((ff - rf) / eff_mass_kg) * tmr.PICO2_DT_S, -v_max_m_s, v_max_m_s)
-                    wx_p2 = xp.clamp(wx_p2 + ((yt - 0.14 * wx_p2) / eff_yaw_inertia) * tmr.PICO2_DT_S, -w_max_rad_s, w_max_rad_s)
+                    ff, yt = _batched_wheel_forces(xp, ev, ew, vx_p2, wx_p2, dyn_p2)
+                    rf = roll_w_p2 * xp.tanh(vx_p2 / 0.03)
+                    vx_p2 = xp.clamp(vx_p2 + ((ff - rf) / eff_m_p2) * tmr.PICO2_DT_S, -vmax_m_p2, vmax_m_p2)
+                    wx_p2 = xp.clamp(wx_p2 + ((yt - 0.14 * wx_p2) / eff_j_p2) * tmr.PICO2_DT_S, -wmax_p2, wmax_p2)
                     th_m = th_p2 + 0.5 * wx_p2 * tmr.PICO2_DT_S
                     v_st_in = vx_p2 * tmr.M_TO_IN
                     x_p2 = x_p2 + v_st_in * xp.cos(th_m) * tmr.PICO2_DT_S
                     y_p2 = y_p2 + v_st_in * xp.sin(th_m) * tmr.PICO2_DT_S
                     th_p2 = xp.wrap_angle(th_p2 + wx_p2 * tmr.PICO2_DT_S)
-            v_m_s = xp.where(drive_p2, vx_p2, v_m_s)
-            w_cur = xp.where(drive_p2, wx_p2, w_cur)
-            x = xp.where(drive_p2, x_p2, x)
-            y = xp.where(drive_p2, y_p2, y)
-            th = xp.where(drive_p2, th_p2, th)
+                for k_st in p2_state:
+                    p2_state[k_st] = xp.where(drive_p2, p2_next[k_st], p2_state[k_st])
+            v_p2_out = xp.where(drive_p2, vx_p2, v_p2_in)
+            w_p2_out = xp.where(drive_p2, wx_p2, w_p2_in)
+            x_p2_out = xp.where(drive_p2, x_p2, x_p2_in)
+            y_p2_out = xp.where(drive_p2, y_p2, y_p2_in)
+            th_p2_out = xp.where(drive_p2, th_p2, th_p2_in)
 
-        if not pw.all_pico2:
-            drive_nom = drive_mask & (~pico2_flag)
+        if n_nom > 0:
+            drive_nom = drive_mask[n_p2:]
+            v_nom_in, w_nom_in = v_m_s[n_p2:], w_cur[n_p2:]
+            x_nom_in, y_nom_in, th_nom_in = x[n_p2:], y[n_p2:], th[n_p2:]
+            vc_nom, wc_nom = v_cmd[n_p2:], w_cmd[n_p2:]
             if xp.is_torch:
                 assert nom_fn is not None
                 vx_n, wx_n, x_n, y_n, th_n = nom_fn(
-                    v_cmd, w_cmd, v_m_s, w_cur, x, y, th,
-                    dyn, roll_weight_n, eff_mass_kg, eff_yaw_inertia, v_max_m_s, w_max_rad_s, sub_dt,
+                    vc_nom, wc_nom, v_nom_in, w_nom_in, x_nom_in, y_nom_in, th_nom_in,
+                    dyn_nom, roll_w_nom, eff_m_nom, eff_j_nom, vmax_m_nom, wmax_nom, sub_dt,
                 )
             else:
-                vx_n, wx_n, x_n, y_n, th_n = v_m_s, w_cur, x, y, th
+                vx_n, wx_n, x_n, y_n, th_n = v_nom_in, w_nom_in, x_nom_in, y_nom_in, th_nom_in
                 for _sub in range(tmr.PHYSICS_SUBSTEPS):
-                    ff, yt = _batched_wheel_forces(xp, v_cmd, w_cmd, vx_n, wx_n, dyn)
-                    rf = roll_weight_n * xp.tanh(vx_n / 0.03)
-                    vx_n = xp.clamp(vx_n + ((ff - rf) / eff_mass_kg) * sub_dt, -v_max_m_s, v_max_m_s)
-                    wx_n = xp.clamp(wx_n + ((yt - 0.14 * wx_n) / eff_yaw_inertia) * sub_dt, -w_max_rad_s, w_max_rad_s)
+                    ff, yt = _batched_wheel_forces(xp, vc_nom, wc_nom, vx_n, wx_n, dyn_nom)
+                    rf = roll_w_nom * xp.tanh(vx_n / 0.03)
+                    vx_n = xp.clamp(vx_n + ((ff - rf) / eff_m_nom) * sub_dt, -vmax_m_nom, vmax_m_nom)
+                    wx_n = xp.clamp(wx_n + ((yt - 0.14 * wx_n) / eff_j_nom) * sub_dt, -wmax_nom, wmax_nom)
                     th_m = th_n + 0.5 * wx_n * sub_dt
                     v_st_in = vx_n * tmr.M_TO_IN
                     x_n = x_n + v_st_in * xp.cos(th_m) * sub_dt
                     y_n = y_n + v_st_in * xp.sin(th_m) * sub_dt
                     th_n = xp.wrap_angle(th_n + wx_n * sub_dt)
-            v_m_s = xp.where(drive_nom, vx_n, v_m_s)
-            w_cur = xp.where(drive_nom, wx_n, w_cur)
-            x = xp.where(drive_nom, x_n, x)
-            y = xp.where(drive_nom, y_n, y)
-            th = xp.where(drive_nom, th_n, th)
+            v_nom_out = xp.where(drive_nom, vx_n, v_nom_in)
+            w_nom_out = xp.where(drive_nom, wx_n, w_nom_in)
+            x_nom_out = xp.where(drive_nom, x_n, x_nom_in)
+            y_nom_out = xp.where(drive_nom, y_n, y_nom_in)
+            th_nom_out = xp.where(drive_nom, th_n, th_nom_in)
+
+        if n_p2 > 0 and n_nom > 0:
+            v_m_s = xp.cat0(v_p2_out, v_nom_out)
+            w_cur = xp.cat0(w_p2_out, w_nom_out)
+            x = xp.cat0(x_p2_out, x_nom_out)
+            y = xp.cat0(y_p2_out, y_nom_out)
+            th = xp.cat0(th_p2_out, th_nom_out)
+        elif n_p2 > 0:
+            v_m_s, w_cur, x, y, th = v_p2_out, w_p2_out, x_p2_out, y_p2_out, th_p2_out
+        else:
+            v_m_s, w_cur, x, y, th = v_nom_out, w_nom_out, x_nom_out, y_nom_out, th_nom_out
 
         v_in_s = xp.where(active, xp.where(in_exch, 0.0, v_m_s * tmr.M_TO_IN), v_in_s)
         w_rad_s = xp.where(active, xp.where(in_exch, 0.0, w_cur), w_rad_s)
@@ -1987,6 +2086,10 @@ def _run_batched_rollout_impl(
             )
         else:
             turn_pen = 0.0
+        if n_nom > 0:
+            ol_step = active[n_p2:] & (phase[n_p2:] != PHASE_EXCHANGE)
+            ol_tt_sum = ol_tt_sum + xp.where(ol_step, xp.abs(v_cmd[n_p2:] * w_cmd[n_p2:]), 0.0)
+            ol_tt_steps = ol_tt_steps + xp.where(ol_step, 1.0, 0.0)
 
         wall_pen = 0.06 if rigid_walls else 0.04
         overlap_pen = xp.where(gray_wall_hit, wall_pen, xp.where(wall_hit, 0.02, 0.0)) + xp.where(veh_hit, 0.10, 0.0)
@@ -2034,8 +2137,14 @@ def _run_batched_rollout_impl(
     wall_tot = (wall_c0 + wall_c1 + wall_c2) * 1.0
     veh_tot = (veh_c0 + veh_c1 + veh_c2) * 1.0
 
+    if n_nom > 0:
+        ol_tt_nom = ol_tt_sum / xp.maximum(ol_tt_steps, 1.0)
+        ol_tt_mean = xp.cat0(xp.zeros((n_p2,)), ol_tt_nom) if n_p2 > 0 else ol_tt_nom
+    else:
+        ol_tt_mean = xp.zeros((n_sz,))
+
     def _cw(a: Any) -> np.ndarray:
-        return xp.to_numpy(a).astype(np.float64).reshape(c_sz, w_sz)
+        return xp.to_numpy(a).astype(np.float64).reshape(w_sz, c_sz).T[:, pw.orig_to_packed_np]
 
     return {
         "reward": _cw(total_reward),
@@ -2047,6 +2156,7 @@ def _run_batched_rollout_impl(
         "wall_contacts": _cw(wall_tot),
         "vehicle_contacts": _cw(veh_tot),
         "line_violations": _cw(line_viols * 1.0),
+        "mean_open_loop_turn_throttle": _cw(ol_tt_mean),
     }
 
 
@@ -2064,9 +2174,11 @@ def _aggregate_candidate_fitness(
     reg_coeff = 0.015 if arch == "mlp" else 0.25
     nuis = weights_batch[:, nuisance_idxs] if nuisance_idxs else np.zeros((c_sz, 1), dtype=np.float64)
     nuis_sq = np.sum(nuis * nuis, axis=1)
+    w_enf = float(objective.enforced_world_weight)
+    world_w = np.where(pw.is_enforced_np, w_enf, 1.0)
 
     if not mix_regimes:
-        ep_sum = np.sum(rollout["reward"], axis=1)
+        ep_sum = pw.count * (np.sum(rollout["reward"] * world_w[None, :], axis=1) / max(1e-12, float(np.sum(world_w))))
         return ep_sum - reg_coeff * pw.count * nuis_sq
 
     speed_bonus = np.where(
@@ -2076,13 +2188,22 @@ def _aggregate_candidate_fitness(
     )
     ep_obj = rollout["reward"] + speed_bonus
     n_reg = len(pw.unique_regimes)
-    reg_means = np.zeros((c_sz, n_reg), dtype=np.float64)
+    reg_cols: list[np.ndarray] = []
+    worst_cols: list[np.ndarray] = []
     worlds_per_reg = max(1, pw.count // n_reg)
     for r_i in range(n_reg):
         mask = (pw.regime_idx_np == r_i)
-        reg_means[:, r_i] = np.mean(ep_obj[:, mask], axis=1)
-    mean_all = np.mean(reg_means, axis=1)
-    worst_reg = np.min(reg_means, axis=1)
+        w_m = world_w[mask]
+        reg_mean = np.sum(ep_obj[:, mask] * w_m[None, :], axis=1) / max(1e-12, float(np.sum(w_m)))
+        reg_cols.append(reg_mean)
+        worst_cols.append(reg_mean)
+        enf_mask = mask & pw.is_enforced_np
+        if w_enf > 1.0 and np.any(enf_mask) and np.any(mask & (~pw.is_enforced_np)):
+            worst_cols.append(np.mean(ep_obj[:, enf_mask], axis=1))
+    reg_means = np.stack(reg_cols, axis=1)
+    wt_arr = pw.regime_weights_np
+    mean_all = np.sum(reg_means * wt_arr[None, :], axis=1) / max(1e-12, float(np.sum(wt_arr)))
+    worst_reg = np.min(np.stack(worst_cols, axis=1), axis=1)
     return worlds_per_reg * (mean_all + float(objective.worst_regime_weight) * worst_reg) - reg_coeff * worlds_per_reg * nuis_sq
 
 
@@ -2095,6 +2216,7 @@ def _aggregate_multi_config_fitness(
     arch: str,
     mix_regimes: bool,
     objective: tmr.TrainingObjectiveConfig = tmr.TrainingObjectiveConfig(),
+    config_weights: tuple[float, ...] | None = None,
 ) -> np.ndarray:
     if len(pws) == 1:
         return _aggregate_candidate_fitness(
@@ -2106,17 +2228,25 @@ def _aggregate_multi_config_fitness(
     reg_coeff = 0.015 if arch == "mlp" else 0.25
     nuis = weights_batch[:, nuisance_idxs] if nuisance_idxs else np.zeros((c_sz, 1), dtype=np.float64)
     nuis_sq = np.sum(nuis * nuis, axis=1)
+    w_enf = float(objective.enforced_world_weight)
+    cfg_wts = tuple(config_weights) if config_weights is not None else (1.0,) * len(pws)
 
     if not mix_regimes:
         tot_worlds = sum(pw.count for pw in pws)
-        ep_sum = np.zeros((c_sz,), dtype=np.float64)
-        for roll in rollouts:
-            ep_sum += np.sum(roll["reward"], axis=1)
+        ep_wsum = np.zeros((c_sz,), dtype=np.float64)
+        tot_w = 0.0
+        for roll, pw, cfg_w in zip(rollouts, pws, cfg_wts):
+            world_w = float(cfg_w) * np.where(pw.is_enforced_np, w_enf, 1.0)
+            ep_wsum += np.sum(roll["reward"] * world_w[None, :], axis=1)
+            tot_w += float(np.sum(world_w))
+        ep_sum = tot_worlds * (ep_wsum / max(1e-12, tot_w))
         return ep_sum - reg_coeff * tot_worlds * nuis_sq
 
     reg_cols: list[np.ndarray] = []
+    reg_wts: list[float] = []
+    worst_cols: list[np.ndarray] = []
     tot_worlds = 0
-    for roll, pw in zip(rollouts, pws):
+    for roll, pw, cfg_w in zip(rollouts, pws, cfg_wts):
         speed_bonus = np.where(
             roll["completed"] > 0.5,
             float(objective.speed_bonus_scale) * np.maximum(0.0, 130.0 - roll["finish_s"]),
@@ -2124,13 +2254,22 @@ def _aggregate_multi_config_fitness(
         )
         ep_obj = roll["reward"] + speed_bonus
         tot_worlds += pw.count
+        world_w = np.where(pw.is_enforced_np, w_enf, 1.0)
         for r_i in range(len(pw.unique_regimes)):
             mask = (pw.regime_idx_np == r_i)
-            reg_cols.append(np.mean(ep_obj[:, mask], axis=1))
+            w_m = world_w[mask]
+            reg_mean = np.sum(ep_obj[:, mask] * w_m[None, :], axis=1) / max(1e-12, float(np.sum(w_m)))
+            reg_cols.append(reg_mean)
+            reg_wts.append(float(pw.regime_weights_np[r_i]) * float(cfg_w))
+            worst_cols.append(reg_mean)
+            enf_mask = mask & pw.is_enforced_np
+            if w_enf > 1.0 and np.any(enf_mask) and np.any(mask & (~pw.is_enforced_np)):
+                worst_cols.append(np.mean(ep_obj[:, enf_mask], axis=1))
     reg_means = np.stack(reg_cols, axis=1)
+    wt_arr = np.asarray(reg_wts, dtype=np.float64)
     worlds_per_reg = max(1, tot_worlds // len(reg_cols))
-    mean_all = np.mean(reg_means, axis=1)
-    worst_reg = np.min(reg_means, axis=1)
+    mean_all = np.sum(reg_means * wt_arr[None, :], axis=1) / max(1e-12, float(np.sum(wt_arr)))
+    worst_reg = np.min(np.stack(worst_cols, axis=1), axis=1)
     return worlds_per_reg * (mean_all + float(objective.worst_regime_weight) * worst_reg) - reg_coeff * worlds_per_reg * nuis_sq
 
 
@@ -2167,8 +2306,10 @@ def train_batched_stage(
     worst_regime_weight: float | None = None,
     include_open_loop_g02: bool | None = None,
     turn_throttle_penalty: float | None = None,
+    enforced_world_weight: float | None = None,
     objective: tmr.TrainingObjectiveConfig | None = None,
     extra_robot_cfgs: tuple[dict[str, Any], ...] = (),
+    also_config_weight: float = 1.0,
     mix_bare_floor: bool = False,
     stage_label: str = "train",
     verbose: bool = True,
@@ -2186,14 +2327,16 @@ def train_batched_stage(
         worst_regime_weight=worst_regime_weight,
         include_open_loop_g02=include_open_loop_g02,
         turn_throttle_penalty=turn_throttle_penalty,
+        enforced_world_weight=enforced_world_weight,
     )
     all_cfgs = (robot_cfg,) + tuple(extra_robot_cfgs)
+    config_weights = (1.0,) + (float(also_config_weight),) * len(extra_robot_cfgs)
     rail_heights = (
         (float(pit_rail_height_mm), 0.0)
         if (mix_bare_floor and float(pit_rail_height_mm) > 0.0)
         else (float(pit_rail_height_mm),)
     )
-    schedule = tmr._build_regime_schedule(
+    schedule = tmr.build_weighted_regime_schedule(
         sensed_mode, pico2_loop, g02_tolerance_in, mix_regimes,
         include_open_loop_g02=obj.include_open_loop_g02,
     )
@@ -2206,29 +2349,31 @@ def train_batched_stage(
         cfg_tags.append(cfg_tag)
         train_entries: list[tuple[str, bool, bool, float, tmr.WorldInstance]] = []
         eval_entries: list[tuple[str, bool, bool, float, tmr.WorldInstance]] = []
+        reg_weights_map: dict[str, float] = {}
         for rh_mm in rail_heights:
             rh_sfx = f"_r{int(round(rh_mm))}" if len(rail_heights) > 1 else ""
-            for r_lbl, r_sensed, r_pico2, r_g02 in schedule:
-                eff_lbl = f"{r_lbl}{rh_sfx}"
+            for spec in schedule:
+                eff_lbl = f"{spec.label}{rh_sfx}"
+                reg_weights_map[eff_lbl] = spec.weight
                 for w_idx, wid in enumerate(world_ids):
                     for s in train_seeds:
                         wi = tmr.WorldInstance(
                             catalog, wid, cfg_item, gates,
                             seed=s, master_seed=master_seed + w_idx * 997,
                             obstacle_preset=obstacle_preset,
-                            g02_tolerance_in=r_g02, pit_rail_height_mm=rh_mm,
+                            g02_tolerance_in=spec.g02_tolerance_in, pit_rail_height_mm=rh_mm,
                         )
-                        train_entries.append((eff_lbl, r_sensed, r_pico2, r_g02, wi))
+                        train_entries.append((eff_lbl, spec.sensed_mode, spec.pico2_loop, spec.g02_tolerance_in, wi))
                     for s in tmr.EVAL_SEEDS:
                         wi_e = tmr.WorldInstance(
                             catalog, wid, cfg_item, gates,
                             seed=s, master_seed=master_seed + w_idx * 997,
                             obstacle_preset=obstacle_preset,
-                            g02_tolerance_in=r_g02, pit_rail_height_mm=rh_mm,
+                            g02_tolerance_in=spec.g02_tolerance_in, pit_rail_height_mm=rh_mm,
                         )
-                        eval_entries.append((eff_lbl, r_sensed, r_pico2, r_g02, wi_e))
-        pw_trains.append(PackedWorlds(train_entries, cfg_item, xp))
-        pw_evals.append(PackedWorlds(eval_entries, cfg_item, xp))
+                        eval_entries.append((eff_lbl, spec.sensed_mode, spec.pico2_loop, spec.g02_tolerance_in, wi_e))
+        pw_trains.append(PackedWorlds(train_entries, cfg_item, xp, regime_weights=reg_weights_map))
+        pw_evals.append(PackedWorlds(eval_entries, cfg_item, xp, regime_weights=reg_weights_map))
     total_train_worlds = sum(pw.count for pw in pw_trains)
 
     is_mlp = (arch == "mlp")
@@ -2295,7 +2440,7 @@ def train_batched_stage(
         _aggregate_multi_config_fitness(
             init_rolls, best_weights[None, :], pw_trains,
             nuisance_idxs=nuis_idxs, arch=arch, mix_regimes=mix_regimes,
-            objective=obj,
+            objective=obj, config_weights=config_weights,
         )[0]
     )
     if verbose:
@@ -2350,7 +2495,7 @@ def train_batched_stage(
         fits = _aggregate_multi_config_fitness(
             rolls, cands, pw_trains,
             nuisance_idxs=nuis_idxs, arch=arch, mix_regimes=mix_regimes,
-            objective=obj,
+            objective=obj, config_weights=config_weights,
         )
         order = np.argsort(-fits, kind="mergesort")
         top_idx = int(order[0])
@@ -2415,7 +2560,7 @@ def train_batched_stage(
             pfx = f"{cfg_tags[ci]}:" if multi_cfg else ""
             for r_i, r_lbl in enumerate(pw.unique_regimes):
                 mask = (pw.regime_idx_np == r_i)
-                by_reg[f"{pfx}{r_lbl}"] = {
+                reg_entry: dict[str, float] = {
                     "episode_count": int(np.sum(mask)),
                     "mean_reward": round(float(np.mean(ev["reward"][0, mask])), 4),
                     "mean_score": round(float(np.mean(ev["score"][0, mask])), 4),
@@ -2423,6 +2568,11 @@ def train_batched_stage(
                     "completion_rate": round(float(np.mean(ev["completed"][0, mask])), 4),
                     "mean_finish_s": round(float(np.mean(ev["finish_s"][0, mask])), 3),
                 }
+                if obj.turn_throttle_penalty > 0.0 and not bool(np.any(pw.pico2_flag_orig_np[mask])):
+                    reg_entry["mean_open_loop_turn_throttle"] = round(
+                        float(np.mean(ev["mean_open_loop_turn_throttle"][0, mask])), 4
+                    )
+                by_reg[f"{pfx}{r_lbl}"] = reg_entry
         eval_summary["by_regime"] = by_reg
     return final_weights, curve, eval_summary
 
@@ -2433,6 +2583,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--config", required=True, help="Path to input robot-config/1 JSON.")
     parser.add_argument("--also-configs", default=None, help="Optional comma-separated extra robot-config/1 JSON paths to co-train across.")
+    parser.add_argument(
+        "--also-config-weight",
+        type=float,
+        default=1.0,
+        help="Optional relative objective weight in [0.1, 2.0] for secondary --also-configs regimes in mean_all (default: 1.0).",
+    )
     parser.add_argument("--out", required=True, help="Path to output rl-policy/1 or rl-policy/2 JSON.")
     parser.add_argument("--world", default=None, help="Target world_id (default: catalog default world).")
     parser.add_argument("--also-worlds", default=None, help="Comma-separated extra world_ids to co-train on.")
@@ -2482,6 +2638,11 @@ def main(argv: list[str] | None = None) -> int:
             raise tmr.ValidationError(f"--elite-frac must be in (0, 0.5] (got {args.elite_frac})")
         if not (0.0 <= float(args.sigma_smooth) <= 0.95):
             raise tmr.ValidationError(f"--sigma-smooth must be in [0, 0.95] (got {args.sigma_smooth})")
+        also_config_weight = float(args.also_config_weight)
+        if not tmr._is_finite_number(also_config_weight) or not (0.1 <= also_config_weight <= 2.0):
+            raise tmr.ValidationError(
+                f"--also-config-weight must be in [0.1, 2.0] (got {args.also_config_weight})"
+            )
         objective = tmr.parse_objective_config(args)
 
         obstacle_preset = str(args.obstacle_preset).strip().lower()
@@ -2579,6 +2740,9 @@ def main(argv: list[str] | None = None) -> int:
         has_enforced_world = any(
             str(worlds[wid].get("lane_rule", "advisory")) == "enforced" for wid in all_world_ids
         )
+        has_advisory_world = any(
+            str(worlds[wid].get("lane_rule", "advisory")) != "enforced" for wid in all_world_ids
+        )
 
         backend_name, torch_mod, device = _select_backend(args.backend, args.device)
         tmr.warn_inactive_objective_flags(
@@ -2588,7 +2752,14 @@ def main(argv: list[str] | None = None) -> int:
             pico2_loop=pico2_loop,
             g02_tolerance_in=g02_tol,
             has_enforced_world=has_enforced_world,
+            has_advisory_world=has_advisory_world,
         )
+        if abs(also_config_weight - 1.0) > 1e-9 and not extra_robot_cfgs:
+            print(
+                "WARNING: --also-config-weight has no effect without --also-configs.",
+                file=sys.stderr,
+                flush=True,
+            )
         xp = _ArrayOps(backend_name, torch_mod, device, dtype_name=args.dtype)
         dev_str = str(device)
         if not args.quiet:
@@ -2647,6 +2818,7 @@ def main(argv: list[str] | None = None) -> int:
                     sigma_smooth=float(args.sigma_smooth),
                     objective=objective,
                     extra_robot_cfgs=extra_robot_cfgs,
+                    also_config_weight=also_config_weight,
                     mix_bare_floor=mix_bare_floor,
                     stage_label=s_name, verbose=not bool(args.quiet),
                 )
@@ -2688,6 +2860,7 @@ def main(argv: list[str] | None = None) -> int:
                 sigma_smooth=float(args.sigma_smooth),
                 objective=objective,
                 extra_robot_cfgs=extra_robot_cfgs,
+                also_config_weight=also_config_weight,
                 mix_bare_floor=mix_bare_floor,
                 stage_label="batched_cem", verbose=not bool(args.quiet),
             )
@@ -2795,6 +2968,8 @@ def main(argv: list[str] | None = None) -> int:
             payload["curriculum_stages"] = curriculum_stages
         if extra_chassis_ids:
             payload["extra_chassis_ids"] = extra_chassis_ids
+            if abs(also_config_weight - 1.0) > 1e-9:
+                payload["also_config_weight"] = round(also_config_weight, 4)
         if mix_bare_floor:
             payload["mix_bare_floor"] = True
         tmr.apply_objective_metadata(
@@ -2805,6 +2980,7 @@ def main(argv: list[str] | None = None) -> int:
             pico2_loop=pico2_loop,
             g02_tolerance_in=g02_tol,
             has_enforced_world=has_enforced_world,
+            has_advisory_world=has_advisory_world,
         )
 
         tmr.validate_policy_payload(payload)

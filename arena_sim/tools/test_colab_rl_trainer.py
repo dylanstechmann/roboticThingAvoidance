@@ -255,6 +255,10 @@ class _NumPyTorchShim:
         return _ShimTensor(np.stack(arrs, axis=dim))
 
     @staticmethod
+    def cat(arrs, dim=0):
+        return _ShimTensor(np.concatenate(arrs, axis=dim))
+
+    @staticmethod
     def einsum(subscripts, *operands):
         return _ShimTensor(np.einsum(subscripts, *operands))
 
@@ -1308,6 +1312,408 @@ class TestColabRlTrainerParity(unittest.TestCase):
             self.assertNotIn("turn_throttle_penalty", pol_p2_only)
             self.assertNotIn("include_open_loop_g02", pol_p2_only)
             self.assertNotIn("lv_margin_in", pol_p2_only)
+
+    def test_v26_m6_dead_lane_split_and_layout_parity(self) -> None:
+        # 1. _eval_policies_batched layout="wc" parity with scalar eval_linear_policy & eval_mlp_policy
+        rng = np.random.default_rng(456)
+        obs_cw = rng.normal(0.0, 0.5, size=(3, 4, tmr.OBS_LEN))
+        obs_wc = np.transpose(obs_cw, (1, 0, 2)).copy()  # [W=4, C=3, F]
+
+        w_lin = rng.normal(0.0, 0.4, size=(3, tmr.POLICY_WEIGHT_COUNT))
+        v_wc, w_wc = crt._eval_policies_batched(self.xp, self.xp.f(w_lin), self.xp.f(obs_wc), "linear", 0, layout="wc")
+        for w_i in range(4):
+            for c_i in range(3):
+                vr, wr = tmr.eval_linear_policy(w_lin[c_i].tolist(), obs_wc[w_i, c_i].tolist())
+                self.assertAlmostEqual(float(v_wc[w_i * 3 + c_i]), vr, places=6)
+                self.assertAlmostEqual(float(w_wc[w_i * 3 + c_i]), wr, places=6)
+
+        h = 6
+        w_mlp = rng.normal(0.0, 0.35, size=(3, tmr.mlp_weight_count(h)))
+        vm_wc, wm_wc = crt._eval_policies_batched(self.xp, self.xp.f(w_mlp), self.xp.f(obs_wc), "mlp", h, layout="wc")
+        for w_i in range(4):
+            for c_i in range(3):
+                vr, wr = tmr.eval_mlp_policy(w_mlp[c_i].tolist(), obs_wc[w_i, c_i].tolist(), h)
+                self.assertAlmostEqual(float(vm_wc[w_i * 3 + c_i]), vr, places=6)
+                self.assertAlmostEqual(float(wm_wc[w_i * 3 + c_i]), wr, places=6)
+
+        with self.assertRaises(ValueError):
+            crt._eval_policies_batched(self.xp, self.xp.f(w_lin), self.xp.f(obs_cw), "linear", 0, layout="invalid")
+
+        # 2. Asymmetric [nom, nom, pico2] PackedWorlds partitioning & caller-order metadata
+        gates = tmr.evaluate_robot_gates(self.cfg_sq)
+        wi_adv = tmr.WorldInstance(
+            self.catalog, "world-ccw-line-sq-adv-align", self.cfg_sq, gates,
+            seed=0, master_seed=20261260, obstacle_preset="single_plush",
+        )
+        wi_enf = tmr.WorldInstance(
+            self.catalog, "world-ccw-line-sq-enf-align", self.cfg_sq, gates,
+            seed=0, master_seed=20261260, obstacle_preset="single_plush", g02_tolerance_in=1.0,
+        )
+        asym_entries = [
+            ("sensed_nom", True, False, 0.0, wi_adv),
+            ("sensed_g02", True, False, 1.0, wi_enf),
+            ("sensed_pico2_g02", True, True, 1.0, wi_enf),
+        ]
+        pw_asym_np = crt.PackedWorlds(asym_entries, self.cfg_sq, self.xp)
+        self.assertEqual(pw_asym_np.p2_world_count, 1)
+        self.assertEqual(pw_asym_np.nom_world_count, 2)
+        np.testing.assert_array_equal(pw_asym_np.packed_to_orig_np, np.array([2, 0, 1], dtype=np.int64))
+        np.testing.assert_array_equal(pw_asym_np.orig_to_packed_np, np.array([1, 2, 0], dtype=np.int64))
+        self.assertEqual(pw_asym_np.regime_labels, ["sensed_nom", "sensed_g02", "sensed_pico2_g02"])
+        np.testing.assert_array_equal(pw_asym_np.is_enforced_np, np.array([False, True, True]))
+        np.testing.assert_array_equal(pw_asym_np.pico2_flag_orig_np, np.array([False, False, True]))
+
+        # 3. End-to-end Torch-shim vs NumPy parity across all 4 batch shapes + zero-dead-lane shape spy
+        w_batch2 = np.array(
+            [
+                _make_const_action_linear_weights(0.75, -0.45),
+                _make_const_action_linear_weights(0.60, 0.30),
+            ],
+            dtype=np.float64,
+        )
+        all_p2_entries = [
+            ("sensed_pico2", True, True, 0.0, wi_adv),
+            ("sensed_pico2_g02", True, True, 1.0, wi_enf),
+        ]
+        all_nom_entries = [
+            ("sensed_nom", True, False, 0.0, wi_adv),
+            ("sensed_g02", True, False, 1.0, wi_enf),
+        ]
+        mixed_1_1_entries = [
+            ("sensed_nom", True, False, 0.0, wi_adv),
+            ("sensed_pico2", True, True, 0.0, wi_enf),
+        ]
+        ref_asym = crt.run_batched_rollout(
+            w_batch2, pw_asym_np, max_steps=16, noise_seed=42, rigid_walls=True,
+            arch="linear", hidden_dim=0, lv_penalty=10.0, lv_margin_in=0.2, turn_throttle_penalty=0.25,
+        )
+        ref_all_p2 = crt.run_batched_rollout(
+            w_batch2, crt.PackedWorlds(all_p2_entries, self.cfg_sq, self.xp),
+            max_steps=16, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0,
+        )
+        ref_all_nom = crt.run_batched_rollout(
+            w_batch2, crt.PackedWorlds(all_nom_entries, self.cfg_sq, self.xp),
+            max_steps=16, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0, turn_throttle_penalty=0.25,
+        )
+        ref_1_1_padded = crt.run_batched_rollout(
+            np.repeat(w_batch2[:1], 2, axis=0),
+            crt.PackedWorlds(mixed_1_1_entries, self.cfg_sq, self.xp),
+            max_steps=12, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0, turn_throttle_penalty=0.25,
+        )
+
+        p2_shapes: list[tuple[int, ...]] = []
+        nom_shapes: list[tuple[int, ...]] = []
+        real_p2_one = crt._torch_pico2_one_substep_fn
+        real_nom_sub = crt._torch_nom_substeps_fn
+
+        def _spy_p2_one(*args, **kwargs):
+            p2_shapes.append(tuple(np.asarray(args[0]).shape))
+            return real_p2_one(*args, **kwargs)
+
+        def _spy_nom_sub(*args, **kwargs):
+            nom_shapes.append(tuple(np.asarray(args[0]).shape))
+            return real_nom_sub(*args, **kwargs)
+
+        shim = _NumPyTorchShim()
+        saved_cache = dict(crt._TORCH_COMPILED_CACHE)
+        crt._TORCH_COMPILED_CACHE.clear()
+        try:
+            with (
+                mock.patch.dict(sys.modules, {"torch": shim}),
+                mock.patch.object(crt, "_torch_pico2_one_substep_fn", side_effect=_spy_p2_one),
+                mock.patch.object(crt, "_torch_nom_substeps_fn", side_effect=_spy_nom_sub),
+            ):
+                xp_t = crt._ArrayOps("torch", shim, "cuda:0", dtype_name="float64")
+                out_asym = crt.run_batched_rollout(
+                    w_batch2, crt.PackedWorlds(asym_entries, self.cfg_sq, xp_t),
+                    max_steps=16, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0,
+                    lv_penalty=10.0, lv_margin_in=0.2, turn_throttle_penalty=0.25,
+                )
+                # Verify zero dead lanes on asymmetric mixed batch: n_p2 = 1*2 = 2, n_nom = 2*2 = 4 (never 6!)
+                self.assertTrue(len(p2_shapes) > 0 and all(s == (2,) for s in p2_shapes), f"Unexpected p2 shapes: {set(p2_shapes)}")
+                self.assertTrue(len(nom_shapes) > 0 and all(s == (4,) for s in nom_shapes), f"Unexpected nom shapes: {set(nom_shapes)}")
+
+                p2_shapes.clear()
+                nom_shapes.clear()
+                out_all_p2 = crt.run_batched_rollout(
+                    w_batch2, crt.PackedWorlds(all_p2_entries, self.cfg_sq, xp_t),
+                    max_steps=16, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0,
+                )
+                self.assertTrue(len(p2_shapes) > 0 and len(nom_shapes) == 0)
+
+                p2_shapes.clear()
+                nom_shapes.clear()
+                out_all_nom = crt.run_batched_rollout(
+                    w_batch2, crt.PackedWorlds(all_nom_entries, self.cfg_sq, xp_t),
+                    max_steps=16, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0,
+                    turn_throttle_penalty=0.25,
+                )
+                self.assertTrue(len(nom_shapes) > 0 and len(p2_shapes) == 0)
+
+                # Compiled C=1, W=2 (1 pico2 + 1 nom): pad_single must trigger so n_p2=2, n_nom=2 (never 1)
+                out_1_1 = crt.run_batched_rollout(
+                    w_batch2[:1], crt.PackedWorlds(mixed_1_1_entries, self.cfg_sq, xp_t),
+                    max_steps=12, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0,
+                    turn_throttle_penalty=0.25,
+                )
+        finally:
+            crt._TORCH_COMPILED_CACHE.clear()
+            crt._TORCH_COMPILED_CACHE.update(saved_cache)
+
+        self.assertNotIn(((1, 11), 1), shim.marked_static)
+        for label, out_t, ref_np_dict in (
+            ("asym_mixed", out_asym, ref_asym),
+            ("all_p2", out_all_p2, ref_all_p2),
+            ("all_nom", out_all_nom, ref_all_nom),
+        ):
+            for k, arr_ref in ref_np_dict.items():
+                np.testing.assert_allclose(out_t[k], arr_ref, rtol=1e-6, atol=1e-6, err_msg=f"{label} mismatch on {k}")
+        for k, arr_1_1 in out_1_1.items():
+            self.assertEqual(arr_1_1.shape, (1, 2), f"C=1,W=2 must preserve (1, 2) shape for {k}")
+            np.testing.assert_allclose(arr_1_1, ref_1_1_padded[k][:1], rtol=1e-6, atol=1e-6, err_msg=f"C=1,W=2 mismatch on {k}")
+
+    def test_v26_enforced_and_also_config_weighting_and_telemetry(self) -> None:
+        gates_sq = tmr.evaluate_robot_gates(self.cfg_sq)
+        gates_r85 = tmr.evaluate_robot_gates(self.cfg_r85)
+        wi_adv = tmr.WorldInstance(
+            self.catalog, "world-ccw-line-sq-adv-align", self.cfg_sq, gates_sq,
+            seed=0, master_seed=20261260, obstacle_preset="single_plush",
+        )
+        wi_enf = tmr.WorldInstance(
+            self.catalog, "world-ccw-line-sq-enf-align", self.cfg_sq, gates_sq,
+            seed=0, master_seed=20261260, obstacle_preset="single_plush",
+        )
+        wi_r85 = tmr.WorldInstance(
+            self.catalog, "world-ccw-line-sq-adv-align", self.cfg_r85, gates_r85,
+            seed=0, master_seed=20261260, obstacle_preset="single_plush",
+        )
+
+        # 1. Exact fitness parity with train_modular_rl._score_candidate_regimes + config_weights
+        pw_sq = crt.PackedWorlds(
+            [
+                ("sensed_nom", True, False, 0.0, wi_adv),
+                ("sensed_nom", True, False, 0.0, wi_enf),
+                ("sensed_pico2", True, True, 0.0, wi_adv),
+                ("sensed_pico2", True, True, 0.0, wi_enf),
+            ],
+            self.cfg_sq,
+            self.xp,
+            regime_weights={"sensed_nom": 1.0, "sensed_pico2": 2.0},
+        )
+        roll_sq = {
+            "reward": np.array([[10.0, 2.0, 20.0, 20.0]], dtype=np.float64),
+            "completed": np.array([[0.0, 0.0, 0.0, 0.0]], dtype=np.float64),
+            "finish_s": np.array([[130.0, 130.0, 130.0, 130.0]], dtype=np.float64),
+        }
+        w_zero = np.zeros((1, tmr.POLICY_WEIGHT_COUNT), dtype=np.float64)
+        obj_w4 = tmr.TrainingObjectiveConfig(enforced_world_weight=4.0, worst_regime_weight=0.5)
+        fit_sq = crt._aggregate_candidate_fitness(
+            roll_sq, w_zero, pw_sq, nuisance_idxs=[], arch="linear", mix_regimes=True, objective=obj_w4,
+        )
+        # nom=(10+8)/5=3.6 (wt 1), p2=20.0 (wt 2), worst=min(3.6, 20.0, 2.0)=2.0
+        expected_sq = 2.0 * ((3.6 + 2.0 * 20.0) / 3.0 + 0.5 * 2.0)
+        self.assertAlmostEqual(float(fit_sq[0]), expected_sq, places=9)
+
+        # mix_regimes=False on single regime [adv=10, enf=2]
+        pw_single = crt.PackedWorlds(
+            [("single", True, False, 0.0, wi_adv), ("single", True, False, 0.0, wi_enf)],
+            self.cfg_sq,
+            self.xp,
+        )
+        roll_single = {"reward": np.array([[10.0, 2.0]], dtype=np.float64)}
+        fit_s1 = crt._aggregate_candidate_fitness(
+            roll_single, w_zero, pw_single, nuisance_idxs=[], arch="linear", mix_regimes=False,
+            objective=tmr.TrainingObjectiveConfig(enforced_world_weight=1.0),
+        )
+        fit_s4 = crt._aggregate_candidate_fitness(
+            roll_single, w_zero, pw_single, nuisance_idxs=[], arch="linear", mix_regimes=False,
+            objective=tmr.TrainingObjectiveConfig(enforced_world_weight=4.0),
+        )
+        self.assertAlmostEqual(float(fit_s1[0]), 12.0, places=9)
+        self.assertAlmostEqual(float(fit_s4[0]), 7.2, places=9)
+
+        # Multi-config weighting: secondary config_weight=0.4 scales its regimes in mean_all, preserves worst_reg
+        pw_r85 = crt.PackedWorlds(
+            [("sensed_nom", True, False, 0.0, wi_r85), ("sensed_pico2", True, True, 0.0, wi_r85)],
+            self.cfg_r85,
+            self.xp,
+        )
+        roll_r85 = {
+            "reward": np.array([[30.0, 30.0]], dtype=np.float64),
+            "completed": np.array([[0.0, 0.0]], dtype=np.float64),
+            "finish_s": np.array([[130.0, 130.0]], dtype=np.float64),
+        }
+        fit_mc_eq = crt._aggregate_multi_config_fitness(
+            [roll_sq, roll_r85], w_zero, [pw_sq, pw_r85],
+            nuisance_idxs=[], arch="linear", mix_regimes=True, objective=obj_w4,
+            config_weights=(1.0, 1.0),
+        )
+        fit_mc_40 = crt._aggregate_multi_config_fitness(
+            [roll_sq, roll_r85], w_zero, [pw_sq, pw_r85],
+            nuisance_idxs=[], arch="linear", mix_regimes=True, objective=obj_w4,
+            config_weights=(1.0, 0.4),
+        )
+        # Secondary config has higher rewards (30.0), so down-weighting it (0.4 vs 1.0) lowers mean_all strictly
+        self.assertLess(float(fit_mc_40[0]), float(fit_mc_eq[0]))
+        expected_mean_40 = (1.0 * 3.6 + 2.0 * 20.0 + 0.4 * 30.0 + 0.4 * 30.0) / (1.0 + 2.0 + 0.4 + 0.4)
+        # tot_worlds = 6, len(reg_cols) = 4 -> worlds_per_reg = 6 // 4 = 1, worst_reg = 2.0
+        self.assertAlmostEqual(float(fit_mc_40[0]), 1.0 * (expected_mean_40 + 0.5 * 2.0), places=9)
+
+        # 2. Batched mean_open_loop_turn_throttle matches scalar run_episode to 1e-9
+        w_const = _make_const_action_linear_weights(0.8, -0.6)
+        pw_tt = crt.PackedWorlds(
+            [("open_loop", True, False, 0.0, wi_adv), ("pico2", True, True, 0.0, wi_adv)],
+            self.cfg_sq,
+            self.xp,
+        )
+        b_tt = crt.run_batched_rollout(
+            np.array([w_const], dtype=np.float64), pw_tt, max_steps=20, noise_seed=42,
+            rigid_walls=True, arch="linear", hidden_dim=0,
+        )
+        s_tt = tmr.run_episode(
+            w_const, wi_adv, self.cfg_sq, max_steps=20, noise_seed_offset=42,
+            rigid_walls=True, arch="linear", hidden_dim=0, sensed_mode=True, pico2_loop=False,
+        )
+        self.assertAlmostEqual(float(b_tt["mean_open_loop_turn_throttle"][0, 0]), s_tt["mean_open_loop_turn_throttle"], places=9)
+        self.assertAlmostEqual(float(b_tt["mean_open_loop_turn_throttle"][0, 1]), 0.0, places=9)
+
+        # 3. CLI determinism, metadata, L15 telemetry, warnings, and bounds rejection
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            sq_path = tmp / "sq202.json"
+            r85_path = tmp / "r85_190.json"
+            sq_path.write_text(json.dumps(self.cfg_sq, indent=2), encoding="utf-8")
+            r85_path.write_text(json.dumps(self.cfg_r85, indent=2), encoding="utf-8")
+
+            base_cmd = [
+                "--config", str(sq_path),
+                "--also-configs", str(r85_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--also-worlds", "world-ccw-line-sq-enf-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0",
+                "--generations", "1",
+                "--population", "4",
+                "--max-steps", "30",
+                "--ego-symmetric",
+                "--mix-regimes",
+                "--enforced-world-weight", "4.0",
+                "--also-config-weight", "0.4",
+                "--turn-throttle-penalty", "0.05",
+                "--backend", "numpy",
+                "--seed", "20261260",
+                "--quiet",
+            ]
+            out_a = tmp / "v26_a.json"
+            out_b = tmp / "v26_b.json"
+            ra = _run_cli(base_cmd + ["--out", str(out_a)])
+            rb = _run_cli(base_cmd + ["--out", str(out_b)])
+            self.assertEqual(ra.returncode, 0, ra.stderr)
+            self.assertEqual(rb.returncode, 0, rb.stderr)
+            self.assertNotIn("WARNING:", ra.stderr)
+            self.assertEqual(out_a.read_text(encoding="utf-8"), out_b.read_text(encoding="utf-8"))
+
+            pol = json.loads(out_a.read_text(encoding="utf-8"))
+            tmr.validate_policy_payload(pol)
+            self.assertAlmostEqual(float(pol.get("enforced_world_weight", 0.0)), 4.0, places=4)
+            self.assertAlmostEqual(float(pol.get("also_config_weight", 0.0)), 0.4, places=4)
+            by_reg = pol["eval_summary"]["by_regime"]
+            self.assertIn("mean_open_loop_turn_throttle", by_reg["square_10in_202mm:sensed_nom"])
+            self.assertIn("mean_open_loop_turn_throttle", by_reg["round_8_5in_190mm:sensed_nom"])
+            self.assertNotIn("mean_open_loop_turn_throttle", by_reg["square_10in_202mm:sensed_pico2"])
+            self.assertNotIn("mean_open_loop_turn_throttle", by_reg["round_8_5in_190mm:sensed_pico2"])
+
+            # Verify eval_summary mean_reward on square_10in_202mm:sensed_nom stays unpenalized
+            sq_ev_entries = [
+                (
+                    spec.label, spec.sensed_mode, spec.pico2_loop, spec.g02_tolerance_in,
+                    tmr.WorldInstance(
+                        self.catalog, wid, self.cfg_sq, gates_sq, seed=s,
+                        master_seed=20261260 + w_i * 997, obstacle_preset="single_plush",
+                        g02_tolerance_in=spec.g02_tolerance_in,
+                    ),
+                )
+                for spec in tmr.build_weighted_regime_schedule(True, True, 0.0, True)
+                for w_i, wid in enumerate(("world-ccw-line-sq-adv-align", "world-ccw-line-sq-enf-align"))
+                for s in tmr.EVAL_SEEDS
+            ]
+            pw_sq_ev = crt.PackedWorlds(sq_ev_entries, self.cfg_sq, crt._ArrayOps("numpy", None, "cpu", dtype_name="float32"))
+            ev_sq_check = crt.run_batched_rollout(
+                np.array([pol["weights"]], dtype=np.float64), pw_sq_ev,
+                max_steps=30, noise_seed=20261260 + 1000, rigid_walls=True,
+                arch="linear", hidden_dim=0, turn_throttle_penalty=0.0,
+            )
+            nom_idx = pw_sq_ev.unique_regimes.index("sensed_nom")
+            nom_mask = (pw_sq_ev.regime_idx_np == nom_idx)
+            self.assertAlmostEqual(
+                by_reg["square_10in_202mm:sensed_nom"]["mean_reward"],
+                round(float(np.mean(ev_sq_check["reward"][0, nom_mask])), 4),
+                places=4,
+            )
+
+            # Verify turn_throttle_penalty=0.0 omits mean_open_loop_turn_throttle everywhere
+            out_t0 = tmp / "v26_t0.json"
+            cmd_t0 = [c for c in base_cmd if c not in ("--turn-throttle-penalty", "0.05")]
+            r_t0 = _run_cli(cmd_t0 + ["--turn-throttle-penalty", "0.0", "--out", str(out_t0)])
+            self.assertEqual(r_t0.returncode, 0, r_t0.stderr)
+            pol_t0 = json.loads(out_t0.read_text(encoding="utf-8"))
+            for reg_v in pol_t0["eval_summary"]["by_regime"].values():
+                self.assertNotIn("mean_open_loop_turn_throttle", reg_v)
+
+            # Inactive warnings & metadata omission: --also-config-weight without --also-configs,
+            # and --enforced-world-weight on advisory-only & enforced-only worlds
+            for tag, world_id in (("adv_only", "world-ccw-line-sq-adv-align"), ("enf_only", "world-ccw-line-sq-enf-align")):
+                out_w = tmp / f"v26_{tag}.json"
+                rw = _run_cli([
+                    "--config", str(sq_path),
+                    "--world", world_id,
+                    "--obstacle-preset", "single_plush",
+                    "--train-seeds", "0",
+                    "--generations", "1",
+                    "--population", "4",
+                    "--max-steps", "20",
+                    "--enforced-world-weight", "4.0",
+                    "--also-config-weight", "0.5",
+                    "--backend", "numpy",
+                    "--seed", "20261260",
+                    "--quiet",
+                    "--out", str(out_w),
+                ])
+                self.assertEqual(rw.returncode, 0, rw.stderr)
+                self.assertIn("--enforced-world-weight", rw.stderr)
+                self.assertIn("--also-config-weight", rw.stderr)
+                pol_w = json.loads(out_w.read_text(encoding="utf-8"))
+                self.assertNotIn("enforced_world_weight", pol_w)
+                self.assertNotIn("also_config_weight", pol_w)
+
+            # Validation bounds & ordering (no WARNING before fatal ERROR)
+            bad_out = tmp / "bad_v26.json"
+            for flag, vals in (
+                ("--also-config-weight", ("0.05", "2.5", "nan", "inf")),
+                ("--enforced-world-weight", ("0.5", "12.0", "nan", "inf")),
+            ):
+                for bad_v in vals:
+                    r_bad = _run_cli([
+                        "--config", str(sq_path),
+                        "--world", "world-ccw-line-sq-adv-align",
+                        flag, bad_v,
+                        "--backend", "numpy",
+                        "--out", str(bad_out),
+                    ])
+                    self.assertNotEqual(r_bad.returncode, 0, f"Expected rejection for {flag} {bad_v}")
+                    self.assertIn(flag, r_bad.stderr)
+            r_ord = _run_cli([
+                "--config", str(sq_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--also-config-weight", "0.5",
+                "--enforced-world-weight", "4.0",
+                "--init-std", "9.9",
+                "--backend", "numpy",
+                "--out", str(bad_out),
+            ])
+            self.assertNotEqual(r_ord.returncode, 0)
+            self.assertNotIn("WARNING:", r_ord.stderr)
+            self.assertFalse(bad_out.exists())
 
 
 if __name__ == "__main__":
