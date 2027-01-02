@@ -2422,6 +2422,8 @@ def run_episode(
 
     total_reward = 0.0
     total_progress_in = 0.0
+    ol_turn_throttle_sum = 0.0
+    ol_turn_throttle_steps = 0
     stall_steps = 0
     sub_dt = SIM_DT / PHYSICS_SUBSTEPS
     phase_idx_map = {name: idx for idx, name in enumerate(PHASE_ORDER)}
@@ -2781,6 +2783,9 @@ def run_episode(
                 if (turn_throttle_penalty > 0.0 and not pico2_loop)
                 else 0.0
             )
+            if not pico2_loop:
+                ol_turn_throttle_sum += abs(v_cmd * w_cmd)
+                ol_turn_throttle_steps += 1
         else:
             rev_pen = 0.0
             fwd_align_bonus = 0.0
@@ -2837,6 +2842,9 @@ def run_episode(
         "wall_contacts": float(sum(wall_contacts)),
         "vehicle_contacts": float(sum(vehicle_contacts)),
         "line_violations": float(line_violations),
+        "mean_open_loop_turn_throttle": (
+            (ol_turn_throttle_sum / ol_turn_throttle_steps) if ol_turn_throttle_steps > 0 else 0.0
+        ),
     }
 
 
@@ -2907,6 +2915,7 @@ class TrainingObjectiveConfig:
     worst_regime_weight: float = 0.35
     include_open_loop_g02: bool = False
     turn_throttle_penalty: float = 0.0
+    enforced_world_weight: float = 1.0
 
 
 def resolve_objective(
@@ -2918,6 +2927,7 @@ def resolve_objective(
     worst_regime_weight: float | None = None,
     include_open_loop_g02: bool | None = None,
     turn_throttle_penalty: float | None = None,
+    enforced_world_weight: float | None = None,
 ) -> TrainingObjectiveConfig:
     """Resolve TrainingObjectiveConfig from either ``objective`` or legacy individual kwargs."""
     overrides = {
@@ -2927,6 +2937,7 @@ def resolve_objective(
         "worst_regime_weight": worst_regime_weight,
         "include_open_loop_g02": include_open_loop_g02,
         "turn_throttle_penalty": turn_throttle_penalty,
+        "enforced_world_weight": enforced_world_weight,
     }
     provided = [name for name, val in overrides.items() if val is not None]
     if objective is not None:
@@ -2943,6 +2954,7 @@ def resolve_objective(
         worst_regime_weight=defaults.worst_regime_weight if worst_regime_weight is None else float(worst_regime_weight),
         include_open_loop_g02=defaults.include_open_loop_g02 if include_open_loop_g02 is None else bool(include_open_loop_g02),
         turn_throttle_penalty=defaults.turn_throttle_penalty if turn_throttle_penalty is None else float(turn_throttle_penalty),
+        enforced_world_weight=defaults.enforced_world_weight if enforced_world_weight is None else float(enforced_world_weight),
     )
 
 
@@ -2984,6 +2996,12 @@ def add_objective_cli_args(parser: argparse.ArgumentParser) -> None:
         default=defaults.turn_throttle_penalty,
         help=f"Optional training-only per-step penalty w * |v_cmd * w_cmd| in [0.0, 2.0] applied on non-exchange open-loop (pico2_loop=False) steps only (default: {defaults.turn_throttle_penalty}; typical: 0.03-0.06).",
     )
+    parser.add_argument(
+        "--enforced-world-weight",
+        type=float,
+        default=defaults.enforced_world_weight,
+        help=f"Optional relative weight in [1.0, 10.0] for enforced-lane worlds inside regime means (and enforced-only worst-regime floor when > 1.0 with mixed advisory + enforced worlds; default: {defaults.enforced_world_weight}).",
+    )
 
 
 def parse_objective_config(args: argparse.Namespace) -> TrainingObjectiveConfig:
@@ -3006,6 +3024,11 @@ def parse_objective_config(args: argparse.Namespace) -> TrainingObjectiveConfig:
         raise ValidationError(
             f"--turn-throttle-penalty must be in [0.0, 2.0] (got {args.turn_throttle_penalty})"
         )
+    enforced_world_weight = float(args.enforced_world_weight)
+    if not _is_finite_number(enforced_world_weight) or not (1.0 <= enforced_world_weight <= 10.0):
+        raise ValidationError(
+            f"--enforced-world-weight must be in [1.0, 10.0] (got {args.enforced_world_weight})"
+        )
     return TrainingObjectiveConfig(
         speed_bonus_scale=speed_bonus_scale,
         lv_penalty=lv_penalty,
@@ -3013,6 +3036,7 @@ def parse_objective_config(args: argparse.Namespace) -> TrainingObjectiveConfig:
         worst_regime_weight=worst_regime_weight,
         include_open_loop_g02=include_open_loop_g02,
         turn_throttle_penalty=turn_throttle_penalty,
+        enforced_world_weight=enforced_world_weight,
     )
 
 
@@ -3028,6 +3052,7 @@ def warn_inactive_objective_flags(
     pico2_loop: bool,
     g02_tolerance_in: float,
     has_enforced_world: bool = True,
+    has_advisory_world: bool = True,
     stream: Any = None,
 ) -> list[str]:
     """Emit non-fatal stderr warnings when opt-in objective flags have no effect."""
@@ -3056,6 +3081,17 @@ def warn_inactive_objective_flags(
             "WARNING: --lv-margin-in applies only to enforced-lane worlds and has no effect "
             "on advisory-only worlds (add --world or --also-worlds world-ccw-line-sq-enf-align)."
         )
+    if obj.enforced_world_weight > 1.0:
+        if not has_enforced_world:
+            warnings.append(
+                "WARNING: --enforced-world-weight applies only to enforced-lane worlds and has no effect "
+                "on advisory-only worlds (add --world or --also-worlds world-ccw-line-sq-enf-align)."
+            )
+        elif not has_advisory_world:
+            warnings.append(
+                "WARNING: --enforced-world-weight has no relative weighting effect when all training "
+                "worlds are already enforced-lane (include advisory worlds alongside enforced worlds)."
+            )
     for msg in warnings:
         print(msg, file=out_stream, flush=True)
     return warnings
@@ -3070,6 +3106,7 @@ def apply_objective_metadata(
     pico2_loop: bool,
     g02_tolerance_in: float,
     has_enforced_world: bool = True,
+    has_advisory_world: bool = True,
 ) -> None:
     """Emit active training-objective metadata keys onto a policy JSON payload."""
     eff_g02 = _effective_g02_tolerance(g02_tolerance_in, curriculum)
@@ -3079,6 +3116,19 @@ def apply_objective_metadata(
         payload["include_open_loop_g02"] = True
     if obj.turn_throttle_penalty > 0.0 and (mix_regimes or curriculum or not pico2_loop):
         payload["turn_throttle_penalty"] = round(obj.turn_throttle_penalty, 4)
+    if obj.enforced_world_weight > 1.0 and has_enforced_world and has_advisory_world:
+        payload["enforced_world_weight"] = round(obj.enforced_world_weight, 4)
+
+
+@dataclasses.dataclass(frozen=True)
+class RegimeSpec:
+    """Typed training regime specification with optional positive objective weight."""
+
+    label: str
+    sensed_mode: bool
+    pico2_loop: bool
+    g02_tolerance_in: float
+    weight: float = 1.0
 
 
 def _build_regime_schedule(
@@ -3101,9 +3151,45 @@ def _build_regime_schedule(
     return schedule
 
 
+def build_weighted_regime_schedule(
+    sensed_mode: bool,
+    pico2_loop: bool,
+    g02_tolerance_in: float,
+    mix_regimes: bool,
+    include_open_loop_g02: bool = False,
+    regime_weights: dict[str, float] | None = None,
+) -> list[RegimeSpec]:
+    """Build typed weighted RegimeSpec schedule wrapping _build_regime_schedule."""
+    raw = _build_regime_schedule(
+        sensed_mode,
+        pico2_loop,
+        g02_tolerance_in,
+        mix_regimes,
+        include_open_loop_g02=include_open_loop_g02,
+    )
+    specs: list[RegimeSpec] = []
+    for lbl, s_flag, p2_flag, g02 in raw:
+        wt = 1.0
+        if regime_weights is not None and lbl in regime_weights:
+            wt = float(regime_weights[lbl])
+            if not _is_finite_number(wt) or wt <= 0.0:
+                raise ValidationError(f"Regime weight for {lbl!r} must be finite and > 0.0 (got {regime_weights[lbl]!r})")
+        specs.append(RegimeSpec(lbl, s_flag, p2_flag, g02, wt))
+    return specs
+
+
+def _unpack_regime_entry(
+    entry: tuple[RegimeSpec, list[WorldInstance]] | tuple[str, bool, bool, float, list[WorldInstance]],
+) -> tuple[RegimeSpec, list[WorldInstance]]:
+    if len(entry) == 2 and isinstance(entry[0], RegimeSpec):
+        return entry[0], entry[1]
+    lbl, s_flag, p2_flag, g02, worlds = entry  # type: ignore[misc]
+    return RegimeSpec(str(lbl), bool(s_flag), bool(p2_flag), float(g02), 1.0), worlds
+
+
 def _score_candidate_regimes(
     weights: list[float],
-    regime_specs: list[tuple[str, bool, bool, float, list[WorldInstance]]],
+    regime_specs: list[Any],
     robot_cfg: dict[str, Any],
     *,
     max_steps: int,
@@ -3118,10 +3204,13 @@ def _score_candidate_regimes(
     obj = objective
     is_mlp = (arch == "mlp")
     reg_coeff = 0.015 if is_mlp else 0.25
+    w_enf = float(obj.enforced_world_weight)
     if not mix_regimes:
-        _lbl, s_flag, p2_flag, _g02, worlds = regime_specs[0]
-        ep_sum = sum(
-            run_episode(
+        spec, worlds = _unpack_regime_entry(regime_specs[0])
+        w_sum_r = 0.0
+        w_tot = 0.0
+        for idx, wi in enumerate(worlds):
+            r_val = run_episode(
                 weights,
                 wi,
                 robot_cfg,
@@ -3130,21 +3219,28 @@ def _score_candidate_regimes(
                 rigid_walls=rigid_walls,
                 arch=arch,
                 hidden_dim=hidden_dim,
-                sensed_mode=s_flag,
-                pico2_loop=p2_flag,
+                sensed_mode=spec.sensed_mode,
+                pico2_loop=spec.pico2_loop,
                 lv_penalty=obj.lv_penalty,
                 lv_margin_in=obj.lv_margin_in,
                 turn_throttle_penalty=obj.turn_throttle_penalty,
             )["reward"]
-            for idx, wi in enumerate(worlds)
-        )
+            wi_w = w_enf if wi.lane_rule == "enforced" else 1.0
+            w_sum_r += wi_w * r_val
+            w_tot += wi_w
+        ep_sum = len(worlds) * (w_sum_r / max(1e-12, w_tot))
         reg = reg_coeff * len(worlds) * sum(weights[j] * weights[j] for j in nuisance_weight_idxs)
         return ep_sum - reg
 
+    unpacked = [_unpack_regime_entry(entry) for entry in regime_specs]
     regime_means: list[float] = []
-    n_worlds_per_regime = max(1, len(regime_specs[0][4]))
-    for r_idx, (_lbl, s_flag, p2_flag, _g02, worlds) in enumerate(regime_specs):
-        r_sum = 0.0
+    regime_wts: list[float] = []
+    worst_candidates: list[float] = []
+    n_worlds_per_regime = max(1, len(unpacked[0][1]))
+    for r_idx, (spec, worlds) in enumerate(unpacked):
+        w_sum = 0.0
+        w_tot = 0.0
+        enf_objs: list[float] = []
         for idx, wi in enumerate(worlds):
             res = run_episode(
                 weights,
@@ -3155,17 +3251,28 @@ def _score_candidate_regimes(
                 rigid_walls=rigid_walls,
                 arch=arch,
                 hidden_dim=hidden_dim,
-                sensed_mode=s_flag,
-                pico2_loop=p2_flag,
+                sensed_mode=spec.sensed_mode,
+                pico2_loop=spec.pico2_loop,
                 lv_penalty=obj.lv_penalty,
                 lv_margin_in=obj.lv_margin_in,
                 turn_throttle_penalty=obj.turn_throttle_penalty,
             )
             speed_bonus = obj.speed_bonus_scale * max(0.0, 130.0 - res["finish_s"]) if res["completed"] > 0.5 else 0.0
-            r_sum += res["reward"] + speed_bonus
-        regime_means.append(r_sum / max(1, len(worlds)))
-    mean_all = sum(regime_means) / len(regime_means)
-    worst_reg = min(regime_means)
+            ep_obj = res["reward"] + speed_bonus
+            is_enf = (wi.lane_rule == "enforced")
+            wi_w = w_enf if is_enf else 1.0
+            w_sum += wi_w * ep_obj
+            w_tot += wi_w
+            if is_enf:
+                enf_objs.append(ep_obj)
+        reg_mean = w_sum / max(1e-12, w_tot)
+        regime_means.append(reg_mean)
+        regime_wts.append(float(spec.weight))
+        worst_candidates.append(reg_mean)
+        if w_enf > 1.0 and 0 < len(enf_objs) < len(worlds):
+            worst_candidates.append(sum(enf_objs) / len(enf_objs))
+    mean_all = sum(m * wt for m, wt in zip(regime_means, regime_wts)) / max(1e-12, sum(regime_wts))
+    worst_reg = min(worst_candidates)
     reg = reg_coeff * n_worlds_per_regime * sum(weights[j] * weights[j] for j in nuisance_weight_idxs)
     return n_worlds_per_regime * (mean_all + obj.worst_regime_weight * worst_reg) - reg
 
@@ -3254,6 +3361,7 @@ def train_cem(
     worst_regime_weight: float | None = None,
     include_open_loop_g02: bool | None = None,
     turn_throttle_penalty: float | None = None,
+    enforced_world_weight: float | None = None,
     objective: TrainingObjectiveConfig | None = None,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, float]]:
     """Run deterministic domain-randomized CEM over train_seeds, then evaluate on EVAL_SEEDS.
@@ -3269,19 +3377,21 @@ def train_cem(
         worst_regime_weight=worst_regime_weight,
         include_open_loop_g02=include_open_loop_g02,
         turn_throttle_penalty=turn_throttle_penalty,
+        enforced_world_weight=enforced_world_weight,
     )
     gates = evaluate_robot_gates(robot_cfg)
     all_world_ids = (world_id,) + tuple(w for w in extra_world_ids if w != world_id)
-    regime_schedule = _build_regime_schedule(
+    regime_schedule = build_weighted_regime_schedule(
         sensed_mode, pico2_loop, g02_tolerance_in, mix_regimes,
         include_open_loop_g02=obj.include_open_loop_g02,
     )
 
     train_worlds_cache: dict[float, list[WorldInstance]] = {}
     eval_worlds_cache: dict[float, list[WorldInstance]] = {}
-    regime_specs: list[tuple[str, bool, bool, float, list[WorldInstance]]] = []
-    eval_regime_specs: list[tuple[str, bool, bool, float, list[WorldInstance]]] = []
-    for r_lbl, r_sensed, r_pico2, r_g02 in regime_schedule:
+    regime_specs: list[tuple[RegimeSpec, list[WorldInstance]]] = []
+    eval_regime_specs: list[tuple[RegimeSpec, list[WorldInstance]]] = []
+    for spec in regime_schedule:
+        r_g02 = spec.g02_tolerance_in
         if r_g02 not in train_worlds_cache:
             train_worlds_cache[r_g02] = [
                 WorldInstance(
@@ -3313,8 +3423,8 @@ def train_cem(
                 for w_idx, wid in enumerate(all_world_ids)
                 for s in EVAL_SEEDS
             ]
-        regime_specs.append((r_lbl, r_sensed, r_pico2, r_g02, train_worlds_cache[r_g02]))
-        eval_regime_specs.append((r_lbl, r_sensed, r_pico2, r_g02, eval_worlds_cache[r_g02]))
+        regime_specs.append((spec, train_worlds_cache[r_g02]))
+        eval_regime_specs.append((spec, eval_worlds_cache[r_g02]))
 
     is_mlp = (arch == "mlp")
     eff_hidden = int(hidden_dim) if is_mlp else 0
@@ -3441,7 +3551,7 @@ def train_cem(
     final_weights = [round(w, 6) for w in best_weights]
     eval_runs: list[dict[str, float]] = []
     eval_by_regime: dict[str, dict[str, float]] = {}
-    for r_idx, (r_lbl, r_sensed, r_pico2, _r_g02, e_worlds) in enumerate(eval_regime_specs):
+    for r_idx, (spec, e_worlds) in enumerate(eval_regime_specs):
         r_runs = [
             run_episode(
                 final_weights,
@@ -3452,8 +3562,8 @@ def train_cem(
                 rigid_walls=rigid_walls,
                 arch=arch,
                 hidden_dim=eff_hidden,
-                sensed_mode=r_sensed,
-                pico2_loop=r_pico2,
+                sensed_mode=spec.sensed_mode,
+                pico2_loop=spec.pico2_loop,
                 lv_penalty=obj.lv_penalty,
             )
             for idx, wi in enumerate(e_worlds)
@@ -3461,7 +3571,7 @@ def train_cem(
         eval_runs.extend(r_runs)
         if mix_regimes:
             rm = len(r_runs)
-            eval_by_regime[r_lbl] = {
+            reg_entry: dict[str, float] = {
                 "episode_count": rm,
                 "mean_reward": round(sum(r["reward"] for r in r_runs) / rm, 4),
                 "mean_score": round(sum(r["score"] for r in r_runs) / rm, 4),
@@ -3469,6 +3579,11 @@ def train_cem(
                 "completion_rate": round(sum(r["completed"] for r in r_runs) / rm, 4),
                 "mean_finish_s": round(sum(r["finish_s"] for r in r_runs) / rm, 3),
             }
+            if obj.turn_throttle_penalty > 0.0 and not spec.pico2_loop:
+                reg_entry["mean_open_loop_turn_throttle"] = round(
+                    sum(r["mean_open_loop_turn_throttle"] for r in r_runs) / rm, 4
+                )
+            eval_by_regime[spec.label] = reg_entry
     m = len(eval_runs)
     eval_summary: dict[str, Any] = {
         "episode_count": m,
@@ -3513,6 +3628,7 @@ def train_curriculum(
     worst_regime_weight: float | None = None,
     include_open_loop_g02: bool | None = None,
     turn_throttle_penalty: float | None = None,
+    enforced_world_weight: float | None = None,
     objective: TrainingObjectiveConfig | None = None,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, Any], list[dict[str, Any]]]:
     """3-stage curriculum: Stage 1 (nominal sensed) -> Stage 2 (+pico2 mix) -> Stage 3 (+G02 full mix).
@@ -3528,6 +3644,7 @@ def train_curriculum(
         worst_regime_weight=worst_regime_weight,
         include_open_loop_g02=include_open_loop_g02,
         turn_throttle_penalty=turn_throttle_penalty,
+        enforced_world_weight=enforced_world_weight,
     )
     eff_g02 = g02_tolerance_in if g02_tolerance_in > 0.0 else 1.0
     if generations >= 3:
@@ -4100,6 +4217,9 @@ def main(argv: list[str] | None = None) -> int:
         has_enforced_world = any(
             str(worlds[wid].get("lane_rule", "advisory")) == "enforced" for wid in all_world_ids
         )
+        has_advisory_world = any(
+            str(worlds[wid].get("lane_rule", "advisory")) != "enforced" for wid in all_world_ids
+        )
         init_std: float | None = None
         if args.init_std is not None:
             if not _is_finite_number(args.init_std) or not (0.0 < float(args.init_std) <= 2.0):
@@ -4125,6 +4245,7 @@ def main(argv: list[str] | None = None) -> int:
             pico2_loop=pico2_loop,
             g02_tolerance_in=g02_tol_in,
             has_enforced_world=has_enforced_world,
+            has_advisory_world=has_advisory_world,
         )
         antithetic = not bool(args.no_antithetic)
         curriculum_stages: list[dict[str, Any]] | None = None
@@ -4246,6 +4367,7 @@ def main(argv: list[str] | None = None) -> int:
             pico2_loop=pico2_loop,
             g02_tolerance_in=g02_tol_in,
             has_enforced_world=has_enforced_world,
+            has_advisory_world=has_advisory_world,
         )
         if arch == "mlp":
             policy_payload["arch"] = "mlp"

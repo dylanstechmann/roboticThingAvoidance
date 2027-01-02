@@ -1,6 +1,7 @@
 """Unit tests for arena_sim/tools/train_modular_rl.py (TDD: RED -> GREEN)."""
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import io
 import json
@@ -1563,6 +1564,235 @@ class TrainModularRlTests(unittest.TestCase):
             self.assertNotIn("turn_throttle_penalty", pol_p2_only)
             self.assertNotIn("include_open_loop_g02", pol_p2_only)
             self.assertNotIn("lv_margin_in", pol_p2_only)
+
+    def test_v26_weighted_regimes_enforced_weight_and_turn_throttle_telemetry(self) -> None:
+        from arena_sim.tools import train_modular_rl as tmr
+
+        # 1. Frozen RegimeSpec & build_weighted_regime_schedule (keeping _build_regime_schedule 4-tuples)
+        sched_weighted = tmr.build_weighted_regime_schedule(
+            True, True, 1.0, True,
+            include_open_loop_g02=True,
+            regime_weights={"sensed_g02": 1.5},
+        )
+        self.assertEqual(len(sched_weighted), 4)
+        self.assertTrue(all(isinstance(r, tmr.RegimeSpec) for r in sched_weighted))
+        self.assertEqual([r.label for r in sched_weighted], ["sensed_nom", "sensed_g02", "sensed_pico2", "sensed_pico2_g02"])
+        self.assertAlmostEqual(sched_weighted[0].weight, 1.0, places=9)
+        self.assertAlmostEqual(sched_weighted[1].weight, 1.5, places=9)
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            sched_weighted[0].weight = 2.0  # type: ignore[misc]
+
+        sched_legacy = tmr._build_regime_schedule(True, True, 1.0, True, include_open_loop_g02=True)
+        self.assertTrue(all(isinstance(r, tuple) and len(r) == 4 for r in sched_legacy))
+        for bad_w in (0.0, -1.0, float("nan"), float("inf")):
+            with self.assertRaises(tmr.ValidationError):
+                tmr.build_weighted_regime_schedule(
+                    True, True, 1.0, True, regime_weights={"sensed_nom": bad_w},
+                )
+
+        # 2. resolve_objective enforced_world_weight override & conflict detection
+        self.assertAlmostEqual(tmr.resolve_objective(None, enforced_world_weight=4.0).enforced_world_weight, 4.0, places=9)
+        self.assertAlmostEqual(tmr.resolve_objective().enforced_world_weight, 1.0, places=9)
+        with self.assertRaises(tmr.ValidationError):
+            tmr.resolve_objective(tmr.TrainingObjectiveConfig(), enforced_world_weight=2.0)
+
+        # 3. Analytical _score_candidate_regimes verification on mixed [adv, enf] worlds
+        fake_adv = mock.MagicMock(lane_rule="advisory")
+        fake_enf = mock.MagicMock(lane_rule="enforced")
+        spec_nom = tmr.RegimeSpec("sensed_nom", True, False, 0.0, weight=1.0)
+        spec_p2 = tmr.RegimeSpec("sensed_pico2", True, True, 0.0, weight=2.0)
+
+        def _fake_run_ep(_weights, wi, _cfg, **kwargs):
+            if kwargs["pico2_loop"]:
+                r = 20.0
+            else:
+                r = 2.0 if wi.lane_rule == "enforced" else 10.0
+            return {
+                "reward": r, "score": 0.0, "laps": 0.0, "progress_in": 0.0,
+                "completed": 0.0, "finish_s": 130.0, "wall_contacts": 0.0,
+                "vehicle_contacts": 0.0, "line_violations": 0.0,
+                "mean_open_loop_turn_throttle": 0.0,
+            }
+
+        with mock.patch.object(tmr, "run_episode", side_effect=_fake_run_ep):
+            # Equal weights & enforced_world_weight=1.0 matches unweighted formula
+            spec_p2_eq = tmr.RegimeSpec("sensed_pico2", True, True, 0.0, weight=1.0)
+            fit_unw = tmr._score_candidate_regimes(
+                [0.0] * tmr.POLICY_WEIGHT_COUNT,
+                [(spec_nom, [fake_adv, fake_enf]), (spec_p2_eq, [fake_adv, fake_enf])],
+                {}, max_steps=10, master_seed=0, rigid_walls=True,
+                nuisance_weight_idxs=[], arch="linear", hidden_dim=0, mix_regimes=True,
+                objective=tmr.TrainingObjectiveConfig(enforced_world_weight=1.0, worst_regime_weight=0.5),
+            )
+            # reg_means: nom=6.0, p2=20.0 -> mean_all=13.0, worst=6.0 -> 2 * (13.0 + 0.5 * 6.0) = 32.0
+            self.assertAlmostEqual(fit_unw, 32.0, places=9)
+
+            # Weighted regime + enforced_world_weight=4.0 + enforced-only worst_reg floor
+            fit_w = tmr._score_candidate_regimes(
+                [0.0] * tmr.POLICY_WEIGHT_COUNT,
+                [(spec_nom, [fake_adv, fake_enf]), (spec_p2, [fake_adv, fake_enf])],
+                {}, max_steps=10, master_seed=0, rigid_walls=True,
+                nuisance_weight_idxs=[], arch="linear", hidden_dim=0, mix_regimes=True,
+                objective=tmr.TrainingObjectiveConfig(enforced_world_weight=4.0, worst_regime_weight=0.5),
+            )
+            # nom_mean = (10 + 4*2)/5 = 3.6, p2_mean = 20.0
+            # mean_all = (1*3.6 + 2*20.0)/3 = 43.6/3, worst_reg = min(3.6, 20.0, 2.0) = 2.0
+            expected_fit_w = 2.0 * ((3.6 + 2.0 * 20.0) / 3.0 + 0.5 * 2.0)
+            self.assertAlmostEqual(fit_w, expected_fit_w, places=9)
+
+            # mix_regimes=False weighted world mean scaled by len(worlds)
+            fit_s1 = tmr._score_candidate_regimes(
+                [0.0] * tmr.POLICY_WEIGHT_COUNT,
+                [(spec_nom, [fake_adv, fake_enf])],
+                {}, max_steps=10, master_seed=0, rigid_walls=True,
+                nuisance_weight_idxs=[], arch="linear", hidden_dim=0, mix_regimes=False,
+                objective=tmr.TrainingObjectiveConfig(enforced_world_weight=1.0),
+            )
+            fit_s4 = tmr._score_candidate_regimes(
+                [0.0] * tmr.POLICY_WEIGHT_COUNT,
+                [(spec_nom, [fake_adv, fake_enf])],
+                {}, max_steps=10, master_seed=0, rigid_walls=True,
+                nuisance_weight_idxs=[], arch="linear", hidden_dim=0, mix_regimes=False,
+                objective=tmr.TrainingObjectiveConfig(enforced_world_weight=4.0),
+            )
+            self.assertAlmostEqual(fit_s1, 12.0, places=9)
+            self.assertAlmostEqual(fit_s4, 7.2, places=9)
+
+        # 4. run_episode mean_open_loop_turn_throttle analytical verification
+        catalog, catalog_sha = tmr.load_catalog(CATALOG_PATH)
+        cfg_sq = _make_full_robot_config(
+            catalog_sha,
+            chassis_id="square_10in",
+            motor_id="pololu_4754_70to1",
+            wheel_id="80mm_rubber",
+            mechanism_id="fork_and_54mm_gate",
+            track_mm=202.0,
+        )
+        gates = tmr.evaluate_robot_gates(cfg_sq)
+        wi = tmr.WorldInstance(
+            catalog, "world-ccw-line-sq-adv-align", cfg_sq, gates,
+            seed=0, master_seed=20261260, obstacle_preset="single_plush",
+        )
+        w_const = [0.0] * tmr.POLICY_WEIGHT_COUNT
+        w_const[tmr.OBS_LEN] = 0.8
+        w_const[2 * tmr.OBS_LEN + 1] = -0.6
+        ep_ol = tmr.run_episode(
+            w_const, wi, cfg_sq, max_steps=20, noise_seed_offset=42,
+            rigid_walls=True, arch="linear", hidden_dim=0, sensed_mode=True, pico2_loop=False,
+        )
+        ep_p2 = tmr.run_episode(
+            w_const, wi, cfg_sq, max_steps=20, noise_seed_offset=42,
+            rigid_walls=True, arch="linear", hidden_dim=0, sensed_mode=True, pico2_loop=True,
+        )
+        self.assertAlmostEqual(
+            ep_ol["mean_open_loop_turn_throttle"],
+            abs(math.tanh(0.8) * math.tanh(-0.6)),
+            places=9,
+        )
+        self.assertAlmostEqual(ep_p2["mean_open_loop_turn_throttle"], 0.0, places=9)
+
+        # 5. CLI checks on mixed adv + enf worlds, workers=1 vs 2 determinism, telemetry, warnings, and bounds
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg_path = tmp / "sq202.json"
+            cfg_path.write_text(json.dumps(cfg_sq, indent=2), encoding="utf-8")
+            base_cmd = [
+                "--config", str(cfg_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--also-worlds", "world-ccw-line-sq-enf-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0",
+                "--generations", "1",
+                "--population", "4",
+                "--max-steps", "30",
+                "--ego-symmetric",
+                "--mix-regimes",
+                "--seed", "20261260",
+            ]
+            out_w1 = tmp / "v26_w1.json"
+            out_w2 = tmp / "v26_w2.json"
+            out_ttp0 = tmp / "v26_ttp0.json"
+            r1 = _run_cli(base_cmd + ["--enforced-world-weight", "4.0", "--turn-throttle-penalty", "0.05", "--workers", "1", "--out", str(out_w1)])
+            r2 = _run_cli(base_cmd + ["--enforced-world-weight", "4.0", "--turn-throttle-penalty", "0.05", "--workers", "2", "--out", str(out_w2)])
+            r0 = _run_cli(base_cmd + ["--enforced-world-weight", "4.0", "--turn-throttle-penalty", "0.0", "--workers", "1", "--out", str(out_ttp0)])
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertEqual(r0.returncode, 0, r0.stderr)
+            self.assertNotIn("WARNING:", r1.stderr)
+            self.assertEqual(out_w1.read_text(encoding="utf-8"), out_w2.read_text(encoding="utf-8"))
+
+            pol1 = json.loads(out_w1.read_text(encoding="utf-8"))
+            tmr.validate_policy_payload(pol1)
+            self.assertAlmostEqual(float(pol1.get("enforced_world_weight", 0.0)), 4.0, places=4)
+            by_reg = pol1["eval_summary"]["by_regime"]
+            self.assertIn("mean_open_loop_turn_throttle", by_reg["sensed_nom"])
+            self.assertGreaterEqual(float(by_reg["sensed_nom"]["mean_open_loop_turn_throttle"]), 0.0)
+            self.assertNotIn("mean_open_loop_turn_throttle", by_reg["sensed_pico2"])
+
+            # Verify eval_summary mean_reward on sensed_nom remains unpenalized (turn_throttle_penalty=0.0)
+            ev_nom_rewards = [
+                tmr.run_episode(
+                    pol1["weights"],
+                    tmr.WorldInstance(
+                        catalog, wid, cfg_sq, gates, seed=s,
+                        master_seed=20261260 + w_i * 997, obstacle_preset="single_plush",
+                    ),
+                    cfg_sq, max_steps=30,
+                    noise_seed_offset=20261260 + 1000 + (w_i * len(tmr.EVAL_SEEDS) + s_i),
+                    rigid_walls=True, arch="linear", hidden_dim=0,
+                    sensed_mode=True, pico2_loop=False, turn_throttle_penalty=0.0,
+                )["reward"]
+                for w_i, wid in enumerate(("world-ccw-line-sq-adv-align", "world-ccw-line-sq-enf-align"))
+                for s_i, s in enumerate(tmr.EVAL_SEEDS)
+            ]
+            self.assertAlmostEqual(
+                by_reg["sensed_nom"]["mean_reward"],
+                round(sum(ev_nom_rewards) / len(ev_nom_rewards), 4),
+                places=4,
+            )
+
+            # turn_throttle_penalty=0.0 omits mean_open_loop_turn_throttle everywhere
+            pol0 = json.loads(out_ttp0.read_text(encoding="utf-8"))
+            for reg_entry in pol0["eval_summary"]["by_regime"].values():
+                self.assertNotIn("mean_open_loop_turn_throttle", reg_entry)
+
+            # Advisory-only AND enforced-only runs emit WARNING and omit enforced_world_weight metadata
+            for tag, world_id in (("adv_only", "world-ccw-line-sq-adv-align"), ("enf_only", "world-ccw-line-sq-enf-align")):
+                out_w = tmp / f"v26_{tag}.json"
+                rw = _run_cli([
+                    "--config", str(cfg_path),
+                    "--world", world_id,
+                    "--obstacle-preset", "single_plush",
+                    "--train-seeds", "0",
+                    "--generations", "1",
+                    "--population", "4",
+                    "--max-steps", "20",
+                    "--enforced-world-weight", "4.0",
+                    "--seed", "20261260",
+                    "--out", str(out_w),
+                ])
+                self.assertEqual(rw.returncode, 0, rw.stderr)
+                self.assertIn("WARNING:", rw.stderr, f"Expected inactive warning for {tag}")
+                self.assertIn("--enforced-world-weight", rw.stderr)
+                pw_pol = json.loads(out_w.read_text(encoding="utf-8"))
+                self.assertNotIn("enforced_world_weight", pw_pol)
+
+            # Out-of-range / non-finite bounds & validation ordering (no WARNING before fatal ERROR)
+            bad_out = tmp / "bad_eww.json"
+            for bad_v in ("0.5", "12.0", "nan", "inf"):
+                r_bad = _run_cli(base_cmd + ["--enforced-world-weight", bad_v, "--out", str(bad_out)])
+                self.assertNotEqual(r_bad.returncode, 0, f"Expected rejection for --enforced-world-weight {bad_v}")
+                self.assertIn("--enforced-world-weight", r_bad.stderr)
+            r_ord = _run_cli([
+                "--config", str(cfg_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--enforced-world-weight", "4.0",
+                "--init-std", "9.9",
+                "--out", str(bad_out),
+            ])
+            self.assertNotEqual(r_ord.returncode, 0)
+            self.assertNotIn("WARNING:", r_ord.stderr)
+            self.assertFalse(bad_out.exists())
 
 
 if __name__ == "__main__":
