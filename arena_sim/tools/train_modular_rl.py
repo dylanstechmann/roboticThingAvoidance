@@ -2917,6 +2917,12 @@ class TrainingObjectiveConfig:
     turn_throttle_penalty: float = 0.0
     enforced_world_weight: float = 1.0
 
+    def __post_init__(self) -> None:
+        if not _is_finite_number(self.enforced_world_weight) or not (1.0 <= float(self.enforced_world_weight) <= 10.0):
+            raise ValidationError(
+                f"enforced_world_weight must be in [1.0, 10.0] (got {self.enforced_world_weight!r})"
+            )
+
 
 def resolve_objective(
     objective: TrainingObjectiveConfig | None = None,
@@ -2947,6 +2953,8 @@ def resolve_objective(
             )
         return objective
     defaults = TrainingObjectiveConfig()
+    if enforced_world_weight is not None and not _is_finite_number(enforced_world_weight):
+        raise ValidationError(f"enforced_world_weight must be in [1.0, 10.0] (got {enforced_world_weight!r})")
     return TrainingObjectiveConfig(
         speed_bonus_scale=defaults.speed_bonus_scale if speed_bonus_scale is None else float(speed_bonus_scale),
         lv_penalty=defaults.lv_penalty if lv_penalty is None else float(lv_penalty),
@@ -3130,6 +3138,10 @@ class RegimeSpec:
     g02_tolerance_in: float
     weight: float = 1.0
 
+    def __post_init__(self) -> None:
+        if not _is_finite_number(self.weight) or float(self.weight) <= 0.0:
+            raise ValidationError(f"RegimeSpec weight for {self.label!r} must be finite and > 0.0 (got {self.weight!r})")
+
 
 def _build_regime_schedule(
     sensed_mode: bool,
@@ -3171,9 +3183,10 @@ def build_weighted_regime_schedule(
     for lbl, s_flag, p2_flag, g02 in raw:
         wt = 1.0
         if regime_weights is not None and lbl in regime_weights:
-            wt = float(regime_weights[lbl])
-            if not _is_finite_number(wt) or wt <= 0.0:
-                raise ValidationError(f"Regime weight for {lbl!r} must be finite and > 0.0 (got {regime_weights[lbl]!r})")
+            raw_w = regime_weights[lbl]
+            if not _is_finite_number(raw_w) or float(raw_w) <= 0.0:
+                raise ValidationError(f"Regime weight for {lbl!r} must be finite and > 0.0 (got {raw_w!r})")
+            wt = float(raw_w)
         specs.append(RegimeSpec(lbl, s_flag, p2_flag, g02, wt))
     return specs
 

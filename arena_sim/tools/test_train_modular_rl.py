@@ -1794,6 +1794,21 @@ class TrainModularRlTests(unittest.TestCase):
             self.assertNotIn("WARNING:", r_ord.stderr)
             self.assertFalse(bad_out.exists())
 
+    def test_v26_python_api_weight_validation(self) -> None:
+        from arena_sim.tools import train_modular_rl as tmr
+
+        for bad_eww in (0.5, 10.5, float("nan"), float("inf"), float("-inf"), True):
+            with self.assertRaises(tmr.ValidationError, msg=f"TrainingObjectiveConfig accepted {bad_eww!r}"):
+                tmr.TrainingObjectiveConfig(enforced_world_weight=bad_eww)  # type: ignore[arg-type]
+            with self.assertRaises(tmr.ValidationError, msg=f"resolve_objective accepted {bad_eww!r}"):
+                tmr.resolve_objective(None, enforced_world_weight=bad_eww)  # type: ignore[arg-type]
+
+        for bad_rw in (0.0, -0.5, float("nan"), float("inf"), float("-inf"), True):
+            with self.assertRaises(tmr.ValidationError, msg=f"RegimeSpec accepted {bad_rw!r}"):
+                tmr.RegimeSpec("sensed_nom", True, False, 0.0, weight=bad_rw)  # type: ignore[arg-type]
+            with self.assertRaises(tmr.ValidationError, msg=f"build_weighted_regime_schedule accepted {bad_rw!r}"):
+                tmr.build_weighted_regime_schedule(True, True, 1.0, True, regime_weights={"sensed_nom": bad_rw})  # type: ignore[dict-item]
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -382,6 +382,12 @@ class PackedWorlds:
         self.regime_idx_np = np.array([self.unique_regimes.index(lbl) for lbl in self.regime_labels], dtype=np.int64)
         self.is_enforced_np = np.array([e[4].lane_rule == "enforced" for e in world_entries], dtype=np.bool_)
         self.pico2_flag_orig_np = np.array([bool(e[2]) for e in world_entries], dtype=np.bool_)
+        if regime_weights is not None:
+            for rw_lbl, raw_w in regime_weights.items():
+                if not tmr._is_finite_number(raw_w) or float(raw_w) <= 0.0:
+                    raise tmr.ValidationError(
+                        f"PackedWorlds regime_weights[{rw_lbl!r}] must be finite and > 0.0 (got {raw_w!r})"
+                    )
         self.regime_weights_np = np.array(
             [float(regime_weights.get(lbl, 1.0)) if regime_weights else 1.0 for lbl in self.unique_regimes],
             dtype=np.float64,
@@ -2218,6 +2224,20 @@ def _aggregate_multi_config_fitness(
     objective: tmr.TrainingObjectiveConfig = tmr.TrainingObjectiveConfig(),
     config_weights: tuple[float, ...] | None = None,
 ) -> np.ndarray:
+    if len(rollouts) != len(pws):
+        raise tmr.ValidationError(
+            f"rollouts length ({len(rollouts)}) must match pws length ({len(pws)})"
+        )
+    cfg_wts = tuple(config_weights) if config_weights is not None else (1.0,) * len(pws)
+    if len(cfg_wts) != len(pws):
+        raise tmr.ValidationError(
+            f"config_weights length ({len(cfg_wts)}) must match pws length ({len(pws)})"
+        )
+    for idx, raw_cw in enumerate(cfg_wts):
+        if not tmr._is_finite_number(raw_cw) or float(raw_cw) <= 0.0:
+            raise tmr.ValidationError(
+                f"config_weights[{idx}] must be finite and > 0.0 (got {raw_cw!r})"
+            )
     if len(pws) == 1:
         return _aggregate_candidate_fitness(
             rollouts[0], weights_batch, pws[0],
@@ -2229,7 +2249,6 @@ def _aggregate_multi_config_fitness(
     nuis = weights_batch[:, nuisance_idxs] if nuisance_idxs else np.zeros((c_sz, 1), dtype=np.float64)
     nuis_sq = np.sum(nuis * nuis, axis=1)
     w_enf = float(objective.enforced_world_weight)
-    cfg_wts = tuple(config_weights) if config_weights is not None else (1.0,) * len(pws)
 
     if not mix_regimes:
         tot_worlds = sum(pw.count for pw in pws)
@@ -2319,6 +2338,10 @@ def train_batched_stage(
     Pass either ``objective=TrainingObjectiveConfig(...)`` or legacy individual objective kwargs
     (combining both raises ``ValidationError``).
     """
+    if not tmr._is_finite_number(also_config_weight) or not (0.1 <= float(also_config_weight) <= 2.0):
+        raise tmr.ValidationError(
+            f"also_config_weight must be in [0.1, 2.0] (got {also_config_weight!r})"
+        )
     obj = tmr.resolve_objective(
         objective,
         speed_bonus_scale=speed_bonus_scale,

@@ -1715,6 +1715,67 @@ class TestColabRlTrainerParity(unittest.TestCase):
             self.assertNotIn("WARNING:", r_ord.stderr)
             self.assertFalse(bad_out.exists())
 
+    def test_v26_python_api_weight_validation(self) -> None:
+        gates_sq = tmr.evaluate_robot_gates(self.cfg_sq)
+        wi_adv = tmr.WorldInstance(
+            self.catalog, "world-ccw-line-sq-adv-align", self.cfg_sq, gates_sq,
+            seed=0, master_seed=20261260, obstacle_preset="single_plush",
+        )
+        entries = [("sensed_nom", True, False, 0.0, wi_adv)]
+
+        for bad_rw in (0.0, -1.0, float("nan"), float("inf"), float("-inf"), True):
+            with self.assertRaises(tmr.ValidationError, msg=f"PackedWorlds accepted regime_weight={bad_rw!r}"):
+                crt.PackedWorlds(entries, self.cfg_sq, self.xp, regime_weights={"sensed_nom": bad_rw})  # type: ignore[dict-item]
+
+        pw = crt.PackedWorlds(entries, self.cfg_sq, self.xp)
+        roll = {
+            "reward": np.array([[10.0]], dtype=np.float64),
+            "completed": np.array([[0.0]], dtype=np.float64),
+            "finish_s": np.array([[130.0]], dtype=np.float64),
+        }
+        w_zero = np.zeros((1, tmr.POLICY_WEIGHT_COUNT), dtype=np.float64)
+
+        # Length mismatches and invalid config_weights must raise ValidationError (both 1-config and multi-config)
+        with self.assertRaises(tmr.ValidationError):
+            crt._aggregate_multi_config_fitness(
+                [roll, roll], w_zero, [pw], nuisance_idxs=[], arch="linear", mix_regimes=True,
+            )
+        with self.assertRaises(tmr.ValidationError):
+            crt._aggregate_multi_config_fitness(
+                [roll], w_zero, [pw], nuisance_idxs=[], arch="linear", mix_regimes=True,
+                config_weights=(1.0, 0.5),
+            )
+        with self.assertRaises(tmr.ValidationError):
+            crt._aggregate_multi_config_fitness(
+                [roll, roll], w_zero, [pw, pw], nuisance_idxs=[], arch="linear", mix_regimes=True,
+                config_weights=(1.0,),
+            )
+        for bad_cw in (0.0, -0.5, float("nan"), float("inf"), True):
+            with self.assertRaises(tmr.ValidationError, msg=f"_aggregate_multi_config_fitness(1) accepted {bad_cw!r}"):
+                crt._aggregate_multi_config_fitness(
+                    [roll], w_zero, [pw], nuisance_idxs=[], arch="linear", mix_regimes=True,
+                    config_weights=(bad_cw,),  # type: ignore[arg-type]
+                )
+            with self.assertRaises(tmr.ValidationError, msg=f"_aggregate_multi_config_fitness(2) accepted {bad_cw!r}"):
+                crt._aggregate_multi_config_fitness(
+                    [roll, roll], w_zero, [pw, pw], nuisance_idxs=[], arch="linear", mix_regimes=True,
+                    config_weights=(1.0, bad_cw),  # type: ignore[arg-type]
+                )
+
+        for bad_acw in (0.05, 2.5, float("nan"), float("inf"), float("-inf"), True):
+            with self.assertRaises(tmr.ValidationError, msg=f"train_batched_stage accepted also_config_weight={bad_acw!r}"):
+                crt.train_batched_stage(
+                    self.catalog, ("world-ccw-line-sq-adv-align",), self.cfg_sq, self.xp,
+                    generations=1, population=2, master_seed=1, obstacle_preset="single_plush",
+                    max_steps=10, rigid_walls=True, train_seeds=(0,), ego_symmetric=True,
+                    antithetic=False, arch="linear", hidden_dim=0, sensed_mode=True,
+                    pico2_loop=False, g02_tolerance_in=0.0, pit_rail_height_mm=14.0,
+                    mix_regimes=False, init_weights=None, init_std=0.2, elite_frac=0.5,
+                    elite_weighting="uniform", sigma_smooth=0.5,
+                    also_config_weight=bad_acw,  # type: ignore[arg-type]
+                    verbose=False,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
