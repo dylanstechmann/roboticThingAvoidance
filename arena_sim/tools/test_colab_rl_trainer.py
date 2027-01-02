@@ -8,13 +8,21 @@ emits schema-valid deterministic rl-policy/1 & rl-policy/2 JSONs.
 """
 from __future__ import annotations
 
+import ast
+import collections
+import contextlib
+import importlib.util
+import inspect
+import io
 import json
 import math
 import pathlib
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -64,6 +72,203 @@ def _make_full_robot_config(
     cfg.update(tmr.MECHANISM_PRESETS[mechanism_id])
     cfg.update(tmr.SENSOR_PRESETS[sensor_suite_id])
     return cfg
+
+
+def _make_const_action_linear_weights(v_bias: float, w_bias: float) -> list[float]:
+    w = [0.0] * tmr.POLICY_WEIGHT_COUNT
+    w[tmr.OBS_LEN] = float(v_bias)
+    w[2 * tmr.OBS_LEN + 1] = float(w_bias)
+    return w
+
+
+class _ShimTensor(np.ndarray):
+    """Lightweight ndarray subclass providing torch.Tensor methods for offline CUDA-path tests."""
+
+    def __new__(cls, data, dtype=None):
+        arr = np.asarray(data, dtype=dtype)
+        return arr.view(cls)
+
+    def detach(self):
+        return self
+
+    def cpu(self):
+        return self
+
+    def numpy(self):
+        return np.asarray(self)
+
+    def to(self, dtype=None, **_kwargs):
+        return _ShimTensor(self, dtype=dtype) if dtype is not None else self
+
+    def unsqueeze(self, dim):
+        return np.expand_dims(self, axis=dim).view(_ShimTensor)
+
+    def squeeze(self, dim=None, axis=None):
+        eff = axis if dim is None else dim
+        return np.ndarray.squeeze(self, axis=eff).view(_ShimTensor)
+
+
+class _ShimGenerator:
+    def __init__(self, device=None):
+        self.device = device
+        self._rng = np.random.default_rng(0)
+
+    def manual_seed(self, seed: int):
+        self._rng = np.random.default_rng(int(seed))
+        return self
+
+
+class _NumPyTorchShim:
+    """NumPy-backed torch shim exercising _ArrayOps and _torch_* kernels offline."""
+
+    float32 = np.float32
+    float64 = np.float64
+    int64 = np.int64
+    bool = np.bool_
+    Generator = _ShimGenerator
+
+    def __init__(self) -> None:
+        self.compiled_calls: list[tuple[str, dict]] = []
+        self.inference_mode_entries: int = 0
+        self.marked_static: list[tuple[tuple[int, ...], int]] = []
+        self._dynamo = types.SimpleNamespace(mark_static=self._mark_static)
+
+    def _mark_static(self, tensor, dim: int) -> None:
+        self.marked_static.append((tuple(np.asarray(tensor).shape), int(dim)))
+
+    def compile(self, fn, **kwargs):
+        self.compiled_calls.append((getattr(fn, "__name__", repr(fn)), dict(kwargs)))
+        return fn
+
+    @contextlib.contextmanager
+    def inference_mode(self):
+        self.inference_mode_entries += 1
+        yield
+
+    @staticmethod
+    def is_tensor(x) -> bool:
+        return isinstance(x, np.ndarray)
+
+    @staticmethod
+    def as_tensor(arr, dtype=None, device=None):
+        return _ShimTensor(arr, dtype=dtype)
+
+    @staticmethod
+    def tensor(val, dtype=None, device=None):
+        return _ShimTensor(val, dtype=dtype)
+
+    @staticmethod
+    def zeros(shape, dtype=None, device=None):
+        return np.zeros(shape, dtype=dtype).view(_ShimTensor)
+
+    @staticmethod
+    def full(shape, val, dtype=None, device=None):
+        return np.full(shape, val, dtype=dtype).view(_ShimTensor)
+
+    @staticmethod
+    def arange(n, dtype=None, device=None):
+        return np.arange(n, dtype=dtype).view(_ShimTensor)
+
+    @staticmethod
+    def abs(x):
+        return np.abs(x).view(_ShimTensor) if isinstance(x, np.ndarray) else np.abs(x)
+
+    @staticmethod
+    def where(cond, a, b):
+        res = np.where(cond, a, b)
+        return res.view(_ShimTensor) if isinstance(res, np.ndarray) else _ShimTensor(res)
+
+    @staticmethod
+    def clamp(x, min=None, max=None):
+        arr = np.asarray(x)
+        if min is not None:
+            arr = np.maximum(arr, min)
+        if max is not None:
+            arr = np.minimum(arr, max)
+        return _ShimTensor(arr)
+
+    @staticmethod
+    def floor(x):
+        return _ShimTensor(np.floor(x))
+
+    @staticmethod
+    def round(x):
+        return _ShimTensor(np.round(x))
+
+    @staticmethod
+    def tanh(x):
+        return _ShimTensor(np.tanh(x))
+
+    @staticmethod
+    def cos(x):
+        return _ShimTensor(np.cos(x))
+
+    @staticmethod
+    def sin(x):
+        return _ShimTensor(np.sin(x))
+
+    @staticmethod
+    def atan2(y, x):
+        return _ShimTensor(np.arctan2(y, x))
+
+    @staticmethod
+    def sqrt(x):
+        return _ShimTensor(np.sqrt(x))
+
+    @staticmethod
+    def sign(x):
+        return _ShimTensor(np.sign(x))
+
+    @staticmethod
+    def minimum(a, b):
+        return _ShimTensor(np.minimum(a, b))
+
+    @staticmethod
+    def maximum(a, b):
+        return _ShimTensor(np.maximum(a, b))
+
+    @staticmethod
+    def any(x, dim=None):
+        res = np.any(x, axis=dim)
+        return _ShimTensor(res)
+
+    @staticmethod
+    def all(x, dim=None):
+        res = np.all(x, axis=dim)
+        return _ShimTensor(res)
+
+    @staticmethod
+    def argmin(x, dim=None):
+        return _ShimTensor(np.argmin(x, axis=dim))
+
+    @staticmethod
+    def min(x, dim=None):
+        if dim is None:
+            return _ShimTensor(np.min(x))
+        return collections.namedtuple("MinResult", ["values", "indices"])(
+            _ShimTensor(np.min(x, axis=dim)),
+            _ShimTensor(np.argmin(x, axis=dim)),
+        )
+
+    @staticmethod
+    def stack(arrs, dim=-1):
+        return _ShimTensor(np.stack(arrs, axis=dim))
+
+    @staticmethod
+    def einsum(subscripts, *operands):
+        return _ShimTensor(np.einsum(subscripts, *operands))
+
+    @staticmethod
+    def gather(x, dim, index):
+        return _ShimTensor(np.take_along_axis(np.asarray(x), np.asarray(index, dtype=np.int64), axis=dim))
+
+    @staticmethod
+    def rand(shape, generator=None, dtype=None, device=None):
+        return _ShimTensor(generator._rng.random(shape, dtype=np.float64), dtype=dtype)
+
+    @staticmethod
+    def randn(shape, generator=None, dtype=None, device=None):
+        return _ShimTensor(generator._rng.standard_normal(shape), dtype=dtype)
 
 
 def _run_cli(args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -464,109 +669,530 @@ class TestColabRlTrainerParity(unittest.TestCase):
             self.assertFalse(bad_out.exists())
 
     def test_v24_torch_pico2_one_substep_decomposition(self) -> None:
-        # Wave v24: _torch_pico2_substeps_fn must delegate to a 1-substep helper
-        # (_torch_pico2_one_substep_fn) compiled via get_compiled("pico2_one_substep", ...)
-        # so PyTorch 2.14 Inductor does not stall compiling a 10x6 unrolled graph.
-        import inspect
+        # Verify the 1-substep Triton compile boundary, packed p2_params parity across
+        # asymmetric L/R motor calibration, PI anti-windup, and sub-saturated DriveShaper load,
+        # plus end-to-end PyTorch rollout execution and C=1,W=1 Dynamo compile padding.
+        tree = ast.parse(pathlib.Path(crt.__file__).read_text(encoding="utf-8"))
+        compiled_calls: list[tuple[str, str]] = []
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "get_compiled"
+                and len(node.args) >= 2
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+                and isinstance(node.args[1], ast.Name)
+            ):
+                compiled_calls.append((node.args[0].value, node.args[1].id))
+        self.assertIn(("pico2_one_substep", "_torch_pico2_one_substep_fn"), compiled_calls)
+        self.assertIn(("pico2_scale_cmd", "_torch_pico2_scale_cmd_fn"), compiled_calls)
+        self.assertNotIn(("pico2_substeps", "_torch_pico2_substeps_fn"), compiled_calls)
 
-        self.assertTrue(
-            hasattr(crt, "_torch_pico2_one_substep_fn"),
-            "colab_rl_trainer must expose _torch_pico2_one_substep_fn for 1-substep Triton compilation",
-        )
-        sig = inspect.signature(crt._torch_pico2_substeps_fn)
-        self.assertIn("step_fn", sig.parameters, "_torch_pico2_substeps_fn must accept optional step_fn")
-        src = pathlib.Path(crt.__file__).read_text(encoding="utf-8")
-        self.assertIn('xp.get_compiled("pico2_one_substep", _torch_pico2_one_substep_fn)', src)
-        self.assertNotIn('xp.get_compiled("pico2_substeps", _torch_pico2_substeps_fn)', src)
+        def _assert_40_substep_parity(cfg: dict, torch_mod, to_arr, to_np) -> None:
+            gates = tmr.evaluate_robot_gates(cfg)
+            wi = tmr.WorldInstance(
+                self.catalog, "world-ccw-line-sq-adv-align", cfg, gates,
+                seed=0, master_seed=20261250, obstacle_preset="single_plush",
+            )
+            pw = crt.PackedWorlds([("sensed_pico2", True, True, 0.0, wi)], cfg, self.xp)
+            self.assertEqual(tuple(pw.p2_params.shape), (crt._P2_PARAM_COUNT,))
 
-    def test_v25_open_loop_g02_and_turn_throttle_parity(self) -> None:
-        # Wave v25: verify run_batched_rollout forwards turn_throttle_penalty identically to scalar
-        # train_modular_rl.run_episode (penalizing open-loop pico2_loop=False only, 0.0 delta on
-        # pico2_loop=True), plus CLI --include-open-loop-g02 & --turn-throttle-penalty determinism/bounds.
-        wi = tmr.WorldInstance(
+            # 3 lanes covering forward accel + anti-windup, sharp wheel-speed clamp, braking/reversal,
+            # plus a gentle near-current-speed command so DriveShaper load <= 1.0 is also exercised.
+            n_lanes = 3
+            cmds = [
+                (np.array([0.95, 0.85, 0.002]), np.array([0.15, 0.90, 0.002])),
+                (np.array([0.90, 0.70, -0.60]), np.array([-0.25, 0.85, -0.50])),
+                (np.array([0.62, 0.55, 0.50]), np.array([0.005, 0.02, 0.75])),
+                (np.array([0.00, 0.60, -0.90]), np.array([0.00, -0.85, 0.35])),
+            ]
+            v_m_s = np.array([0.0, 0.35, -0.20], dtype=np.float64)
+            w_cur = np.array([0.0, 0.45, -0.30], dtype=np.float64)
+            x = np.array([10.0, 22.5, 48.0], dtype=np.float64)
+            y = np.array([12.0, 24.0, 30.0], dtype=np.float64)
+            th = np.array([0.1, -0.7, 2.9], dtype=np.float64)
+            sv = np.array([0.25, 0.28, 0.0], dtype=np.float64)
+            sw = np.array([0.0, 0.30, 0.0], dtype=np.float64)
+            enc_acc_l = np.array([0.4, 3.7, -1.2], dtype=np.float64)
+            enc_acc_r = np.array([0.6, 5.2, -0.8], dtype=np.float64)
+            enc_cnt_l = np.floor(enc_acc_l)
+            enc_cnt_r = np.floor(enc_acc_r)
+            # Lane 0 starts with high positive pi_int and zero wheel speed so PI anti-windup triggers
+            pi_int_l = np.array([0.98, 0.75, -0.40], dtype=np.float64)
+            pi_int_r = np.array([0.98, 0.80, 0.25], dtype=np.float64)
+            pi_out_l = np.array([0.95, 0.90, -0.50], dtype=np.float64)
+            pi_out_r = np.array([0.95, 0.95, 0.30], dtype=np.float64)
+
+            p2_models: list[tmr.Pico2LoopModel] = []
+            sc_state: list[list[float]] = []
+            for i in range(n_lanes):
+                m = tmr.Pico2LoopModel(cfg, wi.v_max_in_s, wi.w_max_rad_s)
+                m.shaper_v = float(sv[i])
+                m.shaper_w = float(sw[i])
+                m.enc_acc_l = float(enc_acc_l[i])
+                m.enc_acc_r = float(enc_acc_r[i])
+                m.enc_cnt_l = int(enc_cnt_l[i])
+                m.enc_cnt_r = int(enc_cnt_r[i])
+                m.pi_int_l = float(pi_int_l[i])
+                m.pi_int_r = float(pi_int_r[i])
+                m.pi_out_l = float(pi_out_l[i])
+                m.pi_out_r = float(pi_out_r[i])
+                p2_models.append(m)
+                sc_state.append([float(v_m_s[i]), float(w_cur[i]), float(x[i]), float(y[i]), float(th[i])])
+
+            dyn = to_arr(np.tile(pw.dyn_cols[0:1], (n_lanes, 1)))
+            roll_weight_n = to_arr(np.full((n_lanes,), float(pw.roll_weight_n[0]), dtype=np.float64))
+            eff_mass_kg = to_arr(np.full((n_lanes,), float(pw.eff_mass_kg[0]), dtype=np.float64))
+            eff_yaw_inertia = to_arr(np.full((n_lanes,), float(pw.eff_yaw_inertia[0]), dtype=np.float64))
+            v_max_m_s = to_arr(np.full((n_lanes,), float(pw.v_max_m_s[0]), dtype=np.float64))
+            w_max_rad_s = to_arr(np.full((n_lanes,), float(pw.w_max_rad_s[0]), dtype=np.float64))
+            p2_params = to_arr(np.asarray(pw.p2_params, dtype=np.float64))
+
+            t_state = tuple(
+                to_arr(a) for a in (
+                    v_m_s, w_cur, x, y, th, sv, sw,
+                    enc_acc_l, enc_acc_r, enc_cnt_l, enc_cnt_r,
+                    pi_int_l, pi_int_r, pi_out_l, pi_out_r,
+                )
+            )
+
+            dt_s = tmr.PICO2_DT_S
+            roll_w_scalar = float(pw.roll_weight_n[0])
+            eff_m_scalar = float(pw.eff_mass_kg[0])
+            eff_j_scalar = float(pw.eff_yaw_inertia[0])
+            vmax_scalar = float(pw.v_max_m_s[0])
+            wmax_scalar = float(pw.w_max_rad_s[0])
+            saw_low_load = False
+            saw_windup = False
+
+            with mock.patch.dict(sys.modules, {"torch": torch_mod}):
+                for v_c, w_c in cmds:
+                    call_count = 0
+
+                    def _spy(*args):
+                        nonlocal call_count
+                        call_count += 1
+                        return crt._torch_pico2_one_substep_fn(*args)
+
+                    t_state = crt._torch_pico2_substeps_fn(
+                        to_arr(v_c), to_arr(w_c), *t_state,
+                        dyn, roll_weight_n, eff_mass_kg, eff_yaw_inertia, v_max_m_s, w_max_rad_s,
+                        p2_params,
+                        step_fn=_spy,
+                        scale_fn=crt._torch_pico2_scale_cmd_fn,
+                    )
+                    self.assertEqual(call_count, tmr.PICO2_SUBSTEPS_PER_STEP)
+
+                    for i in range(n_lanes):
+                        m = p2_models[i]
+                        vs, ws, xs, ys, ths = sc_state[i]
+                        for _ in range(tmr.PICO2_SUBSTEPS_PER_STEP):
+                            prev_pi_l = m.pi_int_l
+                            prev_sv, prev_sw = m.shaper_v, m.shaper_w
+                            ev, ew = m.step_tick(float(v_c[i]), float(w_c[i]), vs, ws, dt_s)
+                            if (
+                                abs(m.shaper_v - prev_sv) < m.max_accel * dt_s * 0.5
+                                and abs(m.shaper_w - prev_sw) < m.max_yaw_accel * dt_s * 0.5
+                            ):
+                                saw_low_load = True
+                            if prev_pi_l >= 0.9 and m.pi_int_l == prev_pi_l:
+                                saw_windup = True
+                            ff, yt = tmr._wheel_forces_cached(ev, ew, vs, ws, wi.dyn_cache)
+                            rf = roll_w_scalar * math.tanh(vs / 0.03)
+                            vs = max(-vmax_scalar, min(vmax_scalar, vs + ((ff - rf) / eff_m_scalar) * dt_s))
+                            ws = max(-wmax_scalar, min(wmax_scalar, ws + ((yt - 0.14 * ws) / eff_j_scalar) * dt_s))
+                            th_m = ths + 0.5 * ws * dt_s
+                            v_st_in = vs * tmr.M_TO_IN
+                            xs += v_st_in * math.cos(th_m) * dt_s
+                            ys += v_st_in * math.sin(th_m) * dt_s
+                            ths = ((ths + ws * dt_s + math.pi) % math.tau) - math.pi
+                        sc_state[i] = [vs, ws, xs, ys, ths]
+
+            self.assertTrue(saw_low_load, "Fixture must exercise DriveShaper load <= 1.0 path")
+            self.assertTrue(saw_windup, "Fixture must exercise PI anti-windup clamp")
+
+            out_np = [to_np(t) for t in t_state]
+            field_names = (
+                "v_m_s", "w_cur", "x", "y", "th", "sv", "sw",
+                "enc_acc_l", "enc_acc_r", "enc_cnt_l", "enc_cnt_r",
+                "pi_int_l", "pi_int_r", "pi_out_l", "pi_out_r",
+            )
+            for i in range(n_lanes):
+                m = p2_models[i]
+                expected = (
+                    sc_state[i][0], sc_state[i][1], sc_state[i][2], sc_state[i][3], sc_state[i][4],
+                    m.shaper_v, m.shaper_w, m.enc_acc_l, m.enc_acc_r,
+                    float(m.enc_cnt_l), float(m.enc_cnt_r),
+                    m.pi_int_l, m.pi_int_r, m.pi_out_l, m.pi_out_r,
+                )
+                for f_idx, (fname, exp_val) in enumerate(zip(field_names, expected)):
+                    self.assertAlmostEqual(
+                        float(out_np[f_idx][i]),
+                        exp_val,
+                        places=6,
+                        msg=f"lane={i} field={fname} mismatch on chassis={cfg['chassis_id']}",
+                    )
+
+        cfg_asym = dict(self.cfg_sq)
+        cfg_asym.update({
+            "k_rpm_per_duty_l": 140.0,
+            "k_rpm_per_duty_r": 165.0,
+            "deadband_duty_l": 0.07,
+            "deadband_duty_r": 0.11,
+        })
+        for cfg in (cfg_asym, self.cfg_r85):
+            _assert_40_substep_parity(
+                cfg,
+                _NumPyTorchShim(),
+                lambda a: np.asarray(a, dtype=np.float64),
+                lambda a: np.asarray(a, dtype=np.float64),
+            )
+        if importlib.util.find_spec("torch") is not None:
+            import torch as real_torch  # type: ignore[import-not-found]
+            _assert_40_substep_parity(
+                cfg_asym,
+                real_torch,
+                lambda a: real_torch.as_tensor(a, dtype=real_torch.float64),
+                lambda a: a.detach().cpu().numpy(),
+            )
+
+        # End-to-end run_batched_rollout execution with xp.is_torch=True (mixed open-loop + pico2)
+        wi_r85 = tmr.WorldInstance(
             self.catalog, "world-ccw-line-sq-adv-align", self.cfg_r85, tmr.evaluate_robot_gates(self.cfg_r85),
             seed=0, master_seed=20261250, obstacle_preset="single_plush", g02_tolerance_in=1.0,
         )
-        xp = crt._ArrayOps("numpy", None, "cpu", dtype_name="float64")
-        pw = crt.PackedWorlds(
+        entries = [
+            ("sensed_nom", True, False, 0.0, wi_r85),
+            ("sensed_pico2_g02", True, True, 1.0, wi_r85),
+        ]
+        w_batch = np.array(
             [
-                ("sensed_g02", False, False, 1.0, wi),
-                ("sensed_pico2_g02", False, True, 1.0, wi),
+                _make_const_action_linear_weights(0.75, -0.45),
+                _make_const_action_linear_weights(0.60, 0.30),
             ],
-            self.cfg_r85,
-            xp,
+            dtype=np.float64,
         )
-        bundled_mlp = json.loads(
-            (REPO_ROOT / "arena_sim" / "project" / "data" / "rl_mlp_sensed_pico2_cem.json").read_text(encoding="utf-8")
-        )
-        w_arr = np.array([bundled_mlp["weights"]], dtype=np.float64)
-
-        b_zero = crt.run_batched_rollout(
-            w_arr, pw, max_steps=160, noise_seed=42, rigid_walls=True,
-            arch="mlp", hidden_dim=6, turn_throttle_penalty=0.0,
-        )
-        b_pen_01 = crt.run_batched_rollout(
-            w_arr, pw, max_steps=160, noise_seed=42, rigid_walls=True,
-            arch="mlp", hidden_dim=6, turn_throttle_penalty=0.1,
-        )
-        b_pen = crt.run_batched_rollout(
-            w_arr, pw, max_steps=160, noise_seed=42, rigid_walls=True,
-            arch="mlp", hidden_dim=6, turn_throttle_penalty=0.5,
-        )
-        # World 0 is pico2_loop=False -> exact linear scaling and matches scalar delta within PRNG noise
-        s_zero = tmr.run_episode(
-            w_arr[0].tolist(), wi, self.cfg_r85, max_steps=160, noise_seed_offset=42,
-            rigid_walls=True, arch="mlp", hidden_dim=6, sensed_mode=False, pico2_loop=False,
-            turn_throttle_penalty=0.0,
-        )
-        s_pen = tmr.run_episode(
-            w_arr[0].tolist(), wi, self.cfg_r85, max_steps=160, noise_seed_offset=42,
-            rigid_walls=True, arch="mlp", hidden_dim=6, sensed_mode=False, pico2_loop=False,
-            turn_throttle_penalty=0.5,
-        )
-        b_delta_01 = float(b_zero["reward"][0, 0] - b_pen_01["reward"][0, 0])
-        b_delta_ol = float(b_zero["reward"][0, 0] - b_pen["reward"][0, 0])
-        s_delta_ol = float(s_zero["reward"] - s_pen["reward"])
-        self.assertGreater(b_delta_ol, 0.5, "run_batched_rollout must forward turn_throttle_penalty on open-loop worlds")
-        self.assertAlmostEqual(b_delta_ol, 5.0 * b_delta_01, places=9, msg="turn_throttle_penalty must scale linearly in batched rollout")
-        self.assertLess(abs(b_delta_ol - s_delta_ol), 0.05, msg="Batched vs scalar open-loop turn_throttle_penalty delta mismatch")
-
-        # World 1 is pico2_loop=True -> strictly zero delta
-        self.assertAlmostEqual(
-            float(b_zero["reward"][0, 1] - b_pen["reward"][0, 1]),
-            0.0,
-            places=9,
-            msg="turn_throttle_penalty must produce 0.0 delta when pico2_loop=True",
+        pw_np = crt.PackedWorlds(entries, self.cfg_r85, self.xp)
+        ref_np = crt.run_batched_rollout(
+            w_batch, pw_np, max_steps=16, noise_seed=42, rigid_walls=True,
+            arch="linear", hidden_dim=0, lv_penalty=10.0, lv_margin_in=0.2,
+            turn_throttle_penalty=0.35,
         )
 
-        # CLI determinism, by_regime coverage, metadata emission, and bounds rejection
+        # Also verify C=1, W=1 reference parity against a NumPy 2-row padded rollout sliced to [:1]
+        pw_one_np = crt.PackedWorlds([("sensed_g02", True, False, 1.0, wi_r85)], self.cfg_r85, self.xp)
+        ref_one_padded = crt.run_batched_rollout(
+            np.repeat(w_batch[:1], 2, axis=0), pw_one_np, max_steps=10, noise_seed=42, rigid_walls=True,
+            arch="linear", hidden_dim=0, lv_penalty=10.0, lv_margin_in=0.2,
+            turn_throttle_penalty=0.35,
+        )
+        pw_one_p2_np = crt.PackedWorlds([("sensed_pico2", True, True, 0.0, wi_r85)], self.cfg_r85, self.xp)
+        ref_one_p2_padded = crt.run_batched_rollout(
+            np.repeat(w_batch[:1], 2, axis=0), pw_one_p2_np, max_steps=10, noise_seed=42, rigid_walls=True,
+            arch="linear", hidden_dim=0, lv_penalty=10.0, lv_margin_in=0.2,
+            turn_throttle_penalty=0.35,
+        )
+
+        shim = _NumPyTorchShim()
+        saved_cache = dict(crt._TORCH_COMPILED_CACHE)
+        crt._TORCH_COMPILED_CACHE.clear()
+        try:
+            with mock.patch.dict(sys.modules, {"torch": shim}):
+                xp_t = crt._ArrayOps("torch", shim, "cuda:0", dtype_name="float64")
+                pw_t = crt.PackedWorlds(entries, self.cfg_r85, xp_t)
+                out_t = crt.run_batched_rollout(
+                    w_batch, pw_t, max_steps=16, noise_seed=42, rigid_walls=True,
+                    arch="linear", hidden_dim=0, lv_penalty=10.0, lv_margin_in=0.2,
+                    turn_throttle_penalty=0.35,
+                )
+                # Exercise C=1, W=1 Dynamo 0/1-specialization padding guard on open-loop and pico2 worlds
+                pw_one = crt.PackedWorlds([("sensed_g02", True, False, 1.0, wi_r85)], self.cfg_r85, xp_t)
+                out_one = crt.run_batched_rollout(
+                    w_batch[:1], pw_one, max_steps=10, noise_seed=42, rigid_walls=True,
+                    arch="linear", hidden_dim=0, lv_penalty=10.0, lv_margin_in=0.2,
+                    turn_throttle_penalty=0.35,
+                )
+                pw_one_p2 = crt.PackedWorlds([("sensed_pico2", True, True, 0.0, wi_r85)], self.cfg_r85, xp_t)
+                out_one_p2 = crt.run_batched_rollout(
+                    w_batch[:1], pw_one_p2, max_steps=10, noise_seed=42, rigid_walls=True,
+                    arch="linear", hidden_dim=0, lv_penalty=10.0, lv_margin_in=0.2,
+                    turn_throttle_penalty=0.35,
+                )
+        finally:
+            crt._TORCH_COMPILED_CACHE.clear()
+            crt._TORCH_COMPILED_CACHE.update(saved_cache)
+
+        self.assertEqual(shim.inference_mode_entries, 3)
+        compiled_names = [name for name, _kw in shim.compiled_calls]
+        self.assertIn("_torch_pico2_scale_cmd_fn", compiled_names)
+        self.assertIn("_torch_pico2_one_substep_fn", compiled_names)
+        self.assertIn("_torch_nom_substeps_fn", compiled_names)
+        self.assertNotIn("_torch_pico2_substeps_fn", compiled_names)
+        for name, kw in shim.compiled_calls:
+            self.assertEqual(kw, {"mode": "default", "dynamic": True}, f"Unexpected compile kwargs for {name}")
+        self.assertIn(((crt._P2_PARAM_COUNT,), 0), shim.marked_static)
+        # Prove pad_single padded C=1,W=1 calls to N=2 so N=1 never reached _run_batched_rollout_impl
+        self.assertIn(((2, 11), 1), shim.marked_static)
+        self.assertNotIn(((1, 11), 1), shim.marked_static)
+        for k, arr_np in ref_np.items():
+            np.testing.assert_allclose(out_t[k], arr_np, rtol=1e-6, atol=1e-6, err_msg=f"torch vs numpy mismatch on {k}")
+        for k, arr_one in out_one.items():
+            self.assertEqual(arr_one.shape, (1, 1), f"C=1,W=1 padded rollout must preserve (1, 1) shape for {k}")
+            np.testing.assert_allclose(
+                arr_one, ref_one_padded[k][:1], rtol=1e-6, atol=1e-6,
+                err_msg=f"C=1,W=1 open-loop padded rollout mismatch on {k}",
+            )
+        for k, arr_one_p2 in out_one_p2.items():
+            self.assertEqual(arr_one_p2.shape, (1, 1), f"C=1,W=1 pico2 padded rollout must preserve (1, 1) shape for {k}")
+            np.testing.assert_allclose(
+                arr_one_p2, ref_one_p2_padded[k][:1], rtol=1e-6, atol=1e-6,
+                err_msg=f"C=1,W=1 pico2 padded rollout mismatch on {k}",
+            )
+
+    def test_v25_compile_fallback_warning_and_observability(self) -> None:
+        # Verify synchronous and lazy first-call torch.compile() fallback warnings (printed once),
+        # propagation of genuine eager runtime errors, and verbose CLI compile/regime/init logs.
+        class _SyncFailingTorch:
+            float32 = "f32"
+            float64 = "f64"
+            int64 = "i64"
+            bool = "b"
+
+            @staticmethod
+            def compile(_fn, **_kwargs):
+                raise RuntimeError("inductor sync boom")
+
+        class _LazyFailingTorch:
+            float32 = "f32"
+            float64 = "f64"
+            int64 = "i64"
+            bool = "b"
+
+            @staticmethod
+            def compile(_fn, **_kwargs):
+                def _bad_compiled(*_a, **_kw):
+                    raise RuntimeError("triton lazy boom")
+                return _bad_compiled
+
+        def _dummy(x):
+            return x + 1
+
+        def _broken_eager(_x):
+            raise ValueError("real runtime bug")
+
+        # 1. Synchronous torch.compile() failure
+        xp_sync = crt._ArrayOps("torch", _SyncFailingTorch(), "cuda:0", dtype_name="float32")
+        self.assertTrue(xp_sync.use_compile)
+        sync_key = "unit_test_sync_fallback:float32"
+        crt._TORCH_COMPILED_CACHE.pop(sync_key, None)
+        buf_sync = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(buf_sync):
+                fn1 = xp_sync.get_compiled("unit_test_sync_fallback", _dummy)
+                fn2 = xp_sync.get_compiled("unit_test_sync_fallback", _dummy)
+        finally:
+            crt._TORCH_COMPILED_CACHE.pop(sync_key, None)
+        self.assertIs(fn1, _dummy)
+        self.assertIs(fn2, _dummy)
+        err_sync = buf_sync.getvalue()
+        self.assertEqual(err_sync.count("WARNING:"), 1, f"Expected one-time sync fallback warning, got: {err_sync!r}")
+        self.assertIn("unit_test_sync_fallback", err_sync)
+        self.assertIn("inductor sync boom", err_sync)
+
+        # 2. Lazy first-call torch.compile() failure falls back once and caches eager fn
+        xp_lazy = crt._ArrayOps("torch", _LazyFailingTorch(), "cuda:0", dtype_name="float32")
+        lazy_key = "unit_test_lazy_fallback:float32"
+        bug_key = "unit_test_lazy_bug:float32"
+        crt._TORCH_COMPILED_CACHE.pop(lazy_key, None)
+        crt._TORCH_COMPILED_CACHE.pop(bug_key, None)
+        buf_lazy = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(buf_lazy):
+                wfn = xp_lazy.get_compiled("unit_test_lazy_fallback", _dummy)
+                self.assertEqual(wfn(41), 42)
+                self.assertEqual(wfn(99), 100)
+                self.assertIs(crt._TORCH_COMPILED_CACHE.get(lazy_key), _dummy)
+                # Genuine runtime error in eager fn must propagate rather than be masked
+                bfn = xp_lazy.get_compiled("unit_test_lazy_bug", _broken_eager)
+                with self.assertRaisesRegex(ValueError, "real runtime bug"):
+                    bfn(1)
+        finally:
+            crt._TORCH_COMPILED_CACHE.pop(lazy_key, None)
+            crt._TORCH_COMPILED_CACHE.pop(bug_key, None)
+        err_lazy = buf_lazy.getvalue()
+        self.assertEqual(err_lazy.count("WARNING:"), 1, f"Expected one-time lazy fallback warning, got: {err_lazy!r}")
+        self.assertIn("unit_test_lazy_fallback", err_lazy)
+        self.assertIn("triton lazy boom", err_lazy)
+
+        # 3. First-call compile success promotes compiled wrapper into cache & does not catch post-promotion errors
+        compiled_calls: list[int] = []
+        compiled_wrapper_ref: list = []
+
+        class _SucceedingTorch:
+            float32 = "f32"
+            float64 = "f64"
+            int64 = "i64"
+            bool = "b"
+
+            @staticmethod
+            def compile(fn, **_kwargs):
+                def _compiled_wrapper(x):
+                    compiled_calls.append(x)
+                    if x < 0:
+                        raise RuntimeError("post-promotion runtime error")
+                    return fn(x) + 100
+                compiled_wrapper_ref.append(_compiled_wrapper)
+                return _compiled_wrapper
+
+        xp_ok = crt._ArrayOps("torch", _SucceedingTorch(), "cuda:0", dtype_name="float32")
+        ok_key = "unit_test_ok_compile:float32"
+        crt._TORCH_COMPILED_CACHE.pop(ok_key, None)
+        buf_ok = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(buf_ok):
+                guarded_fn = xp_ok.get_compiled("unit_test_ok_compile", _dummy)
+                self.assertEqual(guarded_fn(5), 106)
+                promoted = crt._TORCH_COMPILED_CACHE.get(ok_key)
+                self.assertIs(promoted, compiled_wrapper_ref[0])
+                self.assertIsNot(promoted, guarded_fn)
+                self.assertIsNot(promoted, _dummy)
+                self.assertEqual(xp_ok.get_compiled("unit_test_ok_compile", _dummy)(7), 108)
+                with self.assertRaisesRegex(RuntimeError, "post-promotion runtime error"):
+                    guarded_fn(-1)
+                self.assertIs(crt._TORCH_COMPILED_CACHE.get(ok_key), compiled_wrapper_ref[0])
+        finally:
+            crt._TORCH_COMPILED_CACHE.pop(ok_key, None)
+        self.assertEqual(buf_ok.getvalue(), "")
+        self.assertEqual(compiled_calls, [5, 7, -1])
+
+        # 4. Verbose CLI banner preserves prefix order and emits init/compile start + done lines
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp = pathlib.Path(tmp_dir)
             cfg_path = tmp / "r85.json"
             cfg_path.write_text(json.dumps(self.cfg_r85, indent=2), encoding="utf-8")
-            out_a = tmp / "v25_a.json"
-            out_b = tmp / "v25_b.json"
-            cmd = [
+            out_p = tmp / "verbose.json"
+            res = _run_cli([
+                "--config", str(cfg_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0",
+                "--generations", "1",
+                "--population", "2",
+                "--max-steps", "10",
+                "--mix-regimes",
+                "--g02-tolerance-in", "1.0",
+                "--include-open-loop-g02",
+                "--backend", "numpy",
+                "--seed", "20261250",
+                "--out", str(out_p),
+            ])
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn(
+                "BACKEND: numpy device=cpu dtype=float32 arch=linear pop=2 gens=1 compile=0 "
+                "regimes=sensed_nom,sensed_g02,sensed_pico2,sensed_pico2_g02",
+                res.stdout,
+            )
+            self.assertIn("init/compile starting", res.stdout)
+            self.assertIn("init/compile done in", res.stdout)
+
+    def test_v25_open_loop_g02_and_turn_throttle_parity(self) -> None:
+        # Exact analytical turn_throttle_penalty parity with constant-action linear fixtures,
+        # plus end-to-end CEM fitness drop, --curriculum promotion, eval_summary exclusion,
+        # inactive-flag warnings/metadata gating, and CLI validation ordering.
+        wi = tmr.WorldInstance(
+            self.catalog, "world-ccw-line-sq-adv-align", self.cfg_r85, tmr.evaluate_robot_gates(self.cfg_r85),
+            seed=0, master_seed=20261250, obstacle_preset="single_plush", g02_tolerance_in=1.0,
+        )
+        pw = crt.PackedWorlds(
+            [
+                ("open_loop_g02", False, False, 1.0, wi),
+                ("pico2_g02", False, True, 1.0, wi),
+                ("sensed_g02", True, False, 1.0, wi),
+            ],
+            self.cfg_r85,
+            self.xp,
+        )
+        steps = 20
+        ttp = 0.5
+        cases = (
+            ("pos_pos", 0.8, 0.6),
+            ("pos_neg", 0.8, -0.6),
+            ("neg_pos", -0.8, 0.6),
+            ("straight_only", 0.8, 0.0),
+            ("spin_only", 0.0, 0.6),
+        )
+        for label, vb, wb in cases:
+            w_list = _make_const_action_linear_weights(vb, wb)
+            w_arr = np.array([w_list], dtype=np.float64)
+            expected_delta = steps * ttp * abs(math.tanh(vb) * math.tanh(wb))
+
+            b_zero = crt.run_batched_rollout(
+                w_arr, pw, max_steps=steps, noise_seed=42, rigid_walls=True,
+                arch="linear", hidden_dim=0, turn_throttle_penalty=0.0,
+            )
+            b_pen = crt.run_batched_rollout(
+                w_arr, pw, max_steps=steps, noise_seed=42, rigid_walls=True,
+                arch="linear", hidden_dim=0, turn_throttle_penalty=ttp,
+            )
+            s_zero = tmr.run_episode(
+                w_list, wi, self.cfg_r85, max_steps=steps, noise_seed_offset=42,
+                rigid_walls=True, arch="linear", hidden_dim=0, sensed_mode=False, pico2_loop=False,
+                turn_throttle_penalty=0.0,
+            )
+            s_pen = tmr.run_episode(
+                w_list, wi, self.cfg_r85, max_steps=steps, noise_seed_offset=42,
+                rigid_walls=True, arch="linear", hidden_dim=0, sensed_mode=False, pico2_loop=False,
+                turn_throttle_penalty=ttp,
+            )
+            b_delta_ol = float(b_zero["reward"][0, 0] - b_pen["reward"][0, 0])
+            b_delta_p2 = float(b_zero["reward"][0, 1] - b_pen["reward"][0, 1])
+            b_delta_sensed = float(b_zero["reward"][0, 2] - b_pen["reward"][0, 2])
+            s_delta_ol = float(s_zero["reward"] - s_pen["reward"])
+
+            self.assertAlmostEqual(b_delta_ol, expected_delta, places=9, msg=f"{label} batched open-loop delta")
+            self.assertAlmostEqual(b_delta_sensed, expected_delta, places=9, msg=f"{label} batched sensed open-loop delta")
+            self.assertAlmostEqual(s_delta_ol, expected_delta, places=9, msg=f"{label} scalar open-loop delta")
+            self.assertAlmostEqual(b_delta_p2, 0.0, places=9, msg=f"{label} pico2 delta must be 0.0")
+
+        # Verify --help documents --g02-tolerance-in > 0, per-step scale, and enforced-lane requirement
+        r_help = _run_cli(["--help"])
+        self.assertEqual(r_help.returncode, 0, r_help.stderr)
+        self.assertIn("--g02-tolerance-in > 0", r_help.stdout)
+        self.assertIn("0.03-0.06", r_help.stdout)
+        self.assertIn("world-ccw-line-sq-enf-align", r_help.stdout)
+
+        # CLI determinism, CEM fitness drop, --curriculum promotion, warnings, and bounds rejection
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = pathlib.Path(tmp_dir)
+            cfg_path = tmp / "r85.json"
+            cfg_path.write_text(json.dumps(self.cfg_r85, indent=2), encoding="utf-8")
+            base_cmd = [
                 "--config", str(cfg_path),
                 "--world", "world-ccw-line-sq-adv-align",
                 "--obstacle-preset", "single_plush",
                 "--train-seeds", "0",
                 "--generations", "1",
                 "--population", "4",
-                "--max-steps", "80",
+                "--max-steps", "40",
+                "--backend", "numpy",
+                "--seed", "20261250",
+                "--quiet",
+            ]
+            mix_cmd = base_cmd + [
                 "--ego-symmetric",
                 "--mix-regimes",
                 "--g02-tolerance-in", "1.0",
                 "--include-open-loop-g02",
                 "--turn-throttle-penalty", "0.05",
-                "--backend", "numpy",
-                "--seed", "20261250",
-                "--quiet",
             ]
-            ra = _run_cli(cmd + ["--out", str(out_a)])
-            rb = _run_cli(cmd + ["--out", str(out_b)])
+            out_a = tmp / "v25_a.json"
+            out_b = tmp / "v25_b.json"
+            ra = _run_cli(mix_cmd + ["--out", str(out_a)])
+            rb = _run_cli(mix_cmd + ["--out", str(out_b)])
             self.assertEqual(ra.returncode, 0, ra.stderr)
             self.assertEqual(rb.returncode, 0, rb.stderr)
+            self.assertNotIn("WARNING:", ra.stderr)
             self.assertEqual(out_a.read_text(encoding="utf-8"), out_b.read_text(encoding="utf-8"))
             pol = json.loads(out_a.read_text(encoding="utf-8"))
             tmr.validate_policy_payload(pol)
@@ -574,20 +1200,114 @@ class TestColabRlTrainerParity(unittest.TestCase):
             self.assertAlmostEqual(float(pol.get("turn_throttle_penalty", 0.0)), 0.05, places=4)
             self.assertIn("sensed_g02", pol.get("eval_summary", {}).get("by_regime", {}))
 
+            # Warm-started CEM fitness must drop strictly under --turn-throttle-penalty 0.5 vs 0.0,
+            # while post-training eval_summary excludes training-only turn_throttle_penalty.
+            init_pol = dict(pol)
+            init_pol["weights"] = _make_const_action_linear_weights(0.8, -0.6)
+            init_path = tmp / "init_const.json"
+            init_path.write_text(json.dumps(init_pol, indent=2), encoding="utf-8")
+            out_f0 = tmp / "fit_0.json"
+            out_f5 = tmp / "fit_5.json"
+            warm_cmd = base_cmd + [
+                "--mix-regimes",
+                "--g02-tolerance-in", "1.0",
+                "--include-open-loop-g02",
+                "--init-policy", str(init_path),
+                "--init-std", "0.02",
+            ]
+            rf0 = _run_cli(warm_cmd + ["--turn-throttle-penalty", "0.0", "--out", str(out_f0)])
+            rf5 = _run_cli(warm_cmd + ["--turn-throttle-penalty", "0.5", "--out", str(out_f5)])
+            self.assertEqual(rf0.returncode, 0, rf0.stderr)
+            self.assertEqual(rf5.returncode, 0, rf5.stderr)
+            p_f0 = json.loads(out_f0.read_text(encoding="utf-8"))
+            p_f5 = json.loads(out_f5.read_text(encoding="utf-8"))
+            self.assertLess(
+                p_f5["training_curve"][0]["best_fitness"],
+                p_f0["training_curve"][0]["best_fitness"] - 1.0,
+            )
+            self.assertLess(
+                p_f5["training_curve"][0]["mean_elite_fitness"],
+                p_f0["training_curve"][0]["mean_elite_fitness"] - 1.0,
+            )
+            # Re-evaluate p_f5 weights on EVAL_SEEDS with turn_throttle_penalty=0.0 to confirm unpenalized eval
+            gates_r85 = tmr.evaluate_robot_gates(self.cfg_r85)
+            eval_entries = [
+                (
+                    r_lbl, r_s, r_p2, r_g02,
+                    tmr.WorldInstance(
+                        self.catalog, "world-ccw-line-sq-adv-align", self.cfg_r85, gates_r85,
+                        seed=s, master_seed=20261250, obstacle_preset="single_plush",
+                        g02_tolerance_in=r_g02,
+                    ),
+                )
+                for r_lbl, r_s, r_p2, r_g02 in tmr._build_regime_schedule(True, True, 1.0, True, include_open_loop_g02=True)
+                for s in tmr.EVAL_SEEDS
+            ]
+            pw_ev = crt.PackedWorlds(eval_entries, self.cfg_r85, crt._ArrayOps("numpy", None, "cpu", dtype_name="float32"))
+            ev_check = crt.run_batched_rollout(
+                np.array([p_f5["weights"]], dtype=np.float64), pw_ev,
+                max_steps=40, noise_seed=20261250 + 1000, rigid_walls=True,
+                arch="linear", hidden_dim=0, turn_throttle_penalty=0.0,
+            )
+            g02_idx = pw_ev.unique_regimes.index("sensed_g02")
+            g02_mask = (pw_ev.regime_idx_np == g02_idx)
+            self.assertAlmostEqual(
+                p_f5["eval_summary"]["by_regime"]["sensed_g02"]["mean_reward"],
+                round(float(np.mean(ev_check["reward"][0, g02_mask])), 4),
+                places=4,
+            )
+
+            # --curriculum --include-open-loop-g02 promotes default g02 0.0 -> 1.0 with no warning
+            out_curr = tmp / "v25_curr.json"
+            r_curr = _run_cli(base_cmd + [
+                "--curriculum", "--include-open-loop-g02", "--out", str(out_curr),
+            ])
+            self.assertEqual(r_curr.returncode, 0, r_curr.stderr)
+            self.assertNotIn("WARNING:", r_curr.stderr)
+            pol_curr = json.loads(out_curr.read_text(encoding="utf-8"))
+            self.assertAlmostEqual(float(pol_curr["g02_tolerance_in"]), 1.0, places=4)
+            self.assertTrue(pol_curr.get("include_open_loop_g02"))
+            self.assertIn("sensed_g02", pol_curr.get("eval_summary", {}).get("by_regime", {}))
+
+            # Bounds rejection and clean validation ordering (no WARNING before fatal ERROR)
             bad_out = tmp / "bad_ttp.json"
             for bad_v in ("-0.1", "2.5", "nan", "inf"):
-                r_bad = _run_cli(cmd + ["--turn-throttle-penalty", bad_v, "--out", str(bad_out)])
+                r_bad = _run_cli(base_cmd + ["--turn-throttle-penalty", bad_v, "--out", str(bad_out)])
                 self.assertNotEqual(r_bad.returncode, 0, f"Expected rejection for --turn-throttle-penalty {bad_v}")
                 self.assertIn("--turn-throttle-penalty", r_bad.stderr, f"Expected validation error for {bad_v}, got: {r_bad.stderr}")
+            r_bad_init = _run_cli(base_cmd + [
+                "--pico2-loop", "--include-open-loop-g02", "--init-std", "9.9", "--out", str(bad_out),
+            ])
+            self.assertNotEqual(r_bad_init.returncode, 0)
+            self.assertNotIn("WARNING:", r_bad_init.stderr)
             self.assertFalse(bad_out.exists())
 
-            # --include-open-loop-g02 with --g02-tolerance-in 0.0 must not emit misleading include_open_loop_g02=True
+            # Inactive-flag metadata gating & stderr warnings (including --lv-margin-in on advisory world)
             out_zero = tmp / "v25_g02_zero.json"
-            r_zero = _run_cli(cmd + ["--g02-tolerance-in", "0.0", "--out", str(out_zero)])
+            r_zero = _run_cli(base_cmd + [
+                "--mix-regimes", "--g02-tolerance-in", "0.0", "--include-open-loop-g02", "--out", str(out_zero),
+            ])
             self.assertEqual(r_zero.returncode, 0, r_zero.stderr)
+            self.assertIn("WARNING:", r_zero.stderr)
+            self.assertIn("--include-open-loop-g02", r_zero.stderr)
             pol_zero = json.loads(out_zero.read_text(encoding="utf-8"))
             self.assertNotIn("include_open_loop_g02", pol_zero)
             self.assertNotIn("sensed_g02", pol_zero.get("eval_summary", {}).get("by_regime", {}))
+
+            out_p2_only = tmp / "v25_pico2_only.json"
+            r_p2_only = _run_cli(base_cmd + [
+                "--pico2-loop", "--turn-throttle-penalty", "0.2", "--include-open-loop-g02",
+                "--lv-margin-in", "0.6", "--out", str(out_p2_only),
+            ])
+            self.assertEqual(r_p2_only.returncode, 0, r_p2_only.stderr)
+            self.assertIn("WARNING:", r_p2_only.stderr)
+            self.assertIn("--turn-throttle-penalty", r_p2_only.stderr)
+            self.assertIn("--include-open-loop-g02", r_p2_only.stderr)
+            self.assertIn("--lv-margin-in", r_p2_only.stderr)
+            pol_p2_only = json.loads(out_p2_only.read_text(encoding="utf-8"))
+            self.assertNotIn("turn_throttle_penalty", pol_p2_only)
+            self.assertNotIn("include_open_loop_g02", pol_p2_only)
+            self.assertNotIn("lv_margin_in", pol_p2_only)
 
 
 if __name__ == "__main__":

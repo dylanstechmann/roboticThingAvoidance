@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import pathlib
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import mujoco
 import numpy as np
@@ -1241,7 +1243,7 @@ class TrainModularRlTests(unittest.TestCase):
             "include_open_loop_g02 with g02=0.0 must not append a duplicate 0.0 regime",
         )
 
-        # 2. run_episode: turn_throttle_penalty penalizes open-loop (pico2_loop=False) only
+        # 2. Exact analytical turn_throttle_penalty verification with constant-action linear fixtures
         catalog, catalog_sha = tmr.load_catalog(CATALOG_PATH)
         cfg = _make_full_robot_config(
             catalog_sha,
@@ -1256,66 +1258,196 @@ class TrainModularRlTests(unittest.TestCase):
             catalog, "world-ccw-line-sq-adv-align", cfg, gates,
             seed=0, master_seed=20261250, obstacle_preset="single_plush", g02_tolerance_in=1.0,
         )
-        bundled_mlp = json.loads(
-            (ARENA_SIM_ROOT / "project" / "data" / "rl_mlp_sensed_pico2_cem.json").read_text(encoding="utf-8")
-        )
-        w = bundled_mlp["weights"]
 
-        ol_zero = tmr.run_episode(
-            w, wi, cfg, max_steps=160, noise_seed_offset=42, rigid_walls=True,
-            arch="mlp", hidden_dim=6, sensed_mode=True, pico2_loop=False, turn_throttle_penalty=0.0,
-        )
-        ol_pen = tmr.run_episode(
-            w, wi, cfg, max_steps=160, noise_seed_offset=42, rigid_walls=True,
-            arch="mlp", hidden_dim=6, sensed_mode=True, pico2_loop=False, turn_throttle_penalty=0.5,
-        )
-        self.assertLess(
-            ol_pen["reward"],
-            ol_zero["reward"] - 0.5,
-            "turn_throttle_penalty must reduce open-loop (pico2_loop=False) episode reward",
-        )
+        def _const_linear(vb: float, wb: float) -> list[float]:
+            w_out = [0.0] * tmr.POLICY_WEIGHT_COUNT
+            w_out[tmr.OBS_LEN] = float(vb)
+            w_out[2 * tmr.OBS_LEN + 1] = float(wb)
+            return w_out
 
-        p2_zero = tmr.run_episode(
-            w, wi, cfg, max_steps=160, noise_seed_offset=42, rigid_walls=True,
-            arch="mlp", hidden_dim=6, sensed_mode=True, pico2_loop=True, turn_throttle_penalty=0.0,
-        )
-        p2_pen = tmr.run_episode(
-            w, wi, cfg, max_steps=160, noise_seed_offset=42, rigid_walls=True,
-            arch="mlp", hidden_dim=6, sensed_mode=True, pico2_loop=True, turn_throttle_penalty=0.5,
-        )
-        self.assertAlmostEqual(
-            p2_pen["reward"],
-            p2_zero["reward"],
-            places=9,
-            msg="turn_throttle_penalty must be strictly 0.0 when pico2_loop=True",
-        )
+        steps = 20
+        ttp = 0.5
+        for label, vb, wb in (
+            ("pos_pos", 0.8, 0.6),
+            ("pos_neg", 0.8, -0.6),
+            ("neg_pos", -0.8, 0.6),
+            ("straight_only", 0.8, 0.0),
+            ("spin_only", 0.0, 0.6),
+        ):
+            w = _const_linear(vb, wb)
+            expected_delta = steps * ttp * abs(math.tanh(vb) * math.tanh(wb))
+            ol_zero = tmr.run_episode(
+                w, wi, cfg, max_steps=steps, noise_seed_offset=42, rigid_walls=True,
+                arch="linear", hidden_dim=0, sensed_mode=True, pico2_loop=False, turn_throttle_penalty=0.0,
+            )
+            ol_pen = tmr.run_episode(
+                w, wi, cfg, max_steps=steps, noise_seed_offset=42, rigid_walls=True,
+                arch="linear", hidden_dim=0, sensed_mode=True, pico2_loop=False, turn_throttle_penalty=ttp,
+            )
+            self.assertAlmostEqual(
+                ol_zero["reward"] - ol_pen["reward"],
+                expected_delta,
+                places=9,
+                msg=f"{label}: open-loop turn_throttle_penalty delta mismatch",
+            )
+            p2_zero = tmr.run_episode(
+                w, wi, cfg, max_steps=steps, noise_seed_offset=42, rigid_walls=True,
+                arch="linear", hidden_dim=0, sensed_mode=True, pico2_loop=True, turn_throttle_penalty=0.0,
+            )
+            p2_pen = tmr.run_episode(
+                w, wi, cfg, max_steps=steps, noise_seed_offset=42, rigid_walls=True,
+                arch="linear", hidden_dim=0, sensed_mode=True, pico2_loop=True, turn_throttle_penalty=ttp,
+            )
+            self.assertAlmostEqual(
+                p2_pen["reward"],
+                p2_zero["reward"],
+                places=9,
+                msg=f"{label}: turn_throttle_penalty must be strictly 0.0 when pico2_loop=True",
+            )
 
-        # 3. CLI determinism, metadata emission, and bounds validation
+        # Verify resolve_objective defaults, legacy overrides, and conflict detection,
+        # helper curriculum g02 normalization, has_enforced_world gating, and
+        # _score_candidate_regimes(..., mix_regimes=False) forwarding.
+        self.assertTrue(hasattr(tmr, "TrainingObjectiveConfig"))
+        self.assertTrue(hasattr(tmr, "resolve_objective"))
+        self.assertEqual(tmr.resolve_objective(), tmr.TrainingObjectiveConfig())
+        self.assertEqual(
+            tmr.resolve_objective(
+                None,
+                speed_bonus_scale=0.5,
+                lv_penalty=12.0,
+                lv_margin_in=0.4,
+                worst_regime_weight=0.8,
+                include_open_loop_g02=True,
+                turn_throttle_penalty=0.05,
+            ),
+            tmr.TrainingObjectiveConfig(
+                speed_bonus_scale=0.5,
+                lv_penalty=12.0,
+                lv_margin_in=0.4,
+                worst_regime_weight=0.8,
+                include_open_loop_g02=True,
+                turn_throttle_penalty=0.05,
+            ),
+        )
+        with self.assertRaises(tmr.ValidationError):
+            tmr.resolve_objective(tmr.TrainingObjectiveConfig(), lv_penalty=20.0)
+        buf_curr = io.StringIO()
+        curr_obj = tmr.TrainingObjectiveConfig(include_open_loop_g02=True, lv_margin_in=0.6)
+        warns_curr = tmr.warn_inactive_objective_flags(
+            curr_obj, mix_regimes=False, curriculum=True, pico2_loop=True,
+            g02_tolerance_in=0.0, has_enforced_world=False, stream=buf_curr,
+        )
+        self.assertEqual(len(warns_curr), 1)
+        self.assertIn("--lv-margin-in", warns_curr[0])
+        self.assertNotIn("--include-open-loop-g02", buf_curr.getvalue())
+        meta_curr: dict = {}
+        tmr.apply_objective_metadata(
+            meta_curr, curr_obj, mix_regimes=False, curriculum=True, pico2_loop=True,
+            g02_tolerance_in=0.0, has_enforced_world=False,
+        )
+        self.assertTrue(meta_curr.get("include_open_loop_g02"))
+        self.assertNotIn("lv_margin_in", meta_curr)
+
+        w_turn = _const_linear(0.8, -0.6)
+        specs_single = [("single", False, False, 1.0, [wi])]
+        expected_turn_delta = steps * ttp * abs(math.tanh(0.8) * math.tanh(-0.6))
+        fit_single_0 = tmr._score_candidate_regimes(
+            w_turn, specs_single, cfg, max_steps=steps, master_seed=42, rigid_walls=True,
+            nuisance_weight_idxs=[], arch="linear", hidden_dim=0, mix_regimes=False,
+            objective=tmr.TrainingObjectiveConfig(turn_throttle_penalty=0.0),
+        )
+        fit_single_5 = tmr._score_candidate_regimes(
+            w_turn, specs_single, cfg, max_steps=steps, master_seed=42, rigid_walls=True,
+            nuisance_weight_idxs=[], arch="linear", hidden_dim=0, mix_regimes=False,
+            objective=tmr.TrainingObjectiveConfig(turn_throttle_penalty=ttp),
+        )
+        self.assertAlmostEqual(fit_single_0 - fit_single_5, expected_turn_delta, places=9)
+
+        # Verify train_cem post-training eval_runs forwards lv_penalty on enforced-lane worlds
+        cfg_sq = _make_full_robot_config(
+            catalog_sha,
+            chassis_id="square_10in",
+            motor_id="pololu_4754_70to1",
+            wheel_id="80mm_rubber",
+            mechanism_id="fork_and_54mm_gate",
+            track_mm=202.0,
+        )
+        bundled_sp = json.loads(
+            (ARENA_SIM_ROOT / "project" / "data" / "rl_single_plush_cem.json").read_text(encoding="utf-8")
+        )
+        w_lv = list(bundled_sp["weights"])
+        w_lv[2 * tmr.OBS_LEN + 1] += 0.25
+        with mock.patch.object(tmr, "EVAL_SEEDS", (0,)):
+            ev_weights, _, ev_sum = tmr.train_cem(
+                catalog,
+                "world-ccw-line-sq-enf-align",
+                cfg_sq,
+                generations=1,
+                population=2,
+                master_seed=20261221,
+                obstacle_preset="single_plush",
+                max_steps=600,
+                rigid_walls=True,
+                train_seeds=(0,),
+                init_weights=w_lv,
+                init_std=1e-4,
+                objective=tmr.TrainingObjectiveConfig(lv_penalty=20.0, lv_margin_in=2.0),
+            )
+        wi_enf_check = tmr.WorldInstance(
+            catalog, "world-ccw-line-sq-enf-align", cfg_sq, tmr.evaluate_robot_gates(cfg_sq),
+            seed=0, master_seed=20261221, obstacle_preset="single_plush",
+        )
+        ref_ep_20 = tmr.run_episode(
+            ev_weights, wi_enf_check, cfg_sq, max_steps=600, noise_seed_offset=20261221 + 1000,
+            rigid_walls=True, arch="linear", hidden_dim=0, sensed_mode=False, pico2_loop=False,
+            lv_penalty=20.0,
+        )
+        ref_ep_35 = tmr.run_episode(
+            ev_weights, wi_enf_check, cfg_sq, max_steps=600, noise_seed_offset=20261221 + 1000,
+            rigid_walls=True, arch="linear", hidden_dim=0, sensed_mode=False, pico2_loop=False,
+            lv_penalty=3.5,
+        )
+        self.assertGreater(ref_ep_20["line_violations"], 0.0, "Fixture must incur LV to test eval lv_penalty forwarding")
+        self.assertAlmostEqual(ev_sum["mean_reward"], round(ref_ep_20["reward"], 4), places=4)
+        self.assertNotAlmostEqual(ev_sum["mean_reward"], round(ref_ep_35["reward"], 4), places=2)
+
+        # Verify --help documents --g02-tolerance-in > 0, per-step scale, and enforced-lane requirement
+        r_help = _run_cli(["--help"])
+        self.assertEqual(r_help.returncode, 0, r_help.stderr)
+        self.assertIn("--g02-tolerance-in > 0", r_help.stdout)
+        self.assertIn("0.03-0.06", r_help.stdout)
+        self.assertIn("world-ccw-line-sq-enf-align", r_help.stdout)
+
+        # 3. CLI determinism, warm-start fitness drop, --workers 2 parity, --curriculum, warnings, bounds
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp = pathlib.Path(tmp_dir)
             cfg_path = tmp / "r85.json"
             cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-            out_a = tmp / "v25_a.json"
-            out_b = tmp / "v25_b.json"
-            cmd = [
+            base_cmd = [
                 "--config", str(cfg_path),
                 "--world", "world-ccw-line-sq-adv-align",
                 "--obstacle-preset", "single_plush",
                 "--train-seeds", "0",
                 "--generations", "1",
                 "--population", "4",
-                "--max-steps", "80",
+                "--max-steps", "40",
+                "--seed", "20261250",
+            ]
+            mix_cmd = base_cmd + [
                 "--ego-symmetric",
                 "--mix-regimes",
                 "--g02-tolerance-in", "1.0",
                 "--include-open-loop-g02",
                 "--turn-throttle-penalty", "0.05",
-                "--seed", "20261250",
             ]
-            ra = _run_cli(cmd + ["--out", str(out_a)])
-            rb = _run_cli(cmd + ["--out", str(out_b)])
+            out_a = tmp / "v25_a.json"
+            out_b = tmp / "v25_b.json"
+            ra = _run_cli(mix_cmd + ["--out", str(out_a)])
+            rb = _run_cli(mix_cmd + ["--out", str(out_b)])
             self.assertEqual(ra.returncode, 0, ra.stderr)
             self.assertEqual(rb.returncode, 0, rb.stderr)
+            self.assertNotIn("WARNING:", ra.stderr)
             self.assertEqual(out_a.read_text(encoding="utf-8"), out_b.read_text(encoding="utf-8"))
             pol = json.loads(out_a.read_text(encoding="utf-8"))
             tmr.validate_policy_payload(pol)
@@ -1323,20 +1455,114 @@ class TrainModularRlTests(unittest.TestCase):
             self.assertAlmostEqual(float(pol.get("turn_throttle_penalty", 0.0)), 0.05, places=4)
             self.assertIn("sensed_g02", pol.get("eval_summary", {}).get("by_regime", {}))
 
+            # Warm-started CEM fitness drop (0.0 vs 0.5), unpenalized eval_summary, & --workers 1 vs 2 parity
+            init_pol = dict(pol)
+            init_pol["weights"] = w_turn
+            init_path = tmp / "init_const.json"
+            init_path.write_text(json.dumps(init_pol, indent=2), encoding="utf-8")
+            warm_cmd = base_cmd + [
+                "--mix-regimes",
+                "--g02-tolerance-in", "1.0",
+                "--include-open-loop-g02",
+                "--init-policy", str(init_path),
+                "--init-std", "0.02",
+            ]
+            out_f0 = tmp / "fit_0.json"
+            out_f5_w1 = tmp / "fit_5_w1.json"
+            out_f5_w2 = tmp / "fit_5_w2.json"
+            rf0 = _run_cli(warm_cmd + ["--turn-throttle-penalty", "0.0", "--workers", "1", "--out", str(out_f0)])
+            rf5_w1 = _run_cli(warm_cmd + ["--turn-throttle-penalty", "0.5", "--workers", "1", "--out", str(out_f5_w1)])
+            rf5_w2 = _run_cli(warm_cmd + ["--turn-throttle-penalty", "0.5", "--workers", "2", "--out", str(out_f5_w2)])
+            self.assertEqual(rf0.returncode, 0, rf0.stderr)
+            self.assertEqual(rf5_w1.returncode, 0, rf5_w1.stderr)
+            self.assertEqual(rf5_w2.returncode, 0, rf5_w2.stderr)
+            self.assertEqual(
+                out_f5_w1.read_text(encoding="utf-8"),
+                out_f5_w2.read_text(encoding="utf-8"),
+                "--workers 2 must match --workers 1 byte-for-byte with turn_throttle_penalty",
+            )
+            p_f0 = json.loads(out_f0.read_text(encoding="utf-8"))
+            p_f5 = json.loads(out_f5_w1.read_text(encoding="utf-8"))
+            self.assertLess(
+                p_f5["training_curve"][0]["best_fitness"],
+                p_f0["training_curve"][0]["best_fitness"] - 1.0,
+            )
+            self.assertLess(
+                p_f5["training_curve"][0]["mean_elite_fitness"],
+                p_f0["training_curve"][0]["mean_elite_fitness"] - 1.0,
+            )
+            # Confirm post-training eval_summary excludes training-only turn_throttle_penalty
+            ev_g02_rewards = [
+                tmr.run_episode(
+                    p_f5["weights"],
+                    tmr.WorldInstance(
+                        catalog, "world-ccw-line-sq-adv-align", cfg, gates,
+                        seed=s, master_seed=20261250, obstacle_preset="single_plush",
+                        g02_tolerance_in=1.0,
+                    ),
+                    cfg, max_steps=40, noise_seed_offset=20261250 + 1000 + 131 + idx,
+                    rigid_walls=True, arch="linear", hidden_dim=0,
+                    sensed_mode=True, pico2_loop=False, turn_throttle_penalty=0.0,
+                )["reward"]
+                for idx, s in enumerate(tmr.EVAL_SEEDS)
+            ]
+            self.assertAlmostEqual(
+                p_f5["eval_summary"]["by_regime"]["sensed_g02"]["mean_reward"],
+                round(sum(ev_g02_rewards) / len(ev_g02_rewards), 4),
+                places=4,
+            )
+
+            # --curriculum --include-open-loop-g02 promotes default g02 0.0 -> 1.0 with no warning
+            out_curr = tmp / "v25_curr.json"
+            r_curr = _run_cli(base_cmd + [
+                "--curriculum", "--include-open-loop-g02", "--out", str(out_curr),
+            ])
+            self.assertEqual(r_curr.returncode, 0, r_curr.stderr)
+            self.assertNotIn("WARNING:", r_curr.stderr)
+            pol_curr = json.loads(out_curr.read_text(encoding="utf-8"))
+            self.assertAlmostEqual(float(pol_curr["g02_tolerance_in"]), 1.0, places=4)
+            self.assertTrue(pol_curr.get("include_open_loop_g02"))
+            self.assertIn("sensed_g02", pol_curr.get("eval_summary", {}).get("by_regime", {}))
+
+            # Bounds rejection and validation ordering (no WARNING emitted before fatal ERROR)
             bad_out = tmp / "bad_ttp.json"
             for bad_v in ("-0.1", "2.5", "nan", "inf"):
-                r_bad = _run_cli(cmd + ["--turn-throttle-penalty", bad_v, "--out", str(bad_out)])
+                r_bad = _run_cli(base_cmd + ["--turn-throttle-penalty", bad_v, "--out", str(bad_out)])
                 self.assertNotEqual(r_bad.returncode, 0, f"Expected rejection for --turn-throttle-penalty {bad_v}")
                 self.assertIn("--turn-throttle-penalty", r_bad.stderr, f"Expected validation error for {bad_v}, got: {r_bad.stderr}")
+            r_bad_init = _run_cli(base_cmd + [
+                "--pico2-loop", "--include-open-loop-g02", "--init-std", "9.9", "--out", str(bad_out),
+            ])
+            self.assertNotEqual(r_bad_init.returncode, 0)
+            self.assertNotIn("WARNING:", r_bad_init.stderr)
             self.assertFalse(bad_out.exists())
 
-            # --include-open-loop-g02 with --g02-tolerance-in 0.0 must not emit misleading include_open_loop_g02=True
+            # Inactive-flag metadata gating & stderr warnings (including --lv-margin-in on advisory world)
             out_zero = tmp / "v25_g02_zero.json"
-            r_zero = _run_cli(cmd + ["--g02-tolerance-in", "0.0", "--out", str(out_zero)])
+            r_zero = _run_cli(base_cmd + [
+                "--mix-regimes", "--g02-tolerance-in", "0.0", "--include-open-loop-g02", "--out", str(out_zero),
+            ])
             self.assertEqual(r_zero.returncode, 0, r_zero.stderr)
+            self.assertIn("WARNING:", r_zero.stderr)
+            self.assertIn("--include-open-loop-g02", r_zero.stderr)
             pol_zero = json.loads(out_zero.read_text(encoding="utf-8"))
             self.assertNotIn("include_open_loop_g02", pol_zero)
             self.assertNotIn("sensed_g02", pol_zero.get("eval_summary", {}).get("by_regime", {}))
+
+            out_p2_only = tmp / "v25_pico2_only.json"
+            r_p2_only = _run_cli(base_cmd + [
+                "--pico2-loop", "--turn-throttle-penalty", "0.2", "--include-open-loop-g02",
+                "--lv-margin-in", "0.6", "--out", str(out_p2_only),
+            ])
+            self.assertEqual(r_p2_only.returncode, 0, r_p2_only.stderr)
+            self.assertIn("WARNING:", r_p2_only.stderr)
+            self.assertIn("--turn-throttle-penalty", r_p2_only.stderr)
+            self.assertIn("--include-open-loop-g02", r_p2_only.stderr)
+            self.assertIn("--lv-margin-in", r_p2_only.stderr)
+            pol_p2_only = json.loads(out_p2_only.read_text(encoding="utf-8"))
+            self.assertNotIn("turn_throttle_penalty", pol_p2_only)
+            self.assertNotIn("include_open_loop_g02", pol_p2_only)
+            self.assertNotIn("lv_margin_in", pol_p2_only)
 
 
 if __name__ == "__main__":

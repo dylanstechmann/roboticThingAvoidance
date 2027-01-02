@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import dataclasses
 import hashlib
 import json
 import math
@@ -2891,6 +2892,195 @@ def load_init_policy_weights(
     return weights, init_sha, policy_id
 
 
+@dataclasses.dataclass(frozen=True)
+class TrainingObjectiveConfig:
+    """Shared training-objective shaping knobs across scalar and batched RL trainers.
+
+    Pass ``objective=...`` to ``train_cem``, ``train_curriculum``, or ``train_batched_stage``
+    instead of combining it with legacy individual objective kwargs (mixing raises
+    ``ValidationError``).
+    """
+
+    speed_bonus_scale: float = 0.25
+    lv_penalty: float = 3.5
+    lv_margin_in: float = 0.0
+    worst_regime_weight: float = 0.35
+    include_open_loop_g02: bool = False
+    turn_throttle_penalty: float = 0.0
+
+
+def resolve_objective(
+    objective: TrainingObjectiveConfig | None = None,
+    *,
+    speed_bonus_scale: float | None = None,
+    lv_penalty: float | None = None,
+    lv_margin_in: float | None = None,
+    worst_regime_weight: float | None = None,
+    include_open_loop_g02: bool | None = None,
+    turn_throttle_penalty: float | None = None,
+) -> TrainingObjectiveConfig:
+    """Resolve TrainingObjectiveConfig from either ``objective`` or legacy individual kwargs."""
+    overrides = {
+        "speed_bonus_scale": speed_bonus_scale,
+        "lv_penalty": lv_penalty,
+        "lv_margin_in": lv_margin_in,
+        "worst_regime_weight": worst_regime_weight,
+        "include_open_loop_g02": include_open_loop_g02,
+        "turn_throttle_penalty": turn_throttle_penalty,
+    }
+    provided = [name for name, val in overrides.items() if val is not None]
+    if objective is not None:
+        if provided:
+            raise ValidationError(
+                "Cannot combine objective= with legacy keyword override(s): " + ", ".join(provided)
+            )
+        return objective
+    defaults = TrainingObjectiveConfig()
+    return TrainingObjectiveConfig(
+        speed_bonus_scale=defaults.speed_bonus_scale if speed_bonus_scale is None else float(speed_bonus_scale),
+        lv_penalty=defaults.lv_penalty if lv_penalty is None else float(lv_penalty),
+        lv_margin_in=defaults.lv_margin_in if lv_margin_in is None else float(lv_margin_in),
+        worst_regime_weight=defaults.worst_regime_weight if worst_regime_weight is None else float(worst_regime_weight),
+        include_open_loop_g02=defaults.include_open_loop_g02 if include_open_loop_g02 is None else bool(include_open_loop_g02),
+        turn_throttle_penalty=defaults.turn_throttle_penalty if turn_throttle_penalty is None else float(turn_throttle_penalty),
+    )
+
+
+def add_objective_cli_args(parser: argparse.ArgumentParser) -> None:
+    """Register shared training-objective CLI flags with unified help text."""
+    defaults = TrainingObjectiveConfig()
+    parser.add_argument(
+        "--speed-bonus-scale",
+        type=float,
+        default=defaults.speed_bonus_scale,
+        help=f"Completion-time reward scale for --mix-regimes / --curriculum in [0.0, 5.0] (default: {defaults.speed_bonus_scale}).",
+    )
+    parser.add_argument(
+        "--lv-penalty",
+        type=float,
+        default=defaults.lv_penalty,
+        help=f"Terminal enforced-lane white-line violation penalty per LV in [0.0, 50.0] (default: {defaults.lv_penalty}).",
+    )
+    parser.add_argument(
+        "--lv-margin-in",
+        type=float,
+        default=defaults.lv_margin_in,
+        help=f"Optional extra enforced-lane white-line guard margin in inches [0.0, 3.0] during training (enforced-lane worlds only, e.g. world-ccw-line-sq-enf-align; default: {defaults.lv_margin_in}).",
+    )
+    parser.add_argument(
+        "--worst-regime-weight",
+        type=float,
+        default=defaults.worst_regime_weight,
+        help=f"Worst-regime floor weight in --mix-regimes / --curriculum objective in [0.0, 2.0] (default: {defaults.worst_regime_weight}).",
+    )
+    parser.add_argument(
+        "--include-open-loop-g02",
+        action="store_true",
+        help="Include open-loop sensed_g02 (pico2_loop=False, g02>0) inside --mix-regimes (requires --g02-tolerance-in > 0) or --curriculum.",
+    )
+    parser.add_argument(
+        "--turn-throttle-penalty",
+        type=float,
+        default=defaults.turn_throttle_penalty,
+        help=f"Optional training-only per-step penalty w * |v_cmd * w_cmd| in [0.0, 2.0] applied on non-exchange open-loop (pico2_loop=False) steps only (default: {defaults.turn_throttle_penalty}; typical: 0.03-0.06).",
+    )
+
+
+def parse_objective_config(args: argparse.Namespace) -> TrainingObjectiveConfig:
+    """Validate and construct a TrainingObjectiveConfig from parsed CLI args."""
+    speed_bonus_scale = float(args.speed_bonus_scale)
+    if not _is_finite_number(speed_bonus_scale) or not (0.0 <= speed_bonus_scale <= 5.0):
+        raise ValidationError(f"--speed-bonus-scale must be in [0.0, 5.0] (got {args.speed_bonus_scale})")
+    lv_penalty = float(args.lv_penalty)
+    if not _is_finite_number(lv_penalty) or not (0.0 <= lv_penalty <= 50.0):
+        raise ValidationError(f"--lv-penalty must be in [0.0, 50.0] (got {args.lv_penalty})")
+    lv_margin_in = float(args.lv_margin_in)
+    if not _is_finite_number(lv_margin_in) or not (0.0 <= lv_margin_in <= 3.0):
+        raise ValidationError(f"--lv-margin-in must be in [0.0, 3.0] (got {args.lv_margin_in})")
+    worst_regime_weight = float(args.worst_regime_weight)
+    if not _is_finite_number(worst_regime_weight) or not (0.0 <= worst_regime_weight <= 2.0):
+        raise ValidationError(f"--worst-regime-weight must be in [0.0, 2.0] (got {args.worst_regime_weight})")
+    include_open_loop_g02 = bool(args.include_open_loop_g02)
+    turn_throttle_penalty = float(args.turn_throttle_penalty)
+    if not _is_finite_number(turn_throttle_penalty) or not (0.0 <= turn_throttle_penalty <= 2.0):
+        raise ValidationError(
+            f"--turn-throttle-penalty must be in [0.0, 2.0] (got {args.turn_throttle_penalty})"
+        )
+    return TrainingObjectiveConfig(
+        speed_bonus_scale=speed_bonus_scale,
+        lv_penalty=lv_penalty,
+        lv_margin_in=lv_margin_in,
+        worst_regime_weight=worst_regime_weight,
+        include_open_loop_g02=include_open_loop_g02,
+        turn_throttle_penalty=turn_throttle_penalty,
+    )
+
+
+def _effective_g02_tolerance(g02_tolerance_in: float, curriculum: bool) -> float:
+    return float(g02_tolerance_in) if float(g02_tolerance_in) > 0.0 else (1.0 if curriculum else 0.0)
+
+
+def warn_inactive_objective_flags(
+    obj: TrainingObjectiveConfig,
+    *,
+    mix_regimes: bool,
+    curriculum: bool,
+    pico2_loop: bool,
+    g02_tolerance_in: float,
+    has_enforced_world: bool = True,
+    stream: Any = None,
+) -> list[str]:
+    """Emit non-fatal stderr warnings when opt-in objective flags have no effect."""
+    out_stream = sys.stderr if stream is None else stream
+    eff_g02 = _effective_g02_tolerance(g02_tolerance_in, curriculum)
+    warnings: list[str] = []
+    if obj.include_open_loop_g02:
+        if not (mix_regimes or curriculum):
+            warnings.append(
+                "WARNING: --include-open-loop-g02 has no effect without "
+                "--mix-regimes (with --g02-tolerance-in > 0) or --curriculum."
+            )
+        elif eff_g02 <= 0.0:
+            warnings.append(
+                "WARNING: --include-open-loop-g02 has no effect when --g02-tolerance-in is 0.0 "
+                "(pass --g02-tolerance-in > 0 or --curriculum)."
+            )
+    if obj.turn_throttle_penalty > 0.0 and pico2_loop and not (mix_regimes or curriculum):
+        warnings.append(
+            "WARNING: --turn-throttle-penalty applies only to open-loop (pico2_loop=False) steps "
+            "and has no effect in a closed-loop-only --pico2-loop run "
+            "(omit --pico2-loop, or use --mix-regimes / --curriculum)."
+        )
+    if obj.lv_margin_in > 0.0 and not has_enforced_world:
+        warnings.append(
+            "WARNING: --lv-margin-in applies only to enforced-lane worlds and has no effect "
+            "on advisory-only worlds (add --world or --also-worlds world-ccw-line-sq-enf-align)."
+        )
+    for msg in warnings:
+        print(msg, file=out_stream, flush=True)
+    return warnings
+
+
+def apply_objective_metadata(
+    payload: dict[str, Any],
+    obj: TrainingObjectiveConfig,
+    *,
+    mix_regimes: bool,
+    curriculum: bool,
+    pico2_loop: bool,
+    g02_tolerance_in: float,
+    has_enforced_world: bool = True,
+) -> None:
+    """Emit active training-objective metadata keys onto a policy JSON payload."""
+    eff_g02 = _effective_g02_tolerance(g02_tolerance_in, curriculum)
+    if obj.lv_margin_in > 0.0 and has_enforced_world:
+        payload["lv_margin_in"] = round(obj.lv_margin_in, 4)
+    if obj.include_open_loop_g02 and (mix_regimes or curriculum) and eff_g02 > 0.0:
+        payload["include_open_loop_g02"] = True
+    if obj.turn_throttle_penalty > 0.0 and (mix_regimes or curriculum or not pico2_loop):
+        payload["turn_throttle_penalty"] = round(obj.turn_throttle_penalty, 4)
+
+
 def _build_regime_schedule(
     sensed_mode: bool,
     pico2_loop: bool,
@@ -2923,12 +3113,9 @@ def _score_candidate_regimes(
     arch: str,
     hidden_dim: int,
     mix_regimes: bool,
-    speed_bonus_scale: float = 0.25,
-    lv_penalty: float = 3.5,
-    lv_margin_in: float = 0.0,
-    worst_regime_weight: float = 0.35,
-    turn_throttle_penalty: float = 0.0,
+    objective: TrainingObjectiveConfig = TrainingObjectiveConfig(),
 ) -> float:
+    obj = objective
     is_mlp = (arch == "mlp")
     reg_coeff = 0.015 if is_mlp else 0.25
     if not mix_regimes:
@@ -2945,9 +3132,9 @@ def _score_candidate_regimes(
                 hidden_dim=hidden_dim,
                 sensed_mode=s_flag,
                 pico2_loop=p2_flag,
-                lv_penalty=lv_penalty,
-                lv_margin_in=lv_margin_in,
-                turn_throttle_penalty=turn_throttle_penalty,
+                lv_penalty=obj.lv_penalty,
+                lv_margin_in=obj.lv_margin_in,
+                turn_throttle_penalty=obj.turn_throttle_penalty,
             )["reward"]
             for idx, wi in enumerate(worlds)
         )
@@ -2970,17 +3157,17 @@ def _score_candidate_regimes(
                 hidden_dim=hidden_dim,
                 sensed_mode=s_flag,
                 pico2_loop=p2_flag,
-                lv_penalty=lv_penalty,
-                lv_margin_in=lv_margin_in,
-                turn_throttle_penalty=turn_throttle_penalty,
+                lv_penalty=obj.lv_penalty,
+                lv_margin_in=obj.lv_margin_in,
+                turn_throttle_penalty=obj.turn_throttle_penalty,
             )
-            speed_bonus = speed_bonus_scale * max(0.0, 130.0 - res["finish_s"]) if res["completed"] > 0.5 else 0.0
+            speed_bonus = obj.speed_bonus_scale * max(0.0, 130.0 - res["finish_s"]) if res["completed"] > 0.5 else 0.0
             r_sum += res["reward"] + speed_bonus
         regime_means.append(r_sum / max(1, len(worlds)))
     mean_all = sum(regime_means) / len(regime_means)
     worst_reg = min(regime_means)
     reg = reg_coeff * n_worlds_per_regime * sum(weights[j] * weights[j] for j in nuisance_weight_idxs)
-    return n_worlds_per_regime * (mean_all + float(worst_regime_weight) * worst_reg) - reg
+    return n_worlds_per_regime * (mean_all + obj.worst_regime_weight * worst_reg) - reg
 
 
 _WORKER_EVAL_CTX: dict[str, Any] = {}
@@ -3003,11 +3190,7 @@ def _eval_candidate_worker(weights: list[float]) -> float:
         arch=_WORKER_EVAL_CTX.get("arch", "linear"),
         hidden_dim=int(_WORKER_EVAL_CTX.get("hidden_dim", 0)),
         mix_regimes=bool(_WORKER_EVAL_CTX.get("mix_regimes", False)),
-        speed_bonus_scale=float(_WORKER_EVAL_CTX.get("speed_bonus_scale", 0.25)),
-        lv_penalty=float(_WORKER_EVAL_CTX.get("lv_penalty", 3.5)),
-        lv_margin_in=float(_WORKER_EVAL_CTX.get("lv_margin_in", 0.0)),
-        worst_regime_weight=float(_WORKER_EVAL_CTX.get("worst_regime_weight", 0.35)),
-        turn_throttle_penalty=float(_WORKER_EVAL_CTX.get("turn_throttle_penalty", 0.0)),
+        objective=_WORKER_EVAL_CTX["objective"],
     )
 
 
@@ -3065,19 +3248,33 @@ def train_cem(
     init_weights: list[float] | None = None,
     init_std: float | None = None,
     mix_regimes: bool = False,
-    speed_bonus_scale: float = 0.25,
-    lv_penalty: float = 3.5,
-    lv_margin_in: float = 0.0,
-    worst_regime_weight: float = 0.35,
-    include_open_loop_g02: bool = False,
-    turn_throttle_penalty: float = 0.0,
+    speed_bonus_scale: float | None = None,
+    lv_penalty: float | None = None,
+    lv_margin_in: float | None = None,
+    worst_regime_weight: float | None = None,
+    include_open_loop_g02: bool | None = None,
+    turn_throttle_penalty: float | None = None,
+    objective: TrainingObjectiveConfig | None = None,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, float]]:
-    """Run deterministic domain-randomized CEM over train_seeds, then evaluate on EVAL_SEEDS."""
+    """Run deterministic domain-randomized CEM over train_seeds, then evaluate on EVAL_SEEDS.
+
+    Pass either ``objective=TrainingObjectiveConfig(...)`` or legacy individual objective kwargs
+    (combining both raises ``ValidationError``).
+    """
+    obj = resolve_objective(
+        objective,
+        speed_bonus_scale=speed_bonus_scale,
+        lv_penalty=lv_penalty,
+        lv_margin_in=lv_margin_in,
+        worst_regime_weight=worst_regime_weight,
+        include_open_loop_g02=include_open_loop_g02,
+        turn_throttle_penalty=turn_throttle_penalty,
+    )
     gates = evaluate_robot_gates(robot_cfg)
     all_world_ids = (world_id,) + tuple(w for w in extra_world_ids if w != world_id)
     regime_schedule = _build_regime_schedule(
         sensed_mode, pico2_loop, g02_tolerance_in, mix_regimes,
-        include_open_loop_g02=include_open_loop_g02,
+        include_open_loop_g02=obj.include_open_loop_g02,
     )
 
     train_worlds_cache: dict[float, list[WorldInstance]] = {}
@@ -3135,11 +3332,7 @@ def train_cem(
             arch=arch,
             hidden_dim=eff_hidden,
             mix_regimes=mix_regimes,
-            speed_bonus_scale=speed_bonus_scale,
-            lv_penalty=lv_penalty,
-            lv_margin_in=lv_margin_in,
-            worst_regime_weight=worst_regime_weight,
-            turn_throttle_penalty=turn_throttle_penalty,
+            objective=obj,
         )
 
     rng = random.Random(master_seed)
@@ -3204,11 +3397,7 @@ def train_cem(
                 "arch": arch,
                 "hidden_dim": eff_hidden,
                 "mix_regimes": mix_regimes,
-                "speed_bonus_scale": speed_bonus_scale,
-                "lv_penalty": lv_penalty,
-                "lv_margin_in": lv_margin_in,
-                "worst_regime_weight": worst_regime_weight,
-                "turn_throttle_penalty": turn_throttle_penalty,
+                "objective": obj,
             },),
         )
     try:
@@ -3265,6 +3454,7 @@ def train_cem(
                 hidden_dim=eff_hidden,
                 sensed_mode=r_sensed,
                 pico2_loop=r_pico2,
+                lv_penalty=obj.lv_penalty,
             )
             for idx, wi in enumerate(e_worlds)
         ]
@@ -3317,14 +3507,28 @@ def train_curriculum(
     pit_rail_height_mm: float = DEFAULT_PIT_RAIL_HEIGHT_MM,
     init_weights: list[float] | None = None,
     init_std: float | None = None,
-    speed_bonus_scale: float = 0.25,
-    lv_penalty: float = 3.5,
-    lv_margin_in: float = 0.0,
-    worst_regime_weight: float = 0.35,
-    include_open_loop_g02: bool = False,
-    turn_throttle_penalty: float = 0.0,
+    speed_bonus_scale: float | None = None,
+    lv_penalty: float | None = None,
+    lv_margin_in: float | None = None,
+    worst_regime_weight: float | None = None,
+    include_open_loop_g02: bool | None = None,
+    turn_throttle_penalty: float | None = None,
+    objective: TrainingObjectiveConfig | None = None,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, Any], list[dict[str, Any]]]:
-    """3-stage curriculum: Stage 1 (nominal sensed) -> Stage 2 (+pico2 mix) -> Stage 3 (+G02 full mix)."""
+    """3-stage curriculum: Stage 1 (nominal sensed) -> Stage 2 (+pico2 mix) -> Stage 3 (+G02 full mix).
+
+    Pass either ``objective=TrainingObjectiveConfig(...)`` or legacy individual objective kwargs
+    (combining both raises ``ValidationError``).
+    """
+    obj = resolve_objective(
+        objective,
+        speed_bonus_scale=speed_bonus_scale,
+        lv_penalty=lv_penalty,
+        lv_margin_in=lv_margin_in,
+        worst_regime_weight=worst_regime_weight,
+        include_open_loop_g02=include_open_loop_g02,
+        turn_throttle_penalty=turn_throttle_penalty,
+    )
     eff_g02 = g02_tolerance_in if g02_tolerance_in > 0.0 else 1.0
     if generations >= 3:
         g1 = max(1, int(round(generations * 0.25)))
@@ -3375,12 +3579,7 @@ def train_curriculum(
             init_weights=cur_weights,
             init_std=s_std,
             mix_regimes=s_mix,
-            speed_bonus_scale=speed_bonus_scale,
-            lv_penalty=lv_penalty,
-            lv_margin_in=lv_margin_in,
-            worst_regime_weight=worst_regime_weight,
-            include_open_loop_g02=include_open_loop_g02,
-            turn_throttle_penalty=turn_throttle_penalty,
+            objective=obj,
         )
         for pt in s_curve:
             all_curve.append({
@@ -3809,41 +4008,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Run a 3-stage warm-started curriculum (nominal sensed -> +pico2 mix -> +G02 full mix).",
     )
-    parser.add_argument(
-        "--speed-bonus-scale",
-        type=float,
-        default=0.25,
-        help="Completion-time reward scale for --mix-regimes / --curriculum in [0.0, 5.0] (default: 0.25).",
-    )
-    parser.add_argument(
-        "--lv-penalty",
-        type=float,
-        default=3.5,
-        help="Terminal enforced-lane white-line violation penalty per LV in [0.0, 50.0] (default: 3.5).",
-    )
-    parser.add_argument(
-        "--lv-margin-in",
-        type=float,
-        default=0.0,
-        help="Optional extra enforced-lane white-line guard margin in inches [0.0, 3.0] during training (default: 0.0).",
-    )
-    parser.add_argument(
-        "--worst-regime-weight",
-        type=float,
-        default=0.35,
-        help="Worst-regime floor weight in --mix-regimes / --curriculum objective in [0.0, 2.0] (default: 0.35).",
-    )
-    parser.add_argument(
-        "--include-open-loop-g02",
-        action="store_true",
-        help="Include open-loop sensed_g02 (pico2_loop=False, g02>0) inside --mix-regimes / --curriculum.",
-    )
-    parser.add_argument(
-        "--turn-throttle-penalty",
-        type=float,
-        default=0.0,
-        help="Optional open-loop combined turn-throttle penalty in [0.0, 2.0] applied only when pico2_loop=False (default: 0.0).",
-    )
+    add_objective_cli_args(parser)
     parser.add_argument("--seed", type=int, default=DEFAULT_MASTER_SEED, help="Deterministic master training seed.")
     parser.add_argument("--emit-mjcf", default=None, help="Optional output path for parametric MuJoCo 4.1.0 XML.")
     parser.add_argument("--catalog", default=str(DEFAULT_CATALOG_PATH), help="Optional path to arena-catalog.json.")
@@ -3861,24 +4026,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ValidationError(f"--max-steps must be > 0 (got {args.max_steps})")
         if args.workers <= 0:
             raise ValidationError(f"--workers must be > 0 (got {args.workers})")
-        speed_bonus_scale = float(args.speed_bonus_scale)
-        if not (0.0 <= speed_bonus_scale <= 5.0):
-            raise ValidationError(f"--speed-bonus-scale must be in [0.0, 5.0] (got {args.speed_bonus_scale})")
-        lv_penalty = float(args.lv_penalty)
-        if not (0.0 <= lv_penalty <= 50.0):
-            raise ValidationError(f"--lv-penalty must be in [0.0, 50.0] (got {args.lv_penalty})")
-        lv_margin_in = float(args.lv_margin_in)
-        if not _is_finite_number(lv_margin_in) or not (0.0 <= lv_margin_in <= 3.0):
-            raise ValidationError(f"--lv-margin-in must be in [0.0, 3.0] (got {args.lv_margin_in})")
-        worst_regime_weight = float(args.worst_regime_weight)
-        if not (0.0 <= worst_regime_weight <= 2.0):
-            raise ValidationError(f"--worst-regime-weight must be in [0.0, 2.0] (got {args.worst_regime_weight})")
-        include_open_loop_g02 = bool(args.include_open_loop_g02)
-        turn_throttle_penalty = float(args.turn_throttle_penalty)
-        if not _is_finite_number(turn_throttle_penalty) or not (0.0 <= turn_throttle_penalty <= 2.0):
-            raise ValidationError(
-                f"--turn-throttle-penalty must be in [0.0, 2.0] (got {args.turn_throttle_penalty})"
-            )
+        objective = parse_objective_config(args)
         obstacle_preset = str(args.obstacle_preset).strip().lower()
         if obstacle_preset not in VALID_OBSTACLE_PRESETS:
             raise ValidationError(
@@ -3949,6 +4097,9 @@ def main(argv: list[str] | None = None) -> int:
         pico2_loop = bool(args.pico2_loop) or mix_regimes or curriculum
         if curriculum and g02_tol_in <= 0.0:
             g02_tol_in = 1.0
+        has_enforced_world = any(
+            str(worlds[wid].get("lane_rule", "advisory")) == "enforced" for wid in all_world_ids
+        )
         init_std: float | None = None
         if args.init_std is not None:
             if not _is_finite_number(args.init_std) or not (0.0 < float(args.init_std) <= 2.0):
@@ -3967,6 +4118,14 @@ def main(argv: list[str] | None = None) -> int:
                 ego_symmetric=bool(args.ego_symmetric),
                 primary_weight_idxs=pri_idxs,
             )
+        warn_inactive_objective_flags(
+            objective,
+            mix_regimes=mix_regimes,
+            curriculum=curriculum,
+            pico2_loop=pico2_loop,
+            g02_tolerance_in=g02_tol_in,
+            has_enforced_world=has_enforced_world,
+        )
         antithetic = not bool(args.no_antithetic)
         curriculum_stages: list[dict[str, Any]] | None = None
         if curriculum:
@@ -3991,12 +4150,7 @@ def main(argv: list[str] | None = None) -> int:
                 pit_rail_height_mm=pit_rail_mm,
                 init_weights=init_weights,
                 init_std=init_std,
-                speed_bonus_scale=speed_bonus_scale,
-                lv_penalty=lv_penalty,
-                lv_margin_in=lv_margin_in,
-                worst_regime_weight=worst_regime_weight,
-                include_open_loop_g02=include_open_loop_g02,
-                turn_throttle_penalty=turn_throttle_penalty,
+                objective=objective,
             )
         else:
             weights, curve, eval_summary = train_cem(
@@ -4023,12 +4177,7 @@ def main(argv: list[str] | None = None) -> int:
                 init_weights=init_weights,
                 init_std=init_std,
                 mix_regimes=mix_regimes,
-                speed_bonus_scale=speed_bonus_scale,
-                lv_penalty=lv_penalty,
-                lv_margin_in=lv_margin_in,
-                worst_regime_weight=worst_regime_weight,
-                include_open_loop_g02=include_open_loop_g02,
-                turn_throttle_penalty=turn_throttle_penalty,
+                objective=objective,
             )
 
         mjcf_xml = build_parametric_mjcf(robot_cfg) if args.emit_mjcf else None
@@ -4089,12 +4238,15 @@ def main(argv: list[str] | None = None) -> int:
             policy_payload["init_policy_id"] = init_policy_id
         if curriculum_stages is not None:
             policy_payload["curriculum_stages"] = curriculum_stages
-        if lv_margin_in > 0.0:
-            policy_payload["lv_margin_in"] = round(lv_margin_in, 4)
-        if include_open_loop_g02 and (mix_regimes or curriculum) and g02_tol_in > 0.0:
-            policy_payload["include_open_loop_g02"] = True
-        if turn_throttle_penalty > 0.0:
-            policy_payload["turn_throttle_penalty"] = round(turn_throttle_penalty, 4)
+        apply_objective_metadata(
+            policy_payload,
+            objective,
+            mix_regimes=mix_regimes,
+            curriculum=curriculum,
+            pico2_loop=pico2_loop,
+            g02_tolerance_in=g02_tol_in,
+            has_enforced_world=has_enforced_world,
+        )
         if arch == "mlp":
             policy_payload["arch"] = "mlp"
             policy_payload["hidden_dim"] = hidden_dim

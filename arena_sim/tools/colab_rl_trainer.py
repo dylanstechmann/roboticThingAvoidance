@@ -15,6 +15,7 @@ load directly into Godot ``MissionController``.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -50,6 +51,24 @@ PHASE_STOPPED = 7
 PHASE_CODE_TO_OBS_IDX = (2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0)
 ROUTE_PHASE_NAMES = ("ENTER", "LAP", "TO_PIT", "EXIT_PIT", "PARK")
 PHASE_TO_ROUTE_SLOT = (0, 1, 2, 2, 3, 4, 4, 4)
+
+# Index layout for PackedWorlds.p2_params (shared by PackedWorlds and _torch_pico2_* kernels)
+_P2_HALF_TRACK_M = 0
+_P2_MAX_WHEEL_SPEED_M_S = 1
+_P2_ACCEL_STEP = 2
+_P2_BRAKE_STEP = 3
+_P2_YAW_STEP = 4
+_P2_INV_WHEEL_R = 5
+_P2_SCALE_ENC = 6
+_P2_RPM_SCALE = 7
+_P2_MAX_STEP_PWM = 8
+_P2_KP = 9
+_P2_KI = 10
+_P2_KFF_L = 11
+_P2_KFF_R = 12
+_P2_STATIC_L = 13
+_P2_STATIC_R = 14
+_P2_PARAM_COUNT = 15
 
 
 def _select_backend(requested: str, device_req: str) -> tuple[str, Any, Any]:
@@ -106,11 +125,54 @@ class _ArrayOps:
             return cached
         try:
             compiled = self.torch.compile(fn, mode="default", dynamic=True)
-            _TORCH_COMPILED_CACHE[cache_key] = compiled
-            return compiled
-        except Exception:
+        except Exception as exc:
             _TORCH_COMPILED_CACHE[cache_key] = fn
+            print(
+                f"WARNING: torch.compile({key}) failed ({type(exc).__name__}: {exc}); "
+                f"falling back to eager execution (substantially slower on CUDA).",
+                file=sys.stderr,
+                flush=True,
+            )
             return fn
+
+        # PyTorch 2.x torch.compile is lazy: real TorchDynamo/Inductor/Triton failures raise on
+        # first invocation. Guard call #1, promote compiled into cache on success, and fall back
+        # once with a warning if compilation fails while eager execution succeeds.
+        state: list[Any] = [compiled, False]
+
+        def _guarded(*args: Any, **kwargs: Any) -> Any:
+            if state[1]:
+                return state[0](*args, **kwargs)
+            try:
+                res = compiled(*args, **kwargs)
+            except Exception as exc:
+                if isinstance(exc, (KeyboardInterrupt, SystemExit, MemoryError)):
+                    raise
+                res = fn(*args, **kwargs)
+                state[0] = fn
+                state[1] = True
+                _TORCH_COMPILED_CACHE[cache_key] = fn
+                print(
+                    f"WARNING: torch.compile({key}) failed on first call ({type(exc).__name__}: {exc}); "
+                    f"falling back to eager execution (substantially slower on CUDA).",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return res
+            state[1] = True
+            _TORCH_COMPILED_CACHE[cache_key] = compiled
+            return res
+
+        _TORCH_COMPILED_CACHE[cache_key] = _guarded
+        return _guarded
+
+    def mark_static_dim(self, tensor: Any, dim: int) -> None:
+        if not self.use_compile:
+            return
+        dynamo = getattr(self.torch, "_dynamo", None)
+        mark_fn = getattr(dynamo, "mark_static", None)
+        if callable(mark_fn):
+            mark_fn(tensor, dim)
 
     def _scalar(self, val: Any, dtype: Any) -> Any:
         key = (val, dtype)
@@ -498,6 +560,27 @@ class PackedWorlds:
         self.p2_kff_r = p2_ref.kff_r
         self.p2_static_l = p2_ref.static_l
         self.p2_static_r = p2_ref.static_r
+        p2_dt = tmr.PICO2_DT_S
+        # Packed 15-element Pico 2 chassis parameter vector (all rate limits in per-substep units)
+        # so multi-chassis runs reuse a single compiled Triton kernel without float specialization.
+        p2_vals = [0.0] * _P2_PARAM_COUNT
+        p2_vals[_P2_HALF_TRACK_M] = self.p2_half_track_m
+        p2_vals[_P2_MAX_WHEEL_SPEED_M_S] = self.p2_max_wheel_speed_m_s
+        p2_vals[_P2_ACCEL_STEP] = self.p2_max_accel * p2_dt
+        p2_vals[_P2_BRAKE_STEP] = self.p2_max_brake * p2_dt
+        p2_vals[_P2_YAW_STEP] = self.p2_max_yaw_accel * p2_dt
+        p2_vals[_P2_INV_WHEEL_R] = 1.0 / self.p2_wheel_r_m
+        p2_vals[_P2_SCALE_ENC] = (p2_dt / math.tau) * self.p2_cpr_x1
+        p2_vals[_P2_RPM_SCALE] = 60.0 / (self.p2_cpr_x1 * p2_dt)
+        p2_vals[_P2_MAX_STEP_PWM] = self.p2_max_slew * p2_dt
+        p2_vals[_P2_KP] = self.p2_kp
+        p2_vals[_P2_KI] = self.p2_ki
+        p2_vals[_P2_KFF_L] = self.p2_kff_l
+        p2_vals[_P2_KFF_R] = self.p2_kff_r
+        p2_vals[_P2_STATIC_L] = self.p2_static_l
+        p2_vals[_P2_STATIC_R] = self.p2_static_r
+        self.p2_params = xp.f(p2_vals)
+        xp.mark_static_dim(self.p2_params, 0)
 
         # Sensed sensor geometry matching train_modular_rl.SensedPipelineModel
         scale_l = min(1.0, self.length_in / 10.0)
@@ -589,24 +672,61 @@ def _torch_nom_substeps_fn(
     return v_m_s, w_cur, x, y, th
 
 
+def _torch_pico2_scale_cmd_fn(
+    v_cmd: Any, w_cmd: Any, v_max_m_s: Any, w_max_rad_s: Any, p2_params: Any,
+) -> tuple[Any, Any]:
+    """Fused 20 Hz command clamping and wheel-speed saturation prelude for the Pico 2 loop."""
+    import torch  # type: ignore[import-not-found]
+
+    ht = p2_params[_P2_HALF_TRACK_M]
+    max_ws = p2_params[_P2_MAX_WHEEL_SPEED_M_S]
+    req_v_base = torch.clamp(v_cmd, -1.0, 1.0) * v_max_m_s
+    req_w_base = torch.clamp(w_cmd, -1.0, 1.0) * w_max_rad_s
+    fastest0 = torch.abs(req_v_base) + ht * torch.abs(req_w_base)
+    sc0 = torch.where(fastest0 > max_ws, max_ws / torch.clamp(fastest0, min=1e-9), 1.0)
+    return req_v_base * sc0, req_w_base * sc0
+
+
 def _torch_pico2_one_substep_fn(
     req_v: Any, req_w: Any, v_m_s: Any, w_cur: Any, x: Any, y: Any, th: Any,
     sv: Any, sw: Any, enc_acc_l: Any, enc_acc_r: Any, enc_cnt_l: Any, enc_cnt_r: Any,
     pi_int_l: Any, pi_int_r: Any, pi_out_l: Any, pi_out_r: Any,
     dyn: Any, roll_weight_n: Any, eff_mass_kg: Any, eff_yaw_inertia: Any,
-    v_max_m_s: Any, w_max_rad_s: Any,
-    ht: float, max_ws: float, max_accel: float, max_brake: float, yaw_step: float,
-    inv_wr: float, scale_enc: float, rpm_scale: float, max_step_pwm: float,
-    kp: float, ki: float, kff_l: float, kff_r: float, static_l: float, static_r: float,
+    v_max_m_s: Any, w_max_rad_s: Any, p2_params: Any,
 ) -> tuple[Any, ...]:
+    """Single 200 Hz (5 ms) Pico 2 DriveShaper + quantized PI + drivetrain substep.
+
+    Compiled as a 1-substep Triton kernel via ``get_compiled("pico2_one_substep", ...)``
+    and invoked ``PICO2_SUBSTEPS_PER_STEP`` (10) times per 20 Hz outer step because
+    compiling the full 10x6 unrolled Pico 2 + bus-voltage loop stalls PyTorch 2.14
+    Inductor (>8 min on 2-vCPU Colab hosts), whereas the 3x6 nominal loop compiles cleanly.
+    ``p2_params`` packs the 15 static chassis constants (with accel/brake/yaw/slew limits
+    uniformly in per-substep units) so multi-chassis runs share one compiled kernel.
+    """
     import torch  # type: ignore[import-not-found]
 
     dt_s = tmr.PICO2_DT_S
+    ht = p2_params[_P2_HALF_TRACK_M]
+    max_ws = p2_params[_P2_MAX_WHEEL_SPEED_M_S]
+    accel_step = p2_params[_P2_ACCEL_STEP]
+    brake_step = p2_params[_P2_BRAKE_STEP]
+    yaw_step = p2_params[_P2_YAW_STEP]
+    inv_wr = p2_params[_P2_INV_WHEEL_R]
+    scale_enc = p2_params[_P2_SCALE_ENC]
+    rpm_scale = p2_params[_P2_RPM_SCALE]
+    max_step_pwm = p2_params[_P2_MAX_STEP_PWM]
+    kp = p2_params[_P2_KP]
+    ki = p2_params[_P2_KI]
+    kff_l = p2_params[_P2_KFF_L]
+    kff_r = p2_params[_P2_KFF_R]
+    static_l = p2_params[_P2_STATIC_L]
+    static_r = p2_params[_P2_STATIC_R]
+
     slowing = (req_v * sv < 0.0) | (torch.abs(req_v) < torch.abs(sv))
-    speed_step = torch.where(slowing, max_brake * dt_s, max_accel * dt_s)
+    speed_step = torch.where(slowing, brake_step, accel_step)
     dv = torch.clamp(req_v - sv, -speed_step, speed_step)
     dw = torch.clamp(req_w - sw, -yaw_step, yaw_step)
-    load = torch.abs(dv) / torch.clamp(speed_step, min=1e-9) + torch.abs(dw) / max(1e-9, yaw_step)
+    load = torch.abs(dv) / torch.clamp(speed_step, min=1e-9) + torch.abs(dw) / torch.clamp(yaw_step, min=1e-9)
     inv_load = torch.where(load > 1.0, 1.0 / torch.clamp(load, min=1e-9), 1.0)
     nv = sv + dv * inv_load
     nw = sw + dw * inv_load
@@ -671,40 +791,25 @@ def _torch_pico2_substeps_fn(
     sv: Any, sw: Any, enc_acc_l: Any, enc_acc_r: Any, enc_cnt_l: Any, enc_cnt_r: Any,
     pi_int_l: Any, pi_int_r: Any, pi_out_l: Any, pi_out_r: Any,
     dyn: Any, roll_weight_n: Any, eff_mass_kg: Any, eff_yaw_inertia: Any,
-    v_max_m_s: Any, w_max_rad_s: Any,
-    ht: float, max_ws: float, max_accel: float, max_brake: float, max_yaw_accel: float,
-    inv_wr: float, scale_enc: float, rpm_scale: float, max_step_pwm: float,
-    kp: float, ki: float, kff_l: float, kff_r: float, static_l: float, static_r: float,
-    step_fn: Any = None,
+    v_max_m_s: Any, w_max_rad_s: Any, p2_params: Any,
+    *,
+    step_fn: Any = _torch_pico2_one_substep_fn,
+    scale_fn: Any = _torch_pico2_scale_cmd_fn,
 ) -> tuple[Any, ...]:
-    import torch  # type: ignore[import-not-found]
-
-    dt_s = tmr.PICO2_DT_S
-    req_v_base = torch.clamp(v_cmd, -1.0, 1.0) * v_max_m_s
-    req_w_base = torch.clamp(w_cmd, -1.0, 1.0) * w_max_rad_s
-    fastest0 = torch.abs(req_v_base) + ht * torch.abs(req_w_base)
-    sc0 = torch.where(fastest0 > max_ws, max_ws / torch.clamp(fastest0, min=1e-9), 1.0)
-    req_v = req_v_base * sc0
-    req_w = req_w_base * sc0
-    yaw_step = max_yaw_accel * dt_s
-    tick_fn = _torch_pico2_one_substep_fn if step_fn is None else step_fn
-
+    """Run all 10 200 Hz Pico 2 substeps for one 20 Hz step via compiled 1-substep kernels."""
+    req_v, req_w = scale_fn(v_cmd, w_cmd, v_max_m_s, w_max_rad_s, p2_params)
     for _ in range(tmr.PICO2_SUBSTEPS_PER_STEP):
         (
             v_m_s, w_cur, x, y, th,
             sv, sw, enc_acc_l, enc_acc_r, enc_cnt_l, enc_cnt_r,
             pi_int_l, pi_int_r, pi_out_l, pi_out_r,
-        ) = tick_fn(
+        ) = step_fn(
             req_v, req_w, v_m_s, w_cur, x, y, th,
             sv, sw, enc_acc_l, enc_acc_r, enc_cnt_l, enc_cnt_r,
             pi_int_l, pi_int_r, pi_out_l, pi_out_r,
             dyn, roll_weight_n, eff_mass_kg, eff_yaw_inertia,
-            v_max_m_s, w_max_rad_s,
-            ht, max_ws, max_accel, max_brake, yaw_step,
-            inv_wr, scale_enc, rpm_scale, max_step_pwm,
-            kp, ki, kff_l, kff_r, static_l, static_r,
+            v_max_m_s, w_max_rad_s, p2_params,
         )
-
     return v_m_s, w_cur, x, y, th, sv, sw, enc_acc_l, enc_acc_r, enc_cnt_l, enc_cnt_r, pi_int_l, pi_int_r, pi_out_l, pi_out_r
 
 
@@ -1169,20 +1274,18 @@ def run_batched_rollout(
     progress_in, wall_contacts, vehicle_contacts, line_violations.
     """
     xp = pw.xp
-    if xp.is_torch:
-        with xp.torch.inference_mode():
-            return _run_batched_rollout_impl(
-                weights_batch, pw, max_steps=max_steps, noise_seed=noise_seed,
-                rigid_walls=rigid_walls, arch=arch, hidden_dim=hidden_dim,
-                lv_penalty=lv_penalty, lv_margin_in=lv_margin_in,
-                turn_throttle_penalty=turn_throttle_penalty,
-            )
-    return _run_batched_rollout_impl(
-        weights_batch, pw, max_steps=max_steps, noise_seed=noise_seed,
-        rigid_walls=rigid_walls, arch=arch, hidden_dim=hidden_dim,
-        lv_penalty=lv_penalty, lv_margin_in=lv_margin_in,
-        turn_throttle_penalty=turn_throttle_penalty,
-    )
+    # Avoid TorchDynamo 0/1 size specialization when compiling a 1-candidate x 1-world batch.
+    pad_single = xp.use_compile and int(weights_batch.shape[0]) == 1 and pw.count == 1
+    eff_weights = np.repeat(weights_batch, 2, axis=0) if pad_single else weights_batch
+    ctx = xp.torch.inference_mode() if xp.is_torch else contextlib.nullcontext()
+    with ctx:
+        out = _run_batched_rollout_impl(
+            eff_weights, pw, max_steps=max_steps, noise_seed=noise_seed,
+            rigid_walls=rigid_walls, arch=arch, hidden_dim=hidden_dim,
+            lv_penalty=lv_penalty, lv_margin_in=lv_margin_in,
+            turn_throttle_penalty=turn_throttle_penalty,
+        )
+    return {k: v[:1] for k, v in out.items()} if pad_single else out
 
 
 def _run_batched_rollout_impl(
@@ -1215,6 +1318,7 @@ def _run_batched_rollout_impl(
     obs_valid = pw.obs_valid[w_idx]
 
     dyn = pw.dyn_cols[w_idx]
+    xp.mark_static_dim(dyn, 1)
     eff_mass_kg = pw.eff_mass_kg[w_idx]
     eff_yaw_inertia = pw.eff_yaw_inertia[w_idx]
     roll_weight_n = pw.roll_weight_n[w_idx]
@@ -1319,6 +1423,9 @@ def _run_batched_rollout_impl(
     ones_n = xp.full((n_sz,), 1.0)
     ones7 = xp.full((1, 7), 1.0)
     full96 = xp.full((n_sz,), 96.0)
+    p2_scale_fn = xp.get_compiled("pico2_scale_cmd", _torch_pico2_scale_cmd_fn) if (xp.is_torch and pw.any_pico2) else None
+    p2_one_fn = xp.get_compiled("pico2_one_substep", _torch_pico2_one_substep_fn) if (xp.is_torch and pw.any_pico2) else None
+    nom_fn = xp.get_compiled("nom_substeps", _torch_nom_substeps_fn) if (xp.is_torch and not pw.all_pico2) else None
 
     for step_i in range(max_steps):
         active = phase < PHASE_DONE
@@ -1601,11 +1708,7 @@ def _run_batched_rollout_impl(
         if pw.any_pico2:
             drive_p2 = drive_mask & pico2_flag
             if xp.is_torch:
-                p2_one_fn = xp.get_compiled("pico2_one_substep", _torch_pico2_one_substep_fn)
-                inv_wr = 1.0 / pw.p2_wheel_r_m
-                scale_enc = (tmr.PICO2_DT_S / math.tau) * pw.p2_cpr_x1
-                rpm_scale = 60.0 / (pw.p2_cpr_x1 * tmr.PICO2_DT_S)
-                max_step_pwm = pw.p2_max_slew * tmr.PICO2_DT_S
+                assert p2_one_fn is not None and p2_scale_fn is not None
                 (
                     vx_p2, wx_p2, x_p2, y_p2, th_p2,
                     sv2, sw2, ea_l, ea_r, ec_l, ec_r, pi_l, pi_r, po_l, po_r,
@@ -1617,10 +1720,9 @@ def _run_batched_rollout_impl(
                     p2_state["pi_int_l"], p2_state["pi_int_r"],
                     p2_state["pi_out_l"], p2_state["pi_out_r"],
                     dyn, roll_weight_n, eff_mass_kg, eff_yaw_inertia, v_max_m_s, w_max_rad_s,
-                    pw.p2_half_track_m, pw.p2_max_wheel_speed_m_s, pw.p2_max_accel, pw.p2_max_brake,
-                    pw.p2_max_yaw_accel, inv_wr, scale_enc, rpm_scale, max_step_pwm,
-                    pw.p2_kp, pw.p2_ki, pw.p2_kff_l, pw.p2_kff_r, pw.p2_static_l, pw.p2_static_r,
+                    pw.p2_params,
                     step_fn=p2_one_fn,
+                    scale_fn=p2_scale_fn,
                 )
                 p2_state["shaper_v"] = xp.where(drive_p2, sv2, p2_state["shaper_v"])
                 p2_state["shaper_w"] = xp.where(drive_p2, sw2, p2_state["shaper_w"])
@@ -1656,7 +1758,7 @@ def _run_batched_rollout_impl(
         if not pw.all_pico2:
             drive_nom = drive_mask & (~pico2_flag)
             if xp.is_torch:
-                nom_fn = xp.get_compiled("nom_substeps", _torch_nom_substeps_fn)
+                assert nom_fn is not None
                 vx_n, wx_n, x_n, y_n, th_n = nom_fn(
                     v_cmd, w_cmd, v_m_s, w_cur, x, y, th,
                     dyn, roll_weight_n, eff_mass_kg, eff_yaw_inertia, v_max_m_s, w_max_rad_s, sub_dt,
@@ -1875,9 +1977,11 @@ def _run_batched_rollout_impl(
         head_pen = xp.where(in_exch, 0.0, 0.03 * xp.abs(xp.atan2(ly, lx)) / math.pi)
         ct_pen = xp.where(in_exch, 0.0, 0.006 * xp.minimum(xp.abs(ly), 4.0))
         idle_pen = xp.where(in_exch, 0.0, xp.where(xp.abs(v_in_s) < 1.0, 0.025, 0.0))
-        if turn_throttle_penalty > 0.0:
+        if turn_throttle_penalty > 0.0 and not pw.all_pico2:
+            # phase is post-transition here to match train_modular_rl.run_episode;
+            # v_cmd and w_cmd are already zeroed during pre-transition in_exch steps.
             turn_pen = xp.where(
-                (phase == PHASE_EXCHANGE) | in_exch | pico2_flag,
+                (phase == PHASE_EXCHANGE) | pico2_flag,
                 0.0,
                 float(turn_throttle_penalty) * xp.abs(v_cmd * w_cmd),
             )
@@ -1954,8 +2058,7 @@ def _aggregate_candidate_fitness(
     nuisance_idxs: list[int],
     arch: str,
     mix_regimes: bool,
-    speed_bonus_scale: float = 0.25,
-    worst_regime_weight: float = 0.35,
+    objective: tmr.TrainingObjectiveConfig = tmr.TrainingObjectiveConfig(),
 ) -> np.ndarray:
     c_sz = weights_batch.shape[0]
     reg_coeff = 0.015 if arch == "mlp" else 0.25
@@ -1968,7 +2071,7 @@ def _aggregate_candidate_fitness(
 
     speed_bonus = np.where(
         rollout["completed"] > 0.5,
-        float(speed_bonus_scale) * np.maximum(0.0, 130.0 - rollout["finish_s"]),
+        float(objective.speed_bonus_scale) * np.maximum(0.0, 130.0 - rollout["finish_s"]),
         0.0,
     )
     ep_obj = rollout["reward"] + speed_bonus
@@ -1980,7 +2083,7 @@ def _aggregate_candidate_fitness(
         reg_means[:, r_i] = np.mean(ep_obj[:, mask], axis=1)
     mean_all = np.mean(reg_means, axis=1)
     worst_reg = np.min(reg_means, axis=1)
-    return worlds_per_reg * (mean_all + float(worst_regime_weight) * worst_reg) - reg_coeff * worlds_per_reg * nuis_sq
+    return worlds_per_reg * (mean_all + float(objective.worst_regime_weight) * worst_reg) - reg_coeff * worlds_per_reg * nuis_sq
 
 
 def _aggregate_multi_config_fitness(
@@ -1991,14 +2094,13 @@ def _aggregate_multi_config_fitness(
     nuisance_idxs: list[int],
     arch: str,
     mix_regimes: bool,
-    speed_bonus_scale: float = 0.25,
-    worst_regime_weight: float = 0.35,
+    objective: tmr.TrainingObjectiveConfig = tmr.TrainingObjectiveConfig(),
 ) -> np.ndarray:
     if len(pws) == 1:
         return _aggregate_candidate_fitness(
             rollouts[0], weights_batch, pws[0],
             nuisance_idxs=nuisance_idxs, arch=arch, mix_regimes=mix_regimes,
-            speed_bonus_scale=speed_bonus_scale, worst_regime_weight=worst_regime_weight,
+            objective=objective,
         )
     c_sz = weights_batch.shape[0]
     reg_coeff = 0.015 if arch == "mlp" else 0.25
@@ -2017,7 +2119,7 @@ def _aggregate_multi_config_fitness(
     for roll, pw in zip(rollouts, pws):
         speed_bonus = np.where(
             roll["completed"] > 0.5,
-            float(speed_bonus_scale) * np.maximum(0.0, 130.0 - roll["finish_s"]),
+            float(objective.speed_bonus_scale) * np.maximum(0.0, 130.0 - roll["finish_s"]),
             0.0,
         )
         ep_obj = roll["reward"] + speed_bonus
@@ -2029,7 +2131,7 @@ def _aggregate_multi_config_fitness(
     worlds_per_reg = max(1, tot_worlds // len(reg_cols))
     mean_all = np.mean(reg_means, axis=1)
     worst_reg = np.min(reg_means, axis=1)
-    return worlds_per_reg * (mean_all + float(worst_regime_weight) * worst_reg) - reg_coeff * worlds_per_reg * nuis_sq
+    return worlds_per_reg * (mean_all + float(objective.worst_regime_weight) * worst_reg) - reg_coeff * worlds_per_reg * nuis_sq
 
 
 def train_batched_stage(
@@ -2059,17 +2161,32 @@ def train_batched_stage(
     elite_frac: float,
     elite_weighting: str,
     sigma_smooth: float,
-    speed_bonus_scale: float = 0.25,
-    lv_penalty: float = 3.5,
-    lv_margin_in: float = 0.0,
-    worst_regime_weight: float = 0.35,
-    include_open_loop_g02: bool = False,
-    turn_throttle_penalty: float = 0.0,
+    speed_bonus_scale: float | None = None,
+    lv_penalty: float | None = None,
+    lv_margin_in: float | None = None,
+    worst_regime_weight: float | None = None,
+    include_open_loop_g02: bool | None = None,
+    turn_throttle_penalty: float | None = None,
+    objective: tmr.TrainingObjectiveConfig | None = None,
     extra_robot_cfgs: tuple[dict[str, Any], ...] = (),
     mix_bare_floor: bool = False,
     stage_label: str = "train",
     verbose: bool = True,
 ) -> tuple[list[float], list[dict[str, float]], dict[str, Any]]:
+    """Run one batched CEM training stage and held-out EVAL_SEEDS evaluation.
+
+    Pass either ``objective=TrainingObjectiveConfig(...)`` or legacy individual objective kwargs
+    (combining both raises ``ValidationError``).
+    """
+    obj = tmr.resolve_objective(
+        objective,
+        speed_bonus_scale=speed_bonus_scale,
+        lv_penalty=lv_penalty,
+        lv_margin_in=lv_margin_in,
+        worst_regime_weight=worst_regime_weight,
+        include_open_loop_g02=include_open_loop_g02,
+        turn_throttle_penalty=turn_throttle_penalty,
+    )
     all_cfgs = (robot_cfg,) + tuple(extra_robot_cfgs)
     rail_heights = (
         (float(pit_rail_height_mm), 0.0)
@@ -2078,7 +2195,7 @@ def train_batched_stage(
     )
     schedule = tmr._build_regime_schedule(
         sensed_mode, pico2_loop, g02_tolerance_in, mix_regimes,
-        include_open_loop_g02=include_open_loop_g02,
+        include_open_loop_g02=obj.include_open_loop_g02,
     )
     pw_trains: list[PackedWorlds] = []
     pw_evals: list[PackedWorlds] = []
@@ -2158,12 +2275,19 @@ def train_batched_stage(
             )
 
     best_weights = mean.copy()
+    if verbose:
+        print(
+            f"[{stage_label}] init/compile starting "
+            f"(worlds={total_train_worlds}, compile={int(xp.use_compile)})...",
+            flush=True,
+        )
+    t_init = time.monotonic()
     init_rolls = [
         run_batched_rollout(
             best_weights[None, :], pw, max_steps=max_steps, noise_seed=master_seed + ci * 97,
             rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden,
-            lv_penalty=lv_penalty, lv_margin_in=lv_margin_in,
-            turn_throttle_penalty=turn_throttle_penalty,
+            lv_penalty=obj.lv_penalty, lv_margin_in=obj.lv_margin_in,
+            turn_throttle_penalty=obj.turn_throttle_penalty,
         )
         for ci, pw in enumerate(pw_trains)
     ]
@@ -2171,9 +2295,16 @@ def train_batched_stage(
         _aggregate_multi_config_fitness(
             init_rolls, best_weights[None, :], pw_trains,
             nuisance_idxs=nuis_idxs, arch=arch, mix_regimes=mix_regimes,
-            speed_bonus_scale=speed_bonus_scale, worst_regime_weight=worst_regime_weight,
+            objective=obj,
         )[0]
     )
+    if verbose:
+        dt_init = time.monotonic() - t_init
+        print(
+            f"[{stage_label}] init/compile done in {dt_init:.1f}s "
+            f"(worlds={total_train_worlds}, best_fit={best_fitness:8.2f})",
+            flush=True,
+        )
 
     elite_n = max(2, min(population, int(round(population * elite_frac))))
     if elite_weighting == "rank":
@@ -2211,15 +2342,15 @@ def train_batched_stage(
             run_batched_rollout(
                 cands, pw, max_steps=max_steps, noise_seed=master_seed + gen * 17 + ci * 97,
                 rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden,
-                lv_penalty=lv_penalty, lv_margin_in=lv_margin_in,
-                turn_throttle_penalty=turn_throttle_penalty,
+                lv_penalty=obj.lv_penalty, lv_margin_in=obj.lv_margin_in,
+                turn_throttle_penalty=obj.turn_throttle_penalty,
             )
             for ci, pw in enumerate(pw_trains)
         ]
         fits = _aggregate_multi_config_fitness(
             rolls, cands, pw_trains,
             nuisance_idxs=nuis_idxs, arch=arch, mix_regimes=mix_regimes,
-            speed_bonus_scale=speed_bonus_scale, worst_regime_weight=worst_regime_weight,
+            objective=obj,
         )
         order = np.argsort(-fits, kind="mergesort")
         top_idx = int(order[0])
@@ -2258,7 +2389,7 @@ def train_batched_stage(
         run_batched_rollout(
             np.array([final_weights], dtype=np.float64), pw,
             max_steps=max_steps, noise_seed=master_seed + 1000 + ci * 97,
-            rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden, lv_penalty=lv_penalty,
+            rigid_walls=rigid_walls, arch=arch, hidden_dim=eff_hidden, lv_penalty=obj.lv_penalty,
         )
         for ci, pw in enumerate(pw_evals)
     ]
@@ -2328,12 +2459,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--curriculum", action="store_true", help="Run 3-stage warm-started curriculum.")
     parser.add_argument("--init-policy", default=None, help="Optional existing policy JSON to warm-start.")
     parser.add_argument("--init-std", type=float, default=None, help="Optional initial std in (0, 2].")
-    parser.add_argument("--speed-bonus-scale", type=float, default=0.25, help="Completion-time bonus scale in [0, 5] (default: 0.25).")
-    parser.add_argument("--lv-penalty", type=float, default=3.5, help="Enforced-lane white-line violation penalty per LV in [0, 50] (default: 3.5).")
-    parser.add_argument("--lv-margin-in", type=float, default=0.0, help="Optional extra enforced-lane white-line guard margin in inches [0, 3] during training (default: 0.0).")
-    parser.add_argument("--worst-regime-weight", type=float, default=0.35, help="Worst-regime floor weight in [0, 2] (default: 0.35).")
-    parser.add_argument("--include-open-loop-g02", action="store_true", help="Include open-loop sensed_g02 (pico2_loop=False, g02>0) inside --mix-regimes / --curriculum.")
-    parser.add_argument("--turn-throttle-penalty", type=float, default=0.0, help="Optional open-loop combined turn-throttle penalty in [0, 2] applied only when pico2_loop=False (default: 0.0).")
+    tmr.add_objective_cli_args(parser)
     parser.add_argument("--backend", default="auto", choices=["auto", "torch", "numpy"], help="Array backend.")
     parser.add_argument("--device", default="auto", help="PyTorch device (auto, cuda, cpu).")
     parser.add_argument("--dtype", default="float32", choices=["float32", "float64"], help="Array precision.")
@@ -2356,22 +2482,7 @@ def main(argv: list[str] | None = None) -> int:
             raise tmr.ValidationError(f"--elite-frac must be in (0, 0.5] (got {args.elite_frac})")
         if not (0.0 <= float(args.sigma_smooth) <= 0.95):
             raise tmr.ValidationError(f"--sigma-smooth must be in [0, 0.95] (got {args.sigma_smooth})")
-        speed_bonus_scale = float(args.speed_bonus_scale)
-        if not (0.0 <= speed_bonus_scale <= 5.0):
-            raise tmr.ValidationError(f"--speed-bonus-scale must be in [0, 5] (got {args.speed_bonus_scale})")
-        lv_penalty = float(args.lv_penalty)
-        if not (0.0 <= lv_penalty <= 50.0):
-            raise tmr.ValidationError(f"--lv-penalty must be in [0, 50] (got {args.lv_penalty})")
-        lv_margin_in = float(args.lv_margin_in)
-        if not tmr._is_finite_number(lv_margin_in) or not (0.0 <= lv_margin_in <= 3.0):
-            raise tmr.ValidationError(f"--lv-margin-in must be in [0, 3] (got {args.lv_margin_in})")
-        worst_regime_weight = float(args.worst_regime_weight)
-        if not (0.0 <= worst_regime_weight <= 2.0):
-            raise tmr.ValidationError(f"--worst-regime-weight must be in [0, 2] (got {args.worst_regime_weight})")
-        include_open_loop_g02 = bool(args.include_open_loop_g02)
-        turn_throttle_penalty = float(args.turn_throttle_penalty)
-        if not tmr._is_finite_number(turn_throttle_penalty) or not (0.0 <= turn_throttle_penalty <= 2.0):
-            raise tmr.ValidationError(f"--turn-throttle-penalty must be in [0, 2] (got {args.turn_throttle_penalty})")
+        objective = tmr.parse_objective_config(args)
 
         obstacle_preset = str(args.obstacle_preset).strip().lower()
         if obstacle_preset not in tmr.VALID_OBSTACLE_PRESETS:
@@ -2457,16 +2568,6 @@ def main(argv: list[str] | None = None) -> int:
                 primary_weight_idxs=pri_idxs,
             )
 
-        backend_name, torch_mod, device = _select_backend(args.backend, args.device)
-        xp = _ArrayOps(backend_name, torch_mod, device, dtype_name=args.dtype)
-        dev_str = str(device)
-        if not args.quiet:
-            print(
-                f"BACKEND: {backend_name} device={dev_str} dtype={args.dtype} "
-                f"arch={arch}{f'-{hidden_dim}' if arch == 'mlp' else ''} pop={args.population} gens={args.generations}",
-                flush=True,
-            )
-
         g02_tol = float(args.g02_tolerance_in)
         pit_rail = float(args.pit_rail_height_mm)
         mix_regimes = bool(args.mix_regimes)
@@ -2475,6 +2576,33 @@ def main(argv: list[str] | None = None) -> int:
         pico2_loop = bool(args.pico2_loop) or mix_regimes or curriculum
         if curriculum and g02_tol <= 0.0:
             g02_tol = 1.0
+        has_enforced_world = any(
+            str(worlds[wid].get("lane_rule", "advisory")) == "enforced" for wid in all_world_ids
+        )
+
+        backend_name, torch_mod, device = _select_backend(args.backend, args.device)
+        tmr.warn_inactive_objective_flags(
+            objective,
+            mix_regimes=mix_regimes,
+            curriculum=curriculum,
+            pico2_loop=pico2_loop,
+            g02_tolerance_in=g02_tol,
+            has_enforced_world=has_enforced_world,
+        )
+        xp = _ArrayOps(backend_name, torch_mod, device, dtype_name=args.dtype)
+        dev_str = str(device)
+        if not args.quiet:
+            preview_sched = tmr._build_regime_schedule(
+                sensed_mode, pico2_loop, g02_tol, mix_regimes or curriculum,
+                include_open_loop_g02=objective.include_open_loop_g02,
+            )
+            regimes_str = ",".join(r[0] for r in preview_sched)
+            print(
+                f"BACKEND: {backend_name} device={dev_str} dtype={args.dtype} "
+                f"arch={arch}{f'-{hidden_dim}' if arch == 'mlp' else ''} pop={args.population} "
+                f"gens={args.generations} compile={int(xp.use_compile)} regimes={regimes_str}",
+                flush=True,
+            )
 
         curriculum_stages: list[dict[str, Any]] | None = None
         if curriculum:
@@ -2517,12 +2645,7 @@ def main(argv: list[str] | None = None) -> int:
                     elite_frac=float(args.elite_frac),
                     elite_weighting=str(args.elite_weighting),
                     sigma_smooth=float(args.sigma_smooth),
-                    speed_bonus_scale=speed_bonus_scale,
-                    lv_penalty=lv_penalty,
-                    lv_margin_in=lv_margin_in,
-                    worst_regime_weight=worst_regime_weight,
-                    include_open_loop_g02=include_open_loop_g02,
-                    turn_throttle_penalty=turn_throttle_penalty,
+                    objective=objective,
                     extra_robot_cfgs=extra_robot_cfgs,
                     mix_bare_floor=mix_bare_floor,
                     stage_label=s_name, verbose=not bool(args.quiet),
@@ -2563,12 +2686,7 @@ def main(argv: list[str] | None = None) -> int:
                 elite_frac=float(args.elite_frac),
                 elite_weighting=str(args.elite_weighting),
                 sigma_smooth=float(args.sigma_smooth),
-                speed_bonus_scale=speed_bonus_scale,
-                lv_penalty=lv_penalty,
-                lv_margin_in=lv_margin_in,
-                worst_regime_weight=worst_regime_weight,
-                include_open_loop_g02=include_open_loop_g02,
-                turn_throttle_penalty=turn_throttle_penalty,
+                objective=objective,
                 extra_robot_cfgs=extra_robot_cfgs,
                 mix_bare_floor=mix_bare_floor,
                 stage_label="batched_cem", verbose=not bool(args.quiet),
@@ -2679,12 +2797,15 @@ def main(argv: list[str] | None = None) -> int:
             payload["extra_chassis_ids"] = extra_chassis_ids
         if mix_bare_floor:
             payload["mix_bare_floor"] = True
-        if lv_margin_in > 0.0:
-            payload["lv_margin_in"] = round(lv_margin_in, 4)
-        if include_open_loop_g02 and (mix_regimes or curriculum) and g02_tol > 0.0:
-            payload["include_open_loop_g02"] = True
-        if turn_throttle_penalty > 0.0:
-            payload["turn_throttle_penalty"] = round(turn_throttle_penalty, 4)
+        tmr.apply_objective_metadata(
+            payload,
+            objective,
+            mix_regimes=mix_regimes,
+            curriculum=curriculum,
+            pico2_loop=pico2_loop,
+            g02_tolerance_in=g02_tol,
+            has_enforced_world=has_enforced_world,
+        )
 
         tmr.validate_policy_payload(payload)
         out_text = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
