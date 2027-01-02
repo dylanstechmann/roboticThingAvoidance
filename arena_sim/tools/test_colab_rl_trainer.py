@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import collections
 import contextlib
+import copy
 import importlib.util
 import inspect
 import io
@@ -106,6 +107,17 @@ class _ShimTensor(np.ndarray):
     def squeeze(self, dim=None, axis=None):
         eff = axis if dim is None else dim
         return np.ndarray.squeeze(self, axis=eff).view(_ShimTensor)
+
+    def transpose(self, *axes):
+        if len(axes) == 2 and isinstance(axes[0], int) and isinstance(axes[1], int):
+            return np.swapaxes(self, axes[0], axes[1]).view(_ShimTensor)
+        return np.ndarray.transpose(self, *axes).view(_ShimTensor)
+
+    def permute(self, *dims):
+        return np.ndarray.transpose(self, *dims).view(_ShimTensor)
+
+    def contiguous(self):
+        return np.ascontiguousarray(self).view(_ShimTensor)
 
 
 class _ShimGenerator:
@@ -1312,6 +1324,7 @@ class TestColabRlTrainerParity(unittest.TestCase):
             self.assertNotIn("turn_throttle_penalty", pol_p2_only)
             self.assertNotIn("include_open_loop_g02", pol_p2_only)
             self.assertNotIn("lv_margin_in", pol_p2_only)
+            self.assertNotIn("mean_open_loop_turn_throttle", pol_p2_only["eval_summary"])
 
     def test_v26_m6_dead_lane_split_and_layout_parity(self) -> None:
         # 1. _eval_policies_batched layout="wc" parity with scalar eval_linear_policy & eval_mlp_policy
@@ -1340,19 +1353,29 @@ class TestColabRlTrainerParity(unittest.TestCase):
             crt._eval_policies_batched(self.xp, self.xp.f(w_lin), self.xp.f(obs_cw), "linear", 0, layout="invalid")
 
         # 2. Asymmetric [nom, nom, pico2] PackedWorlds partitioning & caller-order metadata
+        #    with distinct seeds so every (c, w) cell is uniquely identifiable against scalar run_episode().
         gates = tmr.evaluate_robot_gates(self.cfg_sq)
         wi_adv = tmr.WorldInstance(
             self.catalog, "world-ccw-line-sq-adv-align", self.cfg_sq, gates,
             seed=0, master_seed=20261260, obstacle_preset="single_plush",
         )
+        wi_enf_s1 = tmr.WorldInstance(
+            self.catalog, "world-ccw-line-sq-enf-align", self.cfg_sq, gates,
+            seed=1, master_seed=20261260, obstacle_preset="single_plush", g02_tolerance_in=1.0,
+        )
         wi_enf = tmr.WorldInstance(
             self.catalog, "world-ccw-line-sq-enf-align", self.cfg_sq, gates,
-            seed=0, master_seed=20261260, obstacle_preset="single_plush", g02_tolerance_in=1.0,
+            seed=2, master_seed=20261260, obstacle_preset="single_plush", g02_tolerance_in=1.0,
         )
         asym_entries = [
             ("sensed_nom", True, False, 0.0, wi_adv),
-            ("sensed_g02", True, False, 1.0, wi_enf),
+            ("sensed_g02", True, False, 1.0, wi_enf_s1),
             ("sensed_pico2_g02", True, True, 1.0, wi_enf),
+        ]
+        asym_p2_major = [
+            ("sensed_pico2", True, True, 0.0, wi_adv),
+            ("sensed_pico2_g02", True, True, 1.0, wi_enf),
+            ("sensed_nom", True, False, 0.0, wi_enf_s1),
         ]
         pw_asym_np = crt.PackedWorlds(asym_entries, self.cfg_sq, self.xp)
         self.assertEqual(pw_asym_np.p2_world_count, 1)
@@ -1360,10 +1383,20 @@ class TestColabRlTrainerParity(unittest.TestCase):
         np.testing.assert_array_equal(pw_asym_np.packed_to_orig_np, np.array([2, 0, 1], dtype=np.int64))
         np.testing.assert_array_equal(pw_asym_np.orig_to_packed_np, np.array([1, 2, 0], dtype=np.int64))
         self.assertEqual(pw_asym_np.regime_labels, ["sensed_nom", "sensed_g02", "sensed_pico2_g02"])
-        np.testing.assert_array_equal(pw_asym_np.is_enforced_np, np.array([False, True, True]))
+        np.testing.assert_array_equal(pw_asym_np.is_enforced_orig_np, np.array([False, True, True]))
         np.testing.assert_array_equal(pw_asym_np.pico2_flag_orig_np, np.array([False, False, True]))
+        self.assertFalse(hasattr(pw_asym_np, "is_enforced_np"))
 
-        # 3. End-to-end Torch-shim vs NumPy parity across all 4 batch shapes + zero-dead-lane shape spy
+        # Verify PackedWorlds.unpack_to_caller_cw maps packed [W_packed, C] flat vector back to [C, W_orig]
+        packed_probe = np.array([200.0, 201.0, 100.0, 101.0, 110.0, 111.0], dtype=np.float64)
+        np.testing.assert_array_equal(
+            pw_asym_np.unpack_to_caller_cw(packed_probe, 2),
+            np.array([[100.0, 110.0, 200.0], [101.0, 111.0, 201.0]], dtype=np.float64),
+        )
+
+        # 3. End-to-end Torch-shim vs NumPy parity across all batch shapes, MLP layout="wc",
+        #    independent per-(c, w) scalar oracle check, pad_single disjuncts, track_turn_throttle=False,
+        #    and ~drive_p2 p2_state masking.
         w_batch2 = np.array(
             [
                 _make_const_action_linear_weights(0.75, -0.45),
@@ -1387,6 +1420,31 @@ class TestColabRlTrainerParity(unittest.TestCase):
             w_batch2, pw_asym_np, max_steps=16, noise_seed=42, rigid_walls=True,
             arch="linear", hidden_dim=0, lv_penalty=10.0, lv_margin_in=0.2, turn_throttle_penalty=0.25,
         )
+        # Independent per-(c, w) scalar run_episode() oracle check on non-self-inverse [nom, nom, pico2]
+        # (immediately catches swapping orig_to_packed_np vs packed_to_orig_np or bad transpose)
+        for c_i in range(2):
+            for w_i, (_lbl, s_flag, p2_flag, _g02, wi_item) in enumerate(asym_entries):
+                sc = tmr.run_episode(
+                    w_batch2[c_i].tolist(), wi_item, self.cfg_sq, max_steps=16,
+                    noise_seed_offset=42, rigid_walls=True, arch="linear", hidden_dim=0,
+                    sensed_mode=s_flag, pico2_loop=p2_flag,
+                    lv_penalty=10.0, lv_margin_in=0.2, turn_throttle_penalty=0.25,
+                )
+                for k_det in ("mean_open_loop_turn_throttle", "progress_in", "score", "wall_contacts", "vehicle_contacts", "line_violations"):
+                    self.assertAlmostEqual(
+                        float(ref_asym[k_det][c_i, w_i]), sc[k_det], places=6,
+                        msg=f"Asymmetric oracle mismatch at (c={c_i}, w={w_i}) key={k_det}",
+                    )
+        # Verify track_turn_throttle=False preserves exact reward/score/progress while returning zero turn_throttle
+        ref_asym_nott = crt.run_batched_rollout(
+            w_batch2, pw_asym_np, max_steps=16, noise_seed=42, rigid_walls=True,
+            arch="linear", hidden_dim=0, lv_penalty=10.0, lv_margin_in=0.2, turn_throttle_penalty=0.25,
+            track_turn_throttle=False,
+        )
+        np.testing.assert_array_equal(ref_asym_nott["mean_open_loop_turn_throttle"], np.zeros((2, 3), dtype=np.float64))
+        for k_keep in ("reward", "score", "laps", "completed", "finish_s", "progress_in", "line_violations"):
+            np.testing.assert_allclose(ref_asym_nott[k_keep], ref_asym[k_keep], rtol=1e-9, atol=1e-9)
+
         ref_all_p2 = crt.run_batched_rollout(
             w_batch2, crt.PackedWorlds(all_p2_entries, self.cfg_sq, self.xp),
             max_steps=16, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0,
@@ -1400,6 +1458,61 @@ class TestColabRlTrainerParity(unittest.TestCase):
             crt.PackedWorlds(mixed_1_1_entries, self.cfg_sq, self.xp),
             max_steps=12, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0, turn_throttle_penalty=0.25,
         )
+        ref_mlp_asym = crt.run_batched_rollout(
+            w_mlp[:2], pw_asym_np, max_steps=10, noise_seed=42, rigid_walls=True,
+            arch="mlp", hidden_dim=h, turn_throttle_penalty=0.15,
+        )
+        # Non-rigid-walls mixed batch parity against independent scalar run_episode (prev_x/prev_y safety)
+        ref_nonrigid = crt.run_batched_rollout(
+            w_batch2, pw_asym_np, max_steps=16, noise_seed=42, rigid_walls=False,
+            arch="linear", hidden_dim=0, lv_penalty=10.0, lv_margin_in=0.2,
+        )
+        for c_i in range(2):
+            for w_i, (_lbl, s_flag, p2_flag, _g02, wi_item) in enumerate(asym_entries):
+                sc_nr = tmr.run_episode(
+                    w_batch2[c_i].tolist(), wi_item, self.cfg_sq, max_steps=16,
+                    noise_seed_offset=42, rigid_walls=False, arch="linear", hidden_dim=0,
+                    sensed_mode=s_flag, pico2_loop=p2_flag, lv_penalty=10.0, lv_margin_in=0.2,
+                )
+                for k_nr in ("progress_in", "score", "line_violations"):
+                    self.assertAlmostEqual(float(ref_nonrigid[k_nr][c_i, w_i]), sc_nr[k_nr], places=6)
+
+        # Genuine PHASE_EXCHANGE -> PHASE_EXIT_PIT parity across mixed [pico2, open-loop] batch:
+        # short straight route completes ENTER (+25) -> LAP1 (+40) -> LAP2 (+40) -> TO_PIT ->
+        # 8 s EXCHANGE dwell (+65; reset_p2 & ~drive_p2 p2_state masking + PHASE_EXCHANGE L15 exclusion) ->
+        # EXIT_PIT post-exchange driving in 210 steps (<0.2 s).
+        wi_exch = copy.deepcopy(wi_adv)
+        sx, sy = wi_exch.start_center
+        def _short_route(x0: float, x1: float, n_pts: int) -> tmr.RoutePath:
+            return tmr.RoutePath([(x0 + (x1 - x0) * i / (n_pts - 1), sy) for i in range(n_pts)])
+        wi_exch.routes = {
+            "ENTER": _short_route(sx, sx + 1.5, 4),
+            "LAP": _short_route(sx + 1.5, sx + 3.5, 5),
+            "TO_PIT": _short_route(sx + 3.5, sx + 5.0, 4),
+            "EXIT_PIT": _short_route(sx + 5.0, sx + 10.0, 8),
+            "PARK": _short_route(sx + 5.0, sx + 7.0, 4),
+        }
+        wi_exch.lap_length_in = 1.0
+        w_exch = np.zeros((2, tmr.POLICY_WEIGHT_COUNT), dtype=np.float64)
+        w_exch[:, tmr.OBS_LEN] = 0.7
+        w_exch[0, 2 * tmr.OBS_LEN + 1] = 0.02
+        w_exch[1, 2 * tmr.OBS_LEN + 1] = -0.02
+        exch_entries = [
+            ("sensed_nom", True, False, 0.0, wi_exch),
+            ("sensed_pico2", True, True, 0.0, wi_exch),
+        ]
+        ref_exch = crt.run_batched_rollout(
+            w_exch, crt.PackedWorlds(exch_entries, self.cfg_sq, self.xp),
+            max_steps=210, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0,
+            turn_throttle_penalty=0.5,
+        )
+        # Score >= 180 proves ENTER (+25) + 2 clean laps (+80) + PHASE_EXCHANGE completion (+65);
+        # progress_in > 9.0 proves post-exchange driving in PHASE_EXIT_PIT (>7.0 pre-exchange distance);
+        # open-loop turn throttle > 0.010 proves 160 PHASE_EXCHANGE dwell steps were excluded from denominator.
+        self.assertTrue(np.all(ref_exch["score"] >= 180.0))
+        self.assertTrue(np.all(ref_exch["progress_in"] > 9.0))
+        self.assertTrue(np.all(ref_exch["mean_open_loop_turn_throttle"][:, 1] == 0.0))
+        self.assertTrue(np.all(ref_exch["mean_open_loop_turn_throttle"][:, 0] > 0.010))
 
         p2_shapes: list[tuple[int, ...]] = []
         nom_shapes: list[tuple[int, ...]] = []
@@ -1424,6 +1537,14 @@ class TestColabRlTrainerParity(unittest.TestCase):
                 mock.patch.object(crt, "_torch_nom_substeps_fn", side_effect=_spy_nom_sub),
             ):
                 xp_t = crt._ArrayOps("torch", shim, "cuda:0", dtype_name="float64")
+                # Exercise Torch _eval_policies_batched linear AND MLP layout="wc" directly
+                vl_wc_t, wl_wc_t = crt._eval_policies_batched(xp_t, xp_t.f(w_lin), xp_t.f(obs_wc), "linear", 0, layout="wc")
+                np.testing.assert_allclose(np.asarray(vl_wc_t), v_wc, rtol=1e-6, atol=1e-6)
+                np.testing.assert_allclose(np.asarray(wl_wc_t), w_wc, rtol=1e-6, atol=1e-6)
+                vm_wc_t, wm_wc_t = crt._eval_policies_batched(xp_t, xp_t.f(w_mlp), xp_t.f(obs_wc), "mlp", h, layout="wc")
+                np.testing.assert_allclose(np.asarray(vm_wc_t), vm_wc, rtol=1e-6, atol=1e-6)
+                np.testing.assert_allclose(np.asarray(wm_wc_t), wm_wc, rtol=1e-6, atol=1e-6)
+
                 out_asym = crt.run_batched_rollout(
                     w_batch2, crt.PackedWorlds(asym_entries, self.cfg_sq, xp_t),
                     max_steps=16, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0,
@@ -1432,6 +1553,24 @@ class TestColabRlTrainerParity(unittest.TestCase):
                 # Verify zero dead lanes on asymmetric mixed batch: n_p2 = 1*2 = 2, n_nom = 2*2 = 4 (never 6!)
                 self.assertTrue(len(p2_shapes) > 0 and all(s == (2,) for s in p2_shapes), f"Unexpected p2 shapes: {set(p2_shapes)}")
                 self.assertTrue(len(nom_shapes) > 0 and all(s == (4,) for s in nom_shapes), f"Unexpected nom shapes: {set(nom_shapes)}")
+
+                # End-to-end Torch-shim MLP-6 and non-rigid-walls rollouts on asymmetric mixed batch
+                out_mlp_asym = crt.run_batched_rollout(
+                    w_mlp[:2], crt.PackedWorlds(asym_entries, self.cfg_sq, xp_t),
+                    max_steps=10, noise_seed=42, rigid_walls=True, arch="mlp", hidden_dim=h,
+                    turn_throttle_penalty=0.15,
+                )
+                out_nonrigid = crt.run_batched_rollout(
+                    w_batch2, crt.PackedWorlds(asym_entries, self.cfg_sq, xp_t),
+                    max_steps=16, noise_seed=42, rigid_walls=False, arch="linear", hidden_dim=0,
+                    lv_penalty=10.0, lv_margin_in=0.2,
+                )
+                # Torch-shim vs NumPy PHASE_EXCHANGE -> PHASE_EXIT_PIT parity across compiled mixed batch
+                out_exch = crt.run_batched_rollout(
+                    w_exch, crt.PackedWorlds(exch_entries, self.cfg_sq, xp_t),
+                    max_steps=210, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0,
+                    turn_throttle_penalty=0.5,
+                )
 
                 p2_shapes.clear()
                 nom_shapes.clear()
@@ -1450,12 +1589,26 @@ class TestColabRlTrainerParity(unittest.TestCase):
                 )
                 self.assertTrue(len(nom_shapes) > 0 and len(p2_shapes) == 0)
 
-                # Compiled C=1, W=2 (1 pico2 + 1 nom): pad_single must trigger so n_p2=2, n_nom=2 (never 1)
+                # Compiled C=1 pad_single disjuncts: (1+1), (1 p2 + 2 nom), and (2 p2 + 1 nom)
+                p2_shapes.clear()
+                nom_shapes.clear()
                 out_1_1 = crt.run_batched_rollout(
                     w_batch2[:1], crt.PackedWorlds(mixed_1_1_entries, self.cfg_sq, xp_t),
                     max_steps=12, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0,
                     turn_throttle_penalty=0.25,
                 )
+                out_1_2 = crt.run_batched_rollout(
+                    w_batch2[:1], crt.PackedWorlds(asym_entries, self.cfg_sq, xp_t),
+                    max_steps=8, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0,
+                    track_turn_throttle=False,
+                )
+                out_2_1 = crt.run_batched_rollout(
+                    w_batch2[:1], crt.PackedWorlds(asym_p2_major, self.cfg_sq, xp_t),
+                    max_steps=8, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0,
+                    track_turn_throttle=False,
+                )
+                self.assertNotIn((1,), set(p2_shapes))
+                self.assertNotIn((1,), set(nom_shapes))
         finally:
             crt._TORCH_COMPILED_CACHE.clear()
             crt._TORCH_COMPILED_CACHE.update(saved_cache)
@@ -1463,6 +1616,9 @@ class TestColabRlTrainerParity(unittest.TestCase):
         self.assertNotIn(((1, 11), 1), shim.marked_static)
         for label, out_t, ref_np_dict in (
             ("asym_mixed", out_asym, ref_asym),
+            ("asym_mlp6", out_mlp_asym, ref_mlp_asym),
+            ("nonrigid_mixed", out_nonrigid, ref_nonrigid),
+            ("exchange_mixed", out_exch, ref_exch),
             ("all_p2", out_all_p2, ref_all_p2),
             ("all_nom", out_all_nom, ref_all_nom),
         ):
@@ -1471,6 +1627,9 @@ class TestColabRlTrainerParity(unittest.TestCase):
         for k, arr_1_1 in out_1_1.items():
             self.assertEqual(arr_1_1.shape, (1, 2), f"C=1,W=2 must preserve (1, 2) shape for {k}")
             np.testing.assert_allclose(arr_1_1, ref_1_1_padded[k][:1], rtol=1e-6, atol=1e-6, err_msg=f"C=1,W=2 mismatch on {k}")
+        for tag, out_3 in (("1_2", out_1_2), ("2_1", out_2_1)):
+            for k, arr_3 in out_3.items():
+                self.assertEqual(arr_3.shape, (1, 3), f"C=1,W=3 ({tag}) must preserve (1, 3) shape for {k}")
 
     def test_v26_enforced_and_also_config_weighting_and_telemetry(self) -> None:
         gates_sq = tmr.evaluate_robot_gates(self.cfg_sq)
@@ -1489,19 +1648,23 @@ class TestColabRlTrainerParity(unittest.TestCase):
         )
 
         # 1. Exact fitness parity with train_modular_rl._score_candidate_regimes + config_weights
+        # Order sensed_pico2 as (wi_enf, wi_adv) so caller-order is_enforced_orig_np [F, T, T, F]
+        # is the bitwise complement of packed-order is_enforced [T, F, F, T].
         pw_sq = crt.PackedWorlds(
             [
                 ("sensed_nom", True, False, 0.0, wi_adv),
                 ("sensed_nom", True, False, 0.0, wi_enf),
-                ("sensed_pico2", True, True, 0.0, wi_adv),
                 ("sensed_pico2", True, True, 0.0, wi_enf),
+                ("sensed_pico2", True, True, 0.0, wi_adv),
             ],
             self.cfg_sq,
             self.xp,
             regime_weights={"sensed_nom": 1.0, "sensed_pico2": 2.0},
         )
+        self.assertEqual(pw_sq.is_enforced_orig_np.tolist(), [False, True, True, False])
+        self.assertEqual(np.asarray(pw_sq.is_enforced).tolist(), [True, False, False, True])
         roll_sq = {
-            "reward": np.array([[10.0, 2.0, 20.0, 20.0]], dtype=np.float64),
+            "reward": np.array([[10.0, 2.0, 15.0, 25.0]], dtype=np.float64),
             "completed": np.array([[0.0, 0.0, 0.0, 0.0]], dtype=np.float64),
             "finish_s": np.array([[130.0, 130.0, 130.0, 130.0]], dtype=np.float64),
         }
@@ -1510,8 +1673,8 @@ class TestColabRlTrainerParity(unittest.TestCase):
         fit_sq = crt._aggregate_candidate_fitness(
             roll_sq, w_zero, pw_sq, nuisance_idxs=[], arch="linear", mix_regimes=True, objective=obj_w4,
         )
-        # nom=(10+8)/5=3.6 (wt 1), p2=20.0 (wt 2), worst=min(3.6, 20.0, 2.0)=2.0
-        expected_sq = 2.0 * ((3.6 + 2.0 * 20.0) / 3.0 + 0.5 * 2.0)
+        # nom=(1*10+4*2)/5=3.6 (wt 1), p2=(4*15+1*25)/5=17.0 (wt 2), worst=min(3.6, 2.0, 17.0, 15.0)=2.0
+        expected_sq = 2.0 * ((3.6 + 2.0 * 17.0) / 3.0 + 0.5 * 2.0)
         self.assertAlmostEqual(float(fit_sq[0]), expected_sq, places=9)
 
         # mix_regimes=False on single regime [adv=10, enf=2]
@@ -1532,34 +1695,101 @@ class TestColabRlTrainerParity(unittest.TestCase):
         self.assertAlmostEqual(float(fit_s1[0]), 12.0, places=9)
         self.assertAlmostEqual(float(fit_s4[0]), 7.2, places=9)
 
-        # Multi-config weighting: secondary config_weight=0.4 scales its regimes in mean_all, preserves worst_reg
+        # Multi-config weighting (C=2):
+        # - Candidate 0 worst regime is primary enforced world (2.0); secondary config has higher rewards (30.0)
+        # - Candidate 1 worst regime is secondary config (-5.0), proving config_weights=(1.0, 0.4) preserves
+        #   unweighted secondary worst_reg protection while down-weighting secondary mean_all
+        # - Also checks mix_regimes=True with enforced_world_weight=1.0 (no enforced-only worst floor)
+        #   and mix_regimes=False multi-config weighting.
         pw_r85 = crt.PackedWorlds(
             [("sensed_nom", True, False, 0.0, wi_r85), ("sensed_pico2", True, True, 0.0, wi_r85)],
             self.cfg_r85,
             self.xp,
         )
-        roll_r85 = {
-            "reward": np.array([[30.0, 30.0]], dtype=np.float64),
-            "completed": np.array([[0.0, 0.0]], dtype=np.float64),
-            "finish_s": np.array([[130.0, 130.0]], dtype=np.float64),
+        roll_sq2 = {
+            "reward": np.array([[10.0, 2.0, 15.0, 25.0], [10.0, 10.0, 8.0, 16.0]], dtype=np.float64),
+            "completed": np.zeros((2, 4), dtype=np.float64),
+            "finish_s": np.full((2, 4), 130.0, dtype=np.float64),
         }
+        roll_r85_2 = {
+            "reward": np.array([[30.0, 30.0], [-5.0, 20.0]], dtype=np.float64),
+            "completed": np.zeros((2, 2), dtype=np.float64),
+            "finish_s": np.full((2, 2), 130.0, dtype=np.float64),
+        }
+        w_zero2 = np.zeros((2, tmr.POLICY_WEIGHT_COUNT), dtype=np.float64)
+        # eww=1.0 on mixed worlds must NOT inject enforced-only worst floor (nom mean=(10+2)/2=6.0, not 2.0)
+        obj_w1 = tmr.TrainingObjectiveConfig(enforced_world_weight=1.0, worst_regime_weight=0.5)
+        fit_sq_w1 = crt._aggregate_candidate_fitness(
+            roll_sq2, w_zero2, pw_sq, nuisance_idxs=[], arch="linear", mix_regimes=True, objective=obj_w1,
+        )
+        self.assertAlmostEqual(float(fit_sq_w1[0]), 2.0 * ((1.0 * 6.0 + 2.0 * 20.0) / 3.0 + 0.5 * 6.0), places=9)
+
         fit_mc_eq = crt._aggregate_multi_config_fitness(
-            [roll_sq, roll_r85], w_zero, [pw_sq, pw_r85],
+            [roll_sq2, roll_r85_2], w_zero2, [pw_sq, pw_r85],
             nuisance_idxs=[], arch="linear", mix_regimes=True, objective=obj_w4,
             config_weights=(1.0, 1.0),
         )
         fit_mc_40 = crt._aggregate_multi_config_fitness(
-            [roll_sq, roll_r85], w_zero, [pw_sq, pw_r85],
+            [roll_sq2, roll_r85_2], w_zero2, [pw_sq, pw_r85],
             nuisance_idxs=[], arch="linear", mix_regimes=True, objective=obj_w4,
             config_weights=(1.0, 0.4),
         )
-        # Secondary config has higher rewards (30.0), so down-weighting it (0.4 vs 1.0) lowers mean_all strictly
         self.assertLess(float(fit_mc_40[0]), float(fit_mc_eq[0]))
-        expected_mean_40 = (1.0 * 3.6 + 2.0 * 20.0 + 0.4 * 30.0 + 0.4 * 30.0) / (1.0 + 2.0 + 0.4 + 0.4)
-        # tot_worlds = 6, len(reg_cols) = 4 -> worlds_per_reg = 6 // 4 = 1, worst_reg = 2.0
-        self.assertAlmostEqual(float(fit_mc_40[0]), 1.0 * (expected_mean_40 + 0.5 * 2.0), places=9)
+        expected_mean_40_c0 = (1.0 * 3.6 + 2.0 * 17.0 + 0.4 * 30.0 + 0.4 * 30.0) / (1.0 + 2.0 + 0.4 + 0.4)
+        self.assertAlmostEqual(float(fit_mc_40[0]), 1.0 * (expected_mean_40_c0 + 0.5 * 2.0), places=9)
+        # Cand 1: sq nom=10.0 (wt 1), sq p2=(4*8+1*16)/5=9.6 (wt 2), r85 nom=-5.0 (wt 0.4), r85 p2=20.0 (wt 0.4)
+        expected_mean_40_c1 = (1.0 * 10.0 + 2.0 * 9.6 + 0.4 * (-5.0) + 0.4 * 20.0) / (1.0 + 2.0 + 0.4 + 0.4)
+        # Secondary config worst (-5.0) remains unweighted in worst_reg!
+        self.assertAlmostEqual(float(fit_mc_40[1]), 1.0 * (expected_mean_40_c1 + 0.5 * (-5.0)), places=9)
 
-        # 2. Batched mean_open_loop_turn_throttle matches scalar run_episode to 1e-9
+        # mix_regimes=False multi-config weighted mean
+        fit_mc_single = crt._aggregate_multi_config_fitness(
+            [roll_sq2, roll_r85_2], w_zero2, [pw_sq, pw_r85],
+            nuisance_idxs=[], arch="linear", mix_regimes=False, objective=obj_w4,
+            config_weights=(1.0, 0.4),
+        )
+        # sq caller-order weights: [1, 4, 4, 1] (sum 10), r85 weights: [0.4, 0.4] (sum 0.8), tot_w=10.8, tot_worlds=6
+        expected_mc_s0 = 6.0 * (10.0 * 1.0 + 2.0 * 4.0 + 15.0 * 4.0 + 25.0 * 1.0 + 30.0 * 0.4 + 30.0 * 0.4) / 10.8
+        self.assertAlmostEqual(float(fit_mc_single[0]), expected_mc_s0, places=9)
+
+        # _summarize_training_telemetry uses caller-order is_enforced_orig_np (non-zero on idx 1,2; 0 on idx 0,3)
+        roll_sq2["line_violations"] = np.array([[0.0, 2.0, 4.0, 0.0], [0.0, 0.0, 1.0, 0.0]], dtype=np.float64)
+        roll_r85_2["line_violations"] = np.zeros((2, 2), dtype=np.float64)
+        tags_mc = ["square_10in_202mm", "round_8_5in_190mm"]
+        lv_c0, wv_c0, wl_c0 = crt._summarize_training_telemetry(
+            [roll_sq2, roll_r85_2], [pw_sq, pw_r85], 0,
+            mix_regimes=True, objective=obj_w4, cfg_tags=tags_mc,
+        )
+        self.assertIsNotNone(lv_c0)
+        self.assertIsNotNone(wv_c0)
+        assert lv_c0 is not None and wv_c0 is not None
+        self.assertAlmostEqual(lv_c0, 3.0, places=9)
+        self.assertAlmostEqual(wv_c0, 2.0, places=9)
+        self.assertEqual(wl_c0, "square_10in_202mm:sensed_nom:enf")
+        lv_c1, wv_c1, wl_c1 = crt._summarize_training_telemetry(
+            [roll_sq2, roll_r85_2], [pw_sq, pw_r85], 1,
+            mix_regimes=True, objective=obj_w4, cfg_tags=tags_mc,
+        )
+        self.assertIsNotNone(lv_c1)
+        self.assertIsNotNone(wv_c1)
+        assert lv_c1 is not None and wv_c1 is not None
+        self.assertAlmostEqual(lv_c1, 0.5, places=9)
+        self.assertAlmostEqual(wv_c1, -5.0, places=9)
+        self.assertEqual(wl_c1, "round_8_5in_190mm:sensed_nom")
+        _lv_w1, wv_w1, wl_w1 = crt._summarize_training_telemetry(
+            [roll_sq2, roll_r85_2], [pw_sq, pw_r85], 0,
+            mix_regimes=True, objective=obj_w1, cfg_tags=tags_mc,
+        )
+        self.assertIsNotNone(wv_w1)
+        assert wv_w1 is not None
+        self.assertAlmostEqual(wv_w1, 6.0, places=9)
+        self.assertEqual(wl_w1, "square_10in_202mm:sensed_nom")
+        lv_adv_only, _wv_adv, _wl_adv = crt._summarize_training_telemetry(
+            [roll_r85_2], [pw_r85], 0, mix_regimes=False, objective=obj_w1, cfg_tags=["round_8_5in_190mm"],
+        )
+        self.assertIsNone(lv_adv_only)
+
+        # 2. Batched mean_open_loop_turn_throttle matches scalar run_episode (normal & genuinely stalled episodes)
         w_const = _make_const_action_linear_weights(0.8, -0.6)
         pw_tt = crt.PackedWorlds(
             [("open_loop", True, False, 0.0, wi_adv), ("pico2", True, True, 0.0, wi_adv)],
@@ -1577,7 +1807,104 @@ class TestColabRlTrainerParity(unittest.TestCase):
         self.assertAlmostEqual(float(b_tt["mean_open_loop_turn_throttle"][0, 0]), s_tt["mean_open_loop_turn_throttle"], places=9)
         self.assertAlmostEqual(float(b_tt["mean_open_loop_turn_throttle"][0, 1]), 0.0, places=9)
 
-        # 3. CLI determinism, metadata, L15 telemetry, warnings, and bounds rejection
+        # Batch stalled candidate alongside driving candidate so trailing inactive steps genuinely execute
+        w_stall = _make_const_action_linear_weights(-0.8, 0.6)
+        w_pair = np.array([w_stall, w_const], dtype=np.float64)
+        b_stall_130 = crt.run_batched_rollout(
+            w_pair, pw_tt, max_steps=130, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0,
+        )
+        b_stall_160 = crt.run_batched_rollout(
+            w_pair, pw_tt, max_steps=160, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0,
+        )
+        b_stall_200 = crt.run_batched_rollout(
+            w_pair, pw_tt, max_steps=200, noise_seed=42, rigid_walls=True, arch="linear", hidden_dim=0,
+        )
+        self.assertNotAlmostEqual(float(b_stall_130["reward"][0, 0]), float(b_stall_160["reward"][0, 0]), places=6)
+        self.assertAlmostEqual(float(b_stall_160["reward"][0, 0]), float(b_stall_200["reward"][0, 0]), places=6)
+        self.assertAlmostEqual(
+            float(b_stall_200["mean_open_loop_turn_throttle"][0, 0]),
+            abs(math.tanh(-0.8) * math.tanh(0.6)),
+            places=6,
+        )
+
+        # 3-gen train_batched_stage warning check: warm-start emits negative-fitness + deduplicated
+        # single collapse warning (with gen_fit & best_fit), while cold-start emits neither.
+        buf_col = io.StringIO()
+        with contextlib.redirect_stderr(buf_col):
+            crt.train_batched_stage(
+                self.catalog, ("world-ccw-line-sq-enf-align",), self.cfg_sq, self.xp,
+                generations=3, population=2, master_seed=20261260, obstacle_preset="single_plush",
+                max_steps=10, rigid_walls=True, train_seeds=(0,), ego_symmetric=True,
+                antithetic=False, arch="linear", hidden_dim=0, sensed_mode=True,
+                pico2_loop=False, g02_tolerance_in=0.0, pit_rail_height_mm=14.0,
+                mix_regimes=False, init_weights=[0.0] * tmr.POLICY_WEIGHT_COUNT, init_std=0.001,
+                elite_frac=0.5, elite_weighting="uniform", sigma_smooth=0.5, verbose=False,
+            )
+        col_err = buf_col.getvalue()
+        self.assertIn("negative fitness", col_err)
+        self.assertEqual(col_err.count("start-box collapse suspected"), 1, col_err)
+        self.assertIn("gen_fit=", col_err)
+        self.assertIn("best_fit=", col_err)
+
+        buf_cold = io.StringIO()
+        with contextlib.redirect_stderr(buf_cold):
+            crt.train_batched_stage(
+                self.catalog, ("world-ccw-line-sq-enf-align",), self.cfg_sq, self.xp,
+                generations=2, population=2, master_seed=20261260, obstacle_preset="single_plush",
+                max_steps=10, rigid_walls=True, train_seeds=(0,), ego_symmetric=True,
+                antithetic=False, arch="linear", hidden_dim=0, sensed_mode=True,
+                pico2_loop=False, g02_tolerance_in=0.0, pit_rail_height_mm=14.0,
+                mix_regimes=False, init_weights=None, init_std=0.001,
+                elite_frac=0.5, elite_weighting="uniform", sigma_smooth=0.5, verbose=False,
+            )
+        self.assertNotIn("negative fitness", buf_cold.getvalue())
+        self.assertNotIn("start-box collapse suspected", buf_cold.getvalue())
+
+        # Non-zero multi-config & multi-regime eval_summary["mean_enforced_line_violations"] check:
+        # proves caller-order enforced-only masking across both primary & secondary configs (not diluted by advisory worlds).
+        def _fake_lv_rollout(weights_batch: np.ndarray, pw: crt.PackedWorlds, **_kw: object) -> dict[str, np.ndarray]:
+            c_n, w_n = int(weights_batch.shape[0]), pw.count
+            lvs = np.zeros((c_n, w_n), dtype=np.float64)
+            base_lv = 4.0 if pw.is_round else 2.0
+            for wi_i in range(w_n):
+                if pw.is_enforced_orig_np[wi_i]:
+                    lvs[:, wi_i] = base_lv + (1.0 if pw.pico2_flag_orig_np[wi_i] else 0.0)
+            return {
+                "reward": np.full((c_n, w_n), 50.0, dtype=np.float64),
+                "score": np.full((c_n, w_n), 100.0, dtype=np.float64),
+                "laps": np.full((c_n, w_n), 2.0, dtype=np.float64),
+                "progress_in": np.full((c_n, w_n), 120.0, dtype=np.float64),
+                "completed": np.ones((c_n, w_n), dtype=np.float64),
+                "finish_s": np.full((c_n, w_n), 90.0, dtype=np.float64),
+                "wall_contacts": np.zeros((c_n, w_n), dtype=np.float64),
+                "vehicle_contacts": np.zeros((c_n, w_n), dtype=np.float64),
+                "line_violations": lvs,
+                "mean_open_loop_turn_throttle": np.where(pw.pico2_flag_orig_np[None, :], 0.0, 0.25),
+            }
+
+        with mock.patch.object(crt, "run_batched_rollout", side_effect=_fake_lv_rollout):
+            _w_lv, _c_lv, ev_lv = crt.train_batched_stage(
+                self.catalog,
+                ("world-ccw-line-sq-adv-align", "world-ccw-line-sq-enf-align"),
+                self.cfg_sq,
+                self.xp,
+                generations=1, population=2, master_seed=20261260, obstacle_preset="single_plush",
+                max_steps=10, rigid_walls=True, train_seeds=(0,),
+                ego_symmetric=True, antithetic=False, arch="linear", hidden_dim=0,
+                sensed_mode=True, pico2_loop=True, g02_tolerance_in=0.0, pit_rail_height_mm=14.0,
+                mix_regimes=True, init_weights=None, init_std=0.2, elite_frac=0.5,
+                elite_weighting="uniform", sigma_smooth=0.5, verbose=False,
+                extra_robot_cfgs=(self.cfg_r85,),
+                objective=tmr.TrainingObjectiveConfig(turn_throttle_penalty=0.05),
+            )
+        # Enforced-only mean across sq(nom=2, p2=3) and r85(nom=4, p2=5) is 3.5 (not 1.75 diluted over adv+enf)
+        self.assertAlmostEqual(ev_lv["mean_enforced_line_violations"], 3.5, places=4)
+        self.assertAlmostEqual(ev_lv["by_regime"]["square_10in_202mm:sensed_nom"]["mean_enforced_line_violations"], 2.0, places=4)
+        self.assertAlmostEqual(ev_lv["by_regime"]["square_10in_202mm:sensed_pico2"]["mean_enforced_line_violations"], 3.0, places=4)
+        self.assertAlmostEqual(ev_lv["by_regime"]["round_8_5in_190mm:sensed_nom"]["mean_enforced_line_violations"], 4.0, places=4)
+        self.assertAlmostEqual(ev_lv["by_regime"]["round_8_5in_190mm:sensed_pico2"]["mean_enforced_line_violations"], 5.0, places=4)
+
+        # 3. CLI determinism, metadata, L15/LV telemetry, warnings, fitness shifts, and bounds rejection
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp = pathlib.Path(tmp_dir)
             sq_path = tmp / "sq202.json"
@@ -1599,15 +1926,14 @@ class TestColabRlTrainerParity(unittest.TestCase):
                 "--mix-regimes",
                 "--enforced-world-weight", "4.0",
                 "--also-config-weight", "0.4",
-                "--turn-throttle-penalty", "0.05",
                 "--backend", "numpy",
                 "--seed", "20261260",
                 "--quiet",
             ]
             out_a = tmp / "v26_a.json"
             out_b = tmp / "v26_b.json"
-            ra = _run_cli(base_cmd + ["--out", str(out_a)])
-            rb = _run_cli(base_cmd + ["--out", str(out_b)])
+            ra = _run_cli(base_cmd + ["--turn-throttle-penalty", "0.05", "--out", str(out_a)])
+            rb = _run_cli(base_cmd + ["--turn-throttle-penalty", "0.05", "--out", str(out_b)])
             self.assertEqual(ra.returncode, 0, ra.stderr)
             self.assertEqual(rb.returncode, 0, rb.stderr)
             self.assertNotIn("WARNING:", ra.stderr)
@@ -1617,13 +1943,15 @@ class TestColabRlTrainerParity(unittest.TestCase):
             tmr.validate_policy_payload(pol)
             self.assertAlmostEqual(float(pol.get("enforced_world_weight", 0.0)), 4.0, places=4)
             self.assertAlmostEqual(float(pol.get("also_config_weight", 0.0)), 0.4, places=4)
+            self.assertIn("mean_enforced_line_violations", pol["eval_summary"])
             by_reg = pol["eval_summary"]["by_regime"]
             self.assertIn("mean_open_loop_turn_throttle", by_reg["square_10in_202mm:sensed_nom"])
             self.assertIn("mean_open_loop_turn_throttle", by_reg["round_8_5in_190mm:sensed_nom"])
+            self.assertIn("mean_enforced_line_violations", by_reg["square_10in_202mm:sensed_nom"])
             self.assertNotIn("mean_open_loop_turn_throttle", by_reg["square_10in_202mm:sensed_pico2"])
             self.assertNotIn("mean_open_loop_turn_throttle", by_reg["round_8_5in_190mm:sensed_pico2"])
 
-            # Verify eval_summary mean_reward on square_10in_202mm:sensed_nom stays unpenalized
+            # Verify eval_summary mean_reward AND mean_open_loop_turn_throttle match exact EVAL_SEEDS rollout
             sq_ev_entries = [
                 (
                     spec.label, spec.sensed_mode, spec.pico2_loop, spec.g02_tolerance_in,
@@ -1650,15 +1978,93 @@ class TestColabRlTrainerParity(unittest.TestCase):
                 round(float(np.mean(ev_sq_check["reward"][0, nom_mask])), 4),
                 places=4,
             )
+            self.assertAlmostEqual(
+                by_reg["square_10in_202mm:sensed_nom"]["mean_open_loop_turn_throttle"],
+                round(float(np.mean(ev_sq_check["mean_open_loop_turn_throttle"][0, nom_mask])), 4),
+                places=4,
+            )
+            enf_nom_mask = nom_mask & pw_sq_ev.is_enforced_orig_np
+            self.assertAlmostEqual(
+                by_reg["square_10in_202mm:sensed_nom"]["mean_enforced_line_violations"],
+                round(float(np.mean(ev_sq_check["line_violations"][0, enf_nom_mask])), 4),
+                places=4,
+            )
 
             # Verify turn_throttle_penalty=0.0 omits mean_open_loop_turn_throttle everywhere
             out_t0 = tmp / "v26_t0.json"
-            cmd_t0 = [c for c in base_cmd if c not in ("--turn-throttle-penalty", "0.05")]
-            r_t0 = _run_cli(cmd_t0 + ["--turn-throttle-penalty", "0.0", "--out", str(out_t0)])
+            r_t0 = _run_cli(base_cmd + ["--turn-throttle-penalty", "0.0", "--out", str(out_t0)])
             self.assertEqual(r_t0.returncode, 0, r_t0.stderr)
             pol_t0 = json.loads(out_t0.read_text(encoding="utf-8"))
             for reg_v in pol_t0["eval_summary"]["by_regime"].values():
                 self.assertNotIn("mean_open_loop_turn_throttle", reg_v)
+
+            # Single-regime open-loop CLI emits top-level eval_summary.mean_open_loop_turn_throttle + verbose banner tokens
+            out_sol = tmp / "v26_single_ol.json"
+            r_sol = _run_cli([
+                "--config", str(sq_path),
+                "--world", "world-ccw-line-sq-adv-align",
+                "--also-worlds", "world-ccw-line-sq-enf-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0",
+                "--generations", "1",
+                "--population", "4",
+                "--max-steps", "20",
+                "--ego-symmetric",
+                "--turn-throttle-penalty", "0.05",
+                "--enforced-world-weight", "3.0",
+                "--backend", "numpy",
+                "--seed", "20261260",
+                "--out", str(out_sol),
+            ])
+            self.assertEqual(r_sol.returncode, 0, r_sol.stderr)
+            self.assertIn("p2=0 nom=2", r_sol.stdout)
+            self.assertIn("enforced_world_weight=3.0", r_sol.stdout)
+            self.assertIn("lv_penalty=3.5", r_sol.stdout)
+            self.assertIn("turn_throttle_penalty=0.05", r_sol.stdout)
+            self.assertNotIn("also_config_weight=", r_sol.stdout)
+            self.assertNotIn("worst_regime_weight=", r_sol.stdout)
+            self.assertIn("enf_lv=", r_sol.stdout)
+            pol_sol = json.loads(out_sol.read_text(encoding="utf-8"))
+            self.assertNotIn("by_regime", pol_sol["eval_summary"])
+            self.assertIn("mean_open_loop_turn_throttle", pol_sol["eval_summary"])
+            self.assertIn("mean_enforced_line_violations", pol_sol["eval_summary"])
+
+            # Fast end-to-end warm-start fitness shift for --also-config-weight and --enforced-world-weight
+            bundled_lin = REPO_ROOT / "arena_sim" / "project" / "data" / "rl_single_plush_cem.json"
+            shift_base = [
+                "--config", str(sq_path),
+                "--also-configs", str(r85_path),
+                "--init-policy", str(bundled_lin),
+                "--init-std", "0.01",
+                "--world", "world-ccw-line-sq-adv-align",
+                "--also-worlds", "world-ccw-line-sq-enf-align",
+                "--obstacle-preset", "single_plush",
+                "--train-seeds", "0",
+                "--generations", "1",
+                "--population", "2",
+                "--max-steps", "40",
+                "--ego-symmetric",
+                "--mix-regimes",
+                "--lv-margin-in", "2.0",
+                "--lv-penalty", "20.0",
+                "--backend", "numpy",
+                "--seed", "20261261",
+                "--quiet",
+            ]
+            out_s_base = tmp / "shift_base.json"
+            out_s_acw = tmp / "shift_acw.json"
+            out_s_eww = tmp / "shift_eww.json"
+            r_sb = _run_cli(shift_base + ["--also-config-weight", "1.0", "--enforced-world-weight", "1.0", "--out", str(out_s_base)])
+            r_sa = _run_cli(shift_base + ["--also-config-weight", "0.4", "--enforced-world-weight", "1.0", "--out", str(out_s_acw)])
+            r_se = _run_cli(shift_base + ["--also-config-weight", "1.0", "--enforced-world-weight", "4.0", "--out", str(out_s_eww)])
+            self.assertEqual(r_sb.returncode, 0, r_sb.stderr)
+            self.assertEqual(r_sa.returncode, 0, r_sa.stderr)
+            self.assertEqual(r_se.returncode, 0, r_se.stderr)
+            f_base = json.loads(out_s_base.read_text(encoding="utf-8"))["training_curve"][0]["best_fitness"]
+            f_acw = json.loads(out_s_acw.read_text(encoding="utf-8"))["training_curve"][0]["best_fitness"]
+            f_eww = json.loads(out_s_eww.read_text(encoding="utf-8"))["training_curve"][0]["best_fitness"]
+            self.assertNotAlmostEqual(f_base, f_acw, places=3, msg="--also-config-weight 0.4 must shift training fitness")
+            self.assertNotAlmostEqual(f_base, f_eww, places=3, msg="--enforced-world-weight 4.0 must shift training fitness")
 
             # Inactive warnings & metadata omission: --also-config-weight without --also-configs,
             # and --enforced-world-weight on advisory-only & enforced-only worlds
@@ -1685,6 +2091,10 @@ class TestColabRlTrainerParity(unittest.TestCase):
                 pol_w = json.loads(out_w.read_text(encoding="utf-8"))
                 self.assertNotIn("enforced_world_weight", pol_w)
                 self.assertNotIn("also_config_weight", pol_w)
+                if tag == "adv_only":
+                    self.assertNotIn("mean_enforced_line_violations", pol_w["eval_summary"])
+                else:
+                    self.assertIn("mean_enforced_line_violations", pol_w["eval_summary"])
 
             # Validation bounds & ordering (no WARNING before fatal ERROR)
             bad_out = tmp / "bad_v26.json"
@@ -1735,7 +2145,11 @@ class TestColabRlTrainerParity(unittest.TestCase):
         }
         w_zero = np.zeros((1, tmr.POLICY_WEIGHT_COUNT), dtype=np.float64)
 
-        # Length mismatches and invalid config_weights must raise ValidationError (both 1-config and multi-config)
+        # Length mismatches, empty pws, and invalid config_weights must raise ValidationError
+        with self.assertRaises(tmr.ValidationError):
+            crt._aggregate_multi_config_fitness(
+                [], w_zero, [], nuisance_idxs=[], arch="linear", mix_regimes=True,
+            )
         with self.assertRaises(tmr.ValidationError):
             crt._aggregate_multi_config_fitness(
                 [roll, roll], w_zero, [pw], nuisance_idxs=[], arch="linear", mix_regimes=True,
@@ -1775,6 +2189,18 @@ class TestColabRlTrainerParity(unittest.TestCase):
                     also_config_weight=bad_acw,  # type: ignore[arg-type]
                     verbose=False,
                 )
+
+        # Finite non-bool NumPy scalars (np.float32, np.int64) must be accepted cleanly
+        pw_np32 = crt.PackedWorlds(entries, self.cfg_sq, self.xp, regime_weights={"sensed_nom": np.float32(1.5)})  # type: ignore[dict-item]
+        self.assertAlmostEqual(float(pw_np32.regime_weights_np[0]), 1.5, places=6)
+        fit_np32 = crt._aggregate_multi_config_fitness(
+            [roll], w_zero, [pw_np32], nuisance_idxs=[], arch="linear", mix_regimes=True,
+            objective=tmr.TrainingObjectiveConfig(enforced_world_weight=np.float32(2.0)),  # type: ignore[arg-type]
+            config_weights=(np.float32(1.0),),  # type: ignore[arg-type]
+        )
+        self.assertEqual(fit_np32.shape, (1,))
+        with self.assertRaises(tmr.ValidationError):
+            crt.PackedWorlds(entries, self.cfg_sq, self.xp, regime_weights={"sensed_nom": np.bool_(True)})  # type: ignore[dict-item]
 
 
 if __name__ == "__main__":

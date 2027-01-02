@@ -15,11 +15,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 import concurrent.futures
 import dataclasses
 import hashlib
 import json
 import math
+import numbers
 import pathlib
 import random
 import sys
@@ -454,7 +456,7 @@ def _reject_non_finite_json(token: str) -> Any:
 
 
 def _is_finite_number(val: Any) -> bool:
-    return not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(float(val))
+    return not isinstance(val, bool) and isinstance(val, numbers.Real) and math.isfinite(float(val))
 
 
 def _is_valid_int_value(val: Any) -> bool:
@@ -2900,6 +2902,16 @@ def load_init_policy_weights(
     return weights, init_sha, policy_id
 
 
+_OBJECTIVE_FIELD_BOUNDS: dict[str, tuple[str, float, float]] = {
+    "speed_bonus_scale": ("--speed-bonus-scale", 0.0, 5.0),
+    "lv_penalty": ("--lv-penalty", 0.0, 50.0),
+    "lv_margin_in": ("--lv-margin-in", 0.0, 3.0),
+    "worst_regime_weight": ("--worst-regime-weight", 0.0, 2.0),
+    "turn_throttle_penalty": ("--turn-throttle-penalty", 0.0, 2.0),
+    "enforced_world_weight": ("--enforced-world-weight", 1.0, 10.0),
+}
+
+
 @dataclasses.dataclass(frozen=True)
 class TrainingObjectiveConfig:
     """Shared training-objective shaping knobs across scalar and batched RL trainers.
@@ -2918,10 +2930,14 @@ class TrainingObjectiveConfig:
     enforced_world_weight: float = 1.0
 
     def __post_init__(self) -> None:
-        if not _is_finite_number(self.enforced_world_weight) or not (1.0 <= float(self.enforced_world_weight) <= 10.0):
-            raise ValidationError(
-                f"enforced_world_weight must be in [1.0, 10.0] (got {self.enforced_world_weight!r})"
-            )
+        for field_name, (_flag, lo, hi) in _OBJECTIVE_FIELD_BOUNDS.items():
+            raw = getattr(self, field_name)
+            if not _is_finite_number(raw) or not (lo <= float(raw) <= hi):
+                raise ValidationError(
+                    f"{field_name} must be in [{lo}, {hi}] (got {raw!r})"
+                )
+            object.__setattr__(self, field_name, float(raw))
+        object.__setattr__(self, "include_open_loop_g02", bool(self.include_open_loop_g02))
 
 
 def resolve_objective(
@@ -2953,16 +2969,14 @@ def resolve_objective(
             )
         return objective
     defaults = TrainingObjectiveConfig()
-    if enforced_world_weight is not None and not _is_finite_number(enforced_world_weight):
-        raise ValidationError(f"enforced_world_weight must be in [1.0, 10.0] (got {enforced_world_weight!r})")
     return TrainingObjectiveConfig(
-        speed_bonus_scale=defaults.speed_bonus_scale if speed_bonus_scale is None else float(speed_bonus_scale),
-        lv_penalty=defaults.lv_penalty if lv_penalty is None else float(lv_penalty),
-        lv_margin_in=defaults.lv_margin_in if lv_margin_in is None else float(lv_margin_in),
-        worst_regime_weight=defaults.worst_regime_weight if worst_regime_weight is None else float(worst_regime_weight),
+        speed_bonus_scale=defaults.speed_bonus_scale if speed_bonus_scale is None else speed_bonus_scale,
+        lv_penalty=defaults.lv_penalty if lv_penalty is None else lv_penalty,
+        lv_margin_in=defaults.lv_margin_in if lv_margin_in is None else lv_margin_in,
+        worst_regime_weight=defaults.worst_regime_weight if worst_regime_weight is None else worst_regime_weight,
         include_open_loop_g02=defaults.include_open_loop_g02 if include_open_loop_g02 is None else bool(include_open_loop_g02),
-        turn_throttle_penalty=defaults.turn_throttle_penalty if turn_throttle_penalty is None else float(turn_throttle_penalty),
-        enforced_world_weight=defaults.enforced_world_weight if enforced_world_weight is None else float(enforced_world_weight),
+        turn_throttle_penalty=defaults.turn_throttle_penalty if turn_throttle_penalty is None else turn_throttle_penalty,
+        enforced_world_weight=defaults.enforced_world_weight if enforced_world_weight is None else enforced_world_weight,
     )
 
 
@@ -3002,50 +3016,35 @@ def add_objective_cli_args(parser: argparse.ArgumentParser) -> None:
         "--turn-throttle-penalty",
         type=float,
         default=defaults.turn_throttle_penalty,
-        help=f"Optional training-only per-step penalty w * |v_cmd * w_cmd| in [0.0, 2.0] applied on non-exchange open-loop (pico2_loop=False) steps only (default: {defaults.turn_throttle_penalty}; typical: 0.03-0.06).",
+        help=(
+            f"Optional training-only per-step penalty w * |v_cmd * w_cmd| in [0.0, 2.0] applied on non-exchange "
+            f"open-loop (pico2_loop=False) steps only; when > 0, also records mean_open_loop_turn_throttle in "
+            f"eval_summary (under by_regime on multi-regime/multi-config runs; default: {defaults.turn_throttle_penalty}; "
+            f"typical: 0.03-0.06)."
+        ),
     )
     parser.add_argument(
         "--enforced-world-weight",
         type=float,
         default=defaults.enforced_world_weight,
-        help=f"Optional relative weight in [1.0, 10.0] for enforced-lane worlds inside regime means (and enforced-only worst-regime floor when > 1.0 with mixed advisory + enforced worlds; default: {defaults.enforced_world_weight}).",
+        help=(
+            f"Optional relative weight in [1.0, 10.0] for enforced-lane worlds inside regime means "
+            f"(also adds an enforced-only worst-regime floor under --mix-regimes / --curriculum when > 1.0 with "
+            f"mixed advisory + enforced worlds; default: {defaults.enforced_world_weight}; "
+            f"typical: 2.0-3.0 paired with --lv-penalty 8-15 and --worst-regime-weight 0.5-0.75 to avoid start-box collapse)."
+        ),
     )
 
 
 def parse_objective_config(args: argparse.Namespace) -> TrainingObjectiveConfig:
     """Validate and construct a TrainingObjectiveConfig from parsed CLI args."""
-    speed_bonus_scale = float(args.speed_bonus_scale)
-    if not _is_finite_number(speed_bonus_scale) or not (0.0 <= speed_bonus_scale <= 5.0):
-        raise ValidationError(f"--speed-bonus-scale must be in [0.0, 5.0] (got {args.speed_bonus_scale})")
-    lv_penalty = float(args.lv_penalty)
-    if not _is_finite_number(lv_penalty) or not (0.0 <= lv_penalty <= 50.0):
-        raise ValidationError(f"--lv-penalty must be in [0.0, 50.0] (got {args.lv_penalty})")
-    lv_margin_in = float(args.lv_margin_in)
-    if not _is_finite_number(lv_margin_in) or not (0.0 <= lv_margin_in <= 3.0):
-        raise ValidationError(f"--lv-margin-in must be in [0.0, 3.0] (got {args.lv_margin_in})")
-    worst_regime_weight = float(args.worst_regime_weight)
-    if not _is_finite_number(worst_regime_weight) or not (0.0 <= worst_regime_weight <= 2.0):
-        raise ValidationError(f"--worst-regime-weight must be in [0.0, 2.0] (got {args.worst_regime_weight})")
-    include_open_loop_g02 = bool(args.include_open_loop_g02)
-    turn_throttle_penalty = float(args.turn_throttle_penalty)
-    if not _is_finite_number(turn_throttle_penalty) or not (0.0 <= turn_throttle_penalty <= 2.0):
-        raise ValidationError(
-            f"--turn-throttle-penalty must be in [0.0, 2.0] (got {args.turn_throttle_penalty})"
-        )
-    enforced_world_weight = float(args.enforced_world_weight)
-    if not _is_finite_number(enforced_world_weight) or not (1.0 <= enforced_world_weight <= 10.0):
-        raise ValidationError(
-            f"--enforced-world-weight must be in [1.0, 10.0] (got {args.enforced_world_weight})"
-        )
-    return TrainingObjectiveConfig(
-        speed_bonus_scale=speed_bonus_scale,
-        lv_penalty=lv_penalty,
-        lv_margin_in=lv_margin_in,
-        worst_regime_weight=worst_regime_weight,
-        include_open_loop_g02=include_open_loop_g02,
-        turn_throttle_penalty=turn_throttle_penalty,
-        enforced_world_weight=enforced_world_weight,
-    )
+    parsed: dict[str, Any] = {"include_open_loop_g02": bool(args.include_open_loop_g02)}
+    for field_name, (flag, lo, hi) in _OBJECTIVE_FIELD_BOUNDS.items():
+        raw = getattr(args, field_name)
+        if not _is_finite_number(raw) or not (lo <= float(raw) <= hi):
+            raise ValidationError(f"{flag} must be in [{lo}, {hi}] (got {raw})")
+        parsed[field_name] = float(raw)
+    return TrainingObjectiveConfig(**parsed)
 
 
 def _effective_g02_tolerance(g02_tolerance_in: float, curriculum: bool) -> float:
@@ -3092,17 +3091,40 @@ def warn_inactive_objective_flags(
     if obj.enforced_world_weight > 1.0:
         if not has_enforced_world:
             warnings.append(
-                "WARNING: --enforced-world-weight applies only to enforced-lane worlds and has no effect "
-                "on advisory-only worlds (add --world or --also-worlds world-ccw-line-sq-enf-align)."
+                "WARNING: --enforced-world-weight applies only to mixed advisory + enforced-lane worlds and has no effect "
+                "on advisory-only worlds (add --also-worlds world-ccw-line-sq-enf-align alongside an advisory --world)."
             )
         elif not has_advisory_world:
             warnings.append(
                 "WARNING: --enforced-world-weight has no relative weighting effect when all training "
-                "worlds are already enforced-lane (include advisory worlds alongside enforced worlds)."
+                "worlds are already enforced-lane (add --also-worlds world-ccw-line-sq-adv-align alongside enforced worlds)."
             )
     for msg in warnings:
         print(msg, file=out_stream, flush=True)
     return warnings
+
+
+def format_active_calibration_hint(
+    obj: TrainingObjectiveConfig,
+    *,
+    has_enforced_world: bool,
+    has_advisory_world: bool,
+    has_open_loop: bool,
+    mix_regimes: bool,
+) -> str:
+    """Format active objective-shaping CLI flags for negative-fitness/collapse warnings."""
+    knobs: list[str] = []
+    if has_enforced_world:
+        knobs.append("--lv-penalty")
+        if obj.lv_margin_in > 0.0:
+            knobs.append("--lv-margin-in")
+        if has_advisory_world and obj.enforced_world_weight > 1.0:
+            knobs.append("--enforced-world-weight")
+    if mix_regimes:
+        knobs.append("--worst-regime-weight")
+    if obj.turn_throttle_penalty > 0.0 and has_open_loop:
+        knobs.append("--turn-throttle-penalty")
+    return " / ".join(knobs) if knobs else "shaping penalty"
 
 
 def apply_objective_metadata(
@@ -3117,15 +3139,22 @@ def apply_objective_metadata(
     has_advisory_world: bool = True,
 ) -> None:
     """Emit active training-objective metadata keys onto a policy JSON payload."""
+    defaults = TrainingObjectiveConfig()
     eff_g02 = _effective_g02_tolerance(g02_tolerance_in, curriculum)
+    if has_enforced_world and abs(float(obj.lv_penalty) - defaults.lv_penalty) > 1e-9:
+        payload["lv_penalty"] = round(float(obj.lv_penalty), 4)
+    if (mix_regimes or curriculum) and abs(float(obj.worst_regime_weight) - defaults.worst_regime_weight) > 1e-9:
+        payload["worst_regime_weight"] = round(float(obj.worst_regime_weight), 4)
+    if (mix_regimes or curriculum) and abs(float(obj.speed_bonus_scale) - defaults.speed_bonus_scale) > 1e-9:
+        payload["speed_bonus_scale"] = round(float(obj.speed_bonus_scale), 4)
     if obj.lv_margin_in > 0.0 and has_enforced_world:
-        payload["lv_margin_in"] = round(obj.lv_margin_in, 4)
+        payload["lv_margin_in"] = round(float(obj.lv_margin_in), 4)
     if obj.include_open_loop_g02 and (mix_regimes or curriculum) and eff_g02 > 0.0:
         payload["include_open_loop_g02"] = True
     if obj.turn_throttle_penalty > 0.0 and (mix_regimes or curriculum or not pico2_loop):
-        payload["turn_throttle_penalty"] = round(obj.turn_throttle_penalty, 4)
+        payload["turn_throttle_penalty"] = round(float(obj.turn_throttle_penalty), 4)
     if obj.enforced_world_weight > 1.0 and has_enforced_world and has_advisory_world:
-        payload["enforced_world_weight"] = round(obj.enforced_world_weight, 4)
+        payload["enforced_world_weight"] = round(float(obj.enforced_world_weight), 4)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -3141,6 +3170,7 @@ class RegimeSpec:
     def __post_init__(self) -> None:
         if not _is_finite_number(self.weight) or float(self.weight) <= 0.0:
             raise ValidationError(f"RegimeSpec weight for {self.label!r} must be finite and > 0.0 (got {self.weight!r})")
+        object.__setattr__(self, "weight", float(self.weight))
 
 
 def _build_regime_schedule(
@@ -3171,7 +3201,14 @@ def build_weighted_regime_schedule(
     include_open_loop_g02: bool = False,
     regime_weights: dict[str, float] | None = None,
 ) -> list[RegimeSpec]:
-    """Build typed weighted RegimeSpec schedule wrapping _build_regime_schedule."""
+    """Build typed weighted RegimeSpec schedule wrapping ``_build_regime_schedule``.
+
+    Valid regime label keys in ``regime_weights`` are ``"single"`` (when ``mix_regimes=False``)
+    or ``"sensed_nom"``, ``"sensed_g02"``, ``"sensed_pico2"``, and ``"sensed_pico2_g02"``
+    (when ``mix_regimes=True``). Every value in ``regime_weights`` is validated upfront to be
+    finite and ``> 0.0`` (even for labels inactive in the current schedule); unmatched valid keys
+    are ignored. ``RegimeSpec.weight`` scales ``mean_all`` while leaving ``worst_reg`` unweighted.
+    """
     raw = _build_regime_schedule(
         sensed_mode,
         pico2_loop,
@@ -3179,21 +3216,21 @@ def build_weighted_regime_schedule(
         mix_regimes,
         include_open_loop_g02=include_open_loop_g02,
     )
+    if regime_weights is not None:
+        for rw_lbl, raw_w in regime_weights.items():
+            if not _is_finite_number(raw_w) or float(raw_w) <= 0.0:
+                raise ValidationError(f"Regime weight for {rw_lbl!r} must be finite and > 0.0 (got {raw_w!r})")
     specs: list[RegimeSpec] = []
     for lbl, s_flag, p2_flag, g02 in raw:
-        wt = 1.0
-        if regime_weights is not None and lbl in regime_weights:
-            raw_w = regime_weights[lbl]
-            if not _is_finite_number(raw_w) or float(raw_w) <= 0.0:
-                raise ValidationError(f"Regime weight for {lbl!r} must be finite and > 0.0 (got {raw_w!r})")
-            wt = float(raw_w)
+        wt = float(regime_weights[lbl]) if (regime_weights is not None and lbl in regime_weights) else 1.0
         specs.append(RegimeSpec(lbl, s_flag, p2_flag, g02, wt))
     return specs
 
 
-def _unpack_regime_entry(
-    entry: tuple[RegimeSpec, list[WorldInstance]] | tuple[str, bool, bool, float, list[WorldInstance]],
-) -> tuple[RegimeSpec, list[WorldInstance]]:
+_RegimeEntry = tuple[RegimeSpec, list[WorldInstance]] | tuple[str, bool, bool, float, list[WorldInstance]]
+
+
+def _unpack_regime_entry(entry: _RegimeEntry) -> tuple[RegimeSpec, list[WorldInstance]]:
     if len(entry) == 2 and isinstance(entry[0], RegimeSpec):
         return entry[0], entry[1]
     lbl, s_flag, p2_flag, g02, worlds = entry  # type: ignore[misc]
@@ -3202,7 +3239,7 @@ def _unpack_regime_entry(
 
 def _score_candidate_regimes(
     weights: list[float],
-    regime_specs: list[Any],
+    regime_specs: Sequence[_RegimeEntry],
     robot_cfg: dict[str, Any],
     *,
     max_steps: int,
@@ -3499,6 +3536,23 @@ def train_cem(
             ]
     best_weights = list(mean)
     best_fitness = _fitness(mean)
+    if init_weights is not None and best_fitness < 0.0:
+        has_enf = any(wi.lane_rule == "enforced" for _sp, ws in regime_specs for wi in ws)
+        has_adv = any(wi.lane_rule != "enforced" for _sp, ws in regime_specs for wi in ws)
+        has_ol = any(not sp.pico2_loop for sp, _ws in regime_specs)
+        knob_hint = format_active_calibration_hint(
+            obj,
+            has_enforced_world=has_enf,
+            has_advisory_world=has_adv,
+            has_open_loop=has_ol,
+            mix_regimes=mix_regimes,
+        )
+        print(
+            f"WARNING: [train_cem] initial/warm-start weights evaluated to negative fitness ({best_fitness:.2f}); "
+            f"check {knob_hint} calibration to avoid start-box collapse.",
+            file=sys.stderr,
+            flush=True,
+        )
     curve: list[dict[str, float]] = []
 
     elite_n = max(1, min(ELITE_COUNT, population))
@@ -3563,6 +3617,7 @@ def train_cem(
 
     final_weights = [round(w, 6) for w in best_weights]
     eval_runs: list[dict[str, float]] = []
+    eval_enf_lvs: list[float] = []
     eval_by_regime: dict[str, dict[str, float]] = {}
     for r_idx, (spec, e_worlds) in enumerate(eval_regime_specs):
         r_runs = [
@@ -3582,6 +3637,8 @@ def train_cem(
             for idx, wi in enumerate(e_worlds)
         ]
         eval_runs.extend(r_runs)
+        r_enf_lvs = [r["line_violations"] for wi, r in zip(e_worlds, r_runs) if wi.lane_rule == "enforced"]
+        eval_enf_lvs.extend(r_enf_lvs)
         if mix_regimes:
             rm = len(r_runs)
             reg_entry: dict[str, float] = {
@@ -3592,6 +3649,8 @@ def train_cem(
                 "completion_rate": round(sum(r["completed"] for r in r_runs) / rm, 4),
                 "mean_finish_s": round(sum(r["finish_s"] for r in r_runs) / rm, 3),
             }
+            if r_enf_lvs:
+                reg_entry["mean_enforced_line_violations"] = round(sum(r_enf_lvs) / len(r_enf_lvs), 4)
             if obj.turn_throttle_penalty > 0.0 and not spec.pico2_loop:
                 reg_entry["mean_open_loop_turn_throttle"] = round(
                     sum(r["mean_open_loop_turn_throttle"] for r in r_runs) / rm, 4
@@ -3608,8 +3667,14 @@ def train_cem(
         "mean_wall_contacts": round(sum(r["wall_contacts"] for r in eval_runs) / m, 4),
         "mean_vehicle_contacts": round(sum(r["vehicle_contacts"] for r in eval_runs) / m, 4),
     }
+    if eval_enf_lvs:
+        eval_summary["mean_enforced_line_violations"] = round(sum(eval_enf_lvs) / len(eval_enf_lvs), 4)
     if mix_regimes:
         eval_summary["by_regime"] = eval_by_regime
+    elif obj.turn_throttle_penalty > 0.0 and eval_regime_specs and not eval_regime_specs[0][0].pico2_loop:
+        eval_summary["mean_open_loop_turn_throttle"] = round(
+            sum(r["mean_open_loop_turn_throttle"] for r in eval_runs) / m, 4
+        )
     return final_weights, curve, eval_summary
 
 
